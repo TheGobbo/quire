@@ -429,6 +429,107 @@ fn test_print_page_does_not_depend_on_compile_cache_state() {
     );
 }
 
+/// `creep_excessive` follows the effective creep before compiling, after compiling, on an
+/// imposition change that reuses the compile, and at impose time, always with the same text.
+#[test]
+fn creep_excessive_is_reported_live_and_matches_the_impose_time_warning() {
+    use quire_core::diagnostics::{StructuredWarning, WarningCode};
+    use quire_core::impose::CreepMode;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Creep".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: (1..=3)
+            .map(|id| LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: format!("Chapter {id}"),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Sewn signatures open flat. ".repeat(20),
+                )])],
+                children: Vec::new(),
+            })
+            .collect(),
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let creep_messages = |warnings: &[StructuredWarning]| -> Vec<String> {
+        warnings
+            .iter()
+            .filter(|w| w.code == WarningCode::CreepExcessive)
+            .map(|w| w.message.clone())
+            .collect()
+    };
+
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                margin_inner_mm: Some(4.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let uncompiled = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                creep_mm: Some(3.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(uncompiled.compiled_structured_warnings.is_none());
+    let live = creep_messages(&uncompiled.structured_warnings);
+    assert_eq!(live.len(), 1, "{:?}", uncompiled.structured_warnings);
+
+    let compiled = session.compile_and_inspect(1).unwrap();
+    assert_eq!(creep_messages(&compiled.structured_warnings), live);
+    let imposed = session.impose_volume(1).unwrap();
+    assert_eq!(
+        creep_messages(&quire_core::diagnostics::classify_warnings(
+            &imposed.warnings
+        )),
+        live
+    );
+
+    // Auto creep on thin paper is far below the margin: the warning leaves every surface
+    // without a recompile.
+    let auto = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                creep_mode: Some(CreepMode::Auto),
+                paper_caliper_mm: Some(0.04),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(auto.imposition.creep_mm, 3.0);
+    assert!(creep_messages(&auto.structured_warnings).is_empty());
+    assert!(
+        creep_messages(
+            auto.compiled_structured_warnings
+                .as_deref()
+                .expect("compile kept")
+        )
+        .is_empty()
+    );
+    let imposed = session.impose_volume(1).unwrap();
+    assert!(
+        creep_messages(&quire_core::diagnostics::classify_warnings(
+            &imposed.warnings
+        ))
+        .is_empty()
+    );
+}
+
 /// Each chapter fits on one page, so every start page is fixed by the break rules alone and the
 /// pre-compile estimate must match the compiled book exactly: title page, recto TOC, divider
 /// pages, a continued container that gets no divider, `chapter_start`, the recto end page with no

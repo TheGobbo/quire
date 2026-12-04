@@ -2,7 +2,7 @@ import { NativeAuthRequiredError } from '@/client/factory';
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
 import { LocalHttpQuireClient } from '@/client/httpClient';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
-import type { FontRegisterResult, QuireClient, StructureReport } from '@/client/types';
+import { type FontRegisterResult, type QuireClient, QuireError, type StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
   STUDIO_READ_CHAPTER_OPTS,
@@ -50,7 +50,7 @@ export type ProjectSliceActions = Pick<
   | 'registerUserFont'
   | 'registerCraftAsset'
   | 'registerCraftAssetsBatch'
-  | 'removeLocalAsset'
+  | 'removeLocalAssets'
   | 'refreshBookshelf'
   | 'saveToBookshelf'
   | 'openFromBookshelf'
@@ -1034,12 +1034,21 @@ export function createProjectSlice(
       assetId: string,
       file: File,
       overwrite = true,
+      opts?: { onConflict?: () => void },
     ): Promise<boolean> => {
       const gen = get().projectGen;
       const ok = await h.runAction(async (client) => {
         const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
+        try {
+          await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);
+        } catch (err) {
+          if (!overwrite && err instanceof QuireError && err.code === 'asset_exists' && opts?.onConflict) {
+            opts.onConflict();
+            return false;
+          }
+          throw err;
+        }
         const assets = await client.listLocalAssets();
         rt.compiledByVol.clear();
         set((s) => ({ localAssets: assets, assetVersion: s.assetVersion + 1 }));
@@ -1060,9 +1069,11 @@ export function createProjectSlice(
       category: 'initials' | 'ornaments' | 'pages',
       items: Array<{ assetId: string; file: File }>,
       overwrite = true,
+      opts?: { onConflicts?: (conflictIds: string[]) => void },
     ): Promise<string[]> => {
       const uploaded: string[] = [];
       const failed: string[] = [];
+      const conflicts: string[] = [];
       const gen = get().projectGen;
       await h.runAction(async (client) => {
         for (const item of items) {
@@ -1076,8 +1087,17 @@ export function createProjectSlice(
               overwrite,
             );
             uploaded.push(item.assetId);
-          } catch {
-            failed.push(item.file.name);
+          } catch (err) {
+            if (
+              !overwrite &&
+              err instanceof QuireError &&
+              err.code === 'asset_exists' &&
+              opts?.onConflicts
+            ) {
+              conflicts.push(item.assetId);
+            } else {
+              failed.push(item.file.name);
+            }
           }
         }
         const assets = await client.listLocalAssets();
@@ -1107,18 +1127,34 @@ export function createProjectSlice(
             }),
           );
         }
+        if (conflicts.length > 0) {
+          opts?.onConflicts?.(conflicts);
+        }
       });
       return uploaded;
     },
 
-    removeLocalAsset: async (
+    removeLocalAssets: async (
       category: 'fonts' | 'initials' | 'ornaments' | 'pages',
-      assetId: string,
-    ) => {
+      assetIds: readonly string[],
+      name: string,
+    ): Promise<boolean> => {
       const gen = get().projectGen;
-      await h.runAction(async (client) => {
-        if (!client.removeLocalAsset) return;
-        await client.removeLocalAsset(category, assetId);
+      const ok = await h.runAction(async (client) => {
+        if (!client.removeLocalAsset) return false;
+        let removedAll = true;
+        let firstErr: unknown = null;
+        for (const assetId of assetIds) {
+          // A throw counts as a failed removal: the refresh below must still run, or the list
+          // keeps the files an earlier iteration already deleted.
+          try {
+            const removed = await client.removeLocalAsset(category, assetId);
+            if (!removed) removedAll = false;
+          } catch (err) {
+            removedAll = false;
+            if (firstErr === null) firstErr = err;
+          }
+        }
         const assets = await client.listLocalAssets();
         rt.compiledByVol.clear();
         set((s) => ({
@@ -1134,8 +1170,17 @@ export function createProjectSlice(
           }
         }
         await refreshVolumeAfterAssetChange(client, gen);
-        h.pushToast('neutral', deps.i18n.t('toast.assetRemoved', { id: assetId }));
+        if (firstErr !== null) {
+          h.reportProblem(firstErr, null);
+        } else {
+          h.pushToast(
+            removedAll ? 'neutral' : 'warn',
+            deps.i18n.t(removedAll ? 'toast.assetRemoved' : 'toast.assetRemoveFailed', { id: name }),
+          );
+        }
+        return removedAll;
       });
+      return ok === true;
     },
 
     refreshBookshelf: async () => {

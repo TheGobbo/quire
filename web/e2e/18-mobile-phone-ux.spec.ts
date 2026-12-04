@@ -17,6 +17,19 @@ async function auditLayout(page: Page): Promise<AuditReport> {
   });
 }
 
+/** Tutorial book open, tour closed, Impose & Sewing Options open on its default tab. */
+async function openImposeOptions(page: Page, viewport: { width: number; height: number }) {
+  await openStudio(page, viewport);
+  await page.getByTestId('welcome-tutorial-book').click();
+  await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('tour-exit').click();
+  await expect(page.getByTestId('tour-bar')).toHaveCount(0);
+  await page.getByTestId('ribbon-tab-impose').click();
+  await page.getByTestId('ribbon-impose-options').click();
+  await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+  return page.getByTestId('impose-options-preview');
+}
+
 async function swipeTouch(page: Page, selector: string, dx: number, dy = 0): Promise<void> {
   const box = await page.locator(selector).boundingBox();
   if (!box) throw new Error(`Missing swipe target: ${selector}`);
@@ -131,7 +144,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
     expect(canvasBox.width).toBeGreaterThanOrEqual(370);
 
-    // Selecting Chapter III (draft) auto-closes the drawer (M2).
+    // Selecting Chapter VII (draft) auto-closes the drawer (M2).
     await page.locator('[role="treeitem"]', { hasText: '(draft)' }).click();
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
     await page.getByTestId('ribbon-rename-node').click();
@@ -516,6 +529,71 @@ test.describe('Mobile & phone UX invariants', () => {
       });
       expect(paletteOverlaps).toBe(0);
       await page.keyboard.press('Escape');
+    } finally {
+      await page.close({ runBeforeUnload: true }).catch(() => undefined);
+      await context.close();
+    }
+  });
+
+  test('390x844 Impose & Sewing Options keeps a short pinned strip with one control row', async ({ page }) => {
+    const pane = await openImposeOptions(page, { width: 390, height: 844 });
+    expect((await pane.boundingBox())!.height, 'strip height').toBeLessThanOrEqual(240);
+
+    // Tabs and tools sit on one line: no child of the row starts below another one's bottom.
+    const row = await pane.evaluate((el) =>
+      [...el.firstElementChild!.children].map((c) => {
+        const r = c.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom };
+      }),
+    );
+    expect(row.length).toBeGreaterThan(1);
+    expect(
+      Math.max(...row.map((r) => r.top)),
+      'row children share one line',
+    ).toBeLessThan(Math.min(...row.map((r) => r.bottom)));
+
+    // The strip stays pinned while the form scrolls under it.
+    const top = (await pane.boundingBox())!.y;
+    await page.getByTestId('select-mark-tone').scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('select-mark-tone')).toBeInViewport();
+    expect((await pane.boundingBox())!.y, 'strip top while the form scrolls').toBe(top);
+
+    // Collapse hides the figure and keeps the row.
+    const stage = pane.locator('[data-tab]');
+    await expect(stage).toBeVisible();
+    await page.getByTestId('btn-toggle-options-preview').click();
+    await expect(pane).toHaveAttribute('data-collapsed', 'true');
+    await expect(stage).toBeHidden();
+    await expect(page.getByTestId('impose-preview-mode')).toBeVisible();
+    await expect(page.getByTestId('toggle-print-guides-dialog')).toBeDisabled();
+  });
+
+  test('coarse touch Impose & Sewing Options: preview tools, tabs and orientation options are 36px targets', async ({
+    browser,
+    baseURL,
+  }) => {
+    const viewport = { width: 390, height: 844 };
+    const context = await browser.newContext({ baseURL, viewport, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    try {
+      await openImposeOptions(page, viewport);
+      await expect(page.getByTestId('impose-preview-side')).toBeVisible();
+      const ids = [
+        'toggle-print-guides-dialog',
+        'btn-rotate-preview',
+        'impose-preview-side',
+        'impose-preview-folding',
+        'impose-preview-sheet',
+        'impose-preview-duplex',
+        'impose-preview-creep-tab',
+        'sheet-orientation-portrait-dialog',
+        'sheet-orientation-landscape-dialog',
+      ];
+      for (const id of ids) {
+        const box = (await page.getByTestId(id).boundingBox())!;
+        expect(box.width, `${id}: width`).toBeGreaterThanOrEqual(36);
+        expect(box.height, `${id}: height`).toBeGreaterThanOrEqual(36);
+      }
     } finally {
       await page.close({ runBeforeUnload: true }).catch(() => undefined);
       await context.close();

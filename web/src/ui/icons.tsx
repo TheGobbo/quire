@@ -89,6 +89,16 @@ export const Code2 = makeIcon(
     <path d="m14.5 4-5 16" />
   </>,
 );
+export const Creep = makeIcon(
+  <>
+    <path d="M21 5H10a5 5 0 0 0 0 10h11" />
+    <path d="M22 8.5H10.5a1.5 1.5 0 0 0 0 3H22" />
+    <path d="M3 20h18" />
+  </>,
+);
+
+export const CropMarks = makeIcon(<path d="M2 7h5V2M22 7h-5V2M2 17h5v5M22 17h-5v5" />);
+
 export const Copy = makeIcon(
   <>
     <rect width="14" height="14" x="8" y="8" rx="2" />
@@ -174,6 +184,13 @@ export const FileText = makeIcon(
     <path d="M16 17H8" />
   </>,
 );
+export const FlipSide = makeIcon(
+  <>
+    <path d="M4 8h13l-3-3" />
+    <path d="M20 16H7l3 3" />
+  </>,
+);
+
 export const FolderMinus = makeIcon(
   <>
     <path d="M9 13h6" />
@@ -250,6 +267,10 @@ export const PageFrame = makeIcon(
     <line x1="9" x2="15" y1="18.5" y2="18.5" />
   </>,
 );
+export const OrientLandscape = makeIcon(<rect x="3" y="6" width="18" height="12" rx="1" />);
+
+export const OrientPortrait = makeIcon(<rect x="6" y="3" width="12" height="18" rx="1" />);
+
 export const Palette = makeIcon(
   <>
     <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
@@ -347,6 +368,13 @@ export const Save = makeIcon(
     <path d="M7 3v4a1 1 0 0 0 1 1h7" />
   </>,
 );
+export const SheetFold = makeIcon(
+  <>
+    <rect x="3" y="5" width="18" height="14" rx="1" />
+    <path d="M12 5v14" strokeDasharray="2 2" />
+  </>,
+);
+
 export const Scissors = makeIcon(
   <>
     <circle cx="6" cy="6" r="3" />
@@ -389,6 +417,14 @@ export const Split = makeIcon(
     <path d="m15 9 6-6" />
   </>,
 );
+export const StackedPages = makeIcon(
+  <>
+    <rect x="3" y="8" width="12" height="13" rx="1" />
+    <path d="M6 5h12v13" />
+    <path d="M9 2h12v13" />
+  </>,
+);
+
 export const Sun = makeIcon(
   <>
     <circle cx="12" cy="12" r="4" />

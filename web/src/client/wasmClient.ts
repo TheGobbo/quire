@@ -627,9 +627,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   ): Promise<boolean> {
     if (category === 'fonts') {
       const lowerTarget = assetId.toLowerCase();
+      let removed = false;
       for (const existingKey of Array.from(this.loadedUserFonts.keys())) {
         if (existingKey === assetId || existingKey.toLowerCase() === lowerTarget) {
           this.loadedUserFonts.delete(existingKey);
+          removed = true;
         }
       }
       try {
@@ -638,10 +640,14 @@ export class WasmWorkerQuireClient implements QuireClient {
         // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
       }
       await this.rebuildWorkerFonts(lowerTarget);
-      return true;
+      return removed;
     }
     const removed = await this.call<boolean>('removeLocalAsset', [category, assetId]);
-    await deleteBrowserAsset(category, assetId);
+    try {
+      await deleteBrowserAsset(category, assetId);
+    } catch {
+      // Best-effort IndexedDB cleanup; worker asset tracking stays authoritative.
+    }
     return removed;
   }
 

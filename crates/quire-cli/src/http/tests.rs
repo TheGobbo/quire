@@ -364,7 +364,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
             .session
             .add_custom_asset("orn-1", "image/svg+xml", svg_bytes.to_vec())
             .unwrap();
-        assert_eq!(guard.session.custom_asset_ids(), vec!["orn-1"]);
+        assert!(guard.session.has_custom_asset("orn-1"));
     }
 
     let missing_sid = send_raw_http(
@@ -571,10 +571,7 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     );
     assert!(b_get.starts_with("HTTP/1.1 200 OK"), "{b_get}");
     assert!(b_get.contains("<circle r=\"4\"/>"));
-    assert_eq!(
-        srv_b.lock().unwrap().session.custom_asset_ids(),
-        vec!["star-orn"]
-    );
+    assert!(srv_b.lock().unwrap().session.has_custom_asset("star-orn"));
 
     // Session A removes `star-orn` -> Session B immediately sees 404 and drops it from custom_assets!
     let rm_body = serde_json::json!({
@@ -607,7 +604,7 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
         ),
     );
     assert!(b_after.starts_with("HTTP/1.1 404 Not Found"), "{b_after}");
-    assert!(srv_b.lock().unwrap().session.custom_asset_ids().is_empty());
+    assert!(!srv_b.lock().unwrap().session.has_custom_asset("star-orn"));
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
@@ -918,6 +915,63 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     assert!(
         huge_resp.starts_with("HTTP/1.1 400 Bad Request"),
         "{huge_resp}"
+    );
+
+    // Light table + margin_inner_mm emit structured creep_excessive warning and light_table payload.
+    let auto_spec = ImpositionSpec {
+        sheets_per_signature: 16,
+        creep_mode: quire_core::model::CreepMode::Auto,
+        ..Default::default()
+    };
+    let rich_body = serde_json::json!({
+        "spec": auto_spec,
+        "query": {
+            "logical_pages": 64,
+            "caliper_mm": 0.4,
+            "margin_inner_mm": 6.0,
+            "include_light_table": true
+        }
+    })
+    .to_string();
+    let rich_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{rich_body}",
+            rich_body.len()
+        ),
+    );
+    assert!(rich_resp.starts_with("HTTP/1.1 200 OK"), "{rich_resp}");
+    let rich_parsed: serde_json::Value =
+        serde_json::from_str(rich_resp.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap();
+    assert!(rich_parsed["light_table"].is_object());
+    assert!(
+        rich_parsed["summary"]["effective_creep_mm"]
+            .as_f64()
+            .unwrap_or(0.0)
+            > 5.0
+    );
+    assert!(
+        rich_parsed["structured_warnings"]
+            .as_array()
+            .is_some_and(|ws| ws.iter().any(|w| w["code"] == "creep_excessive"))
+    );
+
+    // Unknown preview query keys are rejected loudly (`deny_unknown_fields`).
+    let stale_key_body = serde_json::json!({
+        "spec": ImpositionSpec::default(),
+        "query": { "include_registration_front": true }
+    })
+    .to_string();
+    let stale_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{stale_key_body}",
+            stale_key_body.len()
+        ),
+    );
+    assert!(
+        stale_resp.starts_with("HTTP/1.1 400 Bad Request"),
+        "{stale_resp}"
     );
 
     let _ = fs::remove_dir_all(&tmp_root);

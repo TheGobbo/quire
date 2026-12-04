@@ -17,11 +17,11 @@ use quire_core::edit::{
 use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
 use quire_core::images::{DpiSeverity, ImageDiagnostic, ImageRole};
 use quire_core::impose::{
-    BlankPlacement, DuplexMode, FeedToken, FeedTokenKind, FlipEdge, ImpositionFormat,
-    ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, MarkBox,
+    BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
+    ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
     MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, ScalingMode,
     SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry, SheetMarksGeometry,
-    SignaturePlan, SourceRotation, SourceTurnSuggestion,
+    SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::model::{
     AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
@@ -88,6 +88,7 @@ fn render_core_ts() -> String {
     export_decl::<FlipEdge>(&cfg, &mut out);
     export_decl::<DuplexMode>(&cfg, &mut out);
     export_decl::<ScalingMode>(&cfg, &mut out);
+    export_decl::<CreepMode>(&cfg, &mut out);
     export_decl::<PagePositioning>(&cfg, &mut out);
     export_decl::<MarkTone>(&cfg, &mut out);
     export_decl::<MarkLineStyle>(&cfg, &mut out);
@@ -103,11 +104,11 @@ fn render_core_ts() -> String {
     export_decl::<SheetMarksGeometry>(&cfg, &mut out);
     export_decl::<PlacedCellGeometry>(&cfg, &mut out);
     export_decl::<SheetGeometry>(&cfg, &mut out);
-    export_decl::<FeedTokenKind>(&cfg, &mut out);
-    export_decl::<FeedToken>(&cfg, &mut out);
     export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
     export_decl::<ImpositionSummary>(&cfg, &mut out);
     export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
+    export_decl::<ThroughCellGeometry>(&cfg, &mut out);
+    export_decl::<LightTableGeometry>(&cfg, &mut out);
     export_decl::<ImpositionPreviewResult>(&cfg, &mut out);
 
     // Structure, editing, smart typography & image diagnostics

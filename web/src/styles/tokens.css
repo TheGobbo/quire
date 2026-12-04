@@ -65,7 +65,7 @@
   /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
   --q-accent-fill: var(--q-accent);
   --q-accent-fill-hover: var(--q-accent-hover);
-  /* Gilt thread used for flyleaves and tour highlights */
+  /* Gilt thread used for tour highlights and confetti */
   --q-gilt: #b5832a;
 
   /* Semantic Status */
@@ -94,9 +94,9 @@
   /* Soft light pooling behind the open book, and how rendered paper is shown. */
   --q-stage-glow: rgba(255, 255, 255, 0.22);
   --q-paper-filter: none;
-  /* Non-printing guides (fold, trim, margins) on paper vs. off-paper workbench. */
-  --q-guide-nonprint: #9a6a1c;
-  --q-guide-nonprint-bench: #9a6a1c;
+  /* Non-printing guides (fold, trim, margins) follow the accent on paper and on the workbench. */
+  --q-guide-nonprint: var(--q-accent);
+  --q-guide-nonprint-bench: var(--q-accent);
 
   /* Typography */
   --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
@@ -139,6 +139,8 @@
 /* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where) */
 :root:where([data-accent='forest']) {
   --q-accent: #20533d;
+  /* Status hues move off an accent that shares them, so a badge never reads as the accent. */
+  --q-ok: #255f04;
 }
 
 :root:where([data-accent='indigo']) {
@@ -151,6 +153,9 @@
 
 :root:where([data-accent='ochre']) {
   --q-accent: #74420d;
+  --q-warn: #8e3a05;
+  --q-warn-surface: #ffede1;
+  --q-warn-border: #f4ba9a;
 }
 
 :root:where([data-accent='slate']) {
@@ -228,14 +233,16 @@
   --q-page-edge-line: rgba(60, 46, 30, 0.28);
   --q-stage-glow: transparent;
   --q-paper-filter: brightness(0.9) sepia(0.08);
-  --q-guide-nonprint: #9a6a1c;
-  --q-guide-nonprint-bench: #d9a95a;
+  /* Paper stays light in dark mode, so guides on it take the deeper fill. */
+  --q-guide-nonprint: var(--q-accent-fill);
+  --q-guide-nonprint-bench: var(--q-accent);
 }
 
 /* Curated Bookcloth Accent Presets (Dark, specificity 0,2,0 via :where) */
 :root[data-theme='dark']:where([data-accent='forest']) {
   --q-accent: #72cba1;
   --q-accent-fill: #26664b;
+  --q-ok: #a2d866;
 }
 
 :root[data-theme='dark']:where([data-accent='indigo']) {
@@ -251,6 +258,9 @@
 :root[data-theme='dark']:where([data-accent='ochre']) {
   --q-accent: #eab36a;
   --q-accent-fill: #844c11;
+  --q-warn: #f4d458;
+  --q-warn-surface: #2f2a19;
+  --q-warn-border: #63572b;
 }
 
 :root[data-theme='dark']:where([data-accent='slate']) {

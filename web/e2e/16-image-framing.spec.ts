@@ -8,7 +8,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await page.getByTestId('welcome-tutorial-book').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
 
@@ -98,7 +98,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await page.getByTestId('welcome-tutorial-book').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
 

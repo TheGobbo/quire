@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
-import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
+import {
+  createMockClient,
+  makeChapter,
+  makeEpubReport,
+  makeFile,
+  makePreview,
+} from './testHarness';
 
 describe('createStudioStore (editing, drafts & navigation)', () => {
   it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
@@ -748,6 +754,80 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().selectNode(2);
     expect(store.getState().activeSheetIndex).toBe(2);
     expect(store.getState().lastToast).toContain('11');
+
+    handle.dispose();
+  });
+
+  it('opens a chapter preview on its last spread with atEnd and drops it when a newer selection wins', async () => {
+    const totalPages: Record<number, number> = { 1: 9, 2: 3 };
+    let holdEndWindow = false;
+    let onEndWindowEntered: (() => void) | null = null;
+    let releaseEndWindow!: () => void;
+    const previewChapterSvg = vi.fn(
+      async (_volId: number, nodeId = 1, maxPages = 6, pageOffset = 0) => {
+        if (holdEndWindow && pageOffset > 0) {
+          holdEndWindow = false;
+          onEndWindowEntered?.();
+          await new Promise<void>((resolve) => {
+            releaseEndWindow = resolve;
+          });
+        }
+        const total = totalPages[nodeId];
+        const start = Math.min(pageOffset, total - 1);
+        const count = Math.min(maxPages, total - start);
+        return {
+          ...makePreview(nodeId),
+          page_offset: start,
+          rendered_pages: count,
+          total_chapter_pages: total,
+          svgs: Array.from({ length: count }, () => '<svg></svg>'),
+        };
+      },
+    );
+    const client = createMockClient({ previewChapterSvg });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('paging.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().memoryProfile).toBe('balanced');
+
+    // 9 pages in 6-page windows: the last window starts on spread [4, 5] and lands on page 9.
+    previewChapterSvg.mockClear();
+    await store.getState().selectNode(1, false, { atEnd: true });
+    expect(previewChapterSvg.mock.calls.map((call) => call.slice(1, 4))).toEqual([
+      [1, 6, 0],
+      [1, 6, 3],
+    ]);
+    expect(store.getState().chapterPreview).toMatchObject({ node_id: 1, page_offset: 3 });
+    expect(store.getState().previewSpreadPage).toBe(9);
+
+    // A chapter that fits one window lands on its last page without a second render.
+    previewChapterSvg.mockClear();
+    await store.getState().selectNode(2, false, { atEnd: true });
+    expect(previewChapterSvg).toHaveBeenCalledTimes(1);
+    expect(store.getState().previewSpreadPage).toBe(3);
+
+    await store.getState().selectNode(1);
+    expect(store.getState().chapterPreview).toMatchObject({ node_id: 1, page_offset: 0 });
+    expect(store.getState().previewSpreadPage).toBe(1);
+
+    // Selecting Chapter 2 while Chapter 1's last window renders keeps Chapter 2 on screen.
+    const entered = new Promise<void>((resolve) => {
+      onEndWindowEntered = resolve;
+    });
+    holdEndWindow = true;
+    const stale = store.getState().selectNode(1, false, { atEnd: true });
+    await entered;
+    await store.getState().selectNode(2);
+    releaseEndWindow();
+    await stale;
+    expect(store.getState().chapterPreview).toMatchObject({ node_id: 2, page_offset: 0 });
+    expect(store.getState().previewSpreadPage).toBe(1);
 
     handle.dispose();
   });

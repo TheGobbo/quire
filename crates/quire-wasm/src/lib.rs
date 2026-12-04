@@ -239,9 +239,8 @@ impl WasmQuireSession {
         self.inner.remove_custom_asset(&AssetId(id.to_string()))
     }
 
-    pub fn custom_asset_ids(&self) -> Result<String, JsValue> {
-        serde_json::to_string(&self.inner.custom_asset_ids())
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+    pub fn has_custom_asset(&self, id: &str) -> bool {
+        self.inner.has_custom_asset(id)
     }
 
     pub fn get_asset_mime(&self, asset_id: &str) -> Result<String, JsValue> {
@@ -615,7 +614,7 @@ impl WasmQuireSession {
         serde_json::to_string(&meta).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Computes live sheet geometry, marks, signature plan, feed order, and summary from Rust
+    /// Computes live sheet geometry, marks, signature plan, creep ladder, and summary from Rust
     /// so the Studio UI shares a single source of truth with the PDF imposer.
     pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
         let spec: ImpositionSpec = parse_json(spec_json)?;

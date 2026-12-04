@@ -13,12 +13,12 @@ fn repo_path(rel: &str) -> std::path::PathBuf {
         .join(rel)
 }
 
-fn gingerbread_session() -> QuireSession {
+fn sample_session() -> QuireSession {
     let mut session = QuireSession::new();
     let font = std::fs::read(repo_path("web/public/fonts/LiberationSerif-Regular.ttf"))
         .expect("bundled Liberation Serif");
     session.add_font_bytes(font);
-    let epub = std::fs::read(repo_path("web/public/samples/little-gingerbread-man.epub"))
+    let epub = std::fs::read(repo_path("web/public/samples/canterville-ghost.epub"))
         .expect("bundled sample EPUB");
     session
         .import_source(&EpubImporter, &epub)
@@ -70,20 +70,24 @@ fn pages(entries: &[TocPreviewEntry]) -> Vec<usize> {
 
 #[test]
 fn sample_epub_estimate_matches_compiled_book_without_toc() {
-    let mut session = gingerbread_session();
+    let mut session = sample_session();
     let p = run_parity(&mut session);
     assert_eq!(
         (p.estimated_pages, p.estimated_blanks),
         (p.compiled_pages, p.compiled_blanks),
         "no phantom blank verso after the last chapter"
     );
-    assert_eq!((p.compiled_pages, p.compiled_blanks), (13, 3));
+    assert_eq!(
+        (p.compiled_pages, p.compiled_blanks),
+        (32, 0),
+        "the tutorial book fills one 32-page sextodecimo sheet with no blanks"
+    );
     assert_eq!(pages(&p.estimated_toc), pages(&p.compiled_toc));
 }
 
 #[test]
 fn sample_epub_estimate_matches_compiled_book_with_toc() {
-    let mut session = gingerbread_session();
+    let mut session = sample_session();
     session
         .set_typography(
             1,
@@ -101,9 +105,9 @@ fn sample_epub_estimate_matches_compiled_book_with_toc() {
         (p.estimated_pages, p.estimated_blanks),
         (p.compiled_pages, p.compiled_blanks)
     );
-    assert_eq!((p.compiled_pages, p.compiled_blanks), (15, 1));
-    assert_eq!(pages(&p.estimated_toc), vec![5, 9, 13]);
-    assert_eq!(pages(&p.compiled_toc), vec![5, 9, 13]);
+    assert_eq!((p.compiled_pages, p.compiled_blanks), (34, 2));
+    assert_eq!(pages(&p.estimated_toc), vec![5, 9, 13, 19, 23, 27, 31]);
+    assert_eq!(pages(&p.compiled_toc), vec![5, 9, 13, 19, 23, 27, 31]);
     assert!(p.estimated_toc.iter().all(|e| !e.exact && !e.is_divider));
     assert!(p.compiled_toc.iter().all(|e| e.exact));
     let titles = |v: &[TocPreviewEntry]| v.iter().map(|e| e.title.clone()).collect::<Vec<_>>();
@@ -116,7 +120,7 @@ fn sample_epub_estimate_matches_compiled_book_for_each_chapter_start() {
     // and are left to the break-rule tests in `quire-core`.
     for chapter_start in [ChapterStart::NextPage, ChapterStart::Recto] {
         for include_end_page in [false, true] {
-            let mut session = gingerbread_session();
+            let mut session = sample_session();
             session
                 .set_typography(
                     1,

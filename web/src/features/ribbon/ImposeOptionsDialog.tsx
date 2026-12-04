@@ -1,7 +1,8 @@
-import { Layers, RotateCcw, Ruler } from '@/ui/icons';
+import { CropMarks, Creep, Layers, Printer, RotateCcw, SheetFold } from '@/ui/icons';
 import { useState } from 'react';
 import { humanizeWarningText } from '@/client/humanizeError';
 import type {
+  CreepMode,
   DuplexMode,
   FlipEdge,
   ImpositionPatch,
@@ -19,7 +20,19 @@ import type {
 import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
-import { QButton, QDialog, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
+import {
+  matchesMedia,
+  QButton,
+  QDialog,
+  QNumberInput,
+  QScrollCue,
+  QSegmentedControl,
+  QSelect,
+  QSwitch,
+  scrollElementIntoContainer,
+  useRevealScroll,
+  useVerticalScrollEdges,
+} from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import {
@@ -33,15 +46,29 @@ import {
 import { CustomSigsField, PageRangeField } from './ImposeDraftFields';
 import {
   ImposePreview,
-  type ImposePreviewSheet,
+  type ImposePreviewLink,
   type ImposePreviewSide,
   type ImposePreviewTab,
+  linkOf,
 } from './ImposePreview';
+import { type MarkSwitch, MarkSwitches } from './MarkSwitches';
+import { SheetControls } from './SheetControls';
 import { useImpositionPreview } from './useImpositionPreview';
 
 type Patch = (patch: ImpositionPatch) => void;
 
 type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
+
+/** The figure parts each shared mark switch is linked to. */
+const MARK_LINK = {
+  fold: 'foldMarks',
+  trim: 'trimMarks',
+  collation: 'collation',
+} as const satisfies Record<MarkSwitch, ImposePreviewLink>;
+
+// `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
+// always selects the exact innermost sheet of the newly planned signature.
+const INNER_SHEET_IN_SIG = 1024;
 
 // mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
 export const DEFAULT_SEWING = {
@@ -61,6 +88,8 @@ interface BodyProps {
   /** EPUB pages are typeset upright; source rotation is for PDF imports only. */
   uprightSource: boolean;
   caliperMm: number;
+  /** Typeset inner margin the preview checks creep against; `null` for imported PDFs. */
+  marginInnerMm: number | null;
   compiledTotalPages: number | null;
   planWarnings: string[];
   resetNonce: number;
@@ -82,6 +111,7 @@ function ImposeOptionsBody({
   sourcePage,
   uprightSource,
   caliperMm,
+  marginInnerMm,
   compiledTotalPages,
   planWarnings,
   resetNonce,
@@ -97,50 +127,86 @@ function ImposeOptionsBody({
   const setShowPrintGuides = useStudioSelector((s) => s.setShowPrintGuides);
   // Bumped when a preset replaces the gatherings: both draft fields remount on their saved text.
   const [draftResetNonce, setDraftResetNonce] = useState(0);
-  const [stackOpen, setStackOpen] = useState(false);
+  // Only the caliper is stored; the stack fields are a ruler aid linked to it both ways.
   const [stackSheets, setStackSheets] = useState(DEFAULT_STACK_SHEETS);
   const [stackMm, setStackMm] = useState(() =>
     stackHeightForCaliper(caliperMm, DEFAULT_STACK_SHEETS),
   );
+  const [syncedCaliper, setSyncedCaliper] = useState(caliperMm);
   const [lastResetNonce, setLastResetNonce] = useState(resetNonce);
-  if (resetNonce !== lastResetNonce) {
+  if (resetNonce !== lastResetNonce || caliperMm !== syncedCaliper) {
+    // A caliper set elsewhere (Reset Defaults, undo) re-derives the stack height; one the stack
+    // fields just set keeps the height as typed.
+    const reset = resetNonce !== lastResetNonce;
+    const sheets = reset ? DEFAULT_STACK_SHEETS : stackSheets;
     setLastResetNonce(resetNonce);
-    if (stackOpen) setStackOpen(false);
+    setSyncedCaliper(caliperMm);
+    if (reset) setStackSheets(sheets);
+    if (reset || caliperFromStack(stackMm, sheets)?.caliperMm !== caliperMm) {
+      setStackMm(stackHeightForCaliper(caliperMm, sheets));
+    }
   }
-  const stackPanelRef = useRevealScroll<HTMLDivElement>(stackOpen);
   const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
   const stackCalc = caliperFromStack(stackMm, stackSheets);
   // Front / Back shows most settings at once, so the dialog opens on it.
   const [tab, setTab] = useState<ImposePreviewTab>('sheet');
   const [side, setSide] = useState<ImposePreviewSide>('front');
-  const [sheetPick, setSheetPick] = useState<ImposePreviewSheet>('outer');
+  // Front / Back shows the outer sheet of signature 1; a sewing edit in Signature center mode
+  // turns to the inner sheet, where those marks print. Any other edit turns back.
+  const [innerSheet, setInnerSheet] = useState(false);
+  // Hovering or focusing a field, or hovering a figure part, accents the figure parts of that link.
+  const [hoverLink, setHoverLink] = useState<ImposePreviewLink | null>(null);
+  const [focusLink, setFocusLink] = useState<ImposePreviewLink | null>(null);
+  const linked = hoverLink ?? focusLink;
+  /** `target`: the field a click on the figure part goes to (one per link at a time). */
+  const linkAttrs = (link: ImposePreviewLink, target = false) => ({
+    'data-link': link,
+    'data-link-target': target ? '' : undefined,
+  });
+  const linkProps = (link: ImposePreviewLink, target = false) => ({
+    className: styles.linkField,
+    ...linkAttrs(link, target),
+  });
 
-  /** Editing a setting brings forward the preview that shows its effect. */
-  const focus = (next: ImposePreviewTab, nextSide?: ImposePreviewSide, nextSheet?: ImposePreviewSheet) => {
-    setTab(next);
-    if (nextSide) setSide(nextSide);
-    if (nextSheet) setSheetPick(nextSheet);
+  /** A click on a linked figure part scrolls its field into view and focuses its control. */
+  const goToLinkField = (link: ImposePreviewLink) => {
+    const field = controlsEl?.querySelector(`[data-link="${link}"][data-link-target]`);
+    const control = [...(field?.querySelectorAll<HTMLElement>('input, button, [tabindex]') ?? [])].find(
+      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0,
+    );
+    if (!control) return;
+    const reduce = matchesMedia('(prefers-reduced-motion: reduce)');
+    scrollElementIntoContainer(control, { block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+    control.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
   };
 
-  // `preview_imposition` clamps `sheet_in_sig` to `sheets_in_sig - 1`, so any large index
-  // always selects the exact innermost sheet of the newly planned first signature.
-  const requestedSheetInSig = sheetPick === 'inner' ? 1024 : 0;
+  /** Editing a setting brings forward the preview that shows its effect. */
+  const focus = (next: ImposePreviewTab, nextSide?: ImposePreviewSide) => {
+    setTab(next);
+    if (nextSide) setSide(nextSide);
+    setInnerSheet(false);
+  };
+
+  const baseQuery = {
+    logical_pages: logicalPages,
+    source_page_w_mm: sourcePage?.w ?? null,
+    source_page_h_mm: sourcePage?.h ?? null,
+    upright_source: uprightSource,
+    caliper_mm: caliperMm,
+    margin_inner_mm: marginInnerMm,
+  };
 
   const {
     preview,
     error: previewError,
     fresh: previewFresh,
   } = useImpositionPreview(imp, {
+    ...baseQuery,
     is_back: side === 'back',
-    sheet_in_sig: requestedSheetInSig,
+    sheet_in_sig: tab === 'sheet' && innerSheet ? INNER_SHEET_IN_SIG : 0,
     sig_index: 0,
-    logical_pages: logicalPages,
-    source_page_w_mm: sourcePage?.w ?? null,
-    source_page_h_mm: sourcePage?.h ?? null,
-    upright_source: uprightSource,
-    caliper_mm: caliperMm,
-    include_registration_front: true,
+    include_light_table: tab === 'duplex',
   });
 
   const sheetsPerSig = preview?.plan.sheets_per_sig.length
@@ -153,23 +219,49 @@ function ImposeOptionsBody({
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
   const maxSheets = Math.max(1, ...sheetsPerSig);
 
+  // The Creep tab shows the sheet that creeps most: the front of the innermost sheet of the
+  // largest signature.
+  const creepPreview = useImpositionPreview(
+    imp,
+    {
+      ...baseQuery,
+      is_back: false,
+      sheet_in_sig: INNER_SHEET_IN_SIG,
+      sig_index: Math.max(0, sheetsPerSig.indexOf(maxSheets)),
+    },
+    tab === 'creep',
+  );
+  const shown =
+    tab === 'creep' ? creepPreview : { preview, error: previewError, fresh: previewFresh };
+
   /** Where each sewing mode prints: the side and sheet the preview should show. */
   const focusSewing = (mode: SewingMarksMode) => {
     if (mode === 'signature_center') {
-      focus('sheet', summary?.centerfold_is_back ? 'back' : 'front', 'inner');
+      focus('sheet', summary?.centerfold_is_back ? 'back' : 'front');
+      setInnerSheet(true);
     } else {
-      focus('sheet', 'front', 'outer');
+      focus('sheet', 'front');
     }
   };
 
-  const trimWouldBeSkipped = Boolean(summary?.trim_suppressed);
-  const trimClearanceMm = summary?.trim_clearance_mm ?? 0;
-  const trimMinMarginMm = summary?.trim_min_margin_mm ?? 2.5;
+  const spineTicksWouldBeSkipped = Boolean(imp.spine_bounds_marks && summary?.spine_bounds_suppressed);
+  // The Signatures figure draws a collation mark on each gathering's spine only with two or more.
+  const collationTab: ImposePreviewTab = sheetsPerSig.length > 1 ? 'signatures' : 'sheet';
   const maxSewingStations = summary?.max_sewing_stations ?? 12;
 
-  const suggestedCreep = summary?.suggested_creep_mm ?? 0;
-  const totalBifolia = maxSheets * (summary?.spine_fold_layers ?? 1);
-  const showCreepHint = totalBifolia > 1 && Math.abs(suggestedCreep - (imp.creep_mm ?? 0)) >= 0.025;
+  const creepMode: CreepMode = imp.creep_mode ?? 'manual';
+  const autoCreep = creepMode === 'auto';
+
+  /** A stack edit stores the caliper it measures; an out-of-range one only shows the alert. */
+  const editStack = (mm: number, sheets: number) => {
+    focus('creep');
+    setStackMm(mm);
+    setStackSheets(sheets);
+    const calc = caliperFromStack(mm, sheets);
+    if (calc?.inRange && calc.caliperMm !== caliperMm) {
+      onPatch({ paper_caliper_mm: calc.caliperMm });
+    }
+  };
 
   const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
   const bookletUnsupported = totalSheets > 64;
@@ -219,7 +311,14 @@ function ImposeOptionsBody({
   return (
     <div className={styles.bookOptLayout}>
       <div className={styles.bookOptControlsWrap}>
-      <div ref={setControlsEl} className={styles.bookOptControls}>
+      <div
+        ref={setControlsEl}
+        className={styles.bookOptControls}
+        onPointerOver={(e) => setHoverLink(linkOf(e.target))}
+        onPointerLeave={() => setHoverLink(null)}
+        onFocus={(e) => setFocusLink(linkOf(e.target))}
+        onBlur={() => setFocusLink(null)}
+      >
         {planWarnings.length > 0 && (
           <div
             className={`${studioStyles.banner} ${studioStyles.bannerWarn} ${styles.bookOptWarnings}`}
@@ -233,56 +332,63 @@ function ImposeOptionsBody({
 
         <div className={styles.bookOptSection}>
           <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            <Layers size={15} aria-hidden="true" />
             {t('impose.section.signatures')}
           </h3>
           <div className={studioStyles.formGrid}>
-            <QSelect<SigPresetId>
-              label={t('impose.sigPresets')}
-              ariaLabel={t('impose.sigPresets')}
-              title={
-                bookletUnsupported
-                  ? t('impose.sigPresetsBookletLimit', { sheets: totalSheets })
-                  : t('impose.sigPresetsHint')
-              }
-              value={activePreset}
-              testId="select-sig-preset"
-              options={[
-                { value: 'standard', label: t('impose.presetStandard') },
-                {
-                  value: 'booklet',
-                  label: t('impose.presetBooklet'),
-                  disabled: bookletDisabled,
-                },
-                { value: 'perfect', label: t('impose.presetPerfect') },
-                ...(activePreset === 'custom' ? [{ value: 'custom' as const, label: t('impose.presetCustom') }] : []),
-              ]}
-              onChange={applyPreset}
-            />
+            <div {...linkProps('gathering')}>
+              <QSelect<SigPresetId>
+                label={t('impose.sigPresets')}
+                ariaLabel={t('impose.sigPresets')}
+                title={
+                  bookletUnsupported
+                    ? t('impose.sigPresetsBookletLimit', { sheets: totalSheets })
+                    : t('impose.sigPresetsHint')
+                }
+                value={activePreset}
+                testId="select-sig-preset"
+                options={[
+                  { value: 'standard', label: t('impose.presetStandard') },
+                  {
+                    value: 'booklet',
+                    label: t('impose.presetBooklet'),
+                    disabled: bookletDisabled,
+                  },
+                  { value: 'perfect', label: t('impose.presetPerfect') },
+                  ...(activePreset === 'custom' ? [{ value: 'custom' as const, label: t('impose.presetCustom') }] : []),
+                ]}
+                onChange={applyPreset}
+              />
+            </div>
             {/* The same gathering size the presets set: editing it shows the preset it matches. */}
-            <QNumberInput
-              label={t('impose.sheetsPerSig')}
-              title={hasCustom ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig')}
-              value={imp.sheets_per_signature}
-              min={1}
-              max={64}
-              step={1}
-              integer
-              disabled={hasCustom}
-              testId="input-sheets-per-sig"
-              onChange={(sheets_per_signature) => {
-                focus('signatures');
-                onPatch({ sheets_per_signature });
-              }}
-            />
-            <CustomSigsField
-              key={`custom-sigs:${imp.custom_signatures?.join(',') ?? ''}:${draftResetNonce}:${resetNonce}`}
-              savedValue={imp.custom_signatures}
-              onDirtyChange={onCustomSigsDirtyChange}
-              onPatch={(patch) => {
-                focus('signatures');
-                return onApplyDraft(patch);
-              }}
-            />
+            <div {...linkProps('gathering', !hasCustom)}>
+              <QNumberInput
+                label={t('impose.sheetsPerSig')}
+                title={hasCustom ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig')}
+                value={imp.sheets_per_signature}
+                min={1}
+                max={64}
+                step={1}
+                integer
+                disabled={hasCustom}
+                testId="input-sheets-per-sig"
+                onChange={(sheets_per_signature) => {
+                  focus('signatures');
+                  onPatch({ sheets_per_signature });
+                }}
+              />
+            </div>
+            <div {...linkProps('gathering', hasCustom)}>
+              <CustomSigsField
+                key={`custom-sigs:${imp.custom_signatures?.join(',') ?? ''}:${draftResetNonce}:${resetNonce}`}
+                savedValue={imp.custom_signatures}
+                onDirtyChange={onCustomSigsDirtyChange}
+                onPatch={(patch) => {
+                  focus('signatures');
+                  return onApplyDraft(patch);
+                }}
+              />
+            </div>
             <PageRangeField
               key={`page-range:${imp.page_range ?? ''}:${draftResetNonce}:${resetNonce}`}
               savedValue={imp.page_range}
@@ -312,9 +418,17 @@ function ImposeOptionsBody({
         {/* Sheet layout → Front / Back preview */}
         <div className={styles.bookOptSection}>
           <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            <SheetFold size={15} aria-hidden="true" />
             {t('impose.section.layout')}
           </h3>
           <div className={studioStyles.formGrid}>
+            <SheetControls
+              variant="form"
+              imp={imp}
+              onPatch={onPatch}
+              onEdit={() => focus('sheet')}
+              foldFieldProps={linkAttrs('format', true)}
+            />
             <QSelect<PageDirection>
               label={t('impose.bindingDirection')}
               ariaLabel={t('impose.bindingDirection')}
@@ -397,44 +511,49 @@ function ImposeOptionsBody({
           </div>
         </div>
 
-        {/* Duplex & creep → Duplex & Creep preview */}
+        {/* Printer & duplex → Duplex preview */}
         <div className={styles.bookOptSection}>
           <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            <Printer size={15} aria-hidden="true" />
             {t('impose.section.duplex')}
           </h3>
           <div className={studioStyles.formGrid}>
-            <QSelect<DuplexMode>
-              label={t('impose.duplexMode')}
-              ariaLabel={t('impose.duplexMode')}
-              title={t('impose.duplexModeHint')}
-              value={duplexMode}
-              testId="select-duplex-mode"
-              options={[
-                { value: 'duplex', label: t('impose.duplexAuto') },
-                { value: 'manual_duplex', label: t('impose.duplexManual') },
-                { value: 'fronts_only', label: t('impose.duplexFronts') },
-                { value: 'backs_only', label: t('impose.duplexBacks') },
-              ]}
-              onChange={(duplex_mode) => {
-                focus('duplex');
-                onPatch({ duplex_mode });
-              }}
-            />
-            <QSelect<FlipEdge>
-              label={t('impose.flipEdge')}
-              ariaLabel={t('impose.flipEdge')}
-              title={t('tip.flipEdge')}
-              value={imp.flip_edge ?? 'short_edge'}
-              testId="select-flip-edge"
-              options={[
-                { value: 'short_edge', label: t('impose.flipShort') },
-                { value: 'long_edge', label: t('impose.flipLong') },
-              ]}
-              onChange={(flip_edge) => {
-                focus('duplex', 'back');
-                onPatch({ flip_edge });
-              }}
-            />
+            <div {...linkProps('printer', true)}>
+              <QSelect<DuplexMode>
+                label={t('impose.duplexMode')}
+                ariaLabel={t('impose.duplexMode')}
+                title={t('impose.duplexModeHint')}
+                value={duplexMode}
+                testId="select-duplex-mode"
+                options={[
+                  { value: 'duplex', label: t('impose.duplexAuto') },
+                  { value: 'manual_duplex', label: t('impose.duplexManual') },
+                  { value: 'fronts_only', label: t('impose.duplexFronts') },
+                  { value: 'backs_only', label: t('impose.duplexBacks') },
+                ]}
+                onChange={(duplex_mode) => {
+                  focus('duplex');
+                  onPatch({ duplex_mode });
+                }}
+              />
+            </div>
+            <div {...linkProps('flip', true)}>
+              <QSelect<FlipEdge>
+                label={t('impose.flipEdge')}
+                ariaLabel={t('impose.flipEdge')}
+                title={t('tip.flipEdge')}
+                value={imp.flip_edge ?? 'short_edge'}
+                testId="select-flip-edge"
+                options={[
+                  { value: 'short_edge', label: t('impose.flipShort') },
+                  { value: 'long_edge', label: t('impose.flipLong') },
+                ]}
+                onChange={(flip_edge) => {
+                  focus('duplex');
+                  onPatch({ flip_edge });
+                }}
+              />
+            </div>
           </div>
           {(duplexMode === 'manual_duplex' || duplexMode === 'backs_only') && (
             <QSwitch
@@ -449,50 +568,73 @@ function ImposeOptionsBody({
             />
           )}
           <div className={studioStyles.formGrid}>
+            <div {...linkProps('registration', true)}>
+              <QNumberInput
+                label={t('impose.offsetX')}
+                ariaLabel={t('impose.offsetX')}
+                title={t('tip.offsetX')}
+                value={imp.back_offset_x_mm ?? 0}
+                min={-25}
+                max={25}
+                step={0.25}
+                unit={t('unit.mm')}
+                testId="input-offset-x"
+                onChange={(back_offset_x_mm) => {
+                  focus('duplex');
+                  onPatch({ back_offset_x_mm });
+                }}
+              />
+            </div>
+            <div {...linkProps('registration')}>
+              <QNumberInput
+                label={t('impose.offsetY')}
+                ariaLabel={t('impose.offsetY')}
+                title={t('tip.offsetY')}
+                value={imp.back_offset_y_mm ?? 0}
+                min={-25}
+                max={25}
+                step={0.25}
+                unit={t('unit.mm')}
+                testId="input-offset-y"
+                onChange={(back_offset_y_mm) => {
+                  focus('duplex');
+                  onPatch({ back_offset_y_mm });
+                }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Folding & creep → Creep preview */}
+        <div className={styles.bookOptSection}>
+          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            <Creep size={15} aria-hidden="true" />
+            {t('impose.section.creep')}
+          </h3>
+          <div className={studioStyles.formGrid3}>
             <QNumberInput
-              label={t('impose.offsetX')}
-              ariaLabel={t('impose.offsetX')}
-              title={t('tip.offsetX')}
-              value={imp.back_offset_x_mm ?? 0}
-              min={-25}
-              max={25}
-              step={0.25}
-              unit={t('unit.mm')}
-              testId="input-offset-x"
-              onChange={(back_offset_x_mm) => {
-                focus('duplex', 'back');
-                onPatch({ back_offset_x_mm });
-              }}
+              label={t('impose.caliperStackSheets')}
+              ariaLabel={t('impose.caliperStackSheets')}
+              title={t('impose.caliperFromStackHint')}
+              value={stackSheets}
+              min={10}
+              max={5000}
+              step={10}
+              integer
+              testId="input-caliper-stack-sheets"
+              onChange={(nextSheets) => editStack(stackMm, Math.max(1, Math.round(nextSheets)))}
             />
             <QNumberInput
-              label={t('impose.offsetY')}
-              ariaLabel={t('impose.offsetY')}
-              title={t('tip.offsetY')}
-              value={imp.back_offset_y_mm ?? 0}
-              min={-25}
-              max={25}
-              step={0.25}
+              label={t('impose.caliperStackHeight')}
+              ariaLabel={t('impose.caliperStackHeight')}
+              title={t('impose.caliperFromStackHint')}
+              value={stackMm}
+              min={0.5}
+              max={2000}
+              step={0.5}
               unit={t('unit.mm')}
-              testId="input-offset-y"
-              onChange={(back_offset_y_mm) => {
-                focus('duplex', 'back');
-                onPatch({ back_offset_y_mm });
-              }}
-            />
-            <QNumberInput
-              label={t('impose.creep')}
-              ariaLabel={t('impose.creep')}
-              title={t('tip.creep')}
-              value={imp.creep_mm ?? 0}
-              min={0}
-              max={15}
-              step={0.05}
-              unit={t('unit.mm')}
-              testId="input-creep-mm"
-              onChange={(creep_mm) => {
-                focus('duplex', undefined, 'inner');
-                onPatch({ creep_mm });
-              }}
+              testId="input-caliper-stack-mm"
+              onChange={(nextMm) => editStack(nextMm, stackSheets)}
             />
             <QNumberInput
               label={t('impose.caliper')}
@@ -505,147 +647,105 @@ function ImposeOptionsBody({
               unit={t('unit.mm')}
               testId="input-caliper"
               onChange={(paper_caliper_mm) => {
-                focus('duplex');
+                focus('creep');
+                setStackMm(stackHeightForCaliper(paper_caliper_mm, stackSheets));
                 onPatch({ paper_caliper_mm });
               }}
             />
           </div>
-          <div className={styles.caliperStackRow}>
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<Ruler size={13} />}
-              title={t('impose.caliperFromStackHint')}
-              active={stackOpen}
-              pressed={stackOpen}
-              testId="btn-caliper-stack-toggle"
-              onClick={() => {
-                if (!stackOpen) {
-                  setStackMm(stackHeightForCaliper(caliperMm, stackSheets));
-                }
-                setStackOpen((prev) => !prev);
-              }}
+          {stackCalc && !stackCalc.inRange && (
+            <span
+              className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
+              role="alert"
+              data-testid="caliper-stack-error"
             >
-              {t('impose.caliperFromStack')}
-            </QButton>
-          </div>
-          {stackOpen && (
-            <div
-              ref={stackPanelRef}
-              className={styles.caliperStackPanel}
-              data-testid="caliper-stack-panel"
-            >
-              <div className={studioStyles.formGrid}>
-                <QNumberInput
-                  label={t('impose.caliperStackSheets')}
-                  ariaLabel={t('impose.caliperStackSheets')}
-                  value={stackSheets}
-                  min={10}
-                  max={5000}
-                  step={10}
-                  testId="input-caliper-stack-sheets"
-                  onChange={(nextSheets) => setStackSheets(Math.max(1, Math.round(nextSheets)))}
-                />
-                <QNumberInput
-                  label={t('impose.caliperStackHeight')}
-                  ariaLabel={t('impose.caliperStackHeight')}
-                  value={stackMm}
-                  min={0.5}
-                  max={2000}
-                  step={0.5}
-                  unit={t('unit.mm')}
-                  testId="input-caliper-stack-mm"
-                  onChange={setStackMm}
+              {t('impose.caliperStackRange', {
+                mm: formatNumber(stackCalc.caliperMm, 3, 3),
+                min: formatNumber(CALIPER_MIN_MM, 2, 2),
+                max: formatNumber(CALIPER_MAX_MM, 2, 2),
+              })}
+            </span>
+          )}
+          <div className={studioStyles.formGrid}>
+            <div {...linkProps('creep', autoCreep)}>
+              <div className={styles.optField} data-q-tip={t('impose.creepModeHint')}>
+                <span className={studioStyles.optLabel}>{t('impose.creepMode')}</span>
+                <QSegmentedControl<CreepMode>
+                  ariaLabel={t('impose.creepMode')}
+                  value={creepMode}
+                  testId="creep-mode-control"
+                  options={[
+                    { value: 'manual', label: t('impose.creepManual'), testId: 'creep-mode-manual' },
+                    { value: 'auto', label: t('impose.creepAuto'), testId: 'creep-mode-auto' },
+                  ]}
+                  onChange={(creep_mode) => {
+                    focus('creep');
+                    onPatch({ creep_mode });
+                  }}
                 />
               </div>
-              {stackCalc && (
-                <div className={styles.bookOptSuggest}>
-                  <span
-                    className={
-                      stackCalc.inRange
-                        ? studioStyles.optHint
-                        : `${studioStyles.optHint} ${studioStyles.optHintError}`
-                    }
-                    role={stackCalc.inRange ? undefined : 'alert'}
-                    data-testid={stackCalc.inRange ? 'caliper-stack-result' : 'caliper-stack-error'}
-                  >
-                    {stackCalc.inRange
-                      ? t('impose.caliperStackResult', {
-                          mm: formatNumber(stackCalc.caliperMm, 3, 3),
-                        })
-                      : t('impose.caliperStackRange', {
-                          mm: formatNumber(stackCalc.caliperMm, 3, 3),
-                          min: formatNumber(CALIPER_MIN_MM, 2, 2),
-                          max: formatNumber(CALIPER_MAX_MM, 2, 2),
-                        })}
-                  </span>
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    disabled={!stackCalc.inRange}
-                    testId="btn-apply-caliper-stack"
-                    onClick={() => {
-                      focus('duplex');
-                      onPatch({ paper_caliper_mm: stackCalc.caliperMm });
-                      setStackOpen(false);
-                    }}
-                  >
-                    {t('common.apply')}
-                  </QButton>
-                </div>
-              )}
             </div>
-          )}
-          {showCreepHint && (
-            <div className={styles.bookOptSuggest} data-testid="creep-suggestion">
-              <span className={studioStyles.optHint}>
-                {t('impose.creepSuggested', { mm: formatNumber(suggestedCreep, 2, 2) })}
-              </span>
-              <QButton
-                variant="ghost"
-                size="xs"
-                testId="btn-apply-suggested-creep"
-                onClick={() => {
-                  focus('duplex', undefined, 'inner');
-                  onPatch({ creep_mm: suggestedCreep });
+            {/* Auto keeps the stored manual value and shows the total the engine applies. */}
+            <div {...linkProps('creep', !autoCreep)}>
+              <QNumberInput
+                label={t('impose.creep')}
+                ariaLabel={t('impose.creep')}
+                title={autoCreep ? t('impose.creepModeHint') : t('tip.creep')}
+                value={autoCreep ? (summary?.effective_creep_mm ?? 0) : (imp.creep_mm ?? 0)}
+                min={0}
+                max={15}
+                step={0.05}
+                unit={t('unit.mm')}
+                readOnly={autoCreep}
+                testId="input-creep-mm"
+                onChange={(creep_mm) => {
+                  focus('creep');
+                  onPatch({ creep_mm });
                 }}
-              >
-                {t('common.apply')}
-              </QButton>
+              />
             </div>
-          )}
+          </div>
         </div>
 
-        {/* Printed marks → Front / Back preview */}
+        {/* Printed marks → Front / Back, or Signatures for the marks it draws on the spines */}
         <div className={styles.bookOptSection}>
           <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+            <CropMarks size={15} aria-hidden="true" />
             {t('impose.section.marks')}
           </h3>
           <div className={styles.bookOptSwitchGrid}>
-            <QSwitch
-              label={t('impose.spineBoundsLabel')}
-              title={t('impose.spineBoundsHint')}
-              checked={imp.spine_bounds_marks ?? false}
-              testId="switch-spine-bounds"
-              onChange={(spine_bounds_marks) => {
-                focus('sheet', 'front', 'outer');
-                onPatch({ spine_bounds_marks });
-              }}
+            <MarkSwitches
+              variant="form"
+              imp={imp}
+              summary={summary}
+              onPatch={onPatch}
+              onEdit={(mark) => (mark === 'collation' ? focus(collationTab, 'front') : focus('sheet', 'front'))}
+              cellProps={(mark) => linkAttrs(MARK_LINK[mark], true)}
             />
+            <div className={styles.markCell} {...linkAttrs('spineTicks', true)}>
+              <QSwitch
+                label={t('impose.spineBoundsLabel')}
+                title={spineTicksWouldBeSkipped ? t('impose.spineBoundsSuppressed') : t('impose.spineBoundsHint')}
+                checked={imp.spine_bounds_marks ?? false}
+                warn={spineTicksWouldBeSkipped}
+                testId="switch-spine-bounds"
+                onChange={(spine_bounds_marks) => {
+                  focus('sheet', 'front');
+                  onPatch({ spine_bounds_marks });
+                }}
+              />
+              {spineTicksWouldBeSkipped && (
+                <span
+                  className={styles.bookOptNote}
+                  role="note"
+                  data-testid="spine-ticks-suppressed-note"
+                  data-q-tip={t('impose.spineBoundsSuppressed')}
+                >
+                  {t('impose.spineBoundsSuppressedShort')}
+                </span>
+              )}
+            </div>
           </div>
-          {imp.trim_marks && trimWouldBeSkipped && (
-            <span
-              className={styles.bookOptNote}
-              role="note"
-              data-testid="trim-marks-suppressed-note"
-              data-q-tip={t('impose.trimSuppressed', {
-                gap: formatNumber(trimClearanceMm, 1, 1),
-                min: formatNumber(trimMinMarginMm, 1, 1),
-              })}
-            >
-              {t('impose.trimSuppressedShort')}
-            </span>
-          )}
           <div className={studioStyles.formGrid}>
             <QSelect<MarkTone>
               label={t('impose.markTone')}
@@ -659,7 +759,7 @@ function ImposeOptionsBody({
                 { value: 'light_gray', label: t('impose.markToneLightGray') },
               ]}
               onChange={(mark_tone) => {
-                focus('sheet');
+                focus('sheet', 'front');
                 onPatch({ mark_tone });
               }}
             />
@@ -675,50 +775,57 @@ function ImposeOptionsBody({
                 { value: 'dotted', label: t('impose.markLineDotted') },
               ]}
               onChange={(mark_line_style) => {
-                focus('sheet');
+                focus('sheet', 'front');
                 onPatch({ mark_line_style });
               }}
             />
           </div>
           <div className={studioStyles.formGrid}>
-            <QSelect<SewingMarksMode>
-              label={t('impose.sewingMarks')}
-              ariaLabel={t('impose.sewingMarks')}
-              title={t('impose.sewingHint')}
-              value={sewing.mode}
-              testId="select-sewing-mode"
-              options={[
-                { value: 'none', label: t('impose.sewingNone') },
-                { value: 'spine_outside', label: t('impose.sewingOutside') },
-                { value: 'signature_center', label: t('impose.sewingCenter') },
-                { value: 'all_folios', label: t('impose.sewingAll') },
-              ]}
-              onChange={(mode) => {
-                focusSewing(mode);
-                onPatch({ sewing_marks: { mode } });
-              }}
-            />
-            {sewing.mode !== 'none' && (
-              <QSelect<SewingMarkStyle>
-                label={t('impose.sewingStyle')}
-                ariaLabel={t('impose.sewingStyle')}
-                title={t('impose.sewingStyleHint')}
-                value={sewing.style ?? 'crosshair'}
-                testId="select-sewing-style"
+            <div {...linkProps('sewing', true)}>
+              <QSelect<SewingMarksMode>
+                label={t('impose.sewingMarks')}
+                ariaLabel={t('impose.sewingMarks')}
+                title={t('impose.sewingHint')}
+                value={sewing.mode}
+                testId="select-sewing-mode"
                 options={[
-                  { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
-                  { value: 'tick', label: t('impose.sewingStyleTick') },
-                  { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
+                  { value: 'none', label: t('impose.sewingNone') },
+                  { value: 'spine_outside', label: t('impose.sewingOutside') },
+                  { value: 'signature_center', label: t('impose.sewingCenter') },
+                  { value: 'all_folios', label: t('impose.sewingAll') },
                 ]}
-                onChange={(style) => {
-                  focusSewing(sewing.mode);
-                  onPatch({ sewing_marks: { style } });
+                onChange={(mode) => {
+                  // Turning sewing on or off shows best as stitches on the gatherings; a change of
+                  // mode moves the marks to another sheet, which only Front / Back shows.
+                  if (mode === 'none' || sewing.mode === 'none') focus('signatures');
+                  else focusSewing(mode);
+                  onPatch({ sewing_marks: { mode } });
                 }}
               />
+            </div>
+            {sewing.mode !== 'none' && (
+              <div {...linkProps('sewing')}>
+                <QSelect<SewingMarkStyle>
+                  label={t('impose.sewingStyle')}
+                  ariaLabel={t('impose.sewingStyle')}
+                  title={t('impose.sewingStyleHint')}
+                  value={sewing.style ?? 'crosshair'}
+                  testId="select-sewing-style"
+                  options={[
+                    { value: 'crosshair', label: t('impose.sewingStyleCrosshair') },
+                    { value: 'tick', label: t('impose.sewingStyleTick') },
+                    { value: 'micro_dot', label: t('impose.sewingStyleMicroDot') },
+                  ]}
+                  onChange={(style) => {
+                    focusSewing(sewing.mode);
+                    onPatch({ sewing_marks: { style } });
+                  }}
+                />
+              </div>
             )}
           </div>
           {sewing.mode !== 'none' && (
-            <div ref={sewingFieldsRef} className={studioStyles.formGrid3}>
+            <div ref={sewingFieldsRef} className={studioStyles.formGrid3} data-link="sewing">
               <QNumberInput
                 label={t('impose.sewingStations')}
                 ariaLabel={t('impose.sewingStations')}
@@ -730,7 +837,7 @@ function ImposeOptionsBody({
                 integer
                 testId="input-sewing-stations"
                 onChange={(stations) => {
-                  focusSewing(sewing.mode);
+                  focus('signatures');
                   onPatch({ sewing_marks: { stations } });
                 }}
               />
@@ -773,20 +880,22 @@ function ImposeOptionsBody({
 
       <ImposePreview
         imp={imp}
-        preview={preview}
-        previewError={previewError}
-        previewFresh={previewFresh}
+        preview={shown.preview}
+        previewError={shown.error}
+        previewFresh={shown.fresh}
         summary={summary}
         tab={tab}
         onTabChange={setTab}
         side={side}
         onSideChange={setSide}
-        sheetPick={sheetPick}
-        onSheetPickChange={setSheetPick}
+        innerSheet={innerSheet}
         sheetsPerSig={sheetsPerSig}
         caliperMm={caliperMm}
         showGuides={showPrintGuides}
         onShowGuidesChange={setShowPrintGuides}
+        linked={linked}
+        onLinkHover={setHoverLink}
+        onLinkActivate={goToLinkField}
       />
     </div>
   );
@@ -794,8 +903,9 @@ function ImposeOptionsBody({
 
 /**
  * Settings the footer's Reset Defaults restores (the `ImpositionSpec::default` values and the
- * default paper caliper). Only the values this dialog shows: sheet size, format and
- * fold/trim/collation marks live on the Impose ribbon and keep their values.
+ * default paper caliper). Sheet size, orientation and fold show here too, but they are the
+ * press setup shared with the Impose ribbon, so Reset keeps them; so do the fold, trim and
+ * collation mark switches, shared with the ribbon too.
  */
 // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
 export const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
@@ -809,6 +919,7 @@ export const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
   back_offset_x_mm: 0,
   back_offset_y_mm: 0,
   creep_mm: 0,
+  creep_mode: 'manual',
   paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
   scaling_mode: 'original',
   page_positioning: 'spine_aligned',
@@ -824,6 +935,7 @@ export function ImposeOptionsDialog() {
   const { t } = useI18n();
   const {
     structure,
+    capabilities,
     activeVolumeId,
     volumeSettings,
     diagnostics,
@@ -834,6 +946,7 @@ export function ImposeOptionsDialog() {
     updateImposition,
   } = useStudioShallow((s) => ({
     structure: s.structure,
+    capabilities: s.capabilities,
     activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
@@ -929,6 +1042,7 @@ export function ImposeOptionsDialog() {
             sourcePage={sourcePage}
             uprightSource={!pdf}
             caliperMm={volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM}
+            marginInnerMm={capabilities.can_typeset && layout ? layout.margin_inner_mm : null}
             compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
             planWarnings={volumeSettings?.warnings ?? []}
             resetNonce={resetNonce}

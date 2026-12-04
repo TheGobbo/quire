@@ -780,6 +780,44 @@ pub(super) fn primary_spine_fold_x(spec: &ImpositionSpec, sheet_w: f64) -> f64 {
     sheet_w * spec.format.layout().primary_spine_frac(spec.page_direction)
 }
 
+/// Creep shift (in the same unit as `total_creep`) between two adjacent bifolia of a signature
+/// whose largest gathering has `max_sheets_in_sig` sheets of `format`.
+pub(super) fn creep_step(
+    total_creep: f64,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> f64 {
+    let total_bifolia = max_sheets_in_sig.max(1) * format.spine_fold_layers();
+    if total_bifolia <= 1 {
+        return 0.0;
+    }
+    total_creep / (total_bifolia - 1) as f64
+}
+
+/// Nesting index of the bifolium that holds a leaf at `leaf_depth` on sheet `sheet_in_sig` of a
+/// signature of `format`: `0` is the outermost bifolium, and the index grows toward the centerfold.
+pub(super) fn bifolium_index(
+    sheet_in_sig: usize,
+    leaf_depth: usize,
+    format: ImpositionFormat,
+) -> usize {
+    sheet_in_sig * format.spine_fold_layers() + leaf_depth
+}
+
+/// Creep shift of every bifolium of the largest signature, outermost first: entry `i` is the shift
+/// `cell_creep` gives the bifolium with `bifolium_index` `i`. The ladder starts at `0` and ends at
+/// `total_creep`. It holds `max_sheets_in_sig * spine_fold_layers` entries, at most
+/// `MAX_SHEETS_PER_SIGNATURE * 8 = 512`.
+pub(super) fn bifolium_creeps(
+    total_creep: f64,
+    max_sheets_in_sig: usize,
+    format: ImpositionFormat,
+) -> Vec<f64> {
+    let step = creep_step(total_creep, max_sheets_in_sig, format);
+    let count = max_sheets_in_sig.max(1) * format.spine_fold_layers();
+    (0..count).map(|i| step * i as f64).collect()
+}
+
 /// Computes the horizontal creep shift (in the same unit as `total_creep`) for a cell at
 /// `(sheet_in_sig, leaf_depth)` inside a signature whose largest gathering has `max_sheets_in_sig`
 /// sheets of `format`. Each nested bifolium inside Quarto, Octavo, and Sextodecimo sheets shifts
@@ -791,11 +829,6 @@ pub(super) fn cell_creep(
     max_sheets_in_sig: usize,
     format: ImpositionFormat,
 ) -> f64 {
-    let layers = format.spine_fold_layers();
-    let total_bifolia = max_sheets_in_sig.max(1) * layers;
-    if total_bifolia <= 1 || total_creep == 0.0 {
-        return 0.0;
-    }
-    let bifolium_idx = sheet_in_sig * layers + leaf_depth;
-    total_creep * bifolium_idx as f64 / (total_bifolia - 1) as f64
+    let bifolium_idx = bifolium_index(sheet_in_sig, leaf_depth, format);
+    creep_step(total_creep, max_sheets_in_sig, format) * bifolium_idx as f64
 }

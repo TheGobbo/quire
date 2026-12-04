@@ -49,6 +49,24 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
     await expect(page.getByTestId('spread-indicator')).toContainText(/Page 1 of/i, {
       timeout: 20_000,
     });
+
+    // Next past the chapter's last spread opens Chapter 2 on page 1; Previous there returns to
+    // Chapter 1's last spread, without a compiled book.
+    const indicator = page.getByTestId('spread-indicator');
+    const lastSpread = /\b(\d+) of \1$/;
+    await page.getByTestId('pill-preview-next-window').click();
+    await expect(page.getByTestId('pill-preview-next-window')).toBeHidden({ timeout: 20_000 });
+    await nextBtn.click();
+    await expect(indicator).toHaveText(lastSpread);
+    await nextBtn.click();
+    const ch2Node = page.locator('[data-testid^="tree-node-"]').filter({ hasText: /Chapter 2:/ }).first();
+    await expect(ch2Node).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('pill-preview-prev-window')).toBeHidden({ timeout: 20_000 });
+    await expect(indicator).toContainText(/Page 1 of/i);
+    await page.getByTestId('btn-prev-spread').click();
+    await expect(ch1Node).toHaveAttribute('aria-selected', 'true');
+    await expect(indicator).toHaveText(lastSpread, { timeout: 20_000 });
+    await expect(page.getByTestId('pill-preview-prev-window')).toBeVisible();
   });
 
   test('manual chapter exclusion, excluded-chapter preview banner, re-include, and keep-with-next persistence', async ({

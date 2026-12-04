@@ -1094,6 +1094,13 @@ fn handle_upload(
             Some(sid),
             cors_origin,
         ),
+        Err(HostOpError::Conflict(msg)) => write_json(
+            stream,
+            "409 Conflict",
+            &json!({ "error": msg }),
+            Some(sid),
+            cors_origin,
+        ),
         Err(HostOpError::Io(msg)) => write_json(
             stream,
             "500 Internal Server Error",

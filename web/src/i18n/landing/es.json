@@ -24,7 +24,7 @@
   "hero.downloadApp": "Descargar app",
 
   "plate1.alt": "Dos páginas enfrentadas de The Little Gingerbread Man maquetadas por Quire, con ilustración en color, cornisas y numeración de páginas",
-  "plate1.caption": "Una página doble del libro incluido en el tutorial.",
+  "plate1.caption": "Una página doble maquetada por Quire.",
 
   "vs.body": "<code>bookbinder-js</code> (conocido a menudo como <em>bookbinding js</em> o <em>bookbind js</em>) impone un PDF que ya tienes maquetado. Quire también lo hace, y además puede componer las páginas antes.",
 

@@ -68,7 +68,7 @@ function defaultStudioDeps(): StudioDeps {
       const resp = await fetch(TUTORIAL_BOOK_URL, { cache: 'no-store' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${TUTORIAL_BOOK_URL}`);
       const blob = await resp.blob();
-      return new File([blob], 'little-gingerbread-man.epub', { type: 'application/epub+zip' });
+      return new File([blob], 'canterville-ghost.epub', { type: 'application/epub+zip' });
     },
     getPathname: () => (hasWindow ? window.location.pathname : '/studio'),
     pushPathname: (path: string) => {

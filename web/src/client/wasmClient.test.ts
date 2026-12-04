@@ -103,6 +103,8 @@ describe('WasmWorkerQuireClient', () => {
           const [remaining] = data.args as [Array<{ id: string; bytes: Uint8Array }>];
           rebuildCalls.push(remaining.map((f) => ({ id: f.id, bytes: Array.from(f.bytes) })));
           this.reply(data.id, true);
+        } else if (data.method === 'removeLocalAsset') {
+          this.reply(data.id, true);
         }
       }
       reply(id: number, result: unknown) {
@@ -123,12 +125,18 @@ describe('WasmWorkerQuireClient', () => {
       browserAssetMocks.deleteBrowserAsset.mockRejectedValue(new Error('IDB blocked'));
       browserAssetMocks.loadBrowserAssets.mockRejectedValue(new Error('IDB evicted'));
 
-      await client.removeLocalAsset('fonts', 'FontA.ttf');
+      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toBe(true);
       expect(rebuildCalls).toEqual([[{ id: 'FontB.ttf', bytes: [4, 5, 6] }]]);
 
       // Removing the second font afterwards clears the worker cleanly without detached-buffer errors.
-      await client.removeLocalAsset('fonts', 'FontB.ttf');
+      expect(await client.removeLocalAsset('fonts', 'FontB.ttf')).toBe(true);
       expect(rebuildCalls[1]).toEqual([]);
+
+      // A font that is no longer loaded reports that nothing was removed.
+      expect(await client.removeLocalAsset('fonts', 'FontA.ttf')).toBe(false);
+
+      // Craft-asset removal also treats IndexedDB cleanup as best-effort once worker state updates.
+      expect(await client.removeLocalAsset('ornaments', 'fleuron')).toBe(true);
 
       await client.dispose();
     } finally {

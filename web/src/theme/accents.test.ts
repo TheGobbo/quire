@@ -213,6 +213,10 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     '--q-bg-active',
   ].map((k) => [k, hexToRgba(darkRoot[k])] as const);
 
+  // The preview's paper accent (`--q-guide-nonprint`) fills SVG page numerals on `--q-paper-tint`.
+  const lightPaperTint = hexToRgba(lightRoot['--q-paper-tint']);
+  const darkPaperTint = hexToRgba(darkRoot['--q-paper-tint'] ?? lightRoot['--q-paper-tint']);
+
   const lightOnAccent = hexToRgba(lightRoot['--q-ink-on-accent']);
   const darkOnAccent = hexToRgba(darkRoot['--q-ink-on-accent']);
 
@@ -237,6 +241,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
 
       expect(contrastRatio(lightOnAccent, lAccent), `${preset.id} light fill`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(lAccent, lightPaperTint), `${preset.id} light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(lightOnAccent, lHover), `${preset.id} light fill-hover`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of lightSurfaces) {
         expect(contrastRatio(lAccent, bg), `${preset.id} light on ${name}`).toBeGreaterThanOrEqual(4.5);
@@ -260,6 +265,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
 
       expect(contrastRatio(darkOnAccent, dFill), `${preset.id} dark fill`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(dFill, darkPaperTint), `${preset.id} dark accent fill on paper tint`).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(darkOnAccent, dFillHover), `${preset.id} dark fill-hover`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of darkSurfaces) {
         expect(contrastRatio(dAccent, bg), `${preset.id} dark on ${name}`).toBeGreaterThanOrEqual(4.5);
@@ -302,6 +308,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
 
         expect(contrastRatio(lightOnAccent, lAccent), `custom ${pick} (${mode}) light fill`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(lAccent, lightPaperTint), `custom ${pick} (${mode}) light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(lightOnAccent, lHover), `custom ${pick} (${mode}) light fill-hover`).toBeGreaterThanOrEqual(4.5);
         for (const [name, bg] of lightSurfaces) {
           expect(contrastRatio(lAccent, bg), `custom ${pick} (${mode}) light on ${name}`).toBeGreaterThanOrEqual(4.5);
@@ -332,6 +339,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
 
         expect(contrastRatio(darkOnAccent, dFill), `custom ${pick} (${mode}) dark fill`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(dFill, darkPaperTint), `custom ${pick} (${mode}) dark accent fill on paper tint`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(darkOnAccent, dFillHover), `custom ${pick} (${mode}) dark fill-hover`).toBeGreaterThanOrEqual(4.5);
         for (const [name, bg] of darkSurfaces) {
           expect(contrastRatio(dAccent, bg), `custom ${pick} (${mode}) dark on ${name}`).toBeGreaterThanOrEqual(4.5);

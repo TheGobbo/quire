@@ -1,9 +1,10 @@
 use lopdf::{Dictionary, Document, Object, Stream};
 use quire_core::impose::{
-    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PagePositioning,
-    ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide, SourceRotation, build_sheet_sides,
-    generate_calibration_sheet_pdf, impose_folio_pdf, impose_pdf_with_options, parse_page_range,
-    plan_signatures, plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
+    BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
+    ImpositionSpec, PagePositioning, ScalingMode, SewingMarksMode, SewingMarksSpec, SheetSide,
+    SourceRotation, build_sheet_sides, effective_creep_mm, generate_calibration_sheet_pdf,
+    impose_folio_pdf, impose_pdf_with_options, parse_page_range, plan_signatures,
+    plan_signatures_for_document, plan_signatures_for_spec, preview_imposition, sheet_size_slug,
 };
 use quire_core::model::{MM_TO_PT, PageDirection};
 
@@ -703,8 +704,9 @@ fn simulate_folded_sheet(
 }
 
 #[test]
-fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
+fn folded_sheet_3d_physical_folding_invariants_all_formats_ltr_and_rtl() {
     for &format in &[
+        ImpositionFormat::Folio,
         ImpositionFormat::Quarto,
         ImpositionFormat::Octavo,
         ImpositionFormat::Sextodecimo,
@@ -740,6 +742,7 @@ fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
                             let back = &sig_sides[s * 2 + 1];
                             assert!(!front.is_back && back.is_back);
                             let folds: &[FoldAxis] = match format {
+                                ImpositionFormat::Folio => &[FoldAxis::Vertical],
                                 ImpositionFormat::Quarto => {
                                     &[FoldAxis::Horizontal, FoldAxis::Vertical]
                                 }
@@ -752,7 +755,6 @@ fn quarto_and_octavo_3d_physical_folding_invariants_ltr_and_rtl() {
                                     FoldAxis::Horizontal,
                                     FoldAxis::Vertical,
                                 ],
-                                ImpositionFormat::Folio => unreachable!(),
                             };
                             let seq = simulate_folded_sheet(front, back, dir, folds);
                             assert_eq!(seq.len(), pps);
@@ -866,11 +868,12 @@ fn quarto_octavo_pdf_rendering_portrait_duplex_sewing_custom_sigs_and_per_sig_ex
     assert!(decode_page_ops(&ps_doc, 2).starts_with("q\n-1 0 0 -1"));
 
     // 2. Per-signature export: export ONLY Signature 2 (1 sheet = 2 sides) while keeping full plan metadata.
-    let sig2 = impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(2)).expect("export sig 2");
+    let sig2 =
+        impose_pdf_with_options(&a6_pdf, &quarto_spec, 0.105, Some(2)).expect("export sig 2");
     assert_eq!(sig2.output_pdf_pages, 2);
     assert_eq!(sig2.plan.sheets_per_sig, vec![2, 1]);
-    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(0)).is_err());
-    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, Some(3)).is_err());
+    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, 0.105, Some(0)).is_err());
+    assert!(impose_pdf_with_options(&a6_pdf, &quarto_spec, 0.105, Some(3)).is_err());
 
     // 3. Manual Duplex (reversed backs), FrontsOnly, BacksOnly + /ViewerPreferences /Duplex /Simplex.
     let manual_spec = ImpositionSpec {
@@ -1223,6 +1226,19 @@ fn page_placements(doc: &Document, page_num: u32) -> Vec<Placement> {
         .collect()
 }
 
+/// The side-level matrix of a sheet side: the bare `a b c d e f cm` line that `render.rs` writes
+/// before any page placement (a back's offset or 180° turn). Identity when the side has none.
+fn side_matrix(doc: &Document, page_num: u32) -> [f64; 6] {
+    decode_page_ops(doc, page_num)
+        .lines()
+        .take_while(|l| !l.contains(" Do Q"))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .find(|t| t.len() == 7 && t[6] == "cm")
+        .map_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], |t| {
+            std::array::from_fn(|i| t[i].parse::<f64>().expect("number"))
+        })
+}
+
 /// Bounding box `[x0, y0, x1, y1]` of a `w × h` form placed by matrix `m`.
 fn placed_bbox(m: &[f64; 6], w: f64, h: f64) -> [f64; 4] {
     let pts = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
@@ -1391,8 +1407,6 @@ fn source_rotation_defaults_to_none_for_specs_saved_before_it_existed() {
 
 #[test]
 fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
-    use quire_core::impose::{ImpositionPreviewQuery, preview_imposition};
-
     // Build a 64-page A6 portrait PDF (105×148 mm) that fits Folio, Quarto, Octavo, and Sextodecimo.
     let page_w_mm = 105.0;
     let page_h_mm = 148.0;
@@ -1435,7 +1449,8 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                             source_page_h_mm: Some(page_h_mm),
                             upright_source: true,
                             caliper_mm: Some(0.105),
-                            include_registration_front: false,
+                            margin_inner_mm: None,
+                            include_light_table: false,
                         },
                     )
                     .expect("preview");
@@ -1466,6 +1481,250 @@ fn preview_imposition_matches_imposed_pdf_cell_geometry_across_formats() {
                             cell.y,
                             cell.w,
                             cell.h,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+const ALL_FORMATS: [ImpositionFormat; 4] = [
+    ImpositionFormat::Folio,
+    ImpositionFormat::Quarto,
+    ImpositionFormat::Octavo,
+    ImpositionFormat::Sextodecimo,
+];
+
+#[test]
+fn bifolium_creep_ladder_gives_every_cell_its_creep() {
+    for format in ALL_FORMATS {
+        let pps = format.pages_per_sheet();
+        let layers = format.spine_fold_layers();
+        for (sheets, custom) in [(1, None), (2, None), (4, None), (4, Some(vec![4, 2]))] {
+            let spec = ImpositionSpec {
+                sheet_width_mm: 420.0,
+                sheet_height_mm: 297.0,
+                format,
+                sheets_per_signature: sheets,
+                custom_signatures: custom.clone(),
+                creep_mode: CreepMode::Manual,
+                creep_mm: 0.9,
+                ..Default::default()
+            };
+            let logical_pages = custom
+                .as_ref()
+                .map_or(2 * sheets, |c| c.iter().sum::<usize>())
+                * pps;
+            let query = |sig_index: usize, sheet_in_sig: usize, is_back: bool| {
+                preview_imposition(
+                    &spec,
+                    &ImpositionPreviewQuery {
+                        is_back,
+                        sheet_in_sig,
+                        sig_index,
+                        logical_pages: Some(logical_pages),
+                        ..Default::default()
+                    },
+                )
+                .expect("preview")
+            };
+            let first = query(0, 0, false);
+            let plan = &first.plan;
+            let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap();
+            let ladder = &first.bifolium_creep_mm;
+            let ctx = format!("{format:?} sheets={sheets} custom={custom:?}");
+            assert_eq!(ladder.len(), max_sheets * layers, "{ctx}");
+            assert_eq!(ladder[0], 0.0, "{ctx}");
+            // One bifolium has nothing to creep around, so effective_creep_mm is also 0.
+            if ladder.len() == 1 {
+                assert_eq!(first.summary.effective_creep_mm, 0.0, "{ctx}");
+            }
+            assert!(
+                (ladder[ladder.len() - 1] - first.summary.effective_creep_mm).abs() < 1e-9,
+                "{ctx}: ladder {ladder:?}"
+            );
+            for (sig_index, &k) in plan.sheets_per_sig.iter().enumerate() {
+                for sheet_in_sig in 0..k {
+                    for is_back in [false, true] {
+                        let preview = query(sig_index, sheet_in_sig, is_back);
+                        assert_eq!(&preview.bifolium_creep_mm, ladder, "{ctx}");
+                        for cell in &preview.sheet.cells {
+                            let want = ladder[cell.bifolium];
+                            assert!(
+                                (cell.creep_dx_mm.abs() - want).abs() < 1e-9,
+                                "{ctx} sig={sig_index} sheet={sheet_in_sig} back={is_back} page {}: |{}| != ladder[{}] = {want}",
+                                cell.label,
+                                cell.creep_dx_mm,
+                                cell.bifolium
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rectangles `[x, y, w, h]` that match one to one within `eps`.
+fn same_rect_set(a: &[[f64; 4]], b: &[[f64; 4]], eps: f64) -> bool {
+    let mut left: Vec<[f64; 4]> = b.to_vec();
+    a.len() == b.len()
+        && a.iter().all(|r| {
+            left.iter()
+                .position(|o| r.iter().zip(o).all(|(p, q)| (p - q).abs() < eps))
+                .map(|i| left.swap_remove(i))
+                .is_some()
+        })
+}
+
+#[test]
+fn light_table_back_registers_with_the_front_at_zero_offset() {
+    for format in ALL_FORMATS {
+        for (sheet_w_mm, sheet_h_mm) in [(420.0, 297.0), (297.0, 420.0)] {
+            for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
+                for page_positioning in [PagePositioning::SpineAligned, PagePositioning::Centered] {
+                    let spec = ImpositionSpec {
+                        sheet_width_mm: sheet_w_mm,
+                        sheet_height_mm: sheet_h_mm,
+                        format,
+                        sheets_per_signature: 2,
+                        creep_mode: CreepMode::Manual,
+                        creep_mm: 0.9,
+                        sheet_margin_mm: 6.0,
+                        flip_edge,
+                        page_positioning,
+                        ..Default::default()
+                    };
+                    let ctx = format!(
+                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} {page_positioning:?}"
+                    );
+                    for sheet_in_sig in [0, 1] {
+                        let mut seen: Option<Vec<[f64; 4]>> = None;
+                        for is_back in [false, true] {
+                            let preview = preview_imposition(
+                                &spec,
+                                &ImpositionPreviewQuery {
+                                    is_back,
+                                    sheet_in_sig,
+                                    logical_pages: Some(2 * format.pages_per_sheet()),
+                                    include_light_table: true,
+                                    ..Default::default()
+                                },
+                            )
+                            .expect("preview");
+                            let table = preview.light_table.expect("light table");
+                            let front: Vec<[f64; 4]> = table
+                                .front
+                                .cells
+                                .iter()
+                                .map(|c| [c.x, c.y, c.w, c.h])
+                                .collect();
+                            let back: Vec<[f64; 4]> =
+                                table.back.iter().map(|c| [c.x, c.y, c.w, c.h]).collect();
+                            assert!(!table.front.rotate_180, "{ctx}: front face is upright");
+                            assert!(
+                                same_rect_set(&front, &back, 1e-6),
+                                "{ctx} sheet={sheet_in_sig} back={is_back}:\nfront {front:?}\nback  {back:?}"
+                            );
+                            // The table shows the same sheet whichever side the query names.
+                            if let Some(prev) = &seen {
+                                assert!(same_rect_set(prev, &back, 1e-9), "{ctx}");
+                            }
+                            seen = Some(back);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn light_table_back_matches_the_exported_pdf() {
+    let (page_w_mm, page_h_mm) = (90.0, 130.0);
+    let (src_w_pt, src_h_pt) = (page_w_mm * MM_TO_PT, page_h_mm * MM_TO_PT);
+    for format in [ImpositionFormat::Folio, ImpositionFormat::Quarto] {
+        let pages = 2 * format.pages_per_sheet();
+        let pdf = synthetic_pdf(pages, page_w_mm, page_h_mm);
+        for (sheet_w_mm, sheet_h_mm) in [(420.0, 297.0), (297.0, 420.0)] {
+            for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
+                for (off_x, off_y) in [(1.5, -1.0), (-1.5, 1.0)] {
+                    let spec = ImpositionSpec {
+                        sheet_width_mm: sheet_w_mm,
+                        sheet_height_mm: sheet_h_mm,
+                        format,
+                        sheets_per_signature: 2,
+                        creep_mode: CreepMode::Manual,
+                        creep_mm: 0.9,
+                        sheet_margin_mm: 6.0,
+                        flip_edge,
+                        duplex_mode: DuplexMode::Duplex,
+                        back_offset_x_mm: off_x,
+                        back_offset_y_mm: off_y,
+                        ..Default::default()
+                    };
+                    let ctx = format!(
+                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} offset ({off_x}, {off_y})"
+                    );
+                    let preview = preview_imposition(
+                        &spec,
+                        &ImpositionPreviewQuery {
+                            logical_pages: Some(pages),
+                            source_page_w_mm: Some(page_w_mm),
+                            source_page_h_mm: Some(page_h_mm),
+                            upright_source: true,
+                            include_light_table: true,
+                            ..Default::default()
+                        },
+                    )
+                    .expect("preview");
+                    let table = preview.light_table.expect("light table");
+                    let turned = preview.summary.back_needs_180;
+
+                    let doc = Document::load_mem(&impose_folio_pdf(&pdf, &spec).unwrap().pdf_bytes)
+                        .expect("parse");
+                    // Page 2 is the back of the outer sheet of signature 1 in duplex order.
+                    let s = side_matrix(&doc, 2);
+                    let placements = page_placements(&doc, 2);
+                    assert_eq!(placements.len(), table.back.len(), "{ctx}");
+                    let (sheet_w_pt, sheet_h_pt) = (sheet_w_mm * MM_TO_PT, sheet_h_mm * MM_TO_PT);
+                    for (pl, cell) in placements.iter().zip(&table.back) {
+                        let [bx0, by0, bx1, by1] = placed_bbox(&pl.m, src_w_pt, src_h_pt);
+                        let (cx0, cy0) = (bx0.max(pl.clip[0]), by0.max(pl.clip[1]));
+                        let (cx1, cy1) = (
+                            bx1.min(pl.clip[0] + pl.clip[2]),
+                            by1.min(pl.clip[1] + pl.clip[3]),
+                        );
+                        // Side matrix into PDF page space, then the printer's turn over its axis
+                        // as seen from the front face.
+                        let to_view = |x: f64, y: f64| {
+                            let (px, py) = (s[0] * x + s[2] * y + s[4], s[1] * x + s[3] * y + s[5]);
+                            if turned {
+                                (px, sheet_h_pt - py)
+                            } else {
+                                (sheet_w_pt - px, py)
+                            }
+                        };
+                        let (ax, ay) = to_view(cx0, cy0);
+                        let (bx, by) = to_view(cx1, cy1);
+                        let got = [
+                            ax.min(bx) / MM_TO_PT,
+                            ay.min(by) / MM_TO_PT,
+                            (ax - bx).abs() / MM_TO_PT,
+                            (ay - by).abs() / MM_TO_PT,
+                        ];
+                        let want = [
+                            cell.x + off_x * table.shift_per_offset_x,
+                            cell.y + off_y * table.shift_per_offset_y,
+                            cell.w,
+                            cell.h,
+                        ];
+                        assert!(
+                            got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 0.02),
+                            "{ctx} page {} (/{}):\npdf     {got:.3?}\npreview {want:.3?}",
+                            cell.label,
+                            pl.name
                         );
                     }
                 }
@@ -1638,7 +1897,7 @@ fn imposed_test_print_scales_creep_to_outer_sheet() {
         .expect("import creep pdf");
     let creep_patch = quire_core::session::ImpositionPatch {
         creep_mm: Some(2.25),
-        ..base_patch
+        ..base_patch.clone()
     };
     session_creep
         .set_imposition(1, creep_patch)
@@ -1650,27 +1909,434 @@ fn imposed_test_print_scales_creep_to_outer_sheet() {
     )
     .unwrap();
 
-    let zero_pls = page_placements(&test_zero_doc, 1);
-    let creep_pls = page_placements(&test_creep_doc, 1);
-    assert_eq!(zero_pls.len(), 8);
-    assert_eq!(creep_pls.len(), 8);
+    // Auto creep at a 0.15 mm caliper is the same 0.15 mm per bifolium, so its test sheet
+    // must match the manual 2.25 mm one although the stored `creep_mm` stays 0.
+    let mut session_auto = quire_core::session::QuireSession::new();
+    session_auto
+        .import_pdf(
+            Some("octavo-auto.pdf"),
+            synthetic_pdf(64, page_w_mm, page_h_mm),
+        )
+        .expect("import auto-creep pdf");
+    let auto_view = session_auto
+        .set_imposition(
+            1,
+            quire_core::session::ImpositionPatch {
+                creep_mode: Some(CreepMode::Auto),
+                paper_caliper_mm: Some(0.15),
+                ..base_patch
+            },
+        )
+        .expect("set auto creep");
+    assert_eq!(auto_view.imposition.creep_mm, 0.0);
+    assert!((auto_view.imposition_summary.effective_creep_mm - 2.25).abs() < 1e-9);
+    assert!((auto_view.imposition_summary.creep_step_mm - 0.15).abs() < 1e-9);
+    let test_auto_doc = Document::load_mem(
+        &session_auto
+            .export_test_print_pdf(1, None, 1, true)
+            .expect("auto-creep test sheet"),
+    )
+    .unwrap();
 
-    let mut mags: Vec<f64> = zero_pls
-        .iter()
-        .zip(creep_pls.iter())
-        .map(|(z, c)| {
-            (placed_bbox(&c.m, src_w_pt, src_h_pt)[0] - placed_bbox(&z.m, src_w_pt, src_h_pt)[0])
-                .abs()
-                / MM_TO_PT
-        })
-        .collect();
-    mags.sort_by(|a, b| a.total_cmp(b));
-    // 4 leaf depths on the front side, each appearing twice (left & right of its spine fold):
-    let expected = [0.0, 0.0, 0.15, 0.15, 0.30, 0.30, 0.45, 0.45];
-    for (got, want) in mags.iter().zip(expected) {
-        assert!(
-            (got - want).abs() < 0.01,
-            "test-print creep shift mismatch: expected {want:.3} mm, got {got:.3} mm (all={mags:?})"
-        );
+    let zero_pls = page_placements(&test_zero_doc, 1);
+    assert_eq!(zero_pls.len(), 8);
+    for (name, doc) in [("manual", &test_creep_doc), ("auto", &test_auto_doc)] {
+        let creep_pls = page_placements(doc, 1);
+        assert_eq!(creep_pls.len(), 8);
+        let mut mags: Vec<f64> = zero_pls
+            .iter()
+            .zip(creep_pls.iter())
+            .map(|(z, c)| {
+                (placed_bbox(&c.m, src_w_pt, src_h_pt)[0]
+                    - placed_bbox(&z.m, src_w_pt, src_h_pt)[0])
+                    .abs()
+                    / MM_TO_PT
+            })
+            .collect();
+        mags.sort_by(|a, b| a.total_cmp(b));
+        // 4 leaf depths on the front side, each appearing twice (left & right of its spine fold):
+        let expected = [0.0, 0.0, 0.15, 0.15, 0.30, 0.30, 0.45, 0.45];
+        for (got, want) in mags.iter().zip(expected) {
+            assert!(
+                (got - want).abs() < 0.01,
+                "{name} test-print creep shift mismatch: expected {want:.3} mm, got {got:.3} mm (all={mags:?})"
+            );
+        }
     }
+}
+
+/// Creep the paper physically needs for the page at 1-based `label` of a `sig_pages`-page
+/// signature: leaves `l` and `leaves - 1 - l` are one bifolium, nested `min` of the two deep.
+fn bifolium_depth(label: usize, sig_pages: usize) -> usize {
+    let leaf = (label - 1) / 2;
+    leaf.min(sig_pages / 2 - 1 - leaf)
+}
+
+#[test]
+fn per_cell_creep_follows_bifolium_nesting_in_multi_sheet_octavo_and_sextodecimo() {
+    let page_w_mm = 60.0;
+    let page_h_mm = 90.0;
+    let src_w_pt = page_w_mm * MM_TO_PT;
+    let src_h_pt = page_h_mm * MM_TO_PT;
+    let creep_mm = 3.1;
+
+    for (format, sheet_w_mm, sheet_h_mm, sheets) in [
+        (ImpositionFormat::Octavo, 594.0, 420.0, 2usize),
+        (ImpositionFormat::Octavo, 594.0, 420.0, 3),
+        (ImpositionFormat::Sextodecimo, 594.0, 840.0, 2),
+    ] {
+        let sig_pages = sheets * format.pages_per_sheet();
+        let bifolia = sheets * format.spine_fold_layers();
+        let step = creep_mm / (bifolia - 1) as f64;
+        let pdf = synthetic_pdf(sig_pages, page_w_mm, page_h_mm);
+        let spec = ImpositionSpec {
+            sheet_width_mm: sheet_w_mm,
+            sheet_height_mm: sheet_h_mm,
+            format,
+            sheets_per_signature: sheets,
+            creep_mm,
+            page_positioning: PagePositioning::Centered,
+            ..Default::default()
+        };
+        let flat_spec = ImpositionSpec {
+            creep_mm: 0.0,
+            ..spec.clone()
+        };
+        let doc = Document::load_mem(&impose_folio_pdf(&pdf, &spec).unwrap().pdf_bytes).unwrap();
+        let flat_doc =
+            Document::load_mem(&impose_folio_pdf(&pdf, &flat_spec).unwrap().pdf_bytes).unwrap();
+
+        let mut cells_per_depth = vec![0usize; bifolia];
+        for sheet_in_sig in 0..sheets {
+            for is_back in [false, true] {
+                let preview = preview_imposition(
+                    &spec,
+                    &ImpositionPreviewQuery {
+                        is_back,
+                        sheet_in_sig,
+                        logical_pages: Some(sig_pages),
+                        source_page_w_mm: Some(page_w_mm),
+                        source_page_h_mm: Some(page_h_mm),
+                        upright_source: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("preview");
+                assert!((preview.summary.effective_creep_mm - creep_mm).abs() < 1e-9);
+                assert!((preview.summary.creep_step_mm - step).abs() < 1e-9);
+
+                let pdf_page = (sheet_in_sig * 2 + usize::from(is_back) + 1) as u32;
+                let pls = page_placements(&doc, pdf_page);
+                let flat_pls = page_placements(&flat_doc, pdf_page);
+                assert_eq!(pls.len(), preview.sheet.cells.len());
+                for ((cell, pl), flat) in preview.sheet.cells.iter().zip(&pls).zip(&flat_pls) {
+                    let depth = bifolium_depth(cell.label, sig_pages);
+                    cells_per_depth[depth] += 1;
+                    // Even columns bind on their right edge, so creep moves them right.
+                    let toward_spine = if cell.col.is_multiple_of(2) {
+                        cell.creep_dx_mm
+                    } else {
+                        -cell.creep_dx_mm
+                    };
+                    assert!(
+                        (toward_spine - step * depth as f64).abs() < 1e-9,
+                        "{format:?} k={sheets} sheet={sheet_in_sig} back={is_back} page {}: creep {} mm toward the spine, expected {} mm",
+                        cell.label,
+                        toward_spine,
+                        step * depth as f64
+                    );
+                    // The PDF moves the page by the same signed amount.
+                    let dx_mm = (placed_bbox(&pl.m, src_w_pt, src_h_pt)[0]
+                        - placed_bbox(&flat.m, src_w_pt, src_h_pt)[0])
+                        / MM_TO_PT;
+                    assert!(
+                        (dx_mm - cell.creep_dx_mm).abs() < 0.001,
+                        "{format:?} k={sheets} page {}: PDF shift {dx_mm:.4} mm vs cell creep {:.4} mm",
+                        cell.label,
+                        cell.creep_dx_mm
+                    );
+                    // `page_w` is the placed width before clipping: the PDF's own width.
+                    let bbox = placed_bbox(&pl.m, src_w_pt, src_h_pt);
+                    let placed_w_mm = (bbox[2] - bbox[0]) / MM_TO_PT;
+                    assert!(
+                        (placed_w_mm - cell.page_w).abs() < 0.001,
+                        "{format:?} k={sheets} page {}: PDF width {placed_w_mm:.4} mm vs page_w {:.4} mm",
+                        cell.label,
+                        cell.page_w
+                    );
+                    assert!(
+                        cell.w <= cell.page_w + 1e-9,
+                        "{format:?} page {}: clipped width exceeds page_w",
+                        cell.label
+                    );
+                    // Clipping to the cell hides at most the page's own creep.
+                    let clipped = cell.x - cell.page_x;
+                    assert!(
+                        (-1e-9..=cell.creep_dx_mm.abs() + 1e-9).contains(&clipped),
+                        "{format:?} k={sheets} page {}: x {:.4} vs unclipped {:.4}",
+                        cell.label,
+                        cell.x,
+                        cell.page_x
+                    );
+                }
+            }
+        }
+        // Every bifolium has two leaves with two faces each.
+        assert_eq!(cells_per_depth, vec![4; bifolia], "{format:?} k={sheets}");
+    }
+}
+
+#[test]
+fn auto_creep_follows_caliper_format_and_sheets_per_signature() {
+    let caliper = 0.12;
+    let pdf = synthetic_pdf(128, 60.0, 90.0);
+
+    for (format, sheets, bifolia) in [
+        (ImpositionFormat::Folio, 1usize, 1usize),
+        (ImpositionFormat::Folio, 4, 4),
+        (ImpositionFormat::Quarto, 4, 8),
+        (ImpositionFormat::Octavo, 2, 8),
+        (ImpositionFormat::Octavo, 4, 16),
+        (ImpositionFormat::Sextodecimo, 2, 16),
+    ] {
+        let total = caliper * (bifolia - 1) as f64;
+        let auto = ImpositionSpec {
+            sheet_width_mm: 594.0,
+            sheet_height_mm: 840.0,
+            format,
+            sheets_per_signature: sheets,
+            creep_mode: CreepMode::Auto,
+            // A stale manual value must not leak into auto output.
+            creep_mm: 9.0,
+            ..Default::default()
+        };
+        let manual = ImpositionSpec {
+            creep_mode: CreepMode::Manual,
+            creep_mm: total,
+            ..auto.clone()
+        };
+        assert!((effective_creep_mm(&auto, caliper, sheets) - total).abs() < 1e-9);
+
+        let query = ImpositionPreviewQuery {
+            sheet_in_sig: sheets - 1,
+            logical_pages: Some(128),
+            source_page_w_mm: Some(60.0),
+            source_page_h_mm: Some(90.0),
+            upright_source: true,
+            caliper_mm: Some(caliper),
+            ..Default::default()
+        };
+        let auto_preview = preview_imposition(&auto, &query).expect("auto preview");
+        let manual_preview = preview_imposition(&manual, &query).expect("manual preview");
+        assert!((auto_preview.summary.effective_creep_mm - total).abs() < 1e-9);
+        if bifolia > 1 {
+            assert!((auto_preview.summary.creep_step_mm - caliper).abs() < 1e-9);
+        }
+        for (a, m) in auto_preview
+            .sheet
+            .cells
+            .iter()
+            .zip(&manual_preview.sheet.cells)
+        {
+            assert!((a.creep_dx_mm - m.creep_dx_mm).abs() < 1e-9 && (a.x - m.x).abs() < 1e-9);
+        }
+
+        let auto_doc = Document::load_mem(
+            &impose_pdf_with_options(&pdf, &auto, caliper, None)
+                .unwrap()
+                .pdf_bytes,
+        )
+        .unwrap();
+        let manual_doc =
+            Document::load_mem(&impose_folio_pdf(&pdf, &manual).unwrap().pdf_bytes).unwrap();
+        let last_front = (sheets * 2 - 1) as u32;
+        for (a, m) in page_placements(&auto_doc, last_front)
+            .iter()
+            .zip(&page_placements(&manual_doc, last_front))
+        {
+            assert!(
+                (a.m[4] - m.m[4]).abs() < 1e-3,
+                "{format:?} k={sheets}: auto PDF x {} vs manual {}",
+                a.m[4],
+                m.m[4]
+            );
+        }
+    }
+
+    // The auto total never exceeds the manual `creep_mm` maximum.
+    let thick = ImpositionSpec {
+        format: ImpositionFormat::Sextodecimo,
+        creep_mode: CreepMode::Auto,
+        ..Default::default()
+    };
+    assert_eq!(effective_creep_mm(&thick, 0.4, 64), 15.0);
+}
+
+#[test]
+fn auto_creep_recomputes_when_the_session_changes_format_sheets_or_caliper() {
+    use quire_core::session::{ImpositionPatch, QuireSession};
+
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("auto.pdf"), synthetic_pdf(128, 60.0, 90.0))
+        .expect("import pdf");
+    let mut effective = |patch: ImpositionPatch| {
+        session
+            .set_imposition(1, patch)
+            .expect("set imposition")
+            .imposition_summary
+            .effective_creep_mm
+    };
+
+    let folio_4 = effective(ImpositionPatch {
+        sheet_width_mm: Some(594.0),
+        sheet_height_mm: Some(840.0),
+        sheets_per_signature: Some(4),
+        creep_mode: Some(CreepMode::Auto),
+        paper_caliper_mm: Some(0.1),
+        ..Default::default()
+    });
+    assert!((folio_4 - 0.3).abs() < 1e-9);
+    let octavo_4 = effective(ImpositionPatch {
+        format: Some(ImpositionFormat::Octavo),
+        ..Default::default()
+    });
+    assert!((octavo_4 - 1.5).abs() < 1e-9);
+    let octavo_2 = effective(ImpositionPatch {
+        sheets_per_signature: Some(2),
+        ..Default::default()
+    });
+    assert!((octavo_2 - 0.7).abs() < 1e-9);
+    let octavo_2_thick = effective(ImpositionPatch {
+        paper_caliper_mm: Some(0.2),
+        ..Default::default()
+    });
+    assert!((octavo_2_thick - 1.4).abs() < 1e-9);
+    let manual = effective(ImpositionPatch {
+        creep_mode: Some(CreepMode::Manual),
+        creep_mm: Some(0.5),
+        ..Default::default()
+    });
+    assert!((manual - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn creep_mode_defaults_to_manual_for_specs_saved_before_it_existed() {
+    let mut json = serde_json::to_value(ImpositionSpec {
+        creep_mm: 1.2,
+        ..Default::default()
+    })
+    .expect("serialize");
+    assert_eq!(json["creep_mode"], "manual");
+    json.as_object_mut().unwrap().remove("creep_mode");
+    let old: ImpositionSpec = serde_json::from_value(json).expect("old spec loads");
+    assert_eq!(old.creep_mode, CreepMode::Manual);
+    assert_eq!(effective_creep_mm(&old, 0.3, 8), 1.2);
+    assert_eq!(serde_json::to_value(CreepMode::Auto).unwrap(), "auto");
+}
+
+#[test]
+fn preview_reports_creep_excessive_against_the_inner_margin() {
+    use quire_core::diagnostics::{WarningCode, classify_warning};
+
+    let spec = ImpositionSpec {
+        format: ImpositionFormat::Octavo,
+        sheet_width_mm: 594.0,
+        sheet_height_mm: 420.0,
+        sheets_per_signature: 4,
+        creep_mode: CreepMode::Auto,
+        ..Default::default()
+    };
+    let codes = |caliper_mm: f64, margin_inner_mm: Option<f64>| -> Vec<WarningCode> {
+        preview_imposition(
+            &spec,
+            &ImpositionPreviewQuery {
+                logical_pages: Some(64),
+                caliper_mm: Some(caliper_mm),
+                margin_inner_mm,
+                ..Default::default()
+            },
+        )
+        .expect("preview")
+        .structured_warnings
+        .iter()
+        .map(|w| {
+            assert_eq!(classify_warning(&w.message).code, w.code);
+            w.code
+        })
+        .collect()
+    };
+    // 16 bifolia: 0.4 mm caliper gives 6 mm of creep, 0.1 mm gives 1.5 mm.
+    assert_eq!(codes(0.4, Some(7.0)), vec![WarningCode::CreepExcessive]);
+    assert_eq!(codes(0.1, Some(7.0)), vec![]);
+    assert_eq!(codes(0.4, None), vec![]);
+    assert!(
+        preview_imposition(
+            &spec,
+            &ImpositionPreviewQuery {
+                margin_inner_mm: Some(f64::NAN),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn spine_tick_summary_flag_matches_the_ticks_the_outer_front_prints() {
+    // A5 pages fill an A4 folio's height, so both trim edges sit on the sheet edge; on A3 they
+    // leave room above and below for both ticks.
+    for (sheet_w, sheet_h, suppressed) in [(297.0, 210.0, true), (420.0, 297.0, false)] {
+        let spec = ImpositionSpec {
+            sheet_width_mm: sheet_w,
+            sheet_height_mm: sheet_h,
+            spine_bounds_marks: true,
+            ..Default::default()
+        };
+        let preview = preview_imposition(
+            &spec,
+            &ImpositionPreviewQuery {
+                logical_pages: Some(16),
+                source_page_w_mm: Some(148.0),
+                source_page_h_mm: Some(210.0),
+                upright_source: true,
+                ..Default::default()
+            },
+        )
+        .expect("preview");
+        assert_eq!(
+            preview.summary.spine_bounds_suppressed, suppressed,
+            "{sheet_w}x{sheet_h}"
+        );
+        let ticks = preview.sheet.marks.spine_bounds.len();
+        assert_eq!(ticks == 0, suppressed, "{sheet_w}x{sheet_h}: {ticks} ticks");
+    }
+}
+
+#[test]
+fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
+    let spec = ImpositionSpec {
+        format: ImpositionFormat::Folio,
+        sheets_per_signature: 1,
+        creep_mode: CreepMode::Manual,
+        creep_mm: 12.0,
+        ..Default::default()
+    };
+    let preview = preview_imposition(
+        &spec,
+        &ImpositionPreviewQuery {
+            logical_pages: Some(16),
+            margin_inner_mm: Some(12.0),
+            ..Default::default()
+        },
+    )
+    .expect("preview");
+    assert_eq!(preview.summary.effective_creep_mm, 0.0);
+    assert_eq!(preview.summary.creep_step_mm, 0.0);
+    assert_eq!(preview.bifolium_creep_mm, vec![0.0]);
+    assert!(
+        preview.structured_warnings.is_empty(),
+        "single bifolium must not emit creep_excessive: {:?}",
+        preview.structured_warnings
+    );
 }

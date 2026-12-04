@@ -326,9 +326,14 @@ export interface StudioActions {
   selectVolume: (volumeId: number) => Promise<void>;
   /**
    * Selects a chapter. In Spread view it doubles as a table of contents: a compiled volume jumps
-   * to the chapter's first page, otherwise the chapter is previewed.
+   * to the chapter's first page, otherwise the chapter is previewed. `atEnd` opens that preview
+   * on the chapter's last page instead of its first.
    */
-  selectNode: (nodeId: number, switchToEdit?: boolean) => Promise<void>;
+  selectNode: (
+    nodeId: number,
+    switchToEdit?: boolean,
+    opts?: { atEnd?: boolean },
+  ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
   toggleNodeExcluded: (nodeId: number) => Promise<boolean>;
@@ -343,7 +348,7 @@ export interface StudioActions {
   updateTypography: (
     patch: TypographyPatch,
     autoPreview?: boolean,
-    opts?: { recompileIfCompiled?: boolean },
+    opts?: { recompileIfCompiled?: boolean; volumeId?: number },
   ) => Promise<boolean>;
   updateImposition: (patch: ImpositionPatch) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
@@ -414,16 +419,23 @@ export interface StudioActions {
     assetId: string,
     file: File,
     overwrite?: boolean,
+    opts?: { onConflict?: () => void },
   ) => Promise<boolean>;
   registerCraftAssetsBatch: (
     category: 'initials' | 'ornaments' | 'pages',
     items: Array<{ assetId: string; file: File }>,
     overwrite?: boolean,
+    opts?: { onConflicts?: (conflictIds: string[]) => void },
   ) => Promise<string[]>;
-  removeLocalAsset: (
+  /**
+   * Removes `assetIds` from the library as one change; `name` labels the toast. True only when
+   * the host removed every id.
+   */
+  removeLocalAssets: (
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
-    assetId: string,
-  ) => Promise<void>;
+    assetIds: readonly string[],
+    name: string,
+  ) => Promise<boolean>;
   saveCustomThemeCss: (cssText: string) => Promise<boolean>;
   deleteCustomThemeCss: () => Promise<boolean>;
 

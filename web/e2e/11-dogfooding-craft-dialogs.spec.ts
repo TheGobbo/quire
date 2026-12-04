@@ -5,8 +5,8 @@ import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import { importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
 
-const GINGERBREAD_EPUB = readFileSync(
-  resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/little-gingerbread-man.epub'),
+const TUTORIAL_EPUB = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../public/samples/canterville-ghost.epub'),
 );
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -242,13 +242,18 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(impDialog).toBeVisible();
 
     await page.getByTestId('impose-preview-sheet').click();
-    await page.getByTestId('impose-preview-back').click();
+    const sideToggle = page.getByTestId('impose-preview-side');
+    await sideToggle.click();
+    await expect(sideToggle).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('impose-preview-duplex').click();
-    await expect(page.getByTestId('impose-preview-flip')).toBeVisible();
+    await expect(page.getByTestId('impose-preview-light-table')).toBeVisible();
+    await page.getByTestId('impose-preview-turn-edge').hover();
+    await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
     await page.getByTestId('impose-preview-folding').click();
     await expect(page.getByTestId('impose-options-preview')).toContainText(/Signatures/i);
     await page.getByTestId('impose-preview-sheet').click();
-    await page.getByTestId('impose-preview-front').click();
+    await sideToggle.click();
+    await expect(sideToggle).toHaveAttribute('aria-pressed', 'false');
 
     await page.getByTestId('select-sig-preset').click();
     const bookletOpt = page.getByRole('option', { name: /Single Booklet/i });
@@ -417,28 +422,28 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.keyboard.press('Escape');
     await expect(preflight).toBeHidden();
 
-    // 3. Bundled sample book: pre-compile counts (~13 pp / ~3 blank), Signatures Map estimate cue,
+    // 3. Bundled sample book: pre-compile counts (~32 pp, no blanks), Signatures Map estimate cue,
     //    and Book Options TOC (~5, ~9, ~13) match compiled output exactly.
     await page.getByTestId('btn-close-book-home').click();
     await page.getByTestId('confirm-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(
       page,
-      'little-gingerbread-man.epub',
-      GINGERBREAD_EPUB,
-      'The Little Gingerbread Man',
+      'canterville-ghost.epub',
+      TUTORIAL_EPUB,
+      'The Canterville Ghost',
     );
 
     const telemetry = page.getByTestId('status-telemetry');
-    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '13', { timeout: 15_000 });
-    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '3');
-    await expect(telemetry).toContainText('~13 pp');
-    await expect(telemetry).toContainText('~3 blank');
+    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '32', { timeout: 15_000 });
+    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '0');
+    await expect(telemetry).toContainText('~32 pp');
+    await expect(telemetry).not.toContainText('blank');
 
     await page.getByTestId('status-open-signatures-map').click();
     await expect(page.getByTestId('sig-dialog-estimated-badge')).toBeVisible();
-    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (13)');
-    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Blank (printer adds) (3)');
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (32)');
+    await expect(page.getByTestId('sig-dialog-legend')).toContainText('Blank (printer adds) (0)');
     await page.getByTestId('signatures-dialog').getByRole('button', { name: 'Close' }).click();
 
     await page.getByTestId('ribbon-tab-typeset').click();
@@ -453,10 +458,10 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 40_000 });
-    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '15');
-    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '1');
-    await expect(telemetry).toContainText('15 pp');
-    await expect(telemetry).not.toContainText('~15 pp');
+    await expect(telemetry).toHaveAttribute('data-quire-status-pages', '34');
+    await expect(telemetry).toHaveAttribute('data-quire-status-blanks', '2');
+    await expect(telemetry).toContainText('34 pp');
+    await expect(telemetry).not.toContainText('~34 pp');
 
     await page.getByTestId('btn-more-typeset-options').click();
     await page.getByTestId('book-preview-toc').click();
@@ -474,9 +479,9 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await openStudio(page, { width: 1280, height: 800 });
     await importEpubFromWelcome(
       page,
-      'little-gingerbread-man.epub',
-      GINGERBREAD_EPUB,
-      'The Little Gingerbread Man',
+      'canterville-ghost.epub',
+      TUTORIAL_EPUB,
+      'The Canterville Ghost',
     );
 
     // Status Bar warning count matches Image DPI count when layout/binding warnings are 0.
@@ -615,9 +620,9 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await openStudio(page, { width: 1280, height: 800 });
     await importEpubFromWelcome(
       page,
-      'little-gingerbread-man.epub',
-      GINGERBREAD_EPUB,
-      'The Little Gingerbread Man',
+      'canterville-ghost.epub',
+      TUTORIAL_EPUB,
+      'The Canterville Ghost',
     );
 
     // 1. Compile the book so Spread <-> Text reading-position sync runs against real chapter pages.
@@ -693,8 +698,8 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId(firstBlockTestId).fill(origText);
     await expect(draftPill).toHaveCount(0);
 
-    // 2. Impose Options: scroll cue below fold, Duplex flip hover tip clears Printer feed order,
-    //    Signatures Map round-trip handoff, and 0 ms edit-to-Escape dirty guard.
+    // 2. Impose Options: scroll cue below fold, Signatures Map round-trip handoff, and 0 ms
+    //    edit-to-Escape dirty guard.
     // Dismiss any transient compile toast before opening the modal so it doesn't sit over the dialog footer.
     const toastDismiss = page.locator('[data-testid^="toast-"] button');
     while ((await toastDismiss.count()) > 0) {
@@ -728,26 +733,6 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       if (scrollable) scrollable.scrollTop = scrollable.scrollHeight;
     });
     await expect(scrollCue).toHaveCount(0);
-
-    // Duplex flip hover tip places above the panel and never covers the Printer feed order panel.
-    await page.getByTestId('impose-preview-duplex').click();
-    const flipPanel = page.getByTestId('impose-preview-flip');
-    const feedOrderPanel = page.getByTestId('impose-preview-feed-order');
-    await expect(flipPanel).toBeVisible();
-    await expect(feedOrderPanel).toBeVisible();
-    await flipPanel.hover();
-    const hoverTip = page.getByTestId('hover-tooltip');
-    await expect(hoverTip).toBeVisible({ timeout: 5_000 });
-    const [tipBox, feedBox] = await Promise.all([
-      hoverTip.boundingBox(),
-      feedOrderPanel.boundingBox(),
-    ]);
-    expect(tipBox).not.toBeNull();
-    expect(feedBox).not.toBeNull();
-    expect(
-      tipBox!.y + tipBox!.height,
-      'Duplex flip tooltip must sit above Printer feed order panel',
-    ).toBeLessThanOrEqual(feedBox!.y + 1);
 
     // Gathering-mode summary banner + round-trip Open Signatures Map handoff.
     const gatheringBanner = page.getByTestId('impose-gathering-banner');

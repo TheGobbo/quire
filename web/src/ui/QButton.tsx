@@ -22,6 +22,7 @@ export interface QButtonProps {
   href?: string;
   title?: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
   testId?: string;
   agentConfirm?: string;
   className?: string;
@@ -41,6 +42,7 @@ export function QButton({
   href,
   title,
   ariaLabel,
+  ariaDescribedBy,
   testId,
   agentConfirm,
   className,
@@ -72,6 +74,7 @@ export function QButton({
       aria-busy={busy ? true : undefined}
       data-q-tip={title || undefined}
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
       aria-pressed={pressed}
       data-testid={testId}
       data-q-slot="button"

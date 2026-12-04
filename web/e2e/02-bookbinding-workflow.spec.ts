@@ -122,7 +122,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
 
-    // Fold format lives only in the ribbon: switch to Quarto 4-up there.
+    // Switch to Quarto 4-up on the ribbon; the dialog's copy of the fold select follows.
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
 
@@ -131,7 +131,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     // Quarto backs print head-to-head: turned page numbers carry a baseline rule (6 vs 9).
     await page.getByTestId('impose-preview-sheet').click();
-    await page.getByTestId('impose-preview-back').click();
+    await page.getByTestId('impose-preview-side').click();
     await expect
       .poll(() => page.getByTestId('impose-preview-turned-baseline').count())
       .toBeGreaterThan(0);
@@ -144,7 +144,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('input-page-range').fill('');
     await expect(page.getByTestId('btn-apply-page-range')).toBeEnabled();
 
-    await expect(page.getByTestId('impose-options-preview')).toContainText('Quarto 4-up · 8 pp/sh');
+    await expect(page.getByTestId('select-impose-format-dialog')).toContainText('Quarto');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: /Signature centerfold/ }).click();
     await expect(page.getByTestId('input-sewing-stations')).toBeVisible();

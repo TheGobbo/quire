@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import {
   composite,
   contrastRatio,
@@ -74,6 +75,17 @@ function mixOklch(c1: Rgba, p1: number, c2: Rgba): Rgba {
     H = (H1 + diff * p2 + 360) % 360;
   }
   return oklchToRgba(L, C, H, alpha);
+}
+
+function oklabDistance(x: Rgba, y: Rgba): number {
+  const lab = (c: Rgba) => {
+    const [L, C, H] = rgbaToOklch(c);
+    const h = Number.isNaN(H) ? 0 : (H * Math.PI) / 180;
+    return [L, C * Math.cos(h), C * Math.sin(h)];
+  };
+  const [L1, a1, b1] = lab(x);
+  const [L2, a2, b2] = lab(y);
+  return Math.hypot(L1 - L2, a1 - a2, b1 - b2);
 }
 
 function resolveTokenColor(value: string, tokens: Record<string, string>, depth = 0): Rgba {
@@ -154,6 +166,12 @@ const TINT_BASES = [
 
 const INK_TOKENS = ['--q-ink-primary', '--q-ink-secondary', '--q-ink-muted'] as const;
 
+const STATUS_TOKENS = ['--q-ok', '--q-warn', '--q-danger'] as const;
+
+// OKLab ΔE 0.02 is about one just-noticeable difference; two keep a status badge from reading as
+// the accent. Garnet's danger (0.041 in dark) is the closest pair the presets ship.
+const MIN_STATUS_ACCENT_DELTA_E = 0.04;
+
 const SEMANTIC_TINTS = [
   ['--q-accent', ['--q-accent-subtle', '--q-accent-strong-subtle']],
   ['--q-ok', ['--q-ok-subtle']],
@@ -228,15 +246,29 @@ describe('finding helpers', () => {
 });
 
 describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
-  const lightTokens = parseThemeTokens(tokensCss, /^:root\s*\{([\s\S]*?)\n\}/m);
-  const darkTokens = {
-    ...lightTokens,
-    ...parseThemeTokens(tokensCss, /^:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/m),
+  const blockTokens = (selector: string) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return parseThemeTokens(tokensCss, new RegExp(`^${escaped}\\s*\\{([\\s\\S]*?)\\n\\}`, 'm'));
   };
-  const themes = [
-    ['light', lightTokens],
-    ['dark', darkTokens],
-  ] as const;
+  const rootTokens = blockTokens(':root');
+  const darkRootTokens = blockTokens(`:root[data-theme='dark']`);
+  // Cascade: light presets override :root, the dark root overrides both, dark presets win last.
+  const themes = ACCENT_PRESETS.flatMap((preset) => {
+    const isDefault = preset.id === DEFAULT_ACCENT;
+    const light = {
+      ...rootTokens,
+      ...(isDefault ? {} : blockTokens(`:root:where([data-accent='${preset.id}'])`)),
+    };
+    const dark = {
+      ...light,
+      ...darkRootTokens,
+      ...(isDefault ? {} : blockTokens(`:root[data-theme='dark']:where([data-accent='${preset.id}'])`)),
+    };
+    return [
+      [`${preset.id} light`, light],
+      [`${preset.id} dark`, dark],
+    ] as const;
+  });
 
   for (const [themeName, tokens] of themes) {
     const color = (name: string): Rgba => {
@@ -304,6 +336,34 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
           }
         }
       }
+    });
+
+    it(`${themeName} keeps status colours apart from the accent`, () => {
+      for (const status of STATUS_TOKENS) {
+        const distance = oklabDistance(color(status), color('--q-accent'));
+        expect(distance, `${themeName}: ${status} (${tokens[status]}) vs --q-accent`).toBeGreaterThanOrEqual(
+          MIN_STATUS_ACCENT_DELTA_E,
+        );
+      }
+    });
+
+    it(`${themeName} non-printing guides and preview accent ink clear contrast on paper and workbench`, () => {
+      const onPaper = contrastRatio(color('--q-guide-nonprint'), color('--q-bg-paper'));
+      expect(onPaper, `${themeName}: --q-guide-nonprint on --q-bg-paper`).toBeGreaterThanOrEqual(3);
+      // ImposePreview draws page-1 and linked numerals in --q-guide-nonprint on --q-paper-tint.
+      const onPaperTint = contrastRatio(color('--q-guide-nonprint'), color('--q-paper-tint'));
+      expect(onPaperTint, `${themeName}: --q-guide-nonprint on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
+      const onBench = contrastRatio(color('--q-guide-nonprint-bench'), color('--q-bg-workbench'));
+      expect(onBench, `${themeName}: --q-guide-nonprint-bench on --q-bg-workbench`).toBeGreaterThanOrEqual(3);
+    });
+
+    // auditLayout() skips SVG text, so this guards the preview's muted page numbers on paper tint.
+    it(`${themeName} muted paper ink clears 4.5:1 on paper and paper tint`, () => {
+      const muted = color('--q-paper-ink-muted');
+      const onPaper = contrastRatio(muted, color('--q-bg-paper'));
+      expect(onPaper, `${themeName}: --q-paper-ink-muted on --q-bg-paper`).toBeGreaterThanOrEqual(4.5);
+      const onTint = contrastRatio(muted, color('--q-paper-tint'));
+      expect(onTint, `${themeName}: --q-paper-ink-muted on --q-paper-tint`).toBeGreaterThanOrEqual(4.5);
     });
 
     it(`${themeName} preserves primary > secondary > muted contrast hierarchy on --q-bg-surface`, () => {

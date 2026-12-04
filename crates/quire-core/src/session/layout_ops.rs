@@ -6,7 +6,7 @@ use crate::diagnostics::{
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
 use crate::model::{
-    Block, ChapterStart, DropCapStyle, NodeId, PageArtworkFraming, ProjectSource,
+    Block, ChapterStart, CreepMode, DropCapStyle, NodeId, PageArtworkFraming, ProjectSource,
     format_f64_compact,
 };
 use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
@@ -498,6 +498,9 @@ impl QuireSession {
                 if let Some(v) = patch.creep_mm {
                     next_imp.creep_mm = v;
                 }
+                if let Some(v) = patch.creep_mode {
+                    next_imp.creep_mode = v;
+                }
                 if let Some(v) = patch.back_offset_x_mm {
                     next_imp.back_offset_x_mm = v;
                 }
@@ -649,9 +652,16 @@ impl QuireSession {
             self.push_snapshot(s);
         }
         self.record_result("set_imposition", &sw, res, |v| {
+            let mode = match v.imposition.creep_mode {
+                CreepMode::Manual => "manual",
+                CreepMode::Auto => "auto",
+            };
             format!(
-                "vol={} sig_sheets={} creep={}mm",
-                v.volume_id, v.imposition.sheets_per_signature, v.imposition.creep_mm
+                "vol={} sig_sheets={} creep={}mm({})",
+                v.volume_id,
+                v.imposition.sheets_per_signature,
+                format_f64_compact(v.imposition_summary.effective_creep_mm),
+                mode
             )
         })
     }

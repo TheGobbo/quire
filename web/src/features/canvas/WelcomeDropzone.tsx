@@ -63,7 +63,7 @@ export function WelcomeDropzone() {
         </a>
       )}
       {recoveredDraft && (
-        <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="draft-recovery-banner">
+        <div className={`${styles.banner} ${styles.bannerAccent}`} data-testid="draft-recovery-banner">
           <span>
             {t(recoveredDraft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
               title: recoveredDraft.title,

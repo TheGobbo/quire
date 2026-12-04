@@ -761,3 +761,80 @@ fn host_io_failures_map_to_io_error_code() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
+    let (tmp, host) = temp_mcp_host("auto-creep-and-asset-exists");
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Creep & Asset Book"))
+        .unwrap();
+
+    // `set_imposition` with `creep_mode: "auto"` derives `effective_creep_mm` from caliper & plan.
+    let imp_res = call(
+        &mut srv,
+        "set_imposition",
+        json!({
+            "volume_id": 1,
+            "patch": {
+                "format": "octavo",
+                "sheets_per_signature": 4,
+                "paper_caliper_mm": 0.2,
+                "creep_mode": "auto"
+            }
+        }),
+        None,
+    );
+    assert_eq!(imp_res["isError"], false, "{imp_res}");
+    let imp_body: Value = serde_json::from_str(imp_res["content"][0]["text"].as_str().unwrap())
+        .expect("parse set_imposition result");
+    assert_eq!(imp_body["imposition"]["creep_mode"], "auto");
+    let eff = imp_body["imposition_summary"]["effective_creep_mm"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        eff > 0.0,
+        "expected positive auto effective_creep_mm: {imp_body}"
+    );
+
+    // Registering a craft asset whose ID already exists in the open book fails with `asset_exists`
+    // until `overwrite: true`.
+    srv.session
+        .add_custom_asset("init-a", "image/svg+xml", ORNAMENT_SVG.to_vec())
+        .unwrap();
+    let conflict = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_asset",
+            "category": "initials",
+            "asset_id": "init-a",
+            "base64_data": encode_base64(ORNAMENT_SVG),
+            "filename": "A.svg",
+            "overwrite": false
+        }),
+        None,
+    );
+    let conflict_structured = assert_structured_error(&conflict, "embedded asset conflict");
+    assert_eq!(
+        conflict_structured["code"], "asset_exists",
+        "{conflict_structured}"
+    );
+
+    let ok_overwrite = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_asset",
+            "category": "initials",
+            "asset_id": "init-a",
+            "base64_data": encode_base64(ORNAMENT_SVG),
+            "filename": "A.svg",
+            "overwrite": true
+        }),
+        None,
+    );
+    assert_eq!(ok_overwrite["isError"], false, "{ok_overwrite}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

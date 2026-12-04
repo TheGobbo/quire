@@ -18,8 +18,8 @@ const PRECACHE_URLS = [
   '/fonts/LiberationSerif-Italic.ttf',
   '/fonts/LiberationSerif-Bold.ttf',
   '/fonts/LiberationSerif-BoldItalic.ttf',
-  '/samples/little-gingerbread-man.epub',
-  '/samples/little-gingerbread-man-cover.jpg',
+  '/samples/canterville-ghost.epub',
+  '/samples/canterville-ghost-cover.jpg',
   /* __QUIRE_PRECACHE_ASSETS__ */
 ];
 

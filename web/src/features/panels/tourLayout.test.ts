@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  arrowEdge,
+  centerLayout,
   clampLayout,
   computeLayout,
   dockToDialog,
@@ -16,11 +18,48 @@ import {
   TOUR_SHEET_MAX_WIDTH,
   tourCardWidth,
   type RectLike,
+  type TourLayout,
   type ViewportSize,
 } from './tourLayout';
 
 function rect(left: number, top: number, width: number, height: number): RectLike {
   return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+/** Where the arrow tip of a facing card sits, or null for placements without an arrow. */
+function arrowTip(layout: TourLayout, cardW: number, cardH: number): { x: number; y: number } | null {
+  const { top, left } = layout.card;
+  switch (arrowEdge(layout.placement)) {
+    case 'top':
+      return { x: left + layout.arrow, y: top };
+    case 'bottom':
+      return { x: left + layout.arrow, y: top + cardH };
+    case 'left':
+      return { x: left, y: top + layout.arrow };
+    case 'right':
+      return { x: left + cardW, y: top + layout.arrow };
+    default:
+      return null;
+  }
+}
+
+/** The card faces its ring: the arrow sits on the edge toward it and lines up with the ring. */
+function expectFacesRing(layout: TourLayout, cardW: number, cardH: number, context = '') {
+  const tip = arrowTip(layout, cardW, cardH);
+  expect(tip, `${context}: arrow edge`).not.toBeNull();
+  const ring = layout.ring!;
+  const edge = arrowEdge(layout.placement);
+  if (edge === 'top' || edge === 'bottom') {
+    expect(tip!.x, `${context}: arrow x on the ring`).toBeGreaterThanOrEqual(ring.left);
+    expect(tip!.x, `${context}: arrow x on the ring`).toBeLessThanOrEqual(ring.left + ring.width);
+    if (edge === 'top') expect(tip!.y).toBeGreaterThanOrEqual(ring.top + ring.height);
+    else expect(tip!.y).toBeLessThanOrEqual(ring.top);
+  } else {
+    expect(tip!.y, `${context}: arrow y on the ring`).toBeGreaterThanOrEqual(ring.top);
+    expect(tip!.y, `${context}: arrow y on the ring`).toBeLessThanOrEqual(ring.top + ring.height);
+    if (edge === 'left') expect(tip!.x).toBeGreaterThanOrEqual(ring.left + ring.width);
+    else expect(tip!.x).toBeLessThanOrEqual(ring.left);
+  }
 }
 
 const VIEWPORT = { width: 1366, height: 860 };
@@ -83,77 +122,241 @@ describe('tourLayout', () => {
     const PANE_W = 260;
     const HANDLE_W = 4;
     const COLUMN_MAX = 760;
+    const PANEL_W = 348;
+    const STATUS_H = 28;
     /** Shared area of two boxes, in square pixels. */
     const overlap = (card: RectLike, r: RectLike) =>
       Math.max(0, Math.min(card.right, r.right) - Math.max(card.left, r.left)) *
       Math.max(0, Math.min(card.bottom, r.bottom) - Math.max(card.top, r.top));
+    const boxOf = (box: { top: number; left: number; width: number; height: number }) =>
+      rect(box.left, box.top, box.width, box.height);
 
-    /** The docked navigation pane and the centered manuscript column at a desktop width. */
-    function shell(vp: ViewportSize, paneOpen = true) {
+    /**
+     * The Studio shell at a desktop size: the docked navigation pane, the centred manuscript
+     * column (narrowed by the Smart Typography panel when open), the canvas pill of the Spread
+     * view, and the paragraph Step 2 asks to fix, open in its editor under the sticky header.
+     */
+    function shell(vp: ViewportSize, paneOpen = true, panelOpen = false) {
+      const statusTop = vp.height - STATUS_H;
       const canvasLeft = paneOpen ? PANE_W + HANDLE_W : 0;
-      const columnW = Math.min(COLUMN_MAX, vp.width - canvasLeft - 24);
-      const columnLeft = canvasLeft + (vp.width - canvasLeft - columnW) / 2;
-      const column = rect(columnLeft, RIBBON_BOTTOM + 16, columnW, STATUS_TOP - RIBBON_BOTTOM - 16);
-      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      const canvasRight = panelOpen ? vp.width - PANEL_W : vp.width;
+      const columnW = Math.min(COLUMN_MAX, canvasRight - canvasLeft - 24);
+      const columnLeft = canvasLeft + (canvasRight - canvasLeft - columnW) / 2;
+      const column = rect(columnLeft, RIBBON_BOTTOM + 16, columnW, statusTop - RIBBON_BOTTOM - 16);
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, statusTop - RIBBON_BOTTOM);
+      const block = rect(column.left + 11, column.top + 56, column.width - 22, 200);
       return {
+        statusTop,
         column,
-        keepClear: paneOpen ? [pane, column] : [column],
-        block: rect(column.left + 11, 220, column.width - 22, 180),
-        saveBtn: rect(column.right - 190, 372, 64, 24),
-        smartBtn: rect(96, 52, 88, 64),
+        pane: paneOpen ? [pane] : [],
+        block,
+        keepClear: paneOpen ? [pane, block] : [block],
+        panel: rect(canvasRight, RIBBON_BOTTOM, vp.width - canvasRight, statusTop - RIBBON_BOTTOM),
+        pill: rect((canvasLeft + canvasRight) / 2 - 210, statusTop - 42, 420, 32),
       };
+    }
+
+    /** Targets in the ribbon or the header above it, which keep the card right under the ribbon. */
+    const RIBBON_TARGETS = new Set([
+      'Text view switch',
+      'Edit tab',
+      'Smart Typography',
+      'step 2, Smart Typography',
+      'step 5, Images',
+      'step 5, Edit tab',
+      'step 7, Text view',
+      'step 9, Save',
+      'step 9, File tab',
+      'step 10, Quick Find',
+    ]);
+
+    /**
+     * The card sits `TOUR_GAP` under the ribbon, clear of the pane by the same gap, with its
+     * arrow on the top edge as close to the target's centre as that edge allows.
+     */
+    function expectUnderRibbon(
+      layout: TourLayout,
+      target: RectLike,
+      pane: RectLike | null,
+      context: string,
+    ) {
+      expect(layout.placement, `${context}: placement`).toBe('below');
+      expect(arrowEdge(layout.placement)).toBe('top');
+      expect(layout.card.top, `${context}: right under the ribbon`).toBe(RIBBON_BOTTOM + TOUR_GAP);
+      if (pane) expect(layout.card.left, `${context}: clear of the pane`).toBeGreaterThanOrEqual(pane.right + TOUR_GAP);
+      const cx = target.left + target.width / 2;
+      expect(layout.arrow, `${context}: arrow toward the target`).toBe(
+        Math.round(Math.min(Math.max(20, cx - layout.card.left), TOUR_CARD_WIDTH - 20)),
+      );
+    }
+
+    /**
+     * Each Step 2 state (see tourSteps.ts): the ring target, the regions kept clear, and the
+     * regions that yield to a card beside its target. Once saved, the paragraph keeps focus until
+     * the user clicks elsewhere.
+     */
+    function step2States(vp: ViewportSize, paneOpen: boolean) {
+      const s = shell(vp, paneOpen);
+      const saved = rect(s.block.left, s.block.top, s.block.width, 130);
+      const withPanel = shell(vp, paneOpen, true);
+      return [
+        { name: 'Text view switch', target: rect(vp.width - 420, 6, 64, 28), keepClear: [...s.pane, s.pill], yieldClear: [], panel: null },
+        { name: 'paragraph to fix', target: s.block, keepClear: [...s.pane, s.block], yieldClear: [], panel: null },
+        {
+          name: 'its Save button',
+          target: rect(s.block.right - 180, s.block.bottom - 34, 64, 26),
+          keepClear: [...s.pane, s.block],
+          yieldClear: [],
+          panel: null,
+        },
+        { name: 'Edit tab', target: rect(280, 6, 56, 30), keepClear: s.pane, yieldClear: [saved], panel: null },
+        { name: 'Smart Typography', target: rect(96, 52, 88, 64), keepClear: s.pane, yieldClear: [saved], panel: null },
+        {
+          name: 'Apply in the panel',
+          target: rect(withPanel.panel.left + 200, 420, 120, 32),
+          keepClear: withPanel.pane,
+          yieldClear: [],
+          panel: withPanel.panel,
+        },
+      ].map((state) => ({ ...state, pane: state.panel ? (withPanel.pane[0] ?? null) : (s.pane[0] ?? null) }));
     }
 
     for (const vp of [
       { width: 1366, height: 768 },
+      { width: 1440, height: 900 },
       { width: 1024, height: 768 },
     ]) {
       for (const paneOpen of [true, false]) {
         const where = `${vp.width}x${vp.height}, pane ${paneOpen ? 'open' : 'closed'}`;
 
-        it(`turns into the banner instead of covering the pane or the manuscript at ${where}`, () => {
-          const s = shell(vp, paneOpen);
-          for (const target of [s.block, s.saveBtn, s.smartBtn]) {
-            const free = computeLayout(target, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM);
-            expect(free.placement).not.toBe('banner');
+        it(`floats every Step 2 card beside its target or right under the ribbon, never over the pane, at ${where}`, () => {
+          const statusTop = vp.height - STATUS_H;
+          const chrome = [rect(0, 0, vp.width, RIBBON_BOTTOM), rect(0, statusTop, vp.width, STATUS_H)];
+          for (const { name, target, keepClear, yieldClear, panel, pane } of step2States(vp, paneOpen)) {
+            const context = `${name} at ${where}`;
+            const free = computeLayout(target, TOUR_CARD_WIDTH, CARD_H, null, panel, vp, RIBBON_BOTTOM);
             const layout = computeLayout(
               target,
               TOUR_CARD_WIDTH,
               CARD_H,
               null,
-              null,
+              panel,
               vp,
               RIBBON_BOTTOM,
-              s.keepClear,
+              keepClear,
+              yieldClear,
             );
-            expect(layout.placement).toBe('banner');
-            expect(layout.card).toEqual({ top: 0, left: 0 });
+            expect(layout.placement, context).not.toBe('banner');
             expect(layout.docked).toBe(false);
             expect(layout.ring).toEqual(free.ring);
-          }
-        });
-
-        it(`holds the banner after it pushes the shell down at ${where}`, () => {
-          const s = shell(vp, paneOpen);
-          const push = 52;
-          const down = (r: RectLike) => rect(r.left, r.top + push, r.width, r.height - push);
-          const moved = (r: RectLike) => rect(r.left, r.top + push, r.width, r.height);
-          for (const target of [s.block, s.saveBtn, s.smartBtn]) {
-            const layout = computeLayout(
-              moved(target),
-              TOUR_CARD_WIDTH,
-              CARD_H,
-              null,
-              null,
-              vp,
-              RIBBON_BOTTOM + push,
-              s.keepClear.map(down),
-            );
-            expect(layout.placement).toBe('banner');
+            if (RIBBON_TARGETS.has(name)) expectUnderRibbon(layout, target, pane, context);
+            else expectFacesRing(layout, TOUR_CARD_WIDTH, CARD_H, context);
+            const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, CARD_H);
+            const regions = [boxOf(layout.ring!), ...keepClear, ...chrome, ...(panel ? [panel] : [])];
+            for (const region of regions) expect(overlap(card, region), context).toBe(0);
+            expect(card.left).toBeGreaterThanOrEqual(TOUR_MARGIN);
+            expect(card.right).toBeLessThanOrEqual(vp.width - TOUR_MARGIN);
           }
         });
       }
     }
+
+    it('slides just past a region with fractional edges, keeping the full gap', () => {
+      const vp = { width: 1024, height: 768 };
+      const pill = rect(434.25, STATUS_TOP - 42.5, 420, 32);
+      const toggle = rect(vp.width - 160, STATUS_TOP + 3, 140, 20);
+      const above = computeLayout(toggle, TOUR_CARD_WIDTH, 224, null, null, vp, RIBBON_BOTTOM, [pill]);
+      expect(above.placement).toBe('above');
+      expect(above.card.top).toBe(Math.floor(pill.top - TOUR_GAP - 224));
+      // Under the ribbon, right of a pane measured at a fractional width.
+      const pane = rect(0, 126.5, 260.25, 615.5);
+      const under = computeLayout(rect(8, 52, 60, 62), TOUR_CARD_WIDTH, 151, null, null, vp, 126.5, [pane]);
+      expect(under.card).toEqual({ top: Math.ceil(126.5 + TOUR_GAP), left: Math.ceil(pane.right + TOUR_GAP) });
+    });
+
+    it('keeps the Step 2 card right under the ribbon after the save, over the canvas and off the pane', () => {
+      // The owner's Studio: the pane widened to 413px, the saved paragraph right of it, still
+      // holding focus. Before, the card slid down past the paragraph, 245px off its target.
+      const vp = { width: 1270, height: 640 };
+      const smartBtn = rect(105, 43, 120, 69);
+      const pane = rect(0, 127, 413, 470);
+      const paragraph = rect(680, 200, 560, 140);
+      const ribbonBottom = 126;
+      const layout = computeLayout(smartBtn, TOUR_CARD_WIDTH, 215, null, null, vp, ribbonBottom, [pane], [
+        paragraph,
+      ]);
+      expect(layout.placement).toBe('below');
+      expect(arrowEdge(layout.placement)).toBe('top');
+      expect(layout.card).toEqual({ top: ribbonBottom + TOUR_GAP, left: pane.right + TOUR_GAP });
+      // The arrow stays as close to the button as the card's top edge allows.
+      expect(layout.arrow).toBe(20);
+      expect(overlap(rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, 215), pane)).toBe(0);
+    });
+
+    it('re-places the card when the Step 2 target moves from the paragraph to the ribbon', () => {
+      const vp = { width: 1366, height: 768 };
+      const s = shell(vp);
+      const [pane] = s.pane;
+      const save = rect(s.block.right - 180, s.block.bottom - 34, 64, 26);
+      const smartBtn = rect(96, 52, 88, 64);
+      const before = computeLayout(save, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM, [pane, s.block]);
+      const after = computeLayout(smartBtn, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM, [pane], [s.block]);
+      expect(after.ring).not.toEqual(before.ring);
+      expect(after.card).not.toEqual(before.card);
+      expectUnderRibbon(after, smartBtn, pane, 'Smart Typography after the save');
+    });
+
+    it('puts the arrow on the card edge that faces a sidebar row, level with its centre', () => {
+      const vp = { width: 1366, height: 768 };
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      const row = rect(8, 360, 244, 30);
+      const layout = computeLayout(row, TOUR_CARD_WIDTH, 151, null, null, vp, RIBBON_BOTTOM, [pane]);
+      expect(layout.placement).toBe('right');
+      expect(arrowEdge(layout.placement)).toBe('left');
+      expect(layout.card.left).toBeGreaterThanOrEqual(PANE_W + TOUR_GAP);
+      expect(layout.card.left - row.right).toBeLessThanOrEqual(2 * TOUR_GAP);
+      expect(layout.card.top + layout.arrow).toBe(row.top + row.height / 2);
+      expect(overlap(rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, 151), pane)).toBe(0);
+    });
+
+    it('never leaves a shifted card diagonal to its target', () => {
+      // Below the row is the pane; sliding right of it would put the card below and beside the
+      // row at once, with an arrow on its top edge pointing at nothing.
+      const vp = { width: 1366, height: 768 };
+      const pane = rect(0, RIBBON_BOTTOM, PANE_W, STATUS_TOP - RIBBON_BOTTOM);
+      for (let top = RIBBON_BOTTOM + 20; top < STATUS_TOP - 60; top += 37) {
+        const row = rect(8, top, 244, 30);
+        const layout = computeLayout(row, TOUR_CARD_WIDTH, 151, null, null, vp, RIBBON_BOTTOM, [pane]);
+        expect(arrowEdge(layout.placement), `row at ${top}`).toBe('left');
+        expectFacesRing(layout, TOUR_CARD_WIDTH, 151, `row at ${top}`);
+      }
+    });
+
+    it('turns into the banner only when the edited paragraph leaves no floating spot, and holds it once pushed', () => {
+      const vp = { width: 1366, height: 768 };
+      const s = shell(vp);
+      const [pane] = s.pane;
+      const tall = rect(s.block.left, s.block.top, s.block.width, s.statusTop - 14 - s.block.top);
+      const layout = computeLayout(tall, TOUR_CARD_WIDTH, CARD_H, null, null, vp, RIBBON_BOTTOM, [pane, tall]);
+      expect(layout.placement).toBe('banner');
+      expect(layout.card).toEqual({ top: 0, left: 0 });
+      expect(layout.docked).toBe(false);
+      expect(layout.ring).toEqual(computeLayout(tall, TOUR_CARD_WIDTH, CARD_H, null, null, vp).ring);
+
+      const push = 52;
+      const down = (r: RectLike) => rect(r.left, r.top + push, r.width, r.height - push);
+      const pushed = computeLayout(
+        down(tall),
+        TOUR_CARD_WIDTH,
+        CARD_H,
+        null,
+        null,
+        vp,
+        RIBBON_BOTTOM + push,
+        [down(pane), down(tall)],
+      );
+      expect(pushed.placement).toBe('banner');
+    });
 
     // Steps 2, 5, 7, 8, 9 and 10 ring a control in the top bar, the ribbon, or the status bar
     // (see tourSteps.test.ts) while the user works in the pane or the manuscript.
@@ -177,31 +380,19 @@ describe('tourLayout', () => {
         for (const inspectorOpen of [false, true]) {
           const where = `${vp.width}x${vp.height}, ${view} view, inspector ${inspectorOpen ? 'open' : 'closed'}`;
 
-          it(`covers no pane or manuscript control and no ribbon on steps 2, 5, 7, 8, 9, 10 at ${where}`, () => {
+          it(`floats clear of its target, the pane, the canvas pill and the ribbon on steps 2, 5, 7, 8, 9, 10 at ${where}`, () => {
             // An open Craft Inspector takes the lower part of the shell from the pane and the canvas.
             const shellBottom = inspectorOpen ? 480 : STATUS_TOP;
             const s = shell(vp);
             const pane = rect(0, RIBBON_BOTTOM, PANE_W, shellBottom - RIBBON_BOTTOM);
-            const column = rect(s.column.left, s.column.top, s.column.width, shellBottom - s.column.top);
+            const pill = rect(s.pill.left, shellBottom - 42, s.pill.width, s.pill.height);
             const paneControls = [
               rect(8, RIBBON_BOTTOM + 8, 120, 28), // left-tab-literary
               rect(132, RIBBON_BOTTOM + 8, 120, 28), // left-tab-physical
               rect(228, 300, 24, 24), // toggle-exclude-*
               rect(228, shellBottom - 40, 24, 24),
             ];
-            const textControls = [
-              rect(column.right - 150, column.top + 8, 140, 28), // btn-toggle-markup-mode
-              rect(column.right - 110, 232, 28, 24), // edit-block-*
-              rect(column.right - 76, 232, 28, 24), // keep-with-next-*
-              rect(column.right - 42, 232, 28, 24), // delete-block-*
-              rect(column.left + 20, shellBottom - 60, 120, 28), // open-image-block-*
-            ];
-            const keepClear = view === 'text' ? [pane, column] : [pane];
-            const guarded = [
-              rect(0, 0, vp.width, RIBBON_BOTTOM),
-              ...paneControls,
-              ...(view === 'text' ? textControls : []),
-            ];
+            const keepClear = view === 'text' ? [pane] : [pane, pill];
 
             for (const [name, target] of stepTargets(vp, shellBottom)) {
               const layout = computeLayout(
@@ -214,10 +405,12 @@ describe('tourLayout', () => {
                 RIBBON_BOTTOM,
                 keepClear,
               );
-              // The banner pushes the whole shell down and sits above it.
-              if (layout.placement === 'banner') continue;
+              expect(layout.placement, `${name} at ${where}`).not.toBe('banner');
+              if (RIBBON_TARGETS.has(name)) expectUnderRibbon(layout, target, pane, `${name} at ${where}`);
+              else expectFacesRing(layout, TOUR_CARD_WIDTH, CARD_H, `${name} at ${where}`);
+              const guarded = [rect(0, 0, vp.width, RIBBON_BOTTOM), ...paneControls, ...keepClear];
               const card = rect(layout.card.left, layout.card.top, TOUR_CARD_WIDTH, CARD_H);
-              const covered = guarded.filter(
+              const covered = [...guarded, boxOf(layout.ring!)].filter(
                 (r) =>
                   card.left < r.right && card.right > r.left && card.top < r.bottom && card.bottom > r.top,
               );
@@ -433,7 +626,7 @@ describe('tourLayout', () => {
       expect(layout.card.top).toBeGreaterThanOrEqual(RIBBON_BOTTOM + TOUR_GAP);
     });
 
-    it('keeps the floating card in the canvas margin when it clears both regions', () => {
+    it('keeps the floating card in the canvas margin when it clears the pane and the paragraph', () => {
       const vp = { width: 1920, height: 1080 };
       const s = shell(vp);
       const layout = computeLayout(
@@ -667,6 +860,41 @@ describe('tourLayout', () => {
       const layout = computeLayout(applyBtn, TOUR_CARD_WIDTH, 160, null, stackedPanel, vp, 128);
       expect(layout.placement).toBe('above');
       expect(layout.card.top + 160).toBeLessThanOrEqual(applyBtn.top - TOUR_GAP);
+    });
+  });
+
+  describe('last step without a target', () => {
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 860, height: 640 },
+      { width: 390, height: 844 },
+    ]) {
+      it(`centres the card with no arrow at ${vp.width}x${vp.height}`, () => {
+        const cardW = tourCardWidth(false, vp);
+        const layout = centerLayout(cardW, 190, vp);
+        expect(layout.placement).toBe('center');
+        expect(arrowEdge(layout.placement)).toBeNull();
+        expect(layout.ring).toBeNull();
+        expect(Math.abs(layout.card.left + cardW / 2 - vp.width / 2)).toBeLessThanOrEqual(1);
+        expect(Math.abs(layout.card.top + 95 - vp.height / 2)).toBeLessThanOrEqual(1);
+      });
+    }
+
+    it('slides a centred card just clear of the navigation pane when it would touch it', () => {
+      const vp = { width: 860, height: 640 };
+      const pane = rect(0, 208, 260, 406);
+      const layout = centerLayout(344, 169, vp, [pane]);
+      expect(layout.placement).toBe('center');
+      expect(layout.card.left).toBe(pane.right + TOUR_GAP);
+      expect(layout.card.top).toBe(centerLayout(344, 169, vp).card.top);
+      // Room on neither side: it stays centred.
+      expect(centerLayout(344, 169, vp, [rect(0, 0, 860, 640)]).card).toEqual(centerLayout(344, 169, vp).card);
+    });
+
+    it('keeps a tall centred card inside the viewport', () => {
+      const vp = { width: 390, height: 500 };
+      const layout = centerLayout(344, 600, vp);
+      expect(layout.card.top).toBe(0);
     });
   });
 });

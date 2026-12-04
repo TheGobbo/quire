@@ -6,7 +6,8 @@ import { openStudio } from './helpers';
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
  * one-line command labels, one icon row and one label baseline for every command in every tab,
  * one group-label baseline, equal clear space on both sides of each separator (measured both box
- * to box and ink to ink: a plain command's ink is its icon and label, a field's is its box),
+ * to box and ink to ink: a plain command's ink is its icon and label, a field's or a segmented
+ * control's is its box),
  * switch stacks inside the body, one width for ribbon number fields, no group that holds a single
  * plain command, no titles above ribbon fields, and no horizontal scroll at 1366.
  */
@@ -55,7 +56,7 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     });
     const groups = [...toolbar.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group"]')];
     const controlSelector =
-      '[data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"]';
+      '[data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
     const thinGroups = groups
       .filter((group) => {
         const controls = group.querySelectorAll(controlSelector);
@@ -156,7 +157,7 @@ for (const viewport of [
   test(`ribbon grammar holds on every tab at ${viewport.width}px`, async ({ page }) => {
     await openStudio(page, viewport);
     await page.getByTestId('welcome-tutorial-book').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
 
     let reference: {
       iconTop: number;
@@ -257,27 +258,7 @@ for (const viewport of [
     }
     expect(Math.abs(widths[0] - widths[1]), 'sheet select keeps one width').toBeLessThanOrEqual(0.5);
 
-    // Custom sheet: every control in the field row is one field tall (the rotate button too), and
-    // the W/H fields take the one ribbon number width.
-    await sheetSelect.click();
-    await page.getByRole('option', { name: /^Custom/ }).click();
-    await expect(page.getByTestId('input-sheet-width')).toBeVisible();
-    const sheetRow = await page.getByTestId('ribbon-panel-impose').evaluate((panel) => {
-      const box = (sel: string) => {
-        const el = panel.querySelector(`[data-testid="${sel}"]`)!;
-        return (el.closest('[data-q-slot="number-input"]') ?? el).getBoundingClientRect();
-      };
-      return ['select-sheet-preset', 'btn-rotate-sheet', 'input-sheet-width', 'input-sheet-height'].map((id) => ({
-        id,
-        top: box(id).top,
-        height: box(id).height,
-        width: box(id).width,
-      }));
-    });
-    for (const c of sheetRow) {
-      expect(Math.abs(c.top - sheetRow[0].top), `${c.id}: top edge on the field row`).toBeLessThanOrEqual(0.5);
-      expect(Math.abs(c.height - sheetRow[0].height), `${c.id}: one field height`).toBeLessThanOrEqual(0.5);
-    }
+    const sheetRow = await expectCustomSheetRow(page, 'Custom (mm)');
     numberWidths.push(sheetRow[2].width, sheetRow[3].width);
     expect(
       Math.max(...numberWidths) - Math.min(...numberWidths),
@@ -298,6 +279,47 @@ for (const viewport of [
   });
 }
 
+/**
+ * Custom sheet: the size select over the fold select, W over H beside them, the orientation pair
+ * beside W. Every control is one field tall and each row keeps one top edge. Returns the measured
+ * controls; the W/H fields are entries 2 and 3.
+ */
+async function expectCustomSheetRow(page: Page, customLabel: string) {
+  await page.getByTestId('select-sheet-preset').click();
+  await page.getByRole('option', { name: customLabel }).click();
+  await expect(page.getByTestId('input-sheet-width')).toBeVisible();
+  const ids = [
+    'select-sheet-preset',
+    'sheet-orientation-control',
+    'input-sheet-width',
+    'input-sheet-height',
+    'select-impose-format',
+  ] as const;
+  const boxes = await page.getByTestId('ribbon-panel-impose').evaluate((panel, list) => {
+    const box = (sel: string) => {
+      const el = panel.querySelector(`[data-testid="${sel}"]`)!;
+      return (el.closest('[data-q-slot="number-input"]') ?? el).getBoundingClientRect();
+    };
+    return list.map((id) => {
+      const r = box(id);
+      return { id, top: r.top, left: r.left, right: r.right, height: r.height, width: r.width };
+    });
+  }, ids);
+  const [size, orientation, w, h, fold] = boxes;
+  for (const c of boxes) {
+    expect(Math.abs(c.height - size.height), `${c.id}: one field height`).toBeLessThanOrEqual(0.5);
+  }
+  for (const c of [orientation, w]) {
+    expect(Math.abs(c.top - size.top), `${c.id}: top edge on the first row`).toBeLessThanOrEqual(0.5);
+  }
+  expect(Math.abs(h.top - fold.top), 'H on the fold row').toBeLessThanOrEqual(0.5);
+  expect(fold.top, 'fold below the size select').toBeGreaterThan(size.top + size.height);
+  expect(Math.abs(h.left - w.left), 'H under W').toBeLessThanOrEqual(0.5);
+  expect(w.left, 'W after the selects').toBeGreaterThanOrEqual(Math.max(size.right, fold.right));
+  expect(orientation.left, 'orientation after W').toBeGreaterThanOrEqual(w.right);
+  return boxes;
+}
+
 type Catalog = Record<string, string>;
 const readCatalog = (rel: string): Catalog =>
   JSON.parse(readFileSync(new URL(rel, import.meta.url), 'utf8')) as Catalog;
@@ -314,7 +336,7 @@ const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
   await openStudio(page, viewport);
   await page.getByTestId('welcome-tutorial-book').click();
-  await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+  await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toBeHidden();
 }
@@ -367,11 +389,28 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       expect(title.width, 'book title stays legible').toBeGreaterThanOrEqual(80);
 
       await page.getByTestId('ribbon-tab-impose').click();
+      const cat = CATALOGS[locale];
+      // The longest labels: the custom sheet keeps one field height, and the Impose ribbon fits
+      // without scrolling, its last track command on screen.
+      if (locale === 'de' || locale === 'fr' || locale === 'es') {
+        await expectCustomSheetRow(page, cat['common.customMm']);
+        await expectCleanBars(page, 'impose with a custom sheet');
+        const track = page.getByTestId('ribbon-panel-impose').locator('[data-q-slot="ribbon-track"]');
+        expect(
+          await track.evaluate((el) => el.scrollWidth - el.clientWidth),
+          'impose ribbon with a custom sheet scrolls',
+        ).toBeLessThanOrEqual(0);
+        await expect(page.getByTestId('ribbon-signatures-map')).toBeInViewport({ ratio: 1 });
+      }
       await page.getByTestId('ribbon-impose-options').click();
       const dialog = page.getByTestId('impose-options-dialog');
       await expect(dialog).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
-      const cat = CATALOGS[locale];
+      // A segmented control scrolls instead of clipping, so the audit cannot see it overflow.
+      const orientation = dialog.getByTestId('sheet-orientation-control-dialog');
+      await expect
+        .poll(() => orientation.evaluate((el) => el.scrollWidth - el.clientWidth), 'orientation pair fits its field')
+        .toBeLessThanOrEqual(0);
       const custom = (await dialog.locator('label', { hasText: cat['impose.customSigs'] }).boundingBox())!;
       const range = (await dialog.locator('label', { hasText: cat['impose.pageRange'] }).boundingBox())!;
       expect(
@@ -447,3 +486,59 @@ for (const locale of ALL_LOCALES) {
     });
   });
 }
+
+test.describe('sheet orientation pair', () => {
+  const viewport = { width: 1366, height: 768 };
+  const sheetSelect = (page: Page) => page.getByTestId('select-sheet-preset');
+
+  test('ribbon and dialog show one orientation, and picking the shown one changes nothing', async ({ page }) => {
+    await openTutorial(page, viewport);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await expect(sheetSelect(page)).toContainText('297 × 210 mm');
+    await expect(page.getByTestId('sheet-orientation-landscape')).toHaveAttribute('aria-checked', 'true');
+
+    // Picking the option already shown writes nothing.
+    await page.getByTestId('sheet-orientation-landscape').click();
+    await expect(sheetSelect(page)).toContainText('297 × 210 mm');
+    await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'false');
+
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await expect(sheetSelect(page)).toContainText('210 × 297 mm');
+
+    // The dialog is modal, so the ribbon is checked again once it closes.
+    await page.getByTestId('ribbon-impose-options').click();
+    const dialog = page.getByTestId('impose-options-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('sheet-orientation-portrait-dialog')).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('sheet-orientation-landscape-dialog').click();
+    await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByTestId('sheet-orientation-landscape')).toHaveAttribute('aria-checked', 'true');
+    await expect(sheetSelect(page)).toContainText('297 × 210 mm');
+  });
+
+  test('quick clicks settle on the last orientation picked', async ({ page }) => {
+    await openTutorial(page, viewport);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await page.getByTestId('sheet-orientation-landscape').click();
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'true');
+    await expect(sheetSelect(page)).toContainText('210 × 297 mm');
+  });
+
+  test('a typed custom width is kept when the orientation changes at once', async ({ page }) => {
+    await openTutorial(page, viewport);
+    await page.getByTestId('ribbon-tab-impose').click();
+    await sheetSelect(page).click();
+    await page.getByRole('option', { name: 'Custom (mm)' }).click();
+    const width = page.getByTestId('input-sheet-width');
+    const height = page.getByTestId('input-sheet-height');
+    await width.fill('300');
+    await page.getByTestId('sheet-orientation-portrait').click();
+    await expect(width).toHaveValue('210');
+    await expect(height).toHaveValue('300');
+    await expect(page.getByTestId('sheet-orientation-portrait')).toHaveAttribute('aria-checked', 'true');
+  });
+});

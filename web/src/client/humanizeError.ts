@@ -87,6 +87,8 @@ function stripToolHints(raw: string, t: Translate): string {
     .replace(/\bchapter_top_space_mm\b/g, t('typeset.chapterTopSpace'))
     .replace(/\bpaper_caliper_mm\b/g, t('impose.caliper'))
     .replace(/\bcreep_mm\b/g, t('impose.creep'))
+    // `creep_excessive` names the effective creep, which is not always `creep_mm`.
+    .replace(/^creep(?= \(\d)/, t('impose.creep'))
     .replace(/\bsheets_per_signature\b/g, t('impose.sheetsPerSig'))
     .replace(/\bmargin_inner_mm\b/g, t('inspector.actInnerMargin'))
     .replace(/\bmargin_outer_mm\b/g, t('errors.field.marginOuter'))

@@ -196,9 +196,10 @@
   border: 1px solid var(--q-border-strong);
 }
 
+/* Oklab, not oklch: a hue blend toward the near-grey surface would turn the tint off-accent. */
 .sigSqFlyleaf {
-  background: color-mix(in oklch, var(--q-gilt) 26%, var(--q-bg-surface));
-  border: 1.25px solid var(--q-gilt);
+  background: color-mix(in oklab, var(--q-accent-fill) 26%, var(--q-bg-surface));
+  border: 1.25px solid var(--q-accent);
 }
 
 /* Dark theme: keep printed text leaves clearly brighter than the row surface and distinct from hatched blanks. */
@@ -222,7 +223,7 @@
 }
 
 :global([data-theme='dark']) .sigSqFlyleaf {
-  background: color-mix(in oklch, var(--q-gilt) 36%, var(--q-bg-surface));
+  background: color-mix(in oklab, var(--q-accent-fill) 60%, var(--q-bg-surface));
 }
 
 @media (max-width: 640px) {

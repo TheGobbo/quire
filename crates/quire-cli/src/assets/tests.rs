@@ -677,3 +677,62 @@ fn list_reports_parsed_font_families_even_when_filename_differs_from_family() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn install_craft_asset_rejects_embedded_session_collision_until_overwrite() {
+    let tmp = std::env::temp_dir().join(format!(
+        "quire-embedded-collision-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let mut lib_ids = HashSet::new();
+
+    let svg_embedded = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#111"/></svg>"##;
+    let svg_new = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#900"/></svg>"##;
+    session
+        .add_custom_asset("init-a", "image/svg+xml", svg_embedded.to_vec())
+        .unwrap();
+
+    // Not in local library, but present in the open book: overwrite=false must return Conflict.
+    let err = lib
+        .install_craft_asset_bytes(
+            &mut session,
+            &mut lib_ids,
+            "initials",
+            "init-a",
+            "A.svg",
+            svg_new.to_vec(),
+            false,
+        )
+        .expect_err("embedded session asset collision must fail without overwrite");
+    assert!(
+        matches!(err, HostOpError::Conflict(_)),
+        "expected HostOpError::Conflict, got {err:?}"
+    );
+    assert!(err.contains("already exists in the open book"));
+    assert_eq!(
+        session.get_asset(&AssetId("init-a".into())).unwrap().1,
+        svg_embedded
+    );
+
+    // With overwrite=true it replaces cleanly and enters the local library.
+    lib.install_craft_asset_bytes(
+        &mut session,
+        &mut lib_ids,
+        "initials",
+        "init-a",
+        "A.svg",
+        svg_new.to_vec(),
+        true,
+    )
+    .expect("overwrite embedded session asset");
+    assert_eq!(
+        session.get_asset(&AssetId("init-a".into())).unwrap().1,
+        svg_new
+    );
+    assert_eq!(lib.list().initials, vec!["init-a"]);
+
+    let _ = fs::remove_dir_all(&tmp);
+}

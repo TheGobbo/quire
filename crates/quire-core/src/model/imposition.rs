@@ -4,6 +4,8 @@ use super::layout::{PageDirection, format_f64_compact};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 pub const MAX_CUSTOM_SIGNATURES: usize = 512;
+/// Maximum total inward creep compensation (mm), shared by validation and auto-creep capping.
+pub const MAX_CREEP_MM: f64 = 15.0;
 
 #[cfg(feature = "schemars")]
 pub(crate) fn custom_signatures_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -121,6 +123,19 @@ pub enum ScalingMode {
     Original,
     /// Scale proportionally (up or down, never distorting aspect ratio) to fit the cell minus sheet margin.
     Fit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CreepMode {
+    /// Use `creep_mm` as the total creep (default).
+    #[default]
+    Manual,
+    /// Derive the total creep from the paper caliper and the largest signature of the plan:
+    /// one caliper per bifolium. `creep_mm` is kept but not applied.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -384,8 +399,12 @@ pub struct ImpositionSpec {
     #[serde(default = "default_true")]
     pub reverse_manual_backs: bool,
     /// Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
+    /// Applied when `creep_mode` is `manual`.
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
     pub creep_mm: f64,
+    /// `manual` applies `creep_mm`; `auto` derives the total from the paper caliper and the plan.
+    #[serde(default)]
+    pub creep_mode: CreepMode,
     /// Back-side registration calibration offsets (mm).
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_x_mm: f64,
@@ -509,9 +528,10 @@ impl ImpositionSpec {
                 }
             }
         }
-        if !self.creep_mm.is_finite() || !(0.0..=15.0).contains(&self.creep_mm) {
+        if !self.creep_mm.is_finite() || !(0.0..=MAX_CREEP_MM).contains(&self.creep_mm) {
             return Err(format!(
-                "creep_mm must be between 0 and 15 mm (got {})",
+                "creep_mm must be between 0 and {} mm (got {})",
+                format_f64_compact(MAX_CREEP_MM),
                 format_f64_compact(self.creep_mm)
             ));
         }
@@ -583,6 +603,7 @@ impl Default for ImpositionSpec {
             duplex_mode: DuplexMode::Duplex,
             reverse_manual_backs: true,
             creep_mm: 0.0,
+            creep_mode: CreepMode::Manual,
             back_offset_x_mm: 0.0,
             back_offset_y_mm: 0.0,
             sheet_margin_mm: 0.0,

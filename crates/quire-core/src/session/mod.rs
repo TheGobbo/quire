@@ -264,18 +264,12 @@ impl QuireSession {
             .map(|a| (a.mime.as_str(), a.bytes.as_slice()))
     }
 
-    /// Returns the sorted list of custom craft asset IDs (initials/ornaments) available
-    /// in the active project.
-    pub fn custom_asset_ids(&self) -> Vec<String> {
-        let Some(project) = self.project.as_ref() else {
-            return Vec::new();
-        };
-        project
-            .custom_assets
-            .items
-            .keys()
-            .map(|id| id.0.clone())
-            .collect()
+    /// Returns whether the active project currently holds a custom craft asset with `id`
+    /// (embedded in the opened `.quire` archive or synced from the local library).
+    pub fn has_custom_asset(&self, id: &str) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|p| p.custom_assets.get(&AssetId(id.to_string())).is_some())
     }
 
     /// Inserts a reusable craft asset into the active project only if that `AssetId`
@@ -1229,7 +1223,7 @@ mod tests {
         assert!(session.nudge_cache.is_none());
         assert!(session.archive_fonts.is_empty());
         assert!(session.get_asset(&fig).is_none());
-        assert!(session.custom_asset_ids().is_empty());
+        assert!(!session.has_custom_asset("orn-1"));
 
         // Session-level fonts and settings remain intact.
         assert_eq!(session.font_families(), families_before);

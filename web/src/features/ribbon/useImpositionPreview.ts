@@ -20,7 +20,7 @@ interface InternalState {
 }
 
 /**
- * Fetches live sheet geometry, print marks, signature plan, feed order, and summary directly from
+ * Fetches live sheet geometry, print marks, signature plan, creep ladder, and summary directly from
  * the Rust engine (`preview_imposition`). Keeps the last resolved preview visible while a new edit
  * is in flight so live controls never flicker, drops out-of-order responses, and exposes `fresh`
  * so actions that write engine state (like the Booklet preset) never read a lagging plan.

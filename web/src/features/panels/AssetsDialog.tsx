@@ -2,10 +2,11 @@ import { Check, DropCap, ExternalLink, Fleuron, Trash2, Type, Upload } from '@/u
 import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_FONT_FAMILY,
+  fontFileFamily,
   removesLastFontFace,
   summarizeRegisteredFamilies,
 } from '@/client/fontSummary';
-import type { ImageDiagnostic, ImageRole } from '@/client/types';
+import type { ImageDiagnostic, ImageRole, LayoutSpec, VolumeSettingsView } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
@@ -68,6 +69,46 @@ function isZipFilename(name: string): boolean {
   return name.toLowerCase().endsWith('.zip');
 }
 
+type FamiliesByFile = Readonly<Record<string, readonly string[]>> | undefined;
+
+/**
+ * The user's font files grouped by the family names the core parsed from each, so a collection
+ * with several families is one group. A file the core never parsed falls back to the loaded
+ * family its name matches, and a file with no known family stands alone under its name.
+ */
+export function groupFontFiles(
+  files: readonly string[],
+  families: readonly string[],
+  familiesByFile: FamiliesByFile,
+): Array<{ family: string; files: string[] }> {
+  const groups = new Map<string, string[]>();
+  for (const file of files) {
+    const parsed =
+      familiesByFile && Object.hasOwn(familiesByFile, file) ? familiesByFile[file] : null;
+    const family = parsed
+      ? parsed.join(', ') || file
+      : (fontFileFamily(file, families) ?? file);
+    groups.set(family, [...(groups.get(family) ?? []), file]);
+  }
+  return Array.from(groups, ([family, groupFiles]) => ({ family, files: groupFiles })).sort(
+    (a, b) => a.family.localeCompare(b.family),
+  );
+}
+
+/** True when removing every file in `removed` leaves the book without a face of `family`. */
+export function removesFontFamily(
+  removed: readonly string[],
+  family: string,
+  files: readonly string[],
+  families: readonly string[],
+  familiesByFile: FamiliesByFile,
+): boolean {
+  const kept = files.filter((f) => !removed.includes(f));
+  return removed.some((file) =>
+    removesLastFontFace(file, family, [...kept, file], families, familiesByFile),
+  );
+}
+
 interface InitialUploadItem {
   assetId: string;
   letter: string;
@@ -84,20 +125,79 @@ type PendingOverwrite =
       fresh: File[];
       remainingZips: File[];
     }
-  | { kind: 'ornament'; assetId: string; file: File }
+  | { kind: 'ornament'; assetId: string; file: File; inBook?: boolean }
   | {
       kind: 'initials';
       items: InitialUploadItem[];
       conflicts: InitialUploadItem[];
       fresh: InitialUploadItem[];
+      inBook?: boolean;
     };
 
 type GuardedAssetCategory = 'fonts' | 'initials' | 'ornaments';
 
-interface PendingRemoveInUse {
+interface PendingRemoveConfirm {
   category: GuardedAssetCategory;
-  assetId: string;
+  assetIds: string[];
+  name: string;
   usages: string[];
+  affectedVolumes: VolumeSettingsView[];
+}
+
+/** Builds the typography patch that unlinks `assetIds` from one volume's layout, or null when unused. */
+export function buildUnlinkPatch(
+  category: GuardedAssetCategory,
+  assetIds: readonly string[],
+  layout: LayoutSpec,
+  fontRemovalUnsets: (ids: readonly string[], family: string | null | undefined) => boolean,
+): Record<string, unknown> | null {
+  const patch: Record<string, unknown> = {};
+  if (category === 'fonts') {
+    if (fontRemovalUnsets(assetIds, layout.font_family)) {
+      patch.font_family = DEFAULT_FONT_FAMILY;
+    }
+    if (
+      layout.drop_cap.mode === 'typographic' &&
+      fontRemovalUnsets(assetIds, layout.drop_cap.font_family)
+    ) {
+      patch.drop_cap = { ...layout.drop_cap, font_family: null };
+    }
+  }
+  if (
+    category === 'ornaments' &&
+    layout.scene_break_asset &&
+    assetIds.includes(layout.scene_break_asset)
+  ) {
+    patch.scene_break_asset = null;
+  }
+  if (category === 'initials') {
+    if (layout.drop_cap.mode === 'woodcut_images') {
+      const remaining = Object.fromEntries(
+        Object.entries(layout.drop_cap.assets_by_letter).filter(([, id]) => !assetIds.includes(id)),
+      );
+      if (Object.keys(remaining).length !== Object.keys(layout.drop_cap.assets_by_letter).length) {
+        patch.drop_cap =
+          Object.keys(remaining).length > 0
+            ? {
+                mode: 'woodcut_images',
+                assets_by_letter: remaining,
+                lines: layout.drop_cap.lines,
+                gap_mm: layout.drop_cap.gap_mm,
+              }
+            : { mode: 'none' };
+      }
+    }
+    const ovPatch: Record<string, { drop_cap_asset: null }> = {};
+    for (const [nid, ov] of Object.entries(layout.chapter_overrides)) {
+      if (ov.drop_cap_asset && assetIds.includes(ov.drop_cap_asset)) {
+        ovPatch[nid] = { drop_cap_asset: null };
+      }
+    }
+    if (Object.keys(ovPatch).length > 0) {
+      patch.chapter_overrides = ovPatch;
+    }
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
 }
 
 function AssetThumb({
@@ -129,6 +229,7 @@ export function AssetsDialog() {
   const {
     runtime,
     client,
+    projectGen,
     structure,
     volumeSettings,
     assetsOpen,
@@ -138,12 +239,13 @@ export function AssetsDialog() {
     registerUserFont,
     registerCraftAsset,
     registerCraftAssetsBatch,
-    removeLocalAsset,
+    removeLocalAssets,
     updateTypography,
     pushToast,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     client: s.client,
+    projectGen: s.projectGen,
     structure: s.structure,
     volumeSettings: s.volumeSettings,
     assetsOpen: s.assetsOpen,
@@ -153,7 +255,7 @@ export function AssetsDialog() {
     registerUserFont: s.registerUserFont,
     registerCraftAsset: s.registerCraftAsset,
     registerCraftAssetsBatch: s.registerCraftAssetsBatch,
-    removeLocalAsset: s.removeLocalAsset,
+    removeLocalAssets: s.removeLocalAssets,
     updateTypography: s.updateTypography,
     pushToast: s.pushToast,
   }));
@@ -162,6 +264,12 @@ export function AssetsDialog() {
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
   const initialInputRef = useRef<HTMLInputElement | null>(null);
   const bulkInitialsInputRef = useRef<HTMLInputElement | null>(null);
+  const assetsOpenRef = useRef(assetsOpen);
+  const projectGenRef = useRef(projectGen);
+  useEffect(() => {
+    assetsOpenRef.current = assetsOpen;
+    projectGenRef.current = projectGen;
+  }, [assetsOpen, projectGen]);
   const [ornamentId, setOrnamentIdText] = useState('');
   const [ornamentIdDirty, setOrnamentIdDirty, isOrnamentIdDirty] = useDirtyState();
   const setOrnamentId = (next: string) => {
@@ -172,7 +280,9 @@ export function AssetsDialog() {
   const [initialLetter, setInitialLetter] = useState('A');
   const [thumbRev, setThumbRev] = useState(0);
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
-  const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveInUse | null>(null);
+  const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
+  const [removingInUse, setRemovingInUse] = useState(false);
+  const removingInUseRef = useRef(false);
 
   useEffect(() => {
     if (assetsOpen) {
@@ -190,12 +300,17 @@ export function AssetsDialog() {
   const fonts = localAssets?.fonts ?? [];
   const initials = localAssets?.initials ?? [];
   const ornaments = localAssets?.ornaments ?? [];
+  const fontGroups = groupFontFiles(
+    fonts,
+    localAssets?.loaded_font_families ?? [],
+    localAssets?.font_families,
+  );
 
-  /** True when removing font file `file` leaves the book without a face of `family`. */
-  const fontRemovalUnsets = (file: string, family: string | null | undefined): boolean =>
+  /** True when removing font files `files` leaves the book without a face of `family`. */
+  const fontRemovalUnsets = (files: readonly string[], family: string | null | undefined) =>
     family
-      ? removesLastFontFace(
-          file,
+      ? removesFontFamily(
+          files,
           family,
           fonts,
           localAssets?.loaded_font_families ?? [],
@@ -203,36 +318,41 @@ export function AssetsDialog() {
         )
       : false;
 
-  const findAssetUsages = (category: GuardedAssetCategory, assetId: string): string[] => {
-    if (!canTypeset) return [];
-    const layout = volumeSettings?.layout;
-    if (!layout) return [];
+  const layoutUsages = (
+    category: GuardedAssetCategory,
+    assetIds: readonly string[],
+    layout: LayoutSpec,
+  ): string[] => {
     const uses: string[] = [];
     if (category === 'fonts') {
-      if (fontRemovalUnsets(assetId, layout.font_family)) {
+      if (fontRemovalUnsets(assetIds, layout.font_family)) {
         uses.push(t('assets.usageBodyFont'));
       }
       if (
         layout.drop_cap.mode === 'typographic' &&
-        fontRemovalUnsets(assetId, layout.drop_cap.font_family)
+        fontRemovalUnsets(assetIds, layout.drop_cap.font_family)
       ) {
         uses.push(t('assets.usageDropCapFont'));
       }
     }
-    if (category === 'ornaments' && layout.scene_break_asset === assetId) {
+    if (
+      category === 'ornaments' &&
+      layout.scene_break_asset &&
+      assetIds.includes(layout.scene_break_asset)
+    ) {
       uses.push(t('assets.usageSceneBreak'));
     }
     if (category === 'initials') {
       if (layout.drop_cap.mode === 'woodcut_images') {
         const letters = Object.entries(layout.drop_cap.assets_by_letter)
-          .filter(([, id]) => id === assetId)
+          .filter(([, id]) => assetIds.includes(id))
           .map(([ch]) => ch);
         if (letters.length > 0) {
           uses.push(t('assets.usageWoodcut', { letters: letters.join(', ') }));
         }
       }
       const chOvCount = Object.values(layout.chapter_overrides).filter(
-        (ov) => ov.drop_cap_asset === assetId,
+        (ov) => ov.drop_cap_asset && assetIds.includes(ov.drop_cap_asset),
       ).length;
       if (chOvCount > 0) {
         uses.push(tp('assets.usageChapterOverride', chOvCount));
@@ -241,71 +361,114 @@ export function AssetsDialog() {
     return uses;
   };
 
-  const requestRemoveAsset = (category: GuardedAssetCategory, assetId: string) => {
-    const usages = findAssetUsages(category, assetId);
-    if (usages.length > 0) {
-      setPendingRemoveInUse({ category, assetId, usages });
-      return;
+  // Each physical book has its own layout, so a multi-book project reads every book's settings.
+  // Fail closed when any book cannot be read so an in-use asset is never removed silently.
+  const findAssetUsages = async (
+    category: GuardedAssetCategory,
+    assetIds: readonly string[],
+  ): Promise<{ ok: true; usages: string[]; affectedVolumes: VolumeSettingsView[] } | { ok: false }> => {
+    if (!canTypeset || !volumeSettings) return { ok: true, usages: [], affectedVolumes: [] };
+    const otherIds = (structure?.volumes ?? [])
+      .map((v) => v.volume_id)
+      .filter((id) => id !== volumeSettings.volume_id);
+    if (!client || otherIds.length === 0) {
+      const uses = layoutUsages(category, assetIds, volumeSettings.layout);
+      return {
+        ok: true,
+        usages: uses,
+        affectedVolumes: uses.length > 0 ? [volumeSettings] : [],
+      };
     }
-    void removeLocalAsset(category, assetId);
+    let others: VolumeSettingsView[];
+    try {
+      others = await Promise.all(otherIds.map((id) => client.getVolumeSettings(id)));
+    } catch {
+      return { ok: false };
+    }
+    const ordered = [volumeSettings, ...others].sort((a, b) => a.volume_id - b.volume_id);
+    const usages: string[] = [];
+    const affectedVolumes: VolumeSettingsView[] = [];
+    for (const vs of ordered) {
+      const uses = layoutUsages(category, assetIds, vs.layout);
+      if (uses.length > 0) {
+        affectedVolumes.push(vs);
+        for (const use of uses) {
+          usages.push(t('common.colonPair', { a: t('pane.volBadge', { id: vs.volume_id }), b: use }));
+        }
+      }
+    }
+    return { ok: true, usages, affectedVolumes };
+  };
+
+  // The usage lookup reads other books asynchronously; a second click meanwhile is ignored.
+  const removeRequestRef = useRef(false);
+  const requestRemoveAsset = async (
+    category: GuardedAssetCategory,
+    assetIds: string[],
+    name: string,
+  ) => {
+    if (removeRequestRef.current) return;
+    removeRequestRef.current = true;
+    const gen = projectGenRef.current;
+    try {
+      const result = await findAssetUsages(category, assetIds);
+      if (!assetsOpenRef.current || projectGenRef.current !== gen) return;
+      if (!result.ok) {
+        pushToast('danger', t('assets.usageCheckFailed', { id: name }));
+        return;
+      }
+      if (result.usages.length > 0 || (category === 'fonts' && assetIds.length > 1)) {
+        setPendingRemoveInUse({
+          category,
+          assetIds,
+          name,
+          usages: result.usages,
+          affectedVolumes: result.affectedVolumes,
+        });
+        return;
+      }
+      await removeLocalAssets(category, assetIds, name);
+    } finally {
+      removeRequestRef.current = false;
+    }
+  };
+
+  /** Unlinks the asset from every affected book, then removes it. True when all succeed. */
+  const unlinkAndRemove = async (target: PendingRemoveConfirm): Promise<boolean> => {
+    const gen = projectGenRef.current;
+    for (const vol of target.affectedVolumes) {
+      if (projectGenRef.current !== gen) return false;
+      const patch = buildUnlinkPatch(
+        target.category,
+        target.assetIds,
+        vol.layout,
+        fontRemovalUnsets,
+      );
+      if (patch) {
+        const updated = await updateTypography(
+          patch as Parameters<typeof updateTypography>[0],
+          true,
+          { volumeId: vol.volume_id },
+        );
+        if (!updated) return false;
+      }
+    }
+    if (projectGenRef.current !== gen) return false;
+    return removeLocalAssets(target.category, target.assetIds, target.name);
   };
 
   const confirmRemoveInUseAsset = async () => {
     const target = pendingRemoveInUse;
-    if (!target) return;
-    setPendingRemoveInUse(null);
-    const layout = volumeSettings?.layout;
-    if (layout) {
-      const patch: Parameters<typeof updateTypography>[0] = {};
-      if (target.category === 'fonts') {
-        if (fontRemovalUnsets(target.assetId, layout.font_family)) {
-          patch.font_family = DEFAULT_FONT_FAMILY;
-        }
-        if (
-          layout.drop_cap.mode === 'typographic' &&
-          fontRemovalUnsets(target.assetId, layout.drop_cap.font_family)
-        ) {
-          patch.drop_cap = { ...layout.drop_cap, font_family: null };
-        }
-      }
-      if (target.category === 'ornaments' && layout.scene_break_asset === target.assetId) {
-        patch.scene_break_asset = null;
-      }
-      if (target.category === 'initials') {
-        if (layout.drop_cap.mode === 'woodcut_images') {
-          const remaining = Object.fromEntries(
-            Object.entries(layout.drop_cap.assets_by_letter).filter(
-              ([, id]) => id !== target.assetId,
-            ),
-          );
-          if (Object.keys(remaining).length !== Object.keys(layout.drop_cap.assets_by_letter).length) {
-            patch.drop_cap =
-              Object.keys(remaining).length > 0
-                ? {
-                    mode: 'woodcut_images',
-                    assets_by_letter: remaining,
-                    lines: layout.drop_cap.lines,
-                    gap_mm: layout.drop_cap.gap_mm,
-                  }
-                : { mode: 'none' };
-          }
-        }
-        const ovPatch: Record<string, { drop_cap_asset: null }> = {};
-        for (const [nid, ov] of Object.entries(layout.chapter_overrides)) {
-          if (ov.drop_cap_asset === target.assetId) {
-            ovPatch[nid] = { drop_cap_asset: null };
-          }
-        }
-        if (Object.keys(ovPatch).length > 0) {
-          patch.chapter_overrides = ovPatch;
-        }
-      }
-      if (Object.keys(patch).length > 0) {
-        const updated = await updateTypography(patch);
-        if (!updated) return;
-      }
+    if (!target || removingInUseRef.current) return;
+    removingInUseRef.current = true;
+    setRemovingInUse(true);
+    try {
+      const removed = await unlinkAndRemove(target);
+      if (removed) setPendingRemoveInUse(null);
+    } finally {
+      removingInUseRef.current = false;
+      setRemovingInUse(false);
     }
-    await removeLocalAsset(target.category, target.assetId);
   };
 
   const syncActiveWoodcutLetters = async (allInitialIds: string[]) => {
@@ -347,7 +510,16 @@ export function AssetsDialog() {
   const commitInitialsUpload = async (items: InitialUploadItem[], overwrite: boolean) => {
     if (items.length === 0) return;
     if (items.length === 1) {
-      const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite);
+      const ok = await registerCraftAsset('initials', items[0].assetId, items[0].file, overwrite, {
+        onConflict: () =>
+          setPendingOverwrite({
+            kind: 'initials',
+            items,
+            conflicts: items,
+            fresh: [],
+            inBook: true,
+          }),
+      });
       if (!ok) return;
       await syncActiveWoodcutLetters([...initials, items[0].assetId]);
     } else {
@@ -355,6 +527,21 @@ export function AssetsDialog() {
         'initials',
         items.map((x) => ({ assetId: x.assetId, file: x.file })),
         overwrite,
+        {
+          onConflicts: (conflictIds) => {
+            const setIds = new Set(conflictIds);
+            const conflicted = items.filter((x) => setIds.has(x.assetId));
+            if (conflicted.length > 0) {
+              setPendingOverwrite({
+                kind: 'initials',
+                items: conflicted,
+                conflicts: conflicted,
+                fresh: [],
+                inBook: true,
+              });
+            }
+          },
+        },
       );
       if (registered.length > 0) {
         await syncActiveWoodcutLetters([...initials, ...registered]);
@@ -505,7 +692,9 @@ export function AssetsDialog() {
 
   // The typed name is the user's draft: it clears only once the ornament is saved under it.
   const registerOrnament = async (assetId: string, file: File, overwrite: boolean) => {
-    const ok = await registerCraftAsset('ornaments', assetId, file, overwrite);
+    const ok = await registerCraftAsset('ornaments', assetId, file, overwrite, {
+      onConflict: () => setPendingOverwrite({ kind: 'ornament', assetId, file, inBook: true }),
+    });
     if (!ok) return;
     setThumbRev((n) => n + 1);
     setOrnamentId('');
@@ -616,18 +805,19 @@ export function AssetsDialog() {
                   <Type size={15} aria-hidden="true" /> {t('assets.fontsSection')}
                 </h3>
                 <div className={styles.optHint}>{t('assets.fontsHint')}</div>
+              </div>
+              <div className={styles.ribbonRow}>
                 <a
                   href="https://fonts.google.com/"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="assets-google-fonts-link"
+                  data-q-tip={t('assets.browseGoogleFonts')}
                   className={localStyles.externalLink}
                 >
-                  <span>{t('assets.browseGoogleFonts')}</span>
-                  <ExternalLink size={12} aria-hidden="true" />
+                  <span>{t('assets.googleFonts')}</span>
+                  <ExternalLink size={13} aria-hidden="true" />
                 </a>
-              </div>
-              <div>
                 <input
                   ref={fontInputRef}
                   type="file"
@@ -654,31 +844,38 @@ export function AssetsDialog() {
               </div>
             </div>
 
-            <div className={styles.formRow}>
-              {(localAssets?.loaded_font_families ?? []).map((fam) => (
-                <QBadge key={fam} tone="accent">
-                  {fam}
-                </QBadge>
-              ))}
-            </div>
-
-            {canRemove && fonts.length > 0 && (
+            {fontGroups.length === 0 ? (
+              <span className={styles.optHint}>{t('assets.empty')}</span>
+            ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {fonts.map((f) => (
-                  <div key={f} className={styles.diagRow}>
-                    <span>{f}</span>
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      icon={<Trash2 size={12} />}
-                      ariaLabel={t('assets.removeFontAria', { name: f })}
-                      testId={`remove-font-${f}`}
-                      onClick={() => requestRemoveAsset('fonts', f)}
-                    >
-                      {t('common.remove')}
-                    </QButton>
-                  </div>
-                ))}
+                {fontGroups.map(({ family, files }, idx) => {
+                  const filesId = `assets-font-files-${idx}`;
+                  const fileList = files.join(', ');
+                  return (
+                    <div key={family} className={styles.diagRow} data-testid={`assets-font-${family}`}>
+                      <span data-q-tip={fileList}>
+                        {family}{' '}
+                        <span className={styles.optHint}>{tp('assets.fontFiles', files.length)}</span>
+                        <span id={filesId} className={localStyles.srOnly}>
+                          {` (${fileList})`}
+                        </span>
+                      </span>
+                      {canRemove && (
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          icon={<Trash2 size={12} />}
+                          ariaLabel={t('assets.removeFontAria', { name: family })}
+                          ariaDescribedBy={filesId}
+                          testId={`remove-font-${family}`}
+                          onClick={() => void requestRemoveAsset('fonts', files, family)}
+                        >
+                          {t('common.remove')}
+                        </QButton>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -778,7 +975,7 @@ export function AssetsDialog() {
                             size="xs"
                             ariaLabel={t('assets.removeOrnamentAria', { id })}
                             icon={<Trash2 size={12} />}
-                            onClick={() => requestRemoveAsset('ornaments', id)}
+                            onClick={() => void requestRemoveAsset('ornaments', [id], id)}
                           />
                         )}
                       </div>
@@ -885,7 +1082,7 @@ export function AssetsDialog() {
                           size="xs"
                           ariaLabel={t('assets.removeInitialAria', { id })}
                           icon={<Trash2 size={12} />}
-                          onClick={() => requestRemoveAsset('initials', id)}
+                          onClick={() => void requestRemoveAsset('initials', [id], id)}
                         />
                       )}
                     </div>
@@ -897,29 +1094,41 @@ export function AssetsDialog() {
         </div>
       </QDialog>
 
-      {/* In-Use Asset Removal Confirmation Dialog */}
+      {/* Asset Removal Confirmation Dialog (in-use unlink or multi-file font family delete) */}
       <QDialog
         open={Boolean(pendingRemoveInUse)}
         onOpenChange={(open) => {
-          if (!open) setPendingRemoveInUse(null);
+          if (!open && !removingInUseRef.current) setPendingRemoveInUse(null);
         }}
-        title={t('assets.removeInUseTitle')}
+        title={
+          pendingRemoveInUse && pendingRemoveInUse.usages.length === 0
+            ? t('assets.removeFontFamilyTitle')
+            : t('assets.removeInUseTitle')
+        }
         size="sm"
         testId="assets-remove-inuse-confirm"
         confirm
         footer={
           pendingRemoveInUse && (
             <>
-              <QButton variant="secondary" size="sm" onClick={() => setPendingRemoveInUse(null)}>
+              <QButton
+                variant="secondary"
+                size="sm"
+                disabled={removingInUse}
+                onClick={() => setPendingRemoveInUse(null)}
+              >
                 {t('common.cancel')}
               </QButton>
               <QButton
                 variant="danger"
                 size="sm"
                 testId="confirm-remove-inuse-asset"
+                busy={removingInUse}
                 onClick={() => void confirmRemoveInUseAsset()}
               >
-                {t('assets.unlinkAndRemove')}
+                {pendingRemoveInUse.usages.length > 0
+                  ? t('assets.unlinkAndRemove')
+                  : t('common.remove')}
               </QButton>
             </>
           )
@@ -927,10 +1136,16 @@ export function AssetsDialog() {
       >
         {pendingRemoveInUse && (
           <p className={styles.preflightLead}>
-            {t('assets.removeInUseBody', {
-              id: pendingRemoveInUse.assetId,
-              usages: pendingRemoveInUse.usages.join(', '),
-            })}
+            {pendingRemoveInUse.usages.length > 0
+              ? t('assets.removeInUseBody', {
+                  id: pendingRemoveInUse.name,
+                  usages: pendingRemoveInUse.usages.join(', '),
+                })
+              : t('assets.removeFontFamilyBody', {
+                  id: pendingRemoveInUse.name,
+                  count: pendingRemoveInUse.assetIds.length,
+                  files: pendingRemoveInUse.assetIds.join(', '),
+                })}
           </p>
         )}
       </QDialog>
@@ -1022,15 +1237,25 @@ export function AssetsDialog() {
                             : pendingOverwrite.conflicts.map((f) => f.name).join(', '),
                       })
                   : pendingOverwrite.kind === 'ornament'
-                    ? t('assets.overwriteSingle', {
-                        id: pendingOverwrite.assetId,
-                        file: pendingOverwrite.file.name,
-                      })
+                    ? t(
+                        pendingOverwrite.inBook
+                          ? 'assets.overwriteInBook'
+                          : 'assets.overwriteSingle',
+                        {
+                          id: pendingOverwrite.assetId,
+                          file: pendingOverwrite.file.name,
+                        },
+                      )
                     : pendingOverwrite.items.length === 1
-                      ? t('assets.overwriteSingle', {
-                          id: pendingOverwrite.items[0].assetId,
-                          file: pendingOverwrite.items[0].file.name,
-                        })
+                      ? t(
+                          pendingOverwrite.inBook
+                            ? 'assets.overwriteInBook'
+                            : 'assets.overwriteSingle',
+                          {
+                            id: pendingOverwrite.items[0].assetId,
+                            file: pendingOverwrite.items[0].file.name,
+                          },
+                        )
                       : t('assets.overwriteBulk', {
                           count: pendingOverwrite.conflicts.length,
                           ids: pendingOverwrite.conflicts.map((c) => c.letter).join(', '),

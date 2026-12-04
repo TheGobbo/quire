@@ -115,7 +115,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
 
     // 5. CTA: Try the Tutorial -> /studio?tutorial=1 auto-loads tutorial & strips query string.
     await page.getByTestId('landing-try-tutorial').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man', {
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost', {
       timeout: 40_000,
     });
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');

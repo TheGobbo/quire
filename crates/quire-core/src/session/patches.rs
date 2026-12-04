@@ -6,9 +6,9 @@ use crate::diagnostics::StructuredWarning;
 use crate::edit::BoilerplateCandidate;
 use crate::images::ImageDiagnostic;
 use crate::impose::{
-    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, ImpositionSummary,
-    MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
-    SignaturePlan, SourceRotation,
+    BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec,
+    ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
+    SewingMarksMode, SignaturePlan, SourceRotation,
 };
 use crate::model::{
     AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, LayoutSpec, NodeId, NodeKind,
@@ -348,6 +348,8 @@ pub struct ImpositionPatch {
     /// Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
     pub creep_mm: Option<f64>,
+    /// `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
+    pub creep_mode: Option<CreepMode>,
     /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_x_mm: Option<f64>,

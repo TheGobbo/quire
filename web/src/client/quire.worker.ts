@@ -751,7 +751,14 @@ async function handleCall(
         // mirrors crates/quire-cli/src/assets/mod.rs
         throw new QuireError(
           `asset '${assetId}' already exists in ${category}; pass overwrite: true or remove it first`,
-          'invalid_input',
+          'asset_exists',
+        );
+      }
+      if (!overwrite && s.has_project() && !s.is_pdf() && s.has_custom_asset(assetId)) {
+        // mirrors crates/quire-cli/src/assets/mod.rs
+        throw new QuireError(
+          `asset '${assetId}' already exists in the open book; pass overwrite: true or remove it first`,
+          'asset_exists',
         );
       }
       // Validate image upfront even before a book is open (matches Native local_assets).
@@ -772,20 +779,11 @@ async function handleCall(
       return { value: removedLocal };
     }
     case 'listLocalAssets': {
-      const sessionCustomIds: string[] = s.has_project() ? JSON.parse(s.custom_asset_ids()) : [];
-      const initials = new Set(registeredCustomAssets.initials.keys());
-      const ornaments = new Set(registeredCustomAssets.ornaments.keys());
-      const pages = new Set(registeredCustomAssets.pages.keys());
-      for (const cid of sessionCustomIds) {
-        if (initials.has(cid) || ornaments.has(cid) || pages.has(cid)) continue;
-        if (/^init-[a-z]$/i.test(cid)) {
-          initials.add(cid);
-        } else if (cid.startsWith('page-')) {
-          pages.add(cid);
-        } else {
-          ornaments.add(cid);
-        }
-      }
+      // The library only, as native lists its asset folders: an asset embedded in the open book
+      // but absent from the library is not listed, since Remove could never delete it.
+      const initials = registeredCustomAssets.initials.keys();
+      const ornaments = registeredCustomAssets.ornaments.keys();
+      const pages = registeredCustomAssets.pages.keys();
       const fontFamilies: Record<string, string[]> = {};
       for (const [filename, families] of registeredUserFonts) {
         if (families) fontFamilies[filename] = families;

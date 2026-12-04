@@ -37,10 +37,13 @@ import {
 import {
   playConfettiSound,
   preloadConfettiSound,
+  primeConfettiSound,
   stopConfettiSound,
 } from './confettiSound';
 import {
+  arrowEdge,
   type Box,
+  centerLayout,
   clampLayout,
   computeLayout,
   type DialogBounds,
@@ -62,6 +65,7 @@ import {
   firstChapterId,
   focusStepContext,
   keepClearForStep,
+  leaveTour,
   NO_DOM_FLAGS,
   resolveStep,
   sameFlags,
@@ -123,10 +127,10 @@ function findVisibleTarget(
   return null;
 }
 
-/** Visible boxes of the regions the floating card never covers for the given tour step. */
-function keepClearRects(stepIndex: number): RectLike[] {
+/** Visible boxes of the elements matching `selectors`, clipped by their scroll containers. */
+function regionRects(selectors: readonly string[]): RectLike[] {
   const rects: RectLike[] = [];
-  for (const sel of keepClearForStep(stepIndex)) {
+  for (const sel of selectors) {
     for (const el of document.querySelectorAll(sel)) {
       const raw = el.getBoundingClientRect();
       if (raw.width <= 0 || raw.height <= 0) continue;
@@ -204,6 +208,8 @@ function publishRightLane(on: boolean): boolean {
  * target/card/viewport resizes, scrolls, or transitions (coalesced into one animation frame),
  * keeping idle CPU at zero. While `frozen` (a step just completed) the card holds still unless
  * a modal dialog opens or resizes, in which case it immediately docks clear of the dialog.
+ * With `centerIdle` (the last step) a card with no target and no dialog sits centred, on every
+ * viewport, instead of in the corner or the phone banner.
  */
 function useTourLayout(
   stepIndex: number,
@@ -212,6 +218,7 @@ function useTourLayout(
   layerRef: RefObject<HTMLElement | null>,
   cardRef: RefObject<HTMLElement | null>,
   frozen: boolean,
+  centerIdle: boolean,
   setFlags: Dispatch<SetStateAction<DomFlags>>,
 ): { layout: TourLayout | null; infoRing: Box | null; remeasure: () => void } {
   const [layout, setLayout] = useState<TourLayout | null>(null);
@@ -252,6 +259,7 @@ function useTourLayout(
     if (!selectorsKey) return;
 
     const selectors = selectorsKey.split('\n').filter(Boolean);
+    const keepClear = keepClearForStep(stepIndex);
 
     if (frozen) {
       let frame = 0;
@@ -289,6 +297,18 @@ function useTourLayout(
 
         if (!dialog) {
           const cardW = tourCardWidth(false, viewport);
+          const measured = () =>
+            computeLayout(
+              findVisibleTarget(selectors)?.rect ?? null,
+              cardW,
+              floatingHeight.current,
+              null,
+              openRightPanelRect(),
+              viewport,
+              openRibbonPanelBottom(),
+              regionRects(keepClear.strict),
+              regionRects(keepClear.yielding),
+            );
           if (last?.docked) {
             publishRightLane(false);
             const saved = preDialogLayoutRef.current;
@@ -299,16 +319,7 @@ function useTourLayout(
               saved.viewport.height === viewport.height;
             const restored = sameSaved
               ? clampLayout(saved.layout, cardW, floatingHeight.current, viewport)
-              : computeLayout(
-                  findVisibleTarget(selectors)?.rect ?? null,
-                  cardW,
-                  floatingHeight.current,
-                  null,
-                  openRightPanelRect(),
-                  viewport,
-                  openRibbonPanelBottom(),
-                  keepClearRects(stepIndex),
-                );
+              : measured();
             if (!sameLayout(last, restored)) {
               last = restored;
               commitLayout(restored);
@@ -329,12 +340,16 @@ function useTourLayout(
             }
             return;
           }
-          if (last && last.placement !== 'banner') {
-            const clamped = clampLayout(last, cardW, floatingHeight.current, viewport);
-            if (!sameLayout(last, clamped)) {
-              last = clamped;
-              commitLayout(clamped);
-            }
+          // A step that completes before its first measure still gets a layout, so it shows.
+          const held =
+            last === null
+              ? measured()
+              : last.placement === 'banner'
+                ? last
+                : clampLayout(last, cardW, floatingHeight.current, viewport);
+          if (!sameLayout(last, held)) {
+            last = held;
+            commitLayout(held);
           }
           return;
         }
@@ -444,16 +459,25 @@ function useTourLayout(
       if (card && card.dataset.placement !== 'banner' && card.offsetHeight > 0) {
         floatingHeight.current = card.offsetHeight;
       }
-      const next = computeLayout(
-        rect,
-        tourCardWidth(Boolean(dialog), viewport),
-        floatingHeight.current,
-        dialog,
-        rightPanelRect,
-        viewport,
-        openRibbonPanelBottom(),
-        keepClearRects(stepIndex),
-      );
+      const next =
+        centerIdle && !rect && !dialog
+          ? centerLayout(
+              tourCardWidth(false, viewport),
+              floatingHeight.current,
+              viewport,
+              regionRects(keepClear.strict),
+            )
+          : computeLayout(
+              rect,
+              tourCardWidth(Boolean(dialog), viewport),
+              floatingHeight.current,
+              dialog,
+              rightPanelRect,
+              viewport,
+              openRibbonPanelBottom(),
+              regionRects(keepClear.strict),
+              regionRects(keepClear.yielding),
+            );
       if (!next.docked) {
         preDialogLayoutRef.current = { stepIndex, layout: next, viewport };
       }
@@ -521,6 +545,9 @@ function useTourLayout(
     document.addEventListener('transitionend', schedule, true);
     document.addEventListener('transitioncancel', schedule, true);
     document.addEventListener('animationend', schedule, true);
+    // The block holding focus is kept clear, and focus moves without any resize or mutation.
+    document.addEventListener('focusin', schedule);
+    document.addEventListener('focusout', schedule);
     schedule();
 
     return () => {
@@ -534,8 +561,10 @@ function useTourLayout(
       document.removeEventListener('transitionend', schedule, true);
       document.removeEventListener('transitioncancel', schedule, true);
       document.removeEventListener('animationend', schedule, true);
+      document.removeEventListener('focusin', schedule);
+      document.removeEventListener('focusout', schedule);
     };
-  }, [stepIndex, selectorsKey, infoSelector, layerRef, cardRef, frozen, setFlags, commitLayout]);
+  }, [stepIndex, selectorsKey, infoSelector, layerRef, cardRef, frozen, centerIdle, setFlags, commitLayout]);
   return { layout, infoRing, remeasure };
 }
 
@@ -771,6 +800,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     layerRef,
     cardRef,
     celebrating,
+    isLast,
     setDomFlags,
   );
   useBannerDock(active && layout?.placement === 'banner', cardRef, remeasure);
@@ -785,15 +815,43 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     return () => window.clearTimeout(id);
   }, [celebrating, stepIndex, setTourStep]);
 
+  // The horn's audio output is opened and its sample decoded on arrival at the last step (a page
+  // the user has already clicked may start audio) and again on each gesture there, so Finish
+  // starts it on a running context instead of clipping its opening.
   useEffect(() => {
-    if (active && isLast) {
-      preloadConfettiSound();
-    }
+    if (!active || !isLast || prefersReducedMotion()) return;
+    preloadConfettiSound();
+    if (navigator.userActivation?.hasBeenActive) primeConfettiSound();
+    window.addEventListener('pointerdown', primeConfettiSound, true);
+    window.addEventListener('keydown', primeConfettiSound, true);
+    return () => {
+      window.removeEventListener('pointerdown', primeConfettiSound, true);
+      window.removeEventListener('keydown', primeConfettiSound, true);
+    };
   }, [active, isLast]);
 
+  const exitTour = useCallback(
+    () =>
+      leaveTour(
+        isLast,
+        {
+          close: () => setTourStep(null),
+          celebrate: () => {
+            playConfettiSound();
+            onFinishBurst(Date.now());
+          },
+          announceDone: () => pushToast('ok', t(coarsePointer ? 'tour.doneTouch' : 'tour.done')),
+        },
+        prefersReducedMotion(),
+      ),
+    [isLast, setTourStep, onFinishBurst, pushToast, t, coarsePointer],
+  );
+
   // The first placement and transitions to or from the full-width top banner appear in place;
-  // only moves between floating/docked positions glide.
+  // only moves between floating/docked positions glide. A switch to or from the banner plays a
+  // short entrance where the card lands (`data-switch`, cleared when it ends) so the eye follows.
   const [settled, setSettled] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [prevPlacement, setPrevPlacement] = useState<Placement | null>(null);
   const currentPlacement = layout?.placement ?? null;
   if (currentPlacement !== prevPlacement) {
@@ -801,12 +859,26 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     if ((!currentPlacement || prevPlacement === 'banner' || currentPlacement === 'banner') && settled) {
       setSettled(false);
     }
+    if (!currentPlacement) {
+      setSwitching(false);
+    } else if (prevPlacement && (prevPlacement === 'banner' || currentPlacement === 'banner')) {
+      setSwitching(true);
+    }
   }
   useEffect(() => {
     if (!layout || settled) return;
     const id = window.requestAnimationFrame(() => setSettled(true));
     return () => window.cancelAnimationFrame(id);
   }, [layout, settled]);
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!switching || !el) return;
+    const onCancel = (e: Event) => {
+      if (e.target === el) setSwitching(false);
+    };
+    el.addEventListener('animationcancel', onCancel);
+    return () => el.removeEventListener('animationcancel', onCancel);
+  }, [switching]);
 
   useEffect(() => {
     if (!active) return;
@@ -825,11 +897,11 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
         (el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0,
       );
       if (openListbox) return;
-      setTourStep(null);
+      exitTour();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, setTourStep]);
+  }, [active, exitTour]);
 
   if (!active || tourStep === null || typeof document === 'undefined') return null;
   const ring = celebrating ? null : (layout?.ring ?? null);
@@ -862,10 +934,15 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
         ref={cardRef}
         className={styles.tourCard}
         data-placement={layout?.placement ?? 'corner'}
+        data-arrow-edge={arrowEdge(layout?.placement ?? 'corner') ?? 'none'}
         data-docked={layout?.docked ? 'true' : undefined}
         data-placed={layout ? 'true' : undefined}
         data-settled={settled ? 'true' : undefined}
+        data-switch={switching ? 'true' : undefined}
         data-celebrating={celebrating ? 'true' : undefined}
+        onAnimationEnd={(e) => {
+          if (e.target === e.currentTarget) setSwitching(false);
+        }}
         style={{
           top: layout?.card.top ?? 0,
           left: layout?.card.left ?? 0,
@@ -910,7 +987,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
             title={t('tour.exit')}
             testId="tour-exit"
             className={styles.tourClose}
-            onClick={() => setTourStep(null)}
+            onClick={exitTour}
           />
         </div>
 
@@ -953,18 +1030,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
             variant={resolved.done ? 'primary' : 'secondary'}
             size="xs"
             testId="tour-next"
-            onClick={() => {
-              if (isLast) {
-                if (!prefersReducedMotion()) {
-                  playConfettiSound();
-                  onFinishBurst(Date.now());
-                }
-                setTourStep(null);
-                pushToast('ok', t(coarsePointer ? 'tour.doneTouch' : 'tour.done'));
-              } else {
-                setTourStep(stepIndex + 1);
-              }
-            }}
+            onClick={() => (isLast ? exitTour() : setTourStep(stepIndex + 1))}
           >
             {isLast ? t('tour.finish') : t('tour.next')}
           </QButton>

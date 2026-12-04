@@ -46,7 +46,7 @@ export function PillDivider() {
 }
 
 /**
- * Shows or hides the non-printing guides (`.npGuide`, `.npGuideLine`) on the Sheets canvas and in
+ * Shows or hides the non-printing guides (`.npGuide`) on the Sheets canvas and in
  * the Impose options preview; persisted by the store.
  */
 export function GuidesToggle() {

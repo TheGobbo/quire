@@ -66,22 +66,60 @@ export interface ResolvedStep {
 }
 
 /**
- * Regions the floating card never covers: the navigation pane (view tabs, tree, exclude
- * toggles), the Text view manuscript (markup toggle, block action bars), the canvas pill (page
- * and zoom controls), and the empty-state Impose card of an un-imposed Sheets view. Every step
- * leaves the user free to work in all four. When a floating position cannot clear a region
- * without colliding with the ribbon, the card becomes the top banner (see `computeLayout`).
+ * Regions the floating card never covers, besides the ringed target: the navigation pane (view
+ * tabs, tree, exclude toggles), the manuscript block open in its editor (as the paragraph Step 2
+ * asks to fix), the canvas pill (page and zoom controls), and the empty-state Impose card of an
+ * un-imposed Sheets view. The rest of the manuscript may sit under the card. When no floating
+ * spot clears them all, the card becomes the top banner (see `computeLayout`).
  */
 export const TOUR_KEEP_CLEAR: readonly string[] = [
   '[data-testid="left-pane"]',
-  '[data-testid="manuscript-column"]',
+  '[data-testid^="block-card-"]:has([data-testid^="block-editor-"])',
   '[data-q-canvas-pill]',
   '[data-q-empty-card]',
 ];
 
-/** Keep-clear regions active for a step: Step 1 (Spread intro) only guards the left pane so exploring the Edit tab never shifts the ribbon down. */
-export function keepClearForStep(stepIndex: number): readonly string[] {
-  return stepIndex === STEP.turnPage ? ['[data-testid="left-pane"]'] : TOUR_KEEP_CLEAR;
+/**
+ * Regions the card keeps clear only while it can still sit at the normal gap from its target:
+ * the block holding focus, with its tools shown. A card pushed far off its target to spare them
+ * reads worse than one that covers part of them.
+ */
+export const TOUR_KEEP_CLEAR_NEAR: readonly string[] = ['[data-testid^="block-card-"]:focus-within'];
+
+/** Step 2 works on the chapter's first paragraph through save and Smart Typography preview. */
+const STEP2_PARAGRAPH = '[data-testid^="block-card-"][data-testid$="-0"]';
+
+/**
+ * Regions guarded on a step: `strict` ones are never covered, `yielding` ones only near the
+ * target (see `computeLayout`). Step 1 (Spread intro) only guards the left pane so exploring the
+ * Edit tab never shifts the ribbon down; Step 2 also guards its paragraph after focus leaves it.
+ */
+export function keepClearForStep(stepIndex: number): {
+  strict: readonly string[];
+  yielding: readonly string[];
+} {
+  if (stepIndex === STEP.turnPage) return { strict: ['[data-testid="left-pane"]'], yielding: [] };
+  if (stepIndex === STEP.editText) {
+    return { strict: TOUR_KEEP_CLEAR, yielding: [...TOUR_KEEP_CLEAR_NEAR, STEP2_PARAGRAPH] };
+  }
+  return { strict: TOUR_KEEP_CLEAR, yielding: TOUR_KEEP_CLEAR_NEAR };
+}
+
+export interface TourExitEffects {
+  close: () => void;
+  /** Confetti and the horn. */
+  celebrate: () => void;
+  announceDone: () => void;
+}
+
+/**
+ * Leaves the tour. On the last step every way out (Finish, the close button, Escape) finishes
+ * it: celebrate unless motion is reduced, close, and announce. Earlier steps only close.
+ */
+export function leaveTour(isLast: boolean, fx: TourExitEffects, reducedMotion: boolean): void {
+  if (isLast && !reducedMotion) fx.celebrate();
+  fx.close();
+  if (isLast) fx.announceDone();
 }
 
 const VIEW_ORDER: readonly CanvasViewMode[] = ['edit', 'spread', 'imposed'];

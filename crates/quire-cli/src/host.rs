@@ -104,6 +104,7 @@ impl HostServices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostOpError {
     InvalidInput(String),
+    Conflict(String),
     Io(String),
 }
 
@@ -112,13 +113,17 @@ impl HostOpError {
         Self::InvalidInput(msg.into())
     }
 
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self::Conflict(msg.into())
+    }
+
     pub fn io(msg: impl Into<String>) -> Self {
         Self::Io(msg.into())
     }
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidInput(m) | Self::Io(m) => m,
+            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
         }
     }
 

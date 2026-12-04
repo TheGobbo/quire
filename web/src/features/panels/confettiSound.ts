@@ -13,6 +13,16 @@ import partyHornUrl from './party-horn.mp3';
  */
 export const CONFETTI_SOUND_URL = partyHornUrl;
 export const CONFETTI_SOUND_GAIN = 0.65;
+/**
+ * Seconds between scheduling the horn and its first sample. A source started at `currentTime`
+ * loses its opening while the output stream catches up; this lead lets the whole attack play.
+ */
+export const CONFETTI_SOUND_LEAD_S = 0.05;
+/**
+ * Lead used when the context was not yet running at Finish: the output device has only just
+ * opened, and many systems fade or drop its first fraction of a second.
+ */
+export const CONFETTI_SOUND_COLD_LEAD_S = 0.25;
 
 type AudioWindow = Window & {
   AudioContext?: typeof AudioContext;
@@ -22,6 +32,7 @@ type AudioWindow = Window & {
 let sharedContext: AudioContext | null = null;
 let cachedBytesPromise: Promise<ArrayBuffer | null> | null = null;
 let cachedBuffer: AudioBuffer | null = null;
+let decodePromise: Promise<AudioBuffer | null> | null = null;
 let stopActivePlayback: (() => void) | null = null;
 let playbackToken = 0;
 
@@ -69,6 +80,43 @@ function fetchSoundBytes(): Promise<ArrayBuffer | null> {
   }
 }
 
+/** Resolves true once `ctx` is running; false when the browser keeps it suspended. */
+function runningContext(ctx: AudioContext): Promise<boolean> {
+  if (ctx.state === 'running') return Promise.resolve(true);
+  try {
+    return Promise.resolve(ctx.resume()).then(
+      () => ctx.state === 'running',
+      () => false,
+    );
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+/**
+ * The decoded horn, fetched and decoded once. Resolves null when the fetch fails (a later call
+ * retries) and rejects when the bytes cannot be decoded.
+ */
+function decodedBuffer(ctx: AudioContext): Promise<AudioBuffer | null> {
+  if (cachedBuffer) return Promise.resolve(cachedBuffer);
+  if (decodePromise) return decodePromise;
+  const pending = fetchSoundBytes().then(async (bytes) => {
+    if (!bytes) return null;
+    cachedBuffer = await ctx.decodeAudioData(bytes.slice(0));
+    return cachedBuffer;
+  });
+  decodePromise = pending;
+  pending.then(
+    (buffer) => {
+      if (!buffer && decodePromise === pending) decodePromise = null;
+    },
+    () => {
+      if (decodePromise === pending) decodePromise = null;
+    },
+  );
+  return pending;
+}
+
 function attachReducedMotionStop(token: number): () => void {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
     return () => {};
@@ -88,7 +136,12 @@ function attachReducedMotionStop(token: number): () => void {
   };
 }
 
-function startDecodedBuffer(ctx: AudioContext, buffer: AudioBuffer, token: number): void {
+function startDecodedBuffer(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  token: number,
+  lead = CONFETTI_SOUND_LEAD_S,
+): void {
   if (token !== playbackToken || prefersReducedMotion()) return;
   const detachMotion = attachReducedMotionStop(token);
   let source: AudioBufferSourceNode | null = null;
@@ -111,6 +164,9 @@ function startDecodedBuffer(ctx: AudioContext, buffer: AudioBuffer, token: numbe
     }
     if (token === playbackToken) {
       stopActivePlayback = null;
+      if (ctx.state === 'running' && typeof ctx.suspend === 'function') {
+        void Promise.resolve(ctx.suspend()).catch(() => {});
+      }
     }
   };
 
@@ -131,7 +187,7 @@ function startDecodedBuffer(ctx: AudioContext, buffer: AudioBuffer, token: numbe
       }
       cleanup();
     };
-    source.start(0);
+    source.start(ctx.currentTime + lead);
   } catch {
     cleanup();
   }
@@ -184,6 +240,25 @@ export function preloadConfettiSound(): void {
   void fetchSoundBytes();
 }
 
+/**
+ * Opens the shared `AudioContext` and decodes the horn ahead of Finish: an output opened at the
+ * Finish click itself drops the opening of the sound. Call on the last tour step once the page
+ * has had a user gesture, and again from each later gesture there, since some browsers start
+ * audio only inside one.
+ */
+export function primeConfettiSound(): void {
+  if (typeof window === 'undefined' || prefersReducedMotion()) return;
+  // Invalidate any stale pending resume from an earlier tour so priming never fires an old horn.
+  playbackToken += 1;
+  const ctx = getSharedAudioContext();
+  if (!ctx) {
+    void fetchSoundBytes();
+    return;
+  }
+  void runningContext(ctx);
+  decodedBuffer(ctx).catch(() => {});
+}
+
 /** Stops any currently playing celebration horn and cancels any in-flight decode. */
 export function stopConfettiSound(): void {
   playbackToken += 1;
@@ -207,36 +282,25 @@ export function playConfettiSound(): void {
     return;
   }
 
-  if (ctx.state === 'suspended') {
-    try {
-      const resumed = ctx.resume();
-      if (resumed && typeof resumed.catch === 'function') {
-        void resumed.catch(() => {});
-      }
-    } catch {
-      // Continue; playback silently waits if autoplay is blocked.
-    }
-  }
-
-  if (cachedBuffer) {
+  if (ctx.state === 'running' && cachedBuffer) {
     startDecodedBuffer(ctx, cachedBuffer, token);
     return;
   }
 
-  void fetchSoundBytes().then(async (bytes) => {
-    if (!bytes || token !== playbackToken || prefersReducedMotion()) return;
-    try {
-      const decoded = await ctx.decodeAudioData(bytes.slice(0));
-      cachedBuffer = decoded;
-      if (token === playbackToken && !prefersReducedMotion()) {
-        startDecodedBuffer(ctx, decoded, token);
-      }
-    } catch {
-      if (token === playbackToken && !prefersReducedMotion()) {
-        playWithHtmlAudio(token);
-      }
-    }
-  });
+  // Resumed here, inside the gesture; scheduled only once the context runs, so a context that
+  // is still starting never swallows the opening of the horn. A context that cannot run falls
+  // back to the media element.
+  const lead = ctx.state === 'running' ? CONFETTI_SOUND_LEAD_S : CONFETTI_SOUND_COLD_LEAD_S;
+  const running = runningContext(ctx);
+  void Promise.all([running, decodedBuffer(ctx)]).then(
+    ([isRunning, buffer]) => {
+      if (isRunning && buffer) startDecodedBuffer(ctx, buffer, token, lead);
+      else if (!isRunning) playWithHtmlAudio(token);
+    },
+    () => {
+      if (token === playbackToken && !prefersReducedMotion()) playWithHtmlAudio(token);
+    },
+  );
 }
 
 /** Resets cached audio state between unit tests. */
@@ -245,4 +309,5 @@ export function resetConfettiSoundForTests(): void {
   sharedContext = null;
   cachedBytesPromise = null;
   cachedBuffer = null;
+  decodePromise = null;
 }

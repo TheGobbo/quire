@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NodeSummary } from '@/client/types';
 import {
+  adjacentReadingNodeId,
   collectLeafIds,
   collectLeafNodes,
   collectSiblingGroups,
@@ -66,6 +67,33 @@ describe('structureTree', () => {
       [2, 'Part I', [3, 4]],
       [4, 'Part I › Sub-part', [5, 6]],
     ]);
+  });
+
+  it('steps through one physical book in reading order, skipping excluded chapters and containers', () => {
+    // Book 1 holds the Prologue and Chapter 2 (Chapter 1 is excluded); Book 2 holds the rest.
+    const book1 = [1, 5];
+    const book2 = [6, 7];
+    const next = (ids: number[], id: number) => adjacentReadingNodeId(TREE, ids, id, 1);
+    const prev = (ids: number[], id: number) => adjacentReadingNodeId(TREE, ids, id, -1);
+
+    expect(next(book1, 1)).toBe(5);
+    expect(prev(book1, 5)).toBe(1);
+    // The ends of a physical book stop there, even when another book follows.
+    expect(prev(book1, 1)).toBeNull();
+    expect(next(book1, 5)).toBeNull();
+    expect(prev(book2, 6)).toBeNull();
+    expect(next(book2, 6)).toBe(7);
+    // An excluded chapter or one from another book has no neighbours here.
+    expect(next(book1, 3)).toBeNull();
+    expect(next(book1, 6)).toBeNull();
+    // A container's divider leads into its first chapter in the book and back to the one before.
+    expect(next(book1, 2)).toBe(5);
+    expect(prev(book1, 2)).toBe(1);
+    expect(next(book1, 4)).toBe(5);
+    expect(next(book2, 4)).toBe(6);
+    expect(prev(book2, 4)).toBeNull();
+    expect(next(book1, 42)).toBeNull();
+    expect(next([], 1)).toBeNull();
   });
 
   it('detects bare numbered book/volume subtitles', () => {

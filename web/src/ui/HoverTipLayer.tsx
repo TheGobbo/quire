@@ -16,6 +16,8 @@ const TOUCH_AUTO_DISMISS_MS = 2200;
 const EDGE_PAD = 8;
 const GAP = 7;
 const TOUCH_GAP = 16;
+/** Height kept clear below the pointer for a `data-q-tip-place="pointer"` tip: the cursor itself. */
+const POINTER_CLEARANCE = 20;
 
 const POPOVER_OPEN_SELECTORS =
   '[role="listbox"]:popover-open, [role="menu"]:popover-open, [data-slot="popover-content"]:popover-open, [data-q-slot="popover"]:popover-open';
@@ -75,7 +77,9 @@ function findTipTarget(target: EventTarget | null): Element | null {
  * Lightweight global hover tooltip for any element carrying `data-q-tip`.
  * Measures its own box after mount and clamps strictly inside the viewport so tooltips
  * on edge/corner buttons never clip off screen, while staying silent whenever dropdowns,
- * menus, popovers, or slider drags are active.
+ * menus, popovers, or slider drags are active. `data-q-tip-place="above"` prefers the space above
+ * the element; `"pointer"` anchors a mouse tip just below the pointer and moves it with the
+ * pointer, and a long-press tip just above the finger, instead of at the element.
  */
 export function HoverTipLayer() {
   const [anchor, setAnchor] = useState<TipAnchor | null>(null);
@@ -88,6 +92,11 @@ export function HoverTipLayer() {
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
     let suppressClickUntil = 0;
+    // Where the mouse last moved. A pointerover at this same spot comes from layout moving an
+    // element under a still pointer (a tab that widens on click), not from the user.
+    let lastX = Number.NaN;
+    let lastY = Number.NaN;
+    let stillTarget: Element | null = null;
     let touchPending: {
       id: number;
       el: Element;
@@ -114,10 +123,15 @@ export function HoverTipLayer() {
         autoDismissTimer = null;
       }
       activeTarget = null;
+      followTarget = null;
       setAnchor(null);
     };
 
-    const showFor = (el: Element, fromTouch = false) => {
+    /** The shown tip's target when it follows the pointer, else `null`. */
+    let followTarget: Element | null = null;
+
+    /** `at`: the touch point a long press shows a `pointer` tip from. */
+    const showFor = (el: Element, fromTouch = false, at?: { x: number; y: number }) => {
       timer = null;
       if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl()) {
         clear();
@@ -125,8 +139,19 @@ export function HoverTipLayer() {
       }
       const text = el.getAttribute('data-q-tip')?.trim();
       if (!text) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) return;
+      const box = el.getBoundingClientRect();
+      if (box.width === 0 && box.height === 0) return;
+      // A thin target (a line across a figure) or a large one (a whole figure) anchors its tip at
+      // the pointer, not at its box, and the tip follows the pointer across it. A touch tip sits
+      // above the finger that pressed.
+      const pointerPlaced = el.getAttribute('data-q-tip-place') === 'pointer';
+      const atPointer = !fromTouch && pointerPlaced && Number.isFinite(lastX);
+      const rect = atPointer
+        ? new DOMRect(lastX, lastY, 0, POINTER_CLEARANCE)
+        : fromTouch && pointerPlaced && at
+          ? new DOMRect(at.x, at.y, 0, 0)
+          : box;
+      followTarget = atPointer ? el : null;
       activeTarget = el;
       setAnchor({ text, rect, preferAbove: fromTouch || shouldPreferAbove(el), fromTouch });
       if (fromTouch) {
@@ -134,6 +159,11 @@ export function HoverTipLayer() {
         if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
         autoDismissTimer = window.setTimeout(() => clear(), TOUCH_AUTO_DISMISS_MS);
       }
+    };
+
+    const arm = (el: Element) => {
+      activeTarget = el;
+      timer = window.setTimeout(() => showFor(el), SHOW_DELAY_MS);
     };
 
     const onOver = (e: PointerEvent) => {
@@ -149,9 +179,14 @@ export function HoverTipLayer() {
       if (el && el === suppressedTarget) return;
       if (el === activeTarget) return;
       clear();
+      stillTarget = null;
       if (!el || !el.getAttribute('data-q-tip')) return;
-      activeTarget = el;
-      timer = window.setTimeout(() => showFor(el), SHOW_DELAY_MS);
+      // Layout moved this element under a still pointer: wait for the pointer to move (onMove).
+      if (e.clientX === lastX && e.clientY === lastY) {
+        stillTarget = el;
+        return;
+      }
+      arm(el);
     };
 
     const onOut = (e: PointerEvent) => {
@@ -181,6 +216,21 @@ export function HoverTipLayer() {
       if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
         clear();
       }
+      if (e.pointerType === 'touch') return;
+      const moved = e.clientX !== lastX || e.clientY !== lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (moved && followTarget !== null && findTipTarget(e.target) === followTarget) {
+        const text = followTarget.getAttribute('data-q-tip')?.trim();
+        if (text) setAnchor({ text, rect: new DOMRect(lastX, lastY, 0, POINTER_CLEARANCE), preferAbove: false });
+      }
+      if (!moved || stillTarget === null) return;
+      // The pointer moved over the element that onOver skipped because it arrived by layout.
+      const el = findTipTarget(e.target);
+      if (el === stillTarget && el !== suppressedTarget && !hasActiveFloatingControl()) {
+        stillTarget = null;
+        arm(el);
+      }
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -194,7 +244,7 @@ export function HoverTipLayer() {
         const pressTimer = window.setTimeout(() => {
           if (touchPending?.id !== pressId) return;
           touchPending = null;
-          showFor(el, true);
+          showFor(el, true, { x: e.clientX, y: e.clientY });
         }, LONG_PRESS_MS);
         touchPending = {
           id: pressId,

@@ -417,7 +417,7 @@ export function SettingsDialog() {
         <section className={styles.section}>
           <div className={studioStyles.blockCardHeader}>
             <h3 className={studioStyles.optSectionTitle}>{t('settings.runtime')}</h3>
-            <QBadge tone={isNative ? 'ok' : 'accent'}>
+            <QBadge tone="accent">
               {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
             </QBadge>
           </div>
@@ -898,7 +898,7 @@ export function SettingsDialog() {
 
           {updateState.kind === 'available' && (
             <div
-              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
+              className={`${studioStyles.banner} ${studioStyles.bannerAccent}`}
               data-testid="settings-update-result"
             >
               <span>

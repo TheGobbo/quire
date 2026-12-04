@@ -105,8 +105,8 @@
 }
 
 /* The card is measured hidden, then shown in place; only moves between steps glide (data-settled).
-   No keyframe animation here: the Top Layer re-shows the card whenever a dialog opens, and a
-   keyframe would replay each time. */
+   Keyframes run only while data-switch is set, which clears when they end: the Top Layer re-shows
+   the card whenever a dialog opens, and a lasting keyframe would replay each time. */
 .tourCard {
   position: fixed;
   width: min(344px, calc(100vw - 24px));
@@ -136,6 +136,42 @@
     top 420ms cubic-bezier(0.22, 1, 0.36, 1),
     left 420ms cubic-bezier(0.22, 1, 0.36, 1),
     width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* A switch to or from the top banner does not glide: the card eases in where it lands. */
+.tourCard[data-switch='true'] {
+  animation: q-tour-land 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tourCard[data-placement='banner'][data-switch='true'] {
+  animation-name: q-tour-banner-land;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tourCard[data-switch='true'],
+  .tourCard[data-placement='banner'][data-switch='true'] {
+    animation-name: q-tour-fade-in;
+  }
+}
+
+@keyframes q-tour-land {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes q-tour-banner-land {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes q-tour-fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 /* Docked beside or inside an open dialog, pointing at its exit button: slimmer, no step dots. */
@@ -172,9 +208,19 @@
   display: contents;
 }
 
-.tourCard[data-placement='banner'] .tourDots,
 .tourCard[data-placement='banner'] .tourChecklist {
   display: none;
+}
+
+/* The step dots stay in the desktop banner, beside the step count; phones keep their compact bar. */
+.tourCard[data-placement='banner'] .tourDots {
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px), (max-height: 500px) {
+  .tourCard[data-placement='banner'] .tourDots {
+    display: none;
+  }
 }
 
 .tourCard[data-placement='banner'] .tourTitle {

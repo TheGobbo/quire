@@ -3,10 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CONFETTI_SOUND_COLD_LEAD_S,
   CONFETTI_SOUND_GAIN,
+  CONFETTI_SOUND_LEAD_S,
   CONFETTI_SOUND_URL,
   playConfettiSound,
   preloadConfettiSound,
+  primeConfettiSound,
   resetConfettiSoundForTests,
   stopConfettiSound,
 } from './confettiSound';
@@ -33,13 +36,13 @@ function makeFakeAudioContext() {
   }> = [];
   const destination = { kind: 'destination' };
   const fakeBuffer = { duration: 2.05 } as AudioBuffer;
-  const resume = vi.fn(() => Promise.resolve());
   const decodeAudioData = vi.fn(async () => fakeBuffer);
 
   const ctx = {
     state: 'suspended' as AudioContextState,
+    currentTime: 3.5,
     destination,
-    resume,
+    resume: vi.fn((): Promise<void> => Promise.resolve()),
     decodeAudioData,
     createBufferSource: vi.fn(() => {
       const src = {
@@ -63,6 +66,13 @@ function makeFakeAudioContext() {
       return node;
     }),
   };
+
+  // A browser resumes the context asynchronously; it reports `running` once the output is open.
+  const resume = vi.fn((): Promise<void> => {
+    ctx.state = 'running';
+    return Promise.resolve();
+  });
+  ctx.resume = resume;
 
   const Ctor = vi.fn(function AudioContextMock() {
     return ctx;
@@ -167,7 +177,7 @@ describe('confettiSound invariants', () => {
     expect(gains[0].gain.value).toBe(CONFETTI_SOUND_GAIN);
     expect(sources[0].connect).toHaveBeenCalledWith(gains[0]);
     expect(gains[0].connect).toHaveBeenCalledWith(ctx.destination);
-    expect(sources[0].start).toHaveBeenCalledWith(0);
+    expect(sources[0].start).toHaveBeenCalledWith(ctx.currentTime + CONFETTI_SOUND_COLD_LEAD_S);
 
     // Re-triggering stops the prior horn instead of stacking volume, and reuses the cached buffer.
     playConfettiSound();
@@ -175,7 +185,7 @@ describe('confettiSound invariants', () => {
     expect(sources).toHaveLength(2);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(decodeAudioData).toHaveBeenCalledTimes(1);
-    expect(sources[1].start).toHaveBeenCalledWith(0);
+    expect(sources[1].start).toHaveBeenCalledWith(ctx.currentTime + CONFETTI_SOUND_LEAD_S);
 
     // Enabling reduced motion mid-horn stops playback and detaches the listener.
     expect(motionListener).not.toBeNull();
@@ -184,7 +194,7 @@ describe('confettiSound invariants', () => {
     expect(mqRemove).toHaveBeenCalled();
   });
 
-  it('aborts in-flight decode cleanly if stopped before audio finishes loading', async () => {
+  it('never starts a horn that was stopped while it was still loading', async () => {
     let resolveFetch!: (res: { ok: boolean; arrayBuffer: () => Promise<ArrayBuffer> }) => void;
     const fetchSpy = vi.fn(
       () =>
@@ -192,7 +202,7 @@ describe('confettiSound invariants', () => {
           resolveFetch = resolve;
         }),
     );
-    const { Ctor, sources, decodeAudioData } = makeFakeAudioContext();
+    const { Ctor, sources } = makeFakeAudioContext();
 
     vi.stubGlobal('fetch', fetchSpy);
     vi.stubGlobal('window', {
@@ -208,8 +218,128 @@ describe('confettiSound invariants', () => {
     });
     await flushMicrotasks();
 
-    expect(decodeAudioData).not.toHaveBeenCalled();
+    // The decoded sample stays cached for the next Finish; nothing plays.
     expect(sources).toHaveLength(0);
+  });
+
+  it('primes the context and the sample in a gesture before Finish, so Finish schedules the whole horn at once', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }));
+    const { Ctor, ctx, sources, resume, decodeAudioData } = makeFakeAudioContext();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('window', {
+      matchMedia: vi.fn(() => ({ matches: false })),
+      AudioContext: Ctor,
+    });
+
+    primeConfettiSound();
+    primeConfettiSound();
+    expect(Ctor).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledTimes(1);
+    await flushMicrotasks();
+    expect(ctx.state).toBe('running');
+    expect(decodeAudioData).toHaveBeenCalledTimes(1);
+    expect(sources).toHaveLength(0);
+
+    // Finish: running context and decoded sample, so the horn is scheduled inside the click,
+    // a short lead after the context clock so its opening is not lost.
+    ctx.currentTime = 12.25;
+    playConfettiSound();
+    expect(sources).toHaveLength(1);
+    expect(sources[0].start).toHaveBeenCalledWith(12.25 + CONFETTI_SOUND_LEAD_S);
+    expect(CONFETTI_SOUND_LEAD_S).toBeGreaterThan(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules nothing until a suspended context is running, then starts with the cold-start lead', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }));
+    const { Ctor, ctx, sources } = makeFakeAudioContext();
+    let finishResume!: () => void;
+    ctx.resume = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishResume = () => {
+            ctx.state = 'running';
+            resolve();
+          };
+        }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('window', {
+      matchMedia: vi.fn(() => ({ matches: false })),
+      AudioContext: Ctor,
+    });
+
+    playConfettiSound();
+    await flushMicrotasks();
+    expect(ctx.state).toBe('suspended');
+    expect(sources).toHaveLength(0);
+
+    ctx.currentTime = 7;
+    finishResume();
+    await flushMicrotasks();
+    expect(sources).toHaveLength(1);
+    expect(sources[0].start).toHaveBeenCalledWith(7 + CONFETTI_SOUND_COLD_LEAD_S);
+    expect(CONFETTI_SOUND_COLD_LEAD_S).toBeGreaterThan(CONFETTI_SOUND_LEAD_S);
+  });
+
+  it('falls back to the media element when the context never runs', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+    }));
+    const { Ctor, ctx, sources } = makeFakeAudioContext();
+    ctx.resume = vi.fn(() => Promise.reject(new Error('NotAllowedError')));
+    const played: string[] = [];
+    vi.stubGlobal(
+      'Audio',
+      vi.fn(function HtmlAudioMock(src: string) {
+        return {
+          src,
+          volume: 1,
+          preload: '',
+          currentTime: 0,
+          play: vi.fn(() => {
+            played.push(src);
+            return Promise.resolve();
+          }),
+          pause: vi.fn(),
+          onended: null,
+        };
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('window', {
+      matchMedia: vi.fn(() => ({ matches: false })),
+      AudioContext: Ctor,
+    });
+
+    playConfettiSound();
+    await flushMicrotasks();
+
+    expect(ctx.state).toBe('suspended');
+    expect(sources).toHaveLength(0);
+    expect(played).toEqual([CONFETTI_SOUND_URL]);
+  });
+
+  it('never primes audio when prefers-reduced-motion is enabled', () => {
+    const fetchSpy = vi.fn();
+    const { Ctor } = makeFakeAudioContext();
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('window', {
+      matchMedia: vi.fn(() => ({ matches: true })),
+      AudioContext: Ctor,
+    });
+
+    primeConfettiSound();
+
+    expect(Ctor).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('falls back to HTMLAudioElement at speaker-safe volume and swallows autoplay rejections', async () => {

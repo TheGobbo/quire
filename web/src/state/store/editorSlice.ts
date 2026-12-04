@@ -1,5 +1,6 @@
 import { MEMORY_PROFILE_LIMITS, humanizeWarningText } from '@/client/humanizeError';
 import type {
+  ChapterPreview,
   EditBlockOptions,
   ImageSpecPatch,
   QuireClient,
@@ -19,6 +20,7 @@ import {
   resolveSelectedPages,
   sheetIndexForPage,
   sheetLocationForPage,
+  spreadStart,
 } from '@/features/canvas/spreadMath';
 import {
   bookAssetDownloadFilename,
@@ -691,7 +693,7 @@ export function createEditorSlice(
       );
     },
 
-    selectNode: async (nodeId: number, switchToEdit = false) => {
+    selectNode: async (nodeId: number, switchToEdit = false, opts?: { atEnd?: boolean }) => {
       set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
@@ -831,24 +833,42 @@ export function createEditorSlice(
           if (!previewIt || !client) return;
           if (nodeSeq !== rt.selectNodeSeq || gen !== get().projectGen) return;
           const reqSeq = ++rt.previewReqSeq;
+          const isCurrent = () =>
+            reqSeq === rt.previewReqSeq &&
+            nodeSeq === rt.selectNodeSeq &&
+            gen === get().projectGen &&
+            get().activeVolumeId === volId;
+          const windowEnd = (p: ChapterPreview) =>
+            (p.page_offset ?? 0) + Math.max(1, p.svgs?.length ?? p.rendered_pages ?? 1);
           try {
             const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
-            const prev = await client.previewChapterSvg(
+            let prev = await client.previewChapterSvg(
               volId,
               previewTargetId,
               isContainer ? 1 : previewPages,
               0,
               true,
             );
-            if (
-              reqSeq === rt.previewReqSeq &&
-              nodeSeq === rt.selectNodeSeq &&
-              gen === get().projectGen &&
-              get().activeVolumeId === volId
-            ) {
+            const lastPage = Math.max(1, prev.total_chapter_pages);
+            if (opts?.atEnd && lastPage > windowEnd(prev) && isCurrent()) {
+              // Start the last window on a spread so the final facing pair renders whole.
+              const offset = spreadStart(Math.max(1, lastPage - previewPages + 1), lastPage) - 1;
+              prev = await client.previewChapterSvg(
+                volId,
+                previewTargetId,
+                lastPage - offset,
+                offset,
+                true,
+              );
+            }
+            if (isCurrent()) {
+              if (opts?.atEnd) {
+                rt.spreadNavSeq += 1;
+                rt.lastNavSource = 'spread';
+              }
               set({
                 chapterPreview: prev,
-                previewSpreadPage: (prev.page_offset ?? 0) + 1,
+                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : (prev.page_offset ?? 0) + 1,
               });
             }
           } catch {

@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use imposition::parse_page_range_segments;
 pub use imposition::{
-    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,
-    MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS,
-    MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES, MarkLineStyle, MarkTone, PagePositioning,
-    ScalingMode, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SignaturePlan, SourceRotation,
-    TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
+    BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec,
+    MAX_CREEP_MM, MAX_CUSTOM_SIGNATURES, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES,
+    MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES,
+    MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
+    SewingMarksSpec, SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{

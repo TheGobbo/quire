@@ -9,7 +9,8 @@ import {
 } from '@ui-sdk/react/slider';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
 import { Check } from './icons';
-import React from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { scrollElementIntoContainer } from './scroll';
 import styles from './ui.module.css';
 
 export interface QSwitchProps {
@@ -161,6 +162,18 @@ export interface QSegmentedOption<T extends string = string> {
   testId?: string;
 }
 
+/**
+ * How an option shows its label:
+ * - `show`: icon and text.
+ * - `collapse`: icon only below 1366px wide.
+ * - `fit`: text while the whole control fits its row; otherwise unselected options with an icon
+ *   show the icon only and the control scrolls if it still does not fit.
+ * - `hide`: icon only.
+ * In every mode but `show` the label stays the accessible name. It is also the tip, except in
+ * `fit` while the option's text is visible, where a tip would only repeat it.
+ */
+export type QSegmentedLabels = 'show' | 'collapse' | 'fit' | 'hide';
+
 export interface QSegmentedControlProps<T extends string = string> {
   value: T;
   onChange: (value: T) => void;
@@ -168,8 +181,7 @@ export interface QSegmentedControlProps<T extends string = string> {
   ariaLabel: string;
   disabled?: boolean;
   testId?: string;
-  /** Show icons only below 1366px wide; each option keeps its label as the accessible name. */
-  collapseLabels?: boolean;
+  labels?: QSegmentedLabels;
 }
 
 export function QSegmentedControl<T extends string = string>({
@@ -179,15 +191,68 @@ export function QSegmentedControl<T extends string = string>({
   ariaLabel,
   disabled = false,
   testId,
-  collapseLabels = false,
+  labels = 'show',
 }: QSegmentedControlProps<T>) {
-  return (
+  const fit = labels === 'fit';
+  const nameFromLabel = labels !== 'show';
+  const wrapperRef = useRef<HTMLSpanElement | null>(null);
+  // Both are tied to the labels they were measured with, so new labels (a locale change) start
+  // again from the full text.
+  const labelsKey = options.map((o) => o.label).join('\u0000');
+  const fullWidth = useRef<{ key: string; width: number } | null>(null);
+  const [compactFor, setCompactFor] = useState<string | null>(null);
+  const compact = fit && compactFor === labelsKey;
+
+  const measure = useCallback(() => {
+    const wrapper = wrapperRef.current;
+    const root = wrapper?.firstElementChild as HTMLElement | null | undefined;
+    if (!wrapper || !root) return;
+    const available = wrapper.clientWidth;
+    if (available === 0) return;
+    if (!root.hasAttribute('data-q-compact')) {
+      fullWidth.current = {
+        key: labelsKey,
+        width: root.scrollWidth + (root.offsetWidth - root.clientWidth),
+      };
+    }
+    if (fullWidth.current?.key !== labelsKey) return;
+    const next = fullWidth.current.width > available ? labelsKey : null;
+    setCompactFor((prev) => (prev === next ? prev : next));
+  }, [labelsKey]);
+
+  useLayoutEffect(() => {
+    if (fit) measure();
+  }, [fit, compact, measure]);
+
+  useLayoutEffect(() => {
+    if (!fit || typeof ResizeObserver === 'undefined') return;
+    const wrapper = wrapperRef.current;
+    const root = wrapper?.firstElementChild;
+    if (!wrapper || !root) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrapper);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [fit, measure]);
+
+  useLayoutEffect(() => {
+    if (!fit) return;
+    const root = wrapperRef.current?.firstElementChild as HTMLElement | null | undefined;
+    const selected = root?.querySelector<HTMLElement>('[data-checked], [aria-checked="true"]');
+    if (root && selected) {
+      scrollElementIntoContainer(selected, { inline: 'nearest', behavior: 'auto', container: root });
+    }
+  }, [fit, value, compact]);
+
+  const control = (
     <SegmentedControl<T>
       value={value}
       disabled={disabled}
       aria-label={ariaLabel}
       data-testid={testId}
       data-q-slot="segmented-control"
+      data-q-labels={labels}
+      data-q-compact={compact ? '' : undefined}
       className={styles.segRoot}
       onValueChange={(next) => {
         if (next && next !== value) {
@@ -195,21 +260,42 @@ export function QSegmentedControl<T extends string = string>({
         }
       }}
     >
-      {options.map((opt) => (
-        <SegmentedControlItem
-          key={opt.value}
-          value={opt.value}
-          disabled={disabled || opt.disabled}
-          data-testid={opt.testId}
-          data-q-slot="segmented-item"
-          aria-label={collapseLabels ? opt.label : undefined}
-          data-q-tip={opt.title ?? (collapseLabels ? opt.label : undefined)}
-          className={styles.segItem}
-        >
-          {opt.icon}
-          <span className={collapseLabels ? styles.collapsibleLabel : undefined}>{opt.label}</span>
-        </SegmentedControlItem>
-      ))}
+      {options.map((opt) => {
+        const textHidden = fit ? compact && Boolean(opt.icon) && opt.value !== value : nameFromLabel;
+        return (
+          <SegmentedControlItem
+            key={opt.value}
+            value={opt.value}
+            disabled={disabled || opt.disabled}
+            data-testid={opt.testId}
+            data-q-slot="segmented-item"
+            data-has-icon={opt.icon ? '' : undefined}
+            aria-label={nameFromLabel ? opt.label : undefined}
+            data-q-tip={opt.title ?? (textHidden ? opt.label : undefined)}
+            className={styles.segItem}
+          >
+            {opt.icon && (
+              <span data-q-slot="segmented-icon" aria-hidden="true">
+                {opt.icon}
+              </span>
+            )}
+            <span
+              data-q-slot="segmented-label"
+              className={labels === 'collapse' ? styles.collapsibleLabel : undefined}
+            >
+              {opt.label}
+            </span>
+          </SegmentedControlItem>
+        );
+      })}
     </SegmentedControl>
+  );
+
+  return fit ? (
+    <span ref={wrapperRef} className={styles.segFit}>
+      {control}
+    </span>
+  ) : (
+    control
   );
 }

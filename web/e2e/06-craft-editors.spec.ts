@@ -332,8 +332,13 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       mimeType: 'application/zip',
       buffer: fontZip,
     });
-    await expect(assetsDialog).toContainText(`${uniquePrefix}-Regular.ttf`, { timeout: 15_000 });
-    await expect(assetsDialog).toContainText(`${uniquePrefix}-Italic.ttf`, { timeout: 15_000 });
+    // The bundle's faces are Liberation Serif under new names: one family row lists both files.
+    const zipFamily = assetsDialog.getByTestId('assets-font-Liberation Serif');
+    const zipFiles = zipFamily.locator('[data-q-tip]');
+    await expect(zipFiles).toHaveAttribute('data-q-tip', new RegExp(`${uniquePrefix}-Regular\\.ttf`), {
+      timeout: 15_000,
+    });
+    await expect(zipFiles).toHaveAttribute('data-q-tip', new RegExp(`${uniquePrefix}-Italic\\.ttf`));
 
     // Re-uploading the same .zip prompts Overwrite Confirmation cleanly without an error toast.
     await page.getByTestId('assets-font-file').setInputFiles({
@@ -345,10 +350,13 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('confirm-assets-overwrite').click();
     await expect(page.getByTestId('assets-overwrite-confirm')).toBeHidden();
 
-    // Clean up uploaded fonts so Local Native library stays spotless for later tests.
-    await page.getByRole('button', { name: `Remove font ${uniquePrefix}-Regular.ttf` }).click();
-    await page.getByRole('button', { name: `Remove font ${uniquePrefix}-Italic.ttf` }).click();
-    await expect(assetsDialog).not.toContainText(`${uniquePrefix}-Regular.ttf`);
+    // Clean up uploaded multi-file font family (confirms before deleting >1 file) so Local Native library stays spotless.
+    await zipFamily.getByRole('button', { name: 'Remove font Liberation Serif' }).click();
+    const multiFileConfirm = page.getByTestId('assets-remove-inuse-confirm');
+    await expect(multiFileConfirm).toBeVisible({ timeout: 10_000 });
+    await page.getByTestId('confirm-remove-inuse-asset').click();
+    await expect(multiFileConfirm).toBeHidden();
+    await expect(zipFamily).toHaveCount(0);
     await assetsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(assetsDialog).toBeHidden();
 
@@ -363,8 +371,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       mimeType: 'font/ttf',
       buffer: buildRenamedTestFontTtf('Quire Book Serif'),
     });
-    await expect(assetsDialog).toContainText(mysteryName, { timeout: 15_000 });
-    await expect(assetsDialog).toContainText('Quire Book Serif');
+    await expect(
+      assetsDialog.getByTestId('assets-font-Quire Book Serif').locator('[data-q-tip]'),
+    ).toHaveAttribute('data-q-tip', mysteryName, { timeout: 15_000 });
 
     // Overwrite exact same filename with a different family -> old family must disappear immediately without reload
     await page.getByTestId('assets-font-file').setInputFiles({
@@ -389,12 +398,12 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('ribbon-tab-file').click();
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(assetsDialog).toBeVisible();
-    await page.getByRole('button', { name: `Remove font ${mysteryName}` }).click();
+    await page.getByRole('button', { name: 'Remove font Quire Test Serif' }).click();
     const inUseConfirm = page.getByTestId('assets-remove-inuse-confirm');
     await expect(inUseConfirm).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('confirm-remove-inuse-asset').click();
     await expect(inUseConfirm).toBeHidden();
-    await expect(assetsDialog).not.toContainText(mysteryName);
+    await expect(assetsDialog.getByTestId('assets-font-Quire Test Serif')).toHaveCount(0);
     await assetsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(assetsDialog).toBeHidden();
 
@@ -534,4 +543,50 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     expect(customizeBox!.x + customizeBox!.width).toBeLessThanOrEqual(760);
     expect(testPrintBox!.x + testPrintBox!.width).toBeLessThanOrEqual(760);
   });
+
+  for (const viewport of [
+    { width: 1366, height: 768 },
+    { width: 390, height: 844 },
+  ]) {
+    test(`a notice raised inside Craft Assets stays bottom-start and dismissable at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await openStudio(page, viewport);
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-manage-assets').click();
+      const assetsDialog = page.getByTestId('assets-dialog');
+      await expect(assetsDialog).toBeVisible();
+      const dialogBefore = await assetsDialog.boundingBox();
+
+      await page.getByTestId('assets-font-file').setInputFiles({
+        name: 'Broken.ttf',
+        mimeType: 'font/ttf',
+        buffer: Buffer.from('not a font', 'utf8'),
+      });
+      await expect(page.getByTestId('toast-danger')).toBeVisible({ timeout: 15_000 });
+
+      // Same bottom-start place as without a dialog, inside the viewport.
+      const stack = (await page.getByTestId('toast-stack').boundingBox())!;
+      expect(stack.x).toBeGreaterThanOrEqual(0);
+      expect(stack.x).toBeLessThan(viewport.width / 4);
+      expect(stack.y).toBeGreaterThan(viewport.height / 2);
+      expect(stack.x + stack.width).toBeLessThanOrEqual(viewport.width);
+      expect(stack.y + stack.height).toBeLessThanOrEqual(viewport.height);
+      expect(await assetsDialog.boundingBox()).toEqual(dialogBefore);
+      const overlaps = await page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __quireAgent: { auditLayout(): { overlayOverlaps: Array<{ target: string }> } };
+            }
+          ).__quireAgent.auditLayout().overlayOverlaps,
+      );
+      expect(overlaps.filter((o) => o.target === 'footer')).toEqual([]);
+
+      // The notice was raised after the dialog opened; its close button still takes a pointer click.
+      await page.getByTestId('toast-stack').getByRole('button', { name: 'Dismiss notification' }).click();
+      await expect(page.getByTestId('toast-danger')).toBeHidden();
+      await expect(assetsDialog).toBeVisible();
+    });
+  }
 });

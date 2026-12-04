@@ -131,6 +131,7 @@ export function WarningsSection({
   const { t, tp } = useI18n();
   const {
     selectedNodeId,
+    creepAuto,
     setInspectorTab,
     setRibbonTab,
     setAssetsOpen,
@@ -140,6 +141,7 @@ export function WarningsSection({
     toggleNodeExcluded,
   } = useStudioShallow((s) => ({
     selectedNodeId: s.selectedNodeId,
+    creepAuto: s.volumeSettings?.imposition.creep_mode === 'auto',
     setInspectorTab: s.setInspectorTab,
     setRibbonTab: s.setRibbonTab,
     setAssetsOpen: s.setAssetsOpen,
@@ -173,7 +175,7 @@ export function WarningsSection({
         )
       ) : (
         warnings.map((warn, idx) => {
-          const parsed = warningActionsFor(warn, t);
+          const parsed = warningActionsFor(warn, t, { creepAuto });
           const isOversizeWarn = warn.uiKind === 'oversize';
           const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
           const visibleActions = canTypeset

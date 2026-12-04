@@ -37,6 +37,7 @@ export interface InspectorWarning {
 export function warningActionsFor(
   warn: InspectorWarning,
   t: I18nContextValue['t'],
+  opts: { creepAuto?: boolean } = {},
 ): ParsedWarning {
   switch (warn.code) {
     case 'trim_marks_suppressed':
@@ -114,7 +115,10 @@ export function warningActionsFor(
           {
             label: t('inspector.actAdjustCreep'),
             tab: 'impose',
-            selector: '[data-testid="input-creep-mm"]',
+            // Auto mode makes the mm input read-only; the mode control is what changes it.
+            selector: opts.creepAuto
+              ? '[data-testid="creep-mode-control"]'
+              : '[data-testid="input-creep-mm"]',
             beaconLabel: t('inspector.beaconReduceCreep'),
             openImposeOptions: true,
           },

@@ -47,6 +47,28 @@ export function firstLeafIdOf(nodes: NodeSummary[], id: number): number | null {
   return collectLeafIds([node])[0] ?? null;
 }
 
+/**
+ * The readable node after (`step` 1) or before (`step` -1) `nodeId` in one physical book.
+ * `bookNodeIds` is that book's `VolumeEstimate.node_ids`: its content-bearing leaves in reading
+ * order, without excluded chapters. A container `nodeId` (its divider) sits just before its first
+ * leaf in the book. `null` past either end of the book or when `nodeId` is not in it.
+ */
+export function adjacentReadingNodeId(
+  nodes: NodeSummary[],
+  bookNodeIds: readonly number[],
+  nodeId: number,
+  step: 1 | -1,
+): number | null {
+  const at = bookNodeIds.indexOf(nodeId);
+  if (at >= 0) return bookNodeIds[at + step] ?? null;
+  const container = findNodeSummary(nodes, nodeId);
+  if (!container || container.children.length === 0) return null;
+  const leaves = new Set(collectLeafIds(container.children));
+  const first = bookNodeIds.findIndex((id) => leaves.has(id));
+  if (first < 0) return null;
+  return step === 1 ? bookNodeIds[first] : (bookNodeIds[first - 1] ?? null);
+}
+
 /** Content-bearing (leaf) nodes with container breadcrumbs in reading order. */
 export function collectLeafNodes(
   nodes: NodeSummary[],

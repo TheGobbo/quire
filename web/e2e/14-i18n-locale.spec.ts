@@ -333,7 +333,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
 
     // With a book open in German, `ausschiessen` (ss) matches `Ausschießen` (ß) and `satzprufer` matches `Satzprüfer`.
     await page.getByTestId('welcome-tutorial-book').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
 
@@ -382,7 +382,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
 
     // Open the tutorial book and close the tour.
     await page.getByTestId('welcome-tutorial-book').click();
-    await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+    await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
 
@@ -473,3 +473,80 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(rename).not.toContainText(/nó literário|Título do nó|Tipo de nó/i);
   });
 });
+
+/**
+ * Impose & Sewing Options preview tabs in every locale and width: each tab shows its icon or its
+ * label, never both or neither; once one tab folds to its icon, every unselected tab does and the
+ * selected one keeps its text; the control row never scrolls; the selected tab stays in view.
+ */
+const PREVIEW_TABS = [
+  'impose-preview-folding',
+  'impose-preview-sheet',
+  'impose-preview-duplex',
+  'impose-preview-creep-tab',
+] as const;
+
+for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
+  test.describe(`Locale: ${locale} Impose preview tabs`, () => {
+    test.use({ locale });
+
+    test('preview tabs fold to icons only when needed and keep the selected tab in view', async ({ page }) => {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.goto('/studio');
+      await page.getByTestId('welcome-tutorial-book').click();
+      await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
+      await page.getByTestId('tour-exit').click();
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-options').click();
+      await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+      const pane = page.getByTestId('impose-options-preview');
+
+      for (const width of [390, 1024, 1366]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
+        for (const tab of PREVIEW_TABS) {
+          await page.getByTestId(tab).click();
+          await expect(page.getByTestId(tab)).toHaveAttribute('aria-checked', 'true');
+          await expect
+            .poll(() =>
+              pane.evaluate((el) => {
+                const problems: string[] = [];
+                const shown = (e: Element | null) =>
+                  !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0;
+                const control = el.querySelector('[data-testid="impose-preview-mode"]')!;
+                const items = [...control.querySelectorAll<HTMLElement>('[data-q-slot="segmented-item"]')].map(
+                  (item) => ({
+                    id: item.dataset.testid ?? '?',
+                    selected: item.getAttribute('aria-checked') === 'true',
+                    icon: shown(item.querySelector('[data-q-slot="segmented-icon"]')),
+                    label: shown(item.querySelector('[data-q-slot="segmented-label"]')),
+                    box: item.getBoundingClientRect(),
+                  }),
+                );
+                for (const it of items) {
+                  if (it.icon === it.label) problems.push(`${it.id}: icon ${it.icon}, label ${it.label}`);
+                }
+                if (items.some((it) => it.icon && !it.label)) {
+                  for (const it of items) {
+                    if (it.selected && !it.label) problems.push(`${it.id}: selected tab without text`);
+                    if (!it.selected && it.label) problems.push(`${it.id}: unselected tab keeps text`);
+                  }
+                }
+                const row = el.firstElementChild as HTMLElement;
+                if (row.scrollWidth > row.clientWidth) {
+                  problems.push(`row scrolls: ${row.scrollWidth} > ${row.clientWidth}`);
+                }
+                const wrapper = control.parentElement!.getBoundingClientRect();
+                const sel = items.find((it) => it.selected)!.box;
+                if (sel.left < wrapper.left - 0.5 || sel.right > wrapper.right + 0.5) {
+                  problems.push(`selected tab outside its wrapper: ${sel.left}..${sel.right} vs ${wrapper.left}..${wrapper.right}`);
+                }
+                return problems;
+              }),
+              { message: `${locale} at ${width}px, ${tab} selected` },
+            )
+            .toEqual([]);
+        }
+      }
+    });
+  });
+}

@@ -1,14 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::model::{
-    DEFAULT_PAPER_CALIPER_MM, DuplexMode, ImpositionFormat, ImpositionSpec, MAX_FLYLEAVES,
-    MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE, PagePositioning,
-    ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan, SourceRotation,
+    CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
+    MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
+    PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SignaturePlan, SourceRotation,
     TRIM_MIN_MARGIN_MM,
 };
 
 use super::MM_TO_PT;
-use super::fold::{build_side_cells_from_layout, cell_creep, primary_spine_fold_x};
+use super::fold::{
+    bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
+    primary_spine_fold_x,
+};
 use super::plan::{parse_page_range, plan_signatures_for_document};
 
 pub(super) fn compute_placement_scale(
@@ -170,6 +174,18 @@ pub struct PlacedCellGeometry {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// Unclipped left edge (mm) of the placed page, creep included. `x` is this value clipped to
+    /// the cell, which hides the creep of pages that start at their spine fold.
+    pub page_x: f64,
+    /// Unclipped width (mm) of the placed page. `w` is this value clipped to the cell, so a page
+    /// that creeps across its spine fold has `w < page_w`.
+    pub page_w: f64,
+    /// Signed horizontal creep shift (mm) included in `page_x`: positive moves the page right.
+    /// Its magnitude is this page's creep toward its spine fold.
+    pub creep_dx_mm: f64,
+    /// Nesting index of this page's bifolium in its signature (`0` = outermost). It indexes
+    /// `ImpositionPreviewResult::bifolium_creep_mm`.
+    pub bifolium: usize,
 }
 
 /// Full sheet-side geometry returned to the Studio preview (exact mirror of what `impose_pdf` draws).
@@ -191,20 +207,77 @@ pub struct SheetGeometry {
     pub marks: SheetMarksGeometry,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One page of the other side of a sheet as seen through the paper from the front face, at
+/// perfect registration, in the front face's sheet millimetres (PDF origin bottom-left, +Y up).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum FeedTokenKind {
-    Front,
-    Back,
-    Gap,
+pub struct ThroughCellGeometry {
+    /// 1-based page number within the signature.
+    pub label: usize,
+    /// The page is printed head-to-head (turned 180°) in its own side's upright frame.
+    pub rotate_180: bool,
+    /// Quarter turn of the page as seen through the paper: the back cell's `quarter_turn`,
+    /// negated, because the mirror reverses the sense of rotation.
+    #[cfg_attr(feature = "ts-rs", ts(type = "-1 | 0 | 1"))]
+    pub quarter_turn: i8,
+    /// Placed page rectangle, already clipped to its cell and mirrored left to right.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A sheet held to the light: its front face and the other side's pages seen through the paper.
+///
+/// The back is always a left-to-right mirror of the back's upright frame, for both flip edges.
+/// `render.rs` draws back content in that upright frame, then applies the side matrix: a plain
+/// translation by `(off_x, off_y)` (`back_offset_x_mm`, `back_offset_y_mm`), or, when
+/// `back_needs_180_rotation`, `[-1 0 0 -1 W-off_x H-off_y]`. The printer then turns the sheet over
+/// its flip axis. With no 180° turn that axis is vertical (a book turn), so a PDF point `(X, Y)` lies
+/// behind front point `(W - X, Y)`: back point `(x, y)` shows at `(W - x - off_x, y + off_y)`. With
+/// the 180° turn the axis is horizontal (a calendar turn), so `(X, Y)` lies behind `(X, H - Y)`, and
+/// back point `(x, y)` reaches `(W - x - off_x, H - (H - y - off_y)) = (W - x - off_x, y + off_y)`.
+/// Both cases give the same map, so a back page moves `-1` mm right and `+1` mm up in this view
+/// per mm of offset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct FeedToken {
-    pub kind: FeedTokenKind,
-    pub n: isize,
+pub struct LightTableGeometry {
+    /// Front face of the sheet.
+    pub front: SheetGeometry,
+    /// The other side's pages at perfect registration (zero offsets).
+    pub back: Vec<ThroughCellGeometry>,
+    /// Millimetres a back page moves right in this view per mm of `back_offset_x_mm`.
+    pub shift_per_offset_x: f64,
+    /// Millimetres a back page moves up in this view per mm of `back_offset_y_mm`.
+    pub shift_per_offset_y: f64,
+}
+
+/// Offset map derived on `LightTableGeometry`; `light_table_back_matches_the_exported_pdf` in
+/// `tests/imposition_and_calibration.rs` proves it against the exported PDF.
+const LIGHT_TABLE_SHIFT_PER_OFFSET_X: f64 = -1.0;
+const LIGHT_TABLE_SHIFT_PER_OFFSET_Y: f64 = 1.0;
+
+fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTableGeometry {
+    let sheet_w = back.sheet_w;
+    let back = back
+        .cells
+        .iter()
+        .map(|c| ThroughCellGeometry {
+            label: c.label,
+            rotate_180: c.rotate_180,
+            quarter_turn: -c.quarter_turn,
+            x: sheet_w - (c.x + c.w),
+            y: c.y,
+            w: c.w,
+            h: c.h,
+        })
+        .collect();
+    LightTableGeometry {
+        front,
+        back,
+        shift_per_offset_x: LIGHT_TABLE_SHIFT_PER_OFFSET_X,
+        shift_per_offset_y: LIGHT_TABLE_SHIFT_PER_OFFSET_Y,
+    }
 }
 
 /// Suggested 90° turn for an imported PDF whose pages lie cross-grain against the sheet cell.
@@ -232,16 +305,26 @@ pub struct ImpositionSummary {
     pub trim_suppressed: bool,
     pub trim_clearance_mm: f64,
     pub trim_min_margin_mm: f64,
+    /// True when neither head/tail spine tick has room to print (both trim edges lie within
+    /// `SPINE_TICK_DEAD_ZONE_MM` of the sheet edge), so `spine_bounds_marks` prints nothing.
+    pub spine_bounds_suppressed: bool,
     pub suggested_creep_mm: f64,
+    /// Total creep (mm) the imposer applies to the innermost bifolium of the largest signature:
+    /// `creep_mm` in `manual` mode, the caliper-derived total in `auto` mode.
+    pub effective_creep_mm: f64,
+    /// Shift (mm) between two adjacent bifolia at `effective_creep_mm`.
+    pub creep_step_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
 }
 
-/// Stateless query describing which sheet side and book context to preview.
+/// Stateless query describing which sheet side and book context to preview. Nothing stores it,
+/// so it rejects unknown keys: a renamed field fails loudly instead of being ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields = nullable))]
+#[serde(deny_unknown_fields)]
 pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
@@ -267,9 +350,16 @@ pub struct ImpositionPreviewQuery {
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.01, max = 2.0)))]
     pub caliper_mm: Option<f64>,
+    /// Inner (gutter) margin of the typeset page. When set, the result reports `creep_excessive`
+    /// against it. Leave unset for imported PDFs, whose margins are unknown.
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+    pub margin_inner_mm: Option<f64>,
+    /// Adds `light_table` to the result: the queried sheet's front face with the other side seen
+    /// through the paper.
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
-    pub include_registration_front: bool,
+    pub include_light_table: bool,
 }
 
 /// Single-source-of-truth imposition preview payload returned by Rust to the Studio UI.
@@ -279,100 +369,64 @@ pub struct ImpositionPreviewResult {
     pub sheet: SheetGeometry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub registration_front: Option<SheetGeometry>,
+    pub light_table: Option<LightTableGeometry>,
     pub plan: SignaturePlan,
-    pub feed_order: Vec<FeedToken>,
+    /// Creep shift (mm) of every bifolium of the largest signature, outermost first. A placed
+    /// cell's `bifolium` indexes it.
+    pub bifolium_creep_mm: Vec<f64>,
     pub summary: ImpositionSummary,
+    /// Warnings for the previewed spec that the query gave enough context to judge.
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
-/// Suggested creep (mm) to align fore-edges of the largest signature: the innermost bifolium
+/// Creep (mm) that aligns the fore-edges of the largest signature: the innermost bifolium
 /// wraps `max_sheets_in_sig * spine_fold_layers - 1` outer layers of paper, pushing out by
-/// roughly one leaf caliper per wrapped layer.
+/// roughly one leaf caliper per wrapped layer. Capped at the `creep_mm` maximum.
+fn caliper_creep_mm(caliper_mm: f64, max_sheets_in_sig: usize, format: ImpositionFormat) -> f64 {
+    let total_bifolia = max_sheets_in_sig * format.spine_fold_layers();
+    if total_bifolia <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
+        return 0.0;
+    }
+    (caliper_mm * (total_bifolia - 1) as f64).min(MAX_CREEP_MM)
+}
+
+/// `caliper_creep_mm` rounded to 0.05 mm, offered as a starting value for manual `creep_mm`.
 pub fn suggested_creep_mm(
     caliper_mm: f64,
     max_sheets_in_sig: usize,
     format: ImpositionFormat,
 ) -> f64 {
-    let total_bifolia = max_sheets_in_sig * format.spine_fold_layers();
-    if total_bifolia <= 1 || !caliper_mm.is_finite() || caliper_mm <= 0.0 {
-        return 0.0;
-    }
-    let raw = caliper_mm * (total_bifolia - 1) as f64;
-    ((raw * 20.0).round() / 20.0).min(15.0)
+    (caliper_creep_mm(caliper_mm, max_sheets_in_sig, format) * 20.0).round() / 20.0
 }
 
-/// Summarizes the printer feed sequence for `total_sheets` physical sheets under `spec.duplex_mode`.
-/// Always runs in O(1) time and memory regardless of `total_sheets`.
-pub fn compute_feed_order(spec: &ImpositionSpec, total_sheets: usize) -> Vec<FeedToken> {
-    let total = total_sheets.max(1);
-    let reverse = spec.reverse_manual_backs;
-    let run = |kind: FeedTokenKind, descending: bool| -> Vec<FeedToken> {
-        if total <= 4 {
-            return if descending {
-                (1..=total)
-                    .rev()
-                    .map(|n| FeedToken {
-                        kind,
-                        n: n as isize,
-                    })
-                    .collect()
-            } else {
-                (1..=total)
-                    .map(|n| FeedToken {
-                        kind,
-                        n: n as isize,
-                    })
-                    .collect()
-            };
-        }
-        let (first, second, last) = if descending {
-            (total as isize, (total - 1) as isize, 1isize)
-        } else {
-            (1isize, 2isize, total as isize)
-        };
-        vec![
-            FeedToken { kind, n: first },
-            FeedToken { kind, n: second },
-            FeedToken {
-                kind: FeedTokenKind::Gap,
-                n: 0,
-            },
-            FeedToken { kind, n: last },
-        ]
-    };
-    match spec.duplex_mode {
-        DuplexMode::FrontsOnly => run(FeedTokenKind::Front, false),
-        DuplexMode::BacksOnly => run(FeedTokenKind::Back, reverse),
-        DuplexMode::ManualDuplex => {
-            let mut out = run(FeedTokenKind::Front, false);
-            out.push(FeedToken {
-                kind: FeedTokenKind::Gap,
-                n: -1,
-            });
-            out.extend(run(FeedTokenKind::Back, reverse));
-            out
-        }
-        DuplexMode::Duplex => {
-            let mut out = Vec::new();
-            for i in 1..=total.min(3) as isize {
-                out.push(FeedToken {
-                    kind: FeedTokenKind::Front,
-                    n: i,
-                });
-                out.push(FeedToken {
-                    kind: FeedTokenKind::Back,
-                    n: i,
-                });
-            }
-            if total > 3 {
-                out.push(FeedToken {
-                    kind: FeedTokenKind::Gap,
-                    n: 0,
-                });
-            }
-            out
-        }
+/// Total creep (mm) the imposer applies for `spec` on a plan whose largest signature has
+/// `max_sheets_in_sig` sheets. The PDF imposer, the sheet preview, the summary and the
+/// `creep_excessive` warning all read this value.
+pub fn effective_creep_mm(spec: &ImpositionSpec, caliper_mm: f64, max_sheets_in_sig: usize) -> f64 {
+    if max_sheets_in_sig * spec.format.spine_fold_layers() <= 1 {
+        return 0.0;
     }
+    match spec.creep_mode {
+        CreepMode::Manual => spec.creep_mm,
+        CreepMode::Auto => caliper_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
+    }
+}
+
+/// `creep_excessive` text when the creep applied to `plan` leaves less than 2 mm of the typeset
+/// inner margin. Imported PDFs carry no known margin, so callers skip it for them.
+pub fn creep_excessive_warning(
+    spec: &ImpositionSpec,
+    caliper_mm: f64,
+    plan: &SignaturePlan,
+    margin_inner_mm: f64,
+) -> Option<String> {
+    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+    let creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    (creep > 0.0 && creep >= margin_inner_mm - 2.0).then(|| {
+        format!(
+            "creep ({creep:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
+        )
+    })
 }
 
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
@@ -406,6 +460,17 @@ pub fn compute_imposition_summary(
     let placed_h = src_h * scale;
     let (_, _, _, _, trim_room, trim_clearance_mm) =
         compute_trim_bounds_mm(spec, placed_w, placed_h);
+    let rows = layout.rows;
+    let sheet_h = spec.sheet_height_mm;
+    let (seg_bot, seg_top) = placed_row_vertical_span(
+        spec,
+        0,
+        rows,
+        sheet_h / rows as f64,
+        avail_h,
+        spec.sheet_margin_mm.max(0.0),
+        placed_h,
+    );
 
     // Suggest a 90° source rotation for imported PDFs whose pages lie cross-grain against the cell.
     let source_turn_suggestion = if !upright_source && spec.source_rotation == SourceRotation::None
@@ -433,6 +498,7 @@ pub fn compute_imposition_summary(
         None
     };
 
+    let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
     ImpositionSummary {
         pages_per_sheet: layout.pages_per_sheet,
         spine_fold_layers: layout.spine_fold_layers,
@@ -444,7 +510,11 @@ pub fn compute_imposition_summary(
         trim_suppressed: !trim_room,
         trim_clearance_mm,
         trim_min_margin_mm: TRIM_MIN_MARGIN_MM,
+        spine_bounds_suppressed: !spine_tick_fits(seg_bot, sheet_h)
+            && !spine_tick_fits(seg_top, sheet_h),
         suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
+        effective_creep_mm: total_creep,
+        creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
         source_turn_suggestion,
     }
 }
@@ -488,6 +558,14 @@ pub(super) fn compute_trim_bounds_mm(
     let clearance = left_x.min(bot_y).max(0.0);
     let trim_room = left_x >= TRIM_MIN_MARGIN_MM && bot_y >= TRIM_MIN_MARGIN_MM;
     (left_x, right_x, bot_y, top_y, trim_room, clearance)
+}
+
+/// A head or tail spine tick never prints this close to the sheet edge, where printers cannot.
+const SPINE_TICK_DEAD_ZONE_MM: f64 = 4.5;
+
+/// Whether a head or tail spine tick at height `y` has room to print on a sheet `sheet_h` tall.
+fn spine_tick_fits(y: f64, sheet_h: f64) -> bool {
+    y >= SPINE_TICK_DEAD_ZONE_MM && y <= sheet_h - SPINE_TICK_DEAD_ZONE_MM
 }
 
 /// Computes all vector print-mark primitives in sheet millimetres (PDF bottom-left origin).
@@ -592,8 +670,7 @@ pub(super) fn compute_sheet_marks_mm(
 
     if spec.spine_bounds_marks && outer_front {
         let half_tick = 2.2;
-        let dead_zone = 4.5;
-        if seg_bot >= dead_zone && seg_bot <= sheet_h - dead_zone {
+        if spine_tick_fits(seg_bot, sheet_h) {
             marks.spine_bounds.push(line(
                 primary_fold_x - half_tick,
                 seg_bot,
@@ -603,7 +680,7 @@ pub(super) fn compute_sheet_marks_mm(
                 true,
             ));
         }
-        if seg_top >= dead_zone && seg_top <= sheet_h - dead_zone {
+        if spine_tick_fits(seg_top, sheet_h) {
             let hits_hfold = spec.fold_marks
                 && layout
                     .horizontal_fold_fracs
@@ -778,6 +855,7 @@ pub fn compute_sheet_geometry(
     sheet_in_sig: usize,
     sheets_in_sig: usize,
     max_sheets_in_sig: usize,
+    caliper_mm: f64,
     sig_index: usize,
     num_sigs: usize,
     source_page_mm: Option<(f64, f64)>,
@@ -822,6 +900,7 @@ pub fn compute_sheet_geometry(
     let sheets_in_sig = sheets_in_sig.max(1);
     let sheet_in_sig = sheet_in_sig.min(sheets_in_sig - 1);
     let max_sheets_in_sig = max_sheets_in_sig.max(sheets_in_sig);
+    let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
 
     let sig_pages = sheets_in_sig * layout.pages_per_sheet;
     let side_cells = build_side_cells_from_layout(
@@ -838,15 +917,20 @@ pub fn compute_sheet_geometry(
         .map(|c| {
             let sig_page_1based = c.page.unwrap_or(0) + 1;
             let creep = cell_creep(
-                spec.creep_mm,
+                total_creep,
                 sheet_in_sig,
                 c.leaf_depth,
                 max_sheets_in_sig,
                 spec.format,
             );
+            let bifolium = bifolium_index(sheet_in_sig, c.leaf_depth, spec.format);
             let (px0, py0) = cell_origin(
                 spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
                 placed_h, creep,
+            );
+            let (flat_x0, _) = cell_origin(
+                spec, c.col, c.row, rows, cell_w, cell_h, avail_w, avail_h, margin, placed_w,
+                placed_h, 0.0,
             );
             let clip_x0 = c.col as f64 * cell_w;
             let clip_y0 = c.row as f64 * cell_h;
@@ -867,6 +951,10 @@ pub fn compute_sheet_geometry(
                 y: y0,
                 w: (x1 - x0).max(0.0),
                 h: (y1 - y0).max(0.0),
+                page_x: px0,
+                page_w: placed_w,
+                creep_dx_mm: px0 - flat_x0,
+                bifolium,
             }
         })
         .collect();
@@ -950,6 +1038,16 @@ pub fn preview_imposition(
         ));
     }
 
+    if let Some(m) = query.margin_inner_mm
+        && (!m.is_finite() || m < 0.0)
+    {
+        return Err(format!(
+            "margin_inner_mm must be finite and >= 0 (got {})",
+            crate::model::format_f64_compact(m)
+        ));
+    }
+    let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
+
     let source_page_mm = match (query.source_page_w_mm, query.source_page_h_mm) {
         (Some(w), Some(h)) => Some((w, h)),
         _ => None,
@@ -1030,6 +1128,7 @@ pub fn preview_imposition(
         sheet_in_sig,
         sheets_in_sig,
         max_sheets_in_sig,
+        caliper,
         sig_index,
         num_sigs,
         source_page_mm,
@@ -1037,24 +1136,27 @@ pub fn preview_imposition(
         source_fn,
     );
 
-    let registration_front = if query.include_registration_front {
-        Some(compute_sheet_geometry(
+    let light_table = query.include_light_table.then(|| {
+        let other = compute_sheet_geometry(
             spec,
-            false,
-            0,
-            1,
+            !query.is_back,
+            sheet_in_sig,
+            sheets_in_sig,
             max_sheets_in_sig,
-            0,
-            1,
+            caliper,
+            sig_index,
+            num_sigs,
             source_page_mm,
             query.upright_source,
-            None,
-        ))
-    } else {
-        None
-    };
+            source_fn,
+        );
+        if query.is_back {
+            light_table_geometry(other, &sheet)
+        } else {
+            light_table_geometry(sheet.clone(), &other)
+        }
+    });
 
-    let caliper = query.caliper_mm.unwrap_or(DEFAULT_PAPER_CALIPER_MM);
     let summary = compute_imposition_summary(
         spec,
         source_page_mm,
@@ -1062,13 +1164,27 @@ pub fn preview_imposition(
         caliper,
         max_sheets_in_sig,
     );
-    let feed_order = compute_feed_order(spec, plan.total_sheets);
+    let bifolium_creep_mm = bifolium_creeps(
+        effective_creep_mm(spec, caliper, max_sheets_in_sig),
+        max_sheets_in_sig,
+        spec.format,
+    );
+    let structured_warnings = query
+        .margin_inner_mm
+        .and_then(|m| creep_excessive_warning(spec, caliper, &plan, m))
+        .map(|message| StructuredWarning {
+            code: WarningCode::CreepExcessive,
+            message,
+        })
+        .into_iter()
+        .collect();
 
     Ok(ImpositionPreviewResult {
         sheet,
-        registration_front,
+        light_table,
         plan,
-        feed_order,
+        bifolium_creep_mm,
         summary,
+        structured_warnings,
     })
 }

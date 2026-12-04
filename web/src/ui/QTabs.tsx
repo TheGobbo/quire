@@ -75,6 +75,7 @@ export function QTabsList({
       data-q-slot="tabs-list"
       data-scroll-start={canScrollStart ? '' : undefined}
       data-scroll-end={canScrollEnd ? '' : undefined}
+      data-q-compact={compact ? '' : undefined}
       className={`${styles.tabsList} ${compact ? styles.tabsListCompact : ''}`}
     >
       {children}

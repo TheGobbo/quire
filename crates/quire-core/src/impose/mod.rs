@@ -7,11 +7,11 @@ pub mod render;
 pub(crate) use crate::model::MM_TO_PT;
 
 pub use crate::model::{
-    BlankPlacement, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MAX_CUSTOM_SIGNATURES,
-    MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS,
-    MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES, MarkLineStyle, MarkTone, PageDirection,
-    PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SignaturePlan,
-    SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
+    BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec,
+    MAX_CUSTOM_SIGNATURES, MAX_FLYLEAVES, MAX_PAGE_RANGE_PAGES, MAX_PREVIEW_LOGICAL_PAGES,
+    MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE, MAX_SOURCE_PDF_BYTES, MarkLineStyle, MarkTone,
+    PageDirection, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode, SewingMarksSpec,
+    SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
 };
 pub use crate::pdf::{
     ImposeError, InspectedPdf, LoadedPdf, extract_pdf_pages, inspect_pdf, is_pdf_bytes,
@@ -23,10 +23,10 @@ pub use fold::{
     order_sides_for_output,
 };
 pub use geometry::{
-    FeedToken, FeedTokenKind, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary,
+    ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
     MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
-    compute_feed_order, compute_imposition_summary, compute_sheet_geometry, preview_imposition,
-    suggested_creep_mm,
+    ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry,
+    creep_excessive_warning, effective_creep_mm, preview_imposition, suggested_creep_mm,
 };
 pub use plan::{
     effective_logical_pages, imposition_plan_warnings, parse_page_range, plan_signatures,
@@ -113,7 +113,8 @@ mod tests {
                 source_page_h_mm: Some(148.0),
                 upright_source: false,
                 caliper_mm: Some(0.105),
-                include_registration_front: true,
+                margin_inner_mm: None,
+                include_light_table: true,
             },
         )
         .expect("valid preview query");
@@ -124,7 +125,21 @@ mod tests {
             .source_turn_suggestion
             .expect("landscape PDF on portrait A5 cell should suggest 90° turn");
         assert!(turn.turned_scale > turn.scale + 0.1);
-        assert!(preview.registration_front.is_some());
+        assert!(preview.light_table.is_some());
+    }
+
+    #[test]
+    fn preview_query_rejects_unknown_keys() {
+        let err = serde_json::from_str::<ImpositionPreviewQuery>(
+            r#"{"include_registration_front":true}"#,
+        )
+        .expect_err("a renamed or unknown key must not be ignored");
+        assert!(
+            err.to_string().contains("include_registration_front"),
+            "{err}"
+        );
+        serde_json::from_str::<ImpositionPreviewQuery>(r#"{"include_light_table":true}"#)
+            .expect("known keys still parse");
     }
 
     #[test]
@@ -158,38 +173,6 @@ mod tests {
                 },
             )
             .is_err()
-        );
-
-        // `compute_feed_order` stays O(1) even for huge sheet counts.
-        let tokens = compute_feed_order(&valid_spec, 1_000_000_000);
-        assert_eq!(tokens.len(), 9);
-        assert_eq!(
-            tokens[0],
-            FeedToken {
-                kind: FeedTokenKind::Front,
-                n: 1
-            }
-        );
-        assert_eq!(
-            tokens[3],
-            FeedToken {
-                kind: FeedTokenKind::Front,
-                n: 1_000_000_000
-            }
-        );
-        assert_eq!(
-            tokens[5],
-            FeedToken {
-                kind: FeedTokenKind::Back,
-                n: 1_000_000_000
-            }
-        );
-        assert_eq!(
-            tokens[8],
-            FeedToken {
-                kind: FeedTokenKind::Back,
-                n: 1
-            }
         );
 
         // Modal reference page size ignores a single odd-sized cover page.

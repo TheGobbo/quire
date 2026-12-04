@@ -16,9 +16,9 @@ import type {
 } from '@/client/types';
 import type { CachedVolumeCompile, StorageLike } from './types';
 
-/** Bundled public-domain 1910 tutorial book (George Haven Putnam / Robert Gaston Herbert). */
-export const TUTORIAL_BOOK_URL = '/samples/little-gingerbread-man.epub';
-export const TUTORIAL_BOOK_COVER_URL = '/samples/little-gingerbread-man-cover.jpg';
+/** Bundled public-domain 1906 tutorial book (Oscar Wilde / Wallace Goldsmith, Project Gutenberg #14522). */
+export const TUTORIAL_BOOK_URL = '/samples/canterville-ghost.epub';
+export const TUTORIAL_BOOK_COVER_URL = '/samples/canterville-ghost-cover.jpg';
 /** Must match the STEP table in features/panels/tourSteps.ts. */
 export const TUTORIAL_STEP_COUNT = 10;
 /** Problems kept in the in-memory Diagnostics log. */
@@ -596,6 +596,7 @@ export function applyOptimisticImposition(
     nextImp.reverse_manual_backs = patch.reverse_manual_backs;
   }
   if (patch.creep_mm !== undefined) nextImp.creep_mm = patch.creep_mm;
+  if (patch.creep_mode !== undefined) nextImp.creep_mode = patch.creep_mode;
   if (patch.back_offset_x_mm !== undefined) nextImp.back_offset_x_mm = patch.back_offset_x_mm;
   if (patch.back_offset_y_mm !== undefined) nextImp.back_offset_y_mm = patch.back_offset_y_mm;
   if (patch.sheet_margin_mm !== undefined) nextImp.sheet_margin_mm = patch.sheet_margin_mm;

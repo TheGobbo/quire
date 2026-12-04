@@ -367,4 +367,75 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
 
     handle.dispose();
   });
+
+  it('re-imposes on a caliper-only patch in auto creep mode, skips in manual mode, and supports targeting another volume in updateTypography', async () => {
+    vi.useFakeTimers();
+    try {
+      let settings = makeTestVolumeSettings();
+      const mockClient = createMockClient({
+        getVolumeSettings: vi.fn(async (volId: number) => ({ ...settings, volume_id: volId })),
+        setImposition: vi.fn(async (_volId, patch) => {
+          settings = {
+            ...settings,
+            paper_caliper_mm: patch.paper_caliper_mm ?? settings.paper_caliper_mm,
+            imposition: {
+              ...settings.imposition,
+              creep_mode: patch.creep_mode ?? settings.imposition.creep_mode,
+            },
+          };
+          return settings;
+        }),
+        setTypography: vi.fn(async (volId, patch) => ({
+          ...settings,
+          volume_id: volId,
+          layout: { ...settings.layout, ...patch },
+        })),
+      });
+      const handle = createStudioStore({
+        createClient: async () => mockClient,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      const { store } = handle;
+      await store.getState().connectClient();
+      await store.getState().importEpub(makeFile('creep.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+      // Simulate an already-imposed Sheets view.
+      store.setState({
+        imposedOutput: {
+          pdfBytes: new Uint8Array([37, 80, 68, 70]),
+          outputPdfPages: 4,
+          warnings: [],
+        },
+      });
+
+      // Manual mode: caliper-only patch must NOT schedule a re-impose.
+      await store.getState().updateImposition({ paper_caliper_mm: 0.14 });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(mockClient.imposePdf).not.toHaveBeenCalled();
+
+      // Auto mode: caliper-only patch MUST re-impose so Sheets view updates creep.
+      await store.getState().updateImposition({ creep_mode: 'auto' });
+      await vi.advanceTimersByTimeAsync(250);
+      const callsAfterAuto = vi.mocked(mockClient.imposePdf).mock.calls.length;
+      expect(callsAfterAuto).toBe(1);
+
+      await store.getState().updateImposition({ paper_caliper_mm: 0.22 });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(vi.mocked(mockClient.imposePdf).mock.calls.length).toBe(callsAfterAuto + 1);
+
+      // Multi-book unlink path: updateTypography can patch volume 2 without disturbing active volume 1.
+      const ok = await store.getState().updateTypography({ font_family: 'Liberation Serif' }, false, {
+        volumeId: 2,
+      });
+      expect(ok).toBe(true);
+      expect(mockClient.setTypography).toHaveBeenCalledWith(2, { font_family: 'Liberation Serif' });
+      expect(store.getState().activeVolumeId).toBe(1);
+
+      handle.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

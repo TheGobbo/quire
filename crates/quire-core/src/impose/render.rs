@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::model::{
-    DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone, PageDirection, ScalingMode,
-    SewingMarksMode, SignaturePlan,
+    DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
+    PageDirection, ScalingMode, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, clone_passthrough_stream, load_pdf_for_imposition, parse_pdf_rect,
@@ -15,7 +15,9 @@ use crate::pdf::{
 
 use super::MM_TO_PT;
 use super::fold::{SheetSide, build_sheet_sides, cell_creep, order_sides_for_output};
-use super::geometry::{MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm};
+use super::geometry::{
+    MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm, effective_creep_mm,
+};
 use super::plan::{imposition_plan_warnings, parse_page_range, plan_signatures_for_spec};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
@@ -40,23 +42,27 @@ struct FormPage {
 ///
 /// Converts source pages into Form XObjects *in place* inside the loaded `lopdf::Document`
 /// so fonts, images, and color spaces remain single shared PDF objects with minimal RAM overhead.
+///
+/// Stateless entry point without a volume: `creep_mode: auto` assumes `DEFAULT_PAPER_CALIPER_MM`.
 pub fn impose_folio_pdf(
     source_pdf: &[u8],
     spec: &ImpositionSpec,
 ) -> Result<ImposedResult, ImposeError> {
-    impose_pdf_with_options(source_pdf, spec, None)
+    impose_pdf_with_options(source_pdf, spec, DEFAULT_PAPER_CALIPER_MM, None)
 }
 
 /// Pure-Rust vector PDF imposer with optional 1-based `signature_index` to export a single
 /// signature while preserving exact global page numbers, creep, and stepped collation positions.
+/// `paper_caliper_mm` is the volume's leaf thickness; it sets the creep when `creep_mode` is `auto`.
 pub fn impose_pdf_with_options(
     source_pdf: &[u8],
     spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
     spec.validate().map_err(ImposeError::InvalidOption)?;
     let loaded = load_pdf_for_imposition(source_pdf)?;
-    impose_loaded_pdf_with_options(&loaded, spec, signature_index)
+    impose_loaded_pdf_with_options(&loaded, spec, paper_caliper_mm, signature_index)
 }
 
 /// Imposes a pre-loaded PDF (`load_pdf_for_imposition`) for all signatures or a single
@@ -64,6 +70,7 @@ pub fn impose_pdf_with_options(
 pub fn impose_loaded_pdf_with_options(
     loaded: &LoadedPdf,
     spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
     spec.validate().map_err(ImposeError::InvalidOption)?;
@@ -158,7 +165,7 @@ pub fn impose_loaded_pdf_with_options(
     let avail_h = avail_h_mm * MM_TO_PT;
 
     let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let total_creep_pt = spec.creep_mm * MM_TO_PT;
+    let total_creep_pt = effective_creep_mm(spec, paper_caliper_mm, max_sheets_in_sig) * MM_TO_PT;
 
     let mut reported_scale: Option<f64> = None;
     let mut min_scale = f64::INFINITY;

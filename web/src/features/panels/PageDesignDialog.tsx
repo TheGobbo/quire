@@ -48,9 +48,11 @@ export function PageDesignDialog() {
   const framingControllerRef = useRef<FramingController | null>(null);
   const [thumbRev, setThumbRev] = useState(0);
   const [uploading, setUploading] = useState(false);
-  const [pendingOverwrite, setPendingOverwrite] = useState<{ assetId: string; file: File } | null>(
-    null,
-  );
+  const [pendingOverwrite, setPendingOverwrite] = useState<{
+    assetId: string;
+    file: File;
+    inBook?: boolean;
+  } | null>(null);
   const [textDirty, setTextDirty, isTextDirty] = useDirtyState();
   const dirtyGuard = useDirtyGuard(textDirty, undefined, isTextDirty);
 
@@ -116,7 +118,9 @@ export function PageDesignDialog() {
   const uploadArtwork = async (assetId: string, file: File, overwrite: boolean) => {
     setUploading(true);
     try {
-      const ok = await registerCraftAsset('pages', assetId, file, overwrite);
+      const ok = await registerCraftAsset('pages', assetId, file, overwrite, {
+        onConflict: () => setPendingOverwrite({ assetId, file, inBook: true }),
+      });
       if (!ok) return;
       setThumbRev((n) => n + 1);
       await assignArtwork(assetId, { forceResetFraming: true });
@@ -297,7 +301,7 @@ export function PageDesignDialog() {
       >
         {pendingOverwrite && (
           <p className={styles.preflightLead}>
-            {t('assets.overwriteSingle', {
+            {t(pendingOverwrite.inBook ? 'assets.overwriteInBook' : 'assets.overwriteSingle', {
               id: pendingOverwrite.assetId,
               file: pendingOverwrite.file.name,
             })}

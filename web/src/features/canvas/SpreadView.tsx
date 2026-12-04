@@ -12,7 +12,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { collectLeafIds, findNodeSummary } from '@/state/structureTree';
+import { adjacentReadingNodeId, collectLeafIds, findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
@@ -643,6 +643,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const { t, tp } = useI18n();
   const {
     structure,
+    activeVolumeId,
     volumeSettings,
     selectedNodeId,
     chapterPreview,
@@ -656,6 +657,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     memoryProfile,
   } = useStudioShallow((s) => ({
     structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
     volumeSettings: s.volumeSettings,
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
@@ -729,6 +731,16 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const remainingPages = Math.max(0, totalChapterPages - shownEnd);
   const nextBatch = Math.min(windowSize, remainingPages);
 
+  const previewNodeId = chapterPreview?.node_id;
+  const [prevChapterId, nextChapterId] = useMemo(() => {
+    if (!structure || previewNodeId === undefined) return [null, null];
+    const bookIds = structure.volumes.find((v) => v.volume_id === activeVolumeId)?.node_ids ?? [];
+    return [
+      adjacentReadingNodeId(structure.tree, bookIds, previewNodeId, -1),
+      adjacentReadingNodeId(structure.tree, bookIds, previewNodeId, 1),
+    ];
+  }, [structure, activeVolumeId, previewNodeId]);
+
   // Step to the next window overlapping the final even verso page so facing spreads
   // (e.g. [6, 7], [12, 13]) keep authentic physical recto/verso geometry in both LTR & RTL.
   const loadNextWindow = useCallback(() => {
@@ -754,11 +766,14 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     [pageOffset, windowSize, loadPreviewWindow],
   );
 
-  const goPrev = useCallback(() => {
+  const goPrev = useCallback((repeat = false) => {
     const target = singlePage
       ? prevSinglePage(clampedAbsPage, totalChapterPages)
       : prevSpreadStart(clampedAbsPage, totalChapterPages);
-    if (target === null) return;
+    if (target === null) {
+      if (!repeat && prevChapterId !== null) void selectNode(prevChapterId, false, { atEnd: true });
+      return;
+    }
     if (target >= shownStart) {
       setPreviewSpreadPage(target);
     } else if (hasPrevWindow) {
@@ -770,11 +785,13 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     totalChapterPages,
     shownStart,
     hasPrevWindow,
+    prevChapterId,
     setPreviewSpreadPage,
     loadPrevWindow,
+    selectNode,
   ]);
 
-  const goNext = useCallback(() => {
+  const goNext = useCallback((repeat = false) => {
     if (spreadHasUnloadedNext) {
       loadNextWindow();
       return;
@@ -782,7 +799,10 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     const target = singlePage
       ? nextSinglePage(clampedAbsPage, totalChapterPages)
       : nextSpreadStart(clampedAbsPage, totalChapterPages);
-    if (target === null) return;
+    if (target === null) {
+      if (!repeat && nextChapterId !== null) void selectNode(nextChapterId);
+      return;
+    }
     if (target <= shownEnd) {
       setPreviewSpreadPage(target);
     } else if (hasMoreAfterWindow) {
@@ -795,8 +815,10 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     totalChapterPages,
     shownEnd,
     hasMoreAfterWindow,
+    nextChapterId,
     setPreviewSpreadPage,
     loadNextWindow,
+    selectNode,
   ]);
   usePageTurnKeys(numPages > 0, dir, goPrev, goNext);
 
@@ -1009,12 +1031,14 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           visibleMax={shownEnd}
           estimated={totalPagesEstimated}
           canPrev={
-            singlePage
+            prevChapterId !== null ||
+            (singlePage
               ? prevSinglePage(clampedAbsPage, totalChapterPages) !== null
-              : prevSpreadStart(clampedAbsPage, totalChapterPages) !== null
+              : prevSpreadStart(clampedAbsPage, totalChapterPages) !== null)
           }
           canNext={
             spreadHasUnloadedNext ||
+            nextChapterId !== null ||
             (singlePage
               ? nextSinglePage(clampedAbsPage, totalChapterPages) !== null
               : nextSpreadStart(clampedAbsPage, totalChapterPages) !== null)

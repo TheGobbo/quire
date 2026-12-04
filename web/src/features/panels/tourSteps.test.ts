@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TUTORIAL_STEP_COUNT } from '@/state/studioStore';
 import {
   DIALOG_BODIES,
   keepClearForStep,
+  leaveTour,
   NO_DOM_FLAGS,
   resolveStep,
   STEP,
   type StepFlags,
   TOUR_KEEP_CLEAR,
+  TOUR_KEEP_CLEAR_NEAR,
   TOUR_STEP_TITLES,
   type TourStudioSlice,
 } from './tourSteps';
@@ -63,22 +65,69 @@ describe('tourSteps', () => {
     expect(Object.values(STEP)).toEqual(Array.from({ length: TUTORIAL_STEP_COUNT }, (_, i) => i));
   });
 
-  it('keeps the navigation pane clear on Step 1 and the pane, manuscript, canvas pill and Impose empty card clear on Steps 2-10', () => {
+  it('keeps the navigation pane clear on every step, and lets the focused block (and the Step 2 paragraph) yield to a card beside its target', () => {
     expect(TOUR_KEEP_CLEAR).toEqual([
       '[data-testid="left-pane"]',
-      '[data-testid="manuscript-column"]',
+      '[data-testid^="block-card-"]:has([data-testid^="block-editor-"])',
       '[data-q-canvas-pill]',
       '[data-q-empty-card]',
     ]);
-    expect(keepClearForStep(STEP.turnPage)).toEqual(['[data-testid="left-pane"]']);
-    for (let i = 1; i < TUTORIAL_STEP_COUNT; i += 1) {
-      expect(keepClearForStep(i)).toEqual(TOUR_KEEP_CLEAR);
+    expect(TOUR_KEEP_CLEAR_NEAR).toEqual(['[data-testid^="block-card-"]:focus-within']);
+    expect(keepClearForStep(STEP.turnPage)).toEqual({ strict: ['[data-testid="left-pane"]'], yielding: [] });
+    expect(keepClearForStep(STEP.editText)).toEqual({
+      strict: TOUR_KEEP_CLEAR,
+      yielding: [...TOUR_KEEP_CLEAR_NEAR, '[data-testid^="block-card-"][data-testid$="-0"]'],
+    });
+    for (let i = STEP.editText + 1; i < TUTORIAL_STEP_COUNT; i += 1) {
+      expect(keepClearForStep(i)).toEqual({ strict: TOUR_KEEP_CLEAR, yielding: TOUR_KEEP_CLEAR_NEAR });
     }
+    for (let i = 0; i < TUTORIAL_STEP_COUNT; i += 1) {
+      expect(keepClearForStep(i).strict).toContain('[data-testid="left-pane"]');
+    }
+  });
+
+  it('finishes the tour from every way out on the last step and only closes it before that', () => {
+    const effects = () => ({ close: vi.fn(), celebrate: vi.fn(), announceDone: vi.fn() });
+
+    const last = effects();
+    leaveTour(true, last, false);
+    expect(last.celebrate).toHaveBeenCalledTimes(1);
+    expect(last.close).toHaveBeenCalledTimes(1);
+    expect(last.announceDone).toHaveBeenCalledTimes(1);
+
+    const lastCalm = effects();
+    leaveTour(true, lastCalm, true);
+    expect(lastCalm.celebrate).not.toHaveBeenCalled();
+    expect(lastCalm.close).toHaveBeenCalledTimes(1);
+    expect(lastCalm.announceDone).toHaveBeenCalledTimes(1);
+
+    for (const reducedMotion of [false, true]) {
+      const earlier = effects();
+      leaveTour(false, earlier, reducedMotion);
+      expect(earlier.celebrate).not.toHaveBeenCalled();
+      expect(earlier.announceDone).not.toHaveBeenCalled();
+      expect(earlier.close).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('moves the Step 2 target from the canvas to the ribbon once the paragraph is fixed', () => {
+    const fix = resolveStep(STEP.editText, studio({ canvasView: 'edit', ribbonTab: 'edit' }), FLAGS);
+    const quotes = resolveStep(
+      STEP.editText,
+      studio({ canvasView: 'edit', ribbonTab: 'edit' }),
+      { ...FLAGS, markerRemoved: true },
+    );
+    // The layout tracker re-measures whenever the selectors change (GuidedTour.tsx `selectorsKey`).
+    expect(fix.selectors.join('\n')).not.toBe(quotes.selectors.join('\n'));
+    expect(quotes.selectors).toEqual(['[data-testid="ribbon-smart-typography"]']);
   });
 
   it('rings the controls that tourLayout.test.ts places the card for on steps 2, 5, 7, 8, 9 and 10', () => {
     const rings: Array<[number, Partial<TourStudioSlice>, Partial<StepFlags>, string]> = [
+      [STEP.editText, {}, {}, 'view-mode-edit'],
+      [STEP.editText, { canvasView: 'edit' }, { markerRemoved: true }, 'ribbon-tab-edit'],
       [STEP.editText, { canvasView: 'edit', ribbonTab: 'edit' }, { markerRemoved: true }, 'ribbon-smart-typography'],
+      [STEP.editText, { canvasView: 'edit', rightToolPanel: 'smart' }, { markerRemoved: true }, 'btn-smart-apply'],
       [STEP.images, { ribbonTab: 'edit' }, {}, 'ribbon-open-images'],
       [STEP.images, {}, {}, 'ribbon-tab-edit'],
       [STEP.views, {}, {}, 'view-mode-edit'],

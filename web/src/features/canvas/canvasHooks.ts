@@ -169,8 +169,8 @@ function hasVisibleOverlay(): boolean {
 export function usePageTurnKeys(
   enabled: boolean,
   dir: 'ltr' | 'rtl',
-  onPrev: () => void,
-  onNext: () => void,
+  onPrev: (repeat?: boolean) => void,
+  onNext: (repeat?: boolean) => void,
 ) {
   useEffect(() => {
     if (!enabled) return;
@@ -187,7 +187,7 @@ export function usePageTurnKeys(
       const target = e.target as Element | null;
       if (target?.closest?.(ARROW_OWNERS)) return;
       if (hasVisibleOverlay()) return;
-      let action: (() => void) | null = null;
+      let action: ((repeat?: boolean) => void) | null = null;
       if (e.key === 'PageDown') action = onNext;
       else if (e.key === 'PageUp') action = onPrev;
       else if (e.key === 'ArrowRight') action = dir === 'rtl' ? onPrev : onNext;
@@ -195,7 +195,7 @@ export function usePageTurnKeys(
       if (action) {
         e.preventDefault();
         e.stopPropagation();
-        action();
+        action(e.repeat);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);

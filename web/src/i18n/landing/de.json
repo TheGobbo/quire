@@ -24,7 +24,7 @@
   "hero.downloadApp": "App herunterladen",
 
   "plate1.alt": "Eine von Quire gesetzte Doppelseite aus The Little Gingerbread Man mit Farbillustration, Kolumnentiteln und Seitenzahlen",
-  "plate1.caption": "Eine Doppelseite aus dem beiliegenden Tutorial-Buch.",
+  "plate1.caption": "Eine von Quire gesetzte Doppelseite.",
 
   "vs.body": "<code>bookbinder-js</code> (oft <em>bookbinding js</em> oder <em>bookbind js</em> genannt) schießt ein bereits gesetztes PDF aus. Quire kann das ebenso und setzt auf Wunsch zuerst die Seiten.",
 

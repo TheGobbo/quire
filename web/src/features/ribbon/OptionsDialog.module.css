@@ -66,11 +66,97 @@
 }
 
 .bookOptPreviewStage {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+/* A preview still waiting for the engine dims its figure, not the controls over it. The dim waits
+   out the round trip of a live edit (a held stepper re-queries on every step), so only a slow
+   answer shows it; the figure returns to full strength at once. */
+.bookOptPreviewStage[data-stale] > svg {
+  opacity: 0.65;
+  transition: opacity 150ms ease-out 400ms;
+}
+
+/* A linked figure part takes the user to its field on click. */
+.bookOptPreviewStage [data-link] {
+  cursor: pointer;
+}
+
+/* Impose & Sewing Options: tabs, then the figure tools, on one row that never wraps. When the
+   tabs do not fit even as icons they scroll inside their own wrapper. */
+.imposePreviewRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.imposePreviewTools {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+/* Controls that belong to the figure, in its top corner. */
+.previewCorner {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.previewCorner > * {
+  background: var(--q-bg-surface);
+  border-radius: var(--q-radius-sm);
+  box-shadow: var(--q-shadow-sm);
+}
+
+/* A quiet label, not a control: the figure draws its shifts larger than life. */
+.notToScale {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+  cursor: default;
+}
+
+/* In the row's spare width, just before the figure tools: out of the flow, so the tabs keep the
+   width they measure their labels against (ImposePreview places it here only when it fits). */
+.notToScale[data-spot='row'] {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-end: calc(100% + 8px);
+  transform: translateY(-50%);
+  background: var(--q-bg-surface);
+  border-radius: var(--q-radius-sm);
+  box-shadow: var(--q-shadow-sm);
+}
+
+/* A figure part that moves with a setting glides there; everything else swaps at once. The shift
+   is a CSS translate on this group, so position, turn and mirror go on nested groups. */
+.previewGlide {
+  transition: transform 250ms ease-out;
+}
+
+/* A form field linked to figure parts (`data-link`): hovering or focusing it accents those parts. */
+.linkField {
+  display: contents;
 }
 
 .bookOptPreviewHeader {
@@ -117,26 +203,6 @@
   display: block;
 }
 
-.bookOptPreviewSubbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.bookOptChip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--q-radius-xs);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  white-space: nowrap;
-}
-
 .bookOptCaption {
   font-size: var(--q-text-xs);
   color: var(--q-ink-secondary);
@@ -166,27 +232,13 @@
   gap: 8px 10px;
 }
 
-.bookOptSuggest {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.caliperStackRow {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-.caliperStackPanel {
+/* A mark switch and, under it, the note saying why it will not print. */
+.markCell {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-bg-surface-subtle);
-  border: 1px solid var(--q-border-subtle);
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
 
 .bookOptWarnings {
@@ -213,11 +265,17 @@
 /* Narrow window: pin a collapsible compact preview strip above independently scrolling controls
    so edits reflect live without losing scroll position. After base rules so these win the cascade. */
 @media (max-width: 900px) {
+  /* The corner column's width on Duplex: the Creep view switch's (three icon segments). */
+  .bookOptPreviewPane {
+    --preview-corner-w: 89px;
+  }
+
+  /* Clip, not hidden: focus must never scroll the pinned strip out of reach. */
   .bookOptLayout {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    overflow: hidden;
+    overflow: clip;
     padding-block-end: 0;
   }
 
@@ -235,7 +293,6 @@
   }
 
   .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewStage,
-  .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewSubbar,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptCaption,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptNote,
   .bookOptPreviewPane[data-collapsed='true'] > [data-q-preview-chips],
@@ -245,6 +302,43 @@
 
   .bookOptPreviewToggle {
     display: inline-flex;
+  }
+
+  /* Beside the figure, not over it: the strip is too short to spare the corner. A chip stacks
+     under the view switch, at the switch's width, wrapping its words. */
+  .previewCorner {
+    position: static;
+    flex: none;
+    align-self: flex-start;
+    flex-direction: column;
+    align-items: stretch;
+    inline-size: min-content;
+  }
+
+  /* Duplex keeps the Creep tab's column even when empty, so the chip appearing moves nothing. */
+  .bookOptPreviewStage[data-tab='duplex'] > .previewCorner {
+    inline-size: var(--preview-corner-w);
+  }
+
+  .previewCorner > .notToScale {
+    order: 1;
+    height: auto;
+    min-height: 26px;
+    padding: 3px 4px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+
+  .bookOptPreviewStage[data-tab] {
+    gap: 6px;
+  }
+
+  .bookOptPreviewStage[data-tab] > svg {
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .bookOptPreviewStage {
@@ -279,6 +373,25 @@
 @media (max-width: 900px) and (min-height: 680px) {
   .bookOptPreviewStage {
     height: 132px;
+  }
+
+  /* Impose figures take the room the 240 px strip has left while no caption or note needs it. */
+  .bookOptPreviewPane:not(:has(> .bookOptCaption, > .bookOptNote)) > .bookOptPreviewStage[data-tab] {
+    height: 172px;
+  }
+}
+
+/* Phone landscape: an open preview leaves the form no room below it, so the layout scrolls as one.
+   A focused field then scrolls a real scroller, and touch can always bring the toggle back. */
+@media (max-width: 900px) and (max-height: 500px) {
+  .bookOptLayout:has(> .bookOptPreviewPane:not([data-collapsed='true'])) {
+    overflow-y: auto;
+  }
+
+  .bookOptLayout:has(> .bookOptPreviewPane:not([data-collapsed='true'])) > .bookOptControlsWrap,
+  .bookOptLayout:has(> .bookOptPreviewPane:not([data-collapsed='true'])) .bookOptControls {
+    flex: none;
+    overflow: visible;
   }
 }
 

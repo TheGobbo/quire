@@ -47,6 +47,12 @@ const PERSISTENT_OVERLAY_SELECTORS = [
   '[data-q-persistent-overlay]',
 ];
 export const PERSISTENT_OVERLAY_QUERY = PERSISTENT_OVERLAY_SELECTORS.join(', ');
+/**
+ * @ui-sdk resolves `persistentElements` once, when a dialog opens. The toast stack stays mounted
+ * (empty) so a notice raised later still counts as inside the dialog and its buttons take clicks.
+ * The stack is not in PERSISTENT_OVERLAY_QUERY: layoutAudit measures each toast, not the stack.
+ */
+const DIALOG_PERSISTENT_ELEMENTS = [...PERSISTENT_OVERLAY_SELECTORS, '[data-testid="toast-stack"]'];
 
 function isEventInPersistentOverlay(event: Event | undefined): boolean {
   if (!event) return false;
@@ -230,7 +236,7 @@ export function QDialog({
   return (
     <Dialog
       open={open}
-      persistentElements={PERSISTENT_OVERLAY_SELECTORS}
+      persistentElements={DIALOG_PERSISTENT_ELEMENTS}
       dismissible={!dirty}
       onDismissAttempt={(details) => {
         if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
@@ -343,7 +349,7 @@ export function QLightbox({
   return (
     <Dialog
       open={open}
-      persistentElements={PERSISTENT_OVERLAY_SELECTORS}
+      persistentElements={DIALOG_PERSISTENT_ELEMENTS}
       onOpenChange={(next, details) => {
         if (!next && details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           details.cancel();

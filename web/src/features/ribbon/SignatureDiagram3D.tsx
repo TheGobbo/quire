@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import type { ImpositionFormat } from '@/client/types';
 import { useI18n } from '@/i18n';
+import type { ImposePreviewLink } from './imposePreviewStage';
 
 export interface SignatureDiagram3DProps {
   /** Total signatures in the volume. */
@@ -29,6 +30,8 @@ export interface SignatureDiagram3DProps {
   collationMarks: boolean;
   /** Optional creep compensation in mm (subtle visual hint on nested leaves). */
   creepMm?: number;
+  /** The form link being hovered or focused: its parts of the figure take the accent. */
+  linked?: ImposePreviewLink | null;
   /** Optional CSS class for the outer <svg>. */
   className?: string;
 }
@@ -60,6 +63,10 @@ const BENCH_INK = 'var(--q-ink-primary)';
 const BENCH_INK_2 = 'var(--q-ink-secondary)';
 const BENCH_INK_3 = 'var(--q-ink-muted)';
 const BENCH_ACCENT = 'var(--q-accent)';
+/* The accent on paper, as in the sheet figures: `--q-accent` is too pale on cream paper in the dark theme. */
+const PAPER_ACCENT = 'var(--q-guide-nonprint)';
+/** Invisible band, in CSS px at any stage size, that catches the pointer on a thin linked part. */
+const HIT_PX = 14;
 
 /** Head-edge nesting lines drawn per bookblock rib. */
 const MAX_NESTED = 6;
@@ -192,6 +199,22 @@ interface PaintIds {
   headFace: string;
 }
 
+/** An invisible band over a thin linked part, so the pointer can catch it. */
+function LinkHit({ d, link }: { d: string; link: ImposePreviewLink }) {
+  return (
+    <path
+      d={d}
+      data-link={link}
+      fill="transparent"
+      stroke="transparent"
+      strokeWidth={HIT_PX}
+      strokeLinejoin="round"
+      vectorEffect="non-scaling-stroke"
+      pointerEvents="all"
+    />
+  );
+}
+
 /* ───────────────────────────── Fanned gathering (hero) ───────────────────────────── */
 
 interface GatheringSpec {
@@ -210,6 +233,7 @@ interface GatheringSpec {
   /** Draw this gathering's own collation mark (it is S1 of the volume). */
   collationMark: { centre: number; height: number } | null;
   format: SignatureDiagram3DProps['format'];
+  linked: ImposePreviewLink | null;
   /** Single-booklet stage: there is margin on both sides for notes. */
   wide: boolean;
 }
@@ -330,6 +354,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
   };
 
   const crestY = (z: number) => oy - z * CZ;
+  const sheetsLinked = spec.linked === 'gathering';
   const stations = stationHeights(spec.stations);
   const stitchHalf = stitchHalfLength(spec.stations, H) * CZ;
   const tailKettleY = crestY(stations[0] * H);
@@ -362,6 +387,20 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
     [0, 0.25, 0.5, 0.75, 1].map((t) => project(...cubicAt(front.curve, t), 0)),
   )}`;
 
+  const collationPath =
+    spec.collationMark &&
+    foldBand(
+      project,
+      0,
+      foldR,
+      foldR,
+      foldR,
+      spec.collationMark.centre + spec.collationMark.height / 2,
+      spec.collationMark.centre - spec.collationMark.height / 2,
+      Math.PI * 0.76,
+      Math.PI * 0.24,
+    );
+
   /** One numeral per printed sheet, on the right leaf of its outer bifolium. */
   const rightLeaves = leaves.filter((l) => l.side === 'R' && l.bifolium % per === 0);
   const badge = project(-0.44 * W, 0, 0);
@@ -390,9 +429,9 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
               <path
                 d={d}
                 fill="none"
-                stroke={PAPER_INK}
-                strokeOpacity={LEAF_OUTLINE[weight].opacity}
-                strokeWidth={LEAF_OUTLINE[weight].width}
+                stroke={sheetsLinked ? PAPER_ACCENT : PAPER_INK}
+                strokeOpacity={sheetsLinked ? 1 : LEAF_OUTLINE[weight].opacity}
+                strokeWidth={LEAF_OUTLINE[weight].width + (sheetsLinked ? 0.5 : 0)}
                 strokeLinejoin="round"
               />
               {boltPaths(leaf).map((d) => (
@@ -431,25 +470,27 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
         })}
 
 
-        {spec.collationMark && (
-          <path
-            d={foldBand(
-              project,
-              0,
-              foldR,
-              foldR,
-              foldR,
-              spec.collationMark.centre + spec.collationMark.height / 2,
-              spec.collationMark.centre - spec.collationMark.height / 2,
-              Math.PI * 0.76,
-              Math.PI * 0.24,
-            )}
-            fill={PAPER_INK}
-          />
+        {collationPath && (
+          <path d={collationPath} fill={spec.linked === 'collation' ? PAPER_ACCENT : PAPER_INK} />
         )}
 
         {spec.sewing && (
-          <g stroke={THREAD} strokeLinecap="round" fill="none">
+          <g
+            data-link="sewing"
+            stroke={spec.linked === 'sewing' ? PAPER_ACCENT : THREAD}
+            strokeLinecap="round"
+            fill="none"
+          >
+            <line
+              x1={ox}
+              y1={crestY(stations[0] * H)}
+              x2={ox}
+              y2={crestY(stations[stations.length - 1] * H)}
+              stroke="transparent"
+              strokeWidth={HIT_PX}
+              vectorEffect="non-scaling-stroke"
+              pointerEvents="stroke"
+            />
             {stations.map((frac, i) => {
               const y = crestY(frac * H);
               const kettle = i === 0 || i === stations.length - 1;
@@ -471,6 +512,8 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
             })}
           </g>
         )}
+        {/* After the thread, so the mark wins where the two bands cross. */}
+        {collationPath && <LinkHit d={collationPath} link="collation" />}
       </g>
 
       {/* Loose thread end running off the tail kettle stitch onto the bench */}
@@ -587,6 +630,7 @@ interface BookblockSpec {
   sewing: boolean;
   stations: number;
   collation: boolean;
+  linked: ImposePreviewLink | null;
 }
 
 interface Rib {
@@ -662,7 +706,9 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   const faces: ReactNode[] = [];
   const marks: ReactNode[] = [];
   const thread: ReactNode[] = [];
+  const markHits: ReactNode[] = [];
   const labels: ReactNode[] = [];
+  const sheetsLinked = spec.linked === 'gathering';
   const labelEvery = ribs.every((r) => (r.to - r.from) * SPINE_X >= 10.5);
 
   ribs.forEach((rib, i) => {
@@ -738,30 +784,42 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         key={`rib-${i}`}
         d={`M ${through(headArc)} L ${through([...tailArc].reverse())} Z`}
         fill={`url(#${ids.fold})`}
-        stroke={PAPER_INK}
-        strokeOpacity={0.88}
-        strokeWidth={0.9}
+        stroke={sheetsLinked ? PAPER_ACCENT : PAPER_INK}
+        strokeOpacity={sheetsLinked ? 1 : 0.88}
+        strokeWidth={sheetsLinked ? 1.4 : 0.9}
         strokeLinejoin="round"
       />,
     );
 
     if (spec.collation) {
       const centre = stair.centre(rib.index);
-      marks.push(
+      const d = foldBand(
+        project,
+        mid,
+        half,
+        bulge,
+        0,
+        centre + stair.markHeight / 2,
+        centre - stair.markHeight / 2,
+        Math.PI * 0.76,
+        Math.PI * 0.24,
+      );
+      marks.push(<path key={`mark-${i}`} d={d} fill={spec.linked === 'collation' ? PAPER_ACCENT : PAPER_INK} />);
+      markHits.push(<LinkHit key={`mark-hit-${i}`} d={d} link="collation" />);
+    }
+
+    if (spec.sewing) {
+      // The stitched length of the rib catches the pointer as a whole, not only its thin threads.
+      const tail = project(mid, -bulge, stations[0] * H);
+      const head = project(mid, -bulge, stations[stations.length - 1] * H);
+      thread.push(
         <path
-          key={`mark-${i}`}
-          d={foldBand(
-            project,
-            mid,
-            half,
-            bulge,
-            0,
-            centre + stair.markHeight / 2,
-            centre - stair.markHeight / 2,
-            Math.PI * 0.76,
-            Math.PI * 0.24,
-          )}
-          fill={PAPER_INK}
+          key={`thread-hit-${i}`}
+          d={`M ${at(tail)} L ${at(head)}`}
+          stroke="transparent"
+          strokeWidth={HIT_PX}
+          vectorEffect="non-scaling-stroke"
+          pointerEvents="stroke"
         />,
       );
     }
@@ -826,9 +884,17 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       <g style={{ filter: 'var(--q-paper-filter, none)' }}>
         {faces}
         {marks}
-        <g fill="none" stroke={THREAD} strokeLinecap="round" strokeLinejoin="round">
+        <g
+          data-link={spec.sewing ? 'sewing' : undefined}
+          fill="none"
+          stroke={spec.linked === 'sewing' ? PAPER_ACCENT : THREAD}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           {thread}
         </g>
+        {/* After the thread, so a mark wins where the two bands cross. */}
+        {markHits}
       </g>
       <g fontSize={7.2} fontWeight={600} fill={BENCH_INK_2} textAnchor="middle">
         {labels}
@@ -860,6 +926,7 @@ export function SignatureDiagram3D({
   sewingStations = 5,
   collationMarks,
   creepMm = 0,
+  linked = null,
   className,
 }: SignatureDiagram3DProps) {
   const { t, tp } = useI18n();
@@ -922,6 +989,7 @@ export function SignatureDiagram3D({
         stations,
         collationMark: null,
         format,
+        linked,
         wide: true,
       }
     : {
@@ -936,6 +1004,7 @@ export function SignatureDiagram3D({
         stations,
         collationMark: collationMarks ? { centre: stair.centre(0), height: stair.markHeight } : null,
         format,
+        linked,
         wide: false,
       };
 
@@ -952,7 +1021,12 @@ export function SignatureDiagram3D({
       data-gathering-bifolia={heroSheets * bifoliaPerSheet}
       data-drawn-sheets={drawnSheets}
       data-drawn-bifolia={drawnSheets * bifoliaPerSheet}
+      data-testid="impose-preview-signatures"
+      // The whole figure shows the gatherings: it takes the user to their size.
+      data-link="gathering"
+      data-linked={linked === 'gathering' ? '' : undefined}
     >
+      <rect width={VIEW_W} height={VIEW_H} fill="transparent" pointerEvents="all" />
       <defs>
         {/* Leaves: shadow pooling in the gutter, light opening toward the fore-edge. */}
         <linearGradient id={ids.leafRight} x1="0" y1="0" x2="1" y2="0">
@@ -1017,6 +1091,7 @@ export function SignatureDiagram3D({
               sewing: sewingEnabled,
               stations,
               collation: collationMarks,
+              linked,
             }}
             ids={ids}
           />

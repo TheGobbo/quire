@@ -318,6 +318,7 @@ export function StructureTab() {
               <QBadgedIcon
                 icon={<EyeOff size={17} />}
                 count={boilerplateCount}
+                tone="accent"
                 testId="boilerplate-count-badge"
               />
             }

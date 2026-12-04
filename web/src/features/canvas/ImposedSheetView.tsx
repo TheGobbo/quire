@@ -292,22 +292,34 @@ export function ImposedSheetView() {
               >
                 <PdfPageCanvas doc={doc} pageNumber={clampedIdx + 1} scale={scale} fill />
                 {showPrintGuides && (
-                  <span data-testid="sheet-fold-guides" aria-hidden="true">
+                  // Keyed on the fold positions so the guides march again when they move.
+                  <svg
+                    key={`${verticalFoldFracs.join()}|${horizontalFoldFracs.join()}`}
+                    className={styles.foldGuides}
+                    data-testid="sheet-fold-guides"
+                    aria-hidden="true"
+                  >
                     {verticalFoldFracs.map((f) => (
-                      <span
+                      <line
                         key={`v-${f}`}
-                        className={`${styles.npGuideLine} ${styles.foldGuide}`}
-                        style={{ left: `${f * 100}%` }}
+                        className={styles.npGuide}
+                        x1={`${f * 100}%`}
+                        y1="0"
+                        x2={`${f * 100}%`}
+                        y2="100%"
                       />
                     ))}
                     {horizontalFoldFracs.map((f) => (
-                      <span
+                      <line
                         key={`h-${f}`}
-                        className={`${styles.npGuideLine} ${styles.foldGuideHoriz}`}
-                        style={{ top: `${(1 - f) * 100}%` }}
+                        className={styles.npGuide}
+                        x1="0"
+                        y1={`${(1 - f) * 100}%`}
+                        x2="100%"
+                        y2={`${(1 - f) * 100}%`}
                       />
                     ))}
-                  </span>
+                  </svg>
                 )}
               </div>
             </div>

@@ -24,7 +24,7 @@
   "hero.downloadApp": "Télécharger l'app",
 
   "plate1.alt": "Deux pages en vis-à-vis de The Little Gingerbread Man composées par Quire, avec une illustration en couleurs, des titres courants et des folios",
-  "plate1.caption": "Une double page du livre fourni avec le tutoriel.",
+  "plate1.caption": "Une double page composée par Quire.",
 
   "vs.body": "<code>bookbinder-js</code> (souvent appelé <em>bookbinding js</em> ou <em>bookbind js</em>) impose un PDF déjà mis en page. Quire le fait aussi, et peut composer les pages d'abord.",
 

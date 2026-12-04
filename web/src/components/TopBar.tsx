@@ -242,7 +242,7 @@ export function CanvasViewSwitch() {
         ariaLabel={t('topbar.canvasViewAria')}
         value={canvasView}
         testId="canvas-view-switch"
-        collapseLabels
+        labels="collapse"
         // The store keeps view and ribbon tab coupled (Text -> Edit, Sheets -> Impose,
         // Spread leaves Impose for Typeset).
         onChange={switchCanvasView}

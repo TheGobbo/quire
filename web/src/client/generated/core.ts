@@ -233,6 +233,8 @@ export type DuplexMode = "duplex" | "manual_duplex" | "fronts_only" | "backs_onl
 
 export type ScalingMode = "original" | "fit";
 
+export type CreepMode = "manual" | "auto";
+
 export type PagePositioning = "spine_aligned" | "centered";
 
 export type MarkTone = "black" | "dark_gray" | "light_gray";
@@ -289,8 +291,13 @@ duplex_mode: DuplexMode,
 reverse_manual_backs: boolean, 
 /**
  * Total inward creep compensation (mm) from outermost bifolium (0) to innermost bifolium (`creep_mm`).
+ * Applied when `creep_mode` is `manual`.
  */
 creep_mm: number, 
+/**
+ * `manual` applies `creep_mm`; `auto` derives the total from the paper caliper and the plan.
+ */
+creep_mode: CreepMode, 
 /**
  * Back-side registration calibration offsets (mm).
  */
@@ -380,17 +387,33 @@ label: number,
 /**
  * Placed page rectangle, already clipped to its cell.
  */
-x: number, y: number, w: number, h: number, };
+x: number, y: number, w: number, h: number, 
+/**
+ * Unclipped left edge (mm) of the placed page, creep included. `x` is this value clipped to
+ * the cell, which hides the creep of pages that start at their spine fold.
+ */
+page_x: number, 
+/**
+ * Unclipped width (mm) of the placed page. `w` is this value clipped to the cell, so a page
+ * that creeps across its spine fold has `w < page_w`.
+ */
+page_w: number, 
+/**
+ * Signed horizontal creep shift (mm) included in `page_x`: positive moves the page right.
+ * Its magnitude is this page's creep toward its spine fold.
+ */
+creep_dx_mm: number, 
+/**
+ * Nesting index of this page's bifolium in its signature (`0` = outermost). It indexes
+ * `ImpositionPreviewResult::bifolium_creep_mm`.
+ */
+bifolium: number, };
 
 export type SheetGeometry = { sheet_w: number, sheet_h: number, cols: number, rows: number, margin: number, cells: Array<PlacedCellGeometry>, 
 /**
  * Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
  */
 rotate_180: boolean, off_x: number, off_y: number, vertical_folds: Array<number>, horizontal_folds: Array<number>, marks: SheetMarksGeometry, };
-
-export type FeedTokenKind = "front" | "back" | "gap";
-
-export type FeedToken = { kind: FeedTokenKind, n: number, };
 
 export type SourceTurnSuggestion = { scale: number, turned_scale: number, };
 
@@ -399,11 +422,81 @@ export type ImpositionSummary = { pages_per_sheet: number, spine_fold_layers: nu
  * True when placed pages leave less than `trim_min_margin_mm` to the sheet edge, so corner
  * trim marks would be omitted if `trim_marks` is enabled.
  */
-trim_suppressed: boolean, trim_clearance_mm: number, trim_min_margin_mm: number, suggested_creep_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, };
+trim_suppressed: boolean, trim_clearance_mm: number, trim_min_margin_mm: number, 
+/**
+ * True when neither head/tail spine tick has room to print (both trim edges lie within
+ * `SPINE_TICK_DEAD_ZONE_MM` of the sheet edge), so `spine_bounds_marks` prints nothing.
+ */
+spine_bounds_suppressed: boolean, suggested_creep_mm: number, 
+/**
+ * Total creep (mm) the imposer applies to the innermost bifolium of the largest signature:
+ * `creep_mm` in `manual` mode, the caliper-derived total in `auto` mode.
+ */
+effective_creep_mm: number, 
+/**
+ * Shift (mm) between two adjacent bifolia at `effective_creep_mm`.
+ */
+creep_step_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, };
 
-export type ImpositionPreviewQuery = { is_back?: boolean, sheet_in_sig?: number, sig_index?: number, logical_pages?: number | null, source_page_w_mm?: number | null, source_page_h_mm?: number | null, upright_source?: boolean, caliper_mm?: number | null, include_registration_front?: boolean, };
+export type ImpositionPreviewQuery = { is_back?: boolean, sheet_in_sig?: number, sig_index?: number, logical_pages?: number | null, source_page_w_mm?: number | null, source_page_h_mm?: number | null, upright_source?: boolean, caliper_mm?: number | null, 
+/**
+ * Inner (gutter) margin of the typeset page. When set, the result reports `creep_excessive`
+ * against it. Leave unset for imported PDFs, whose margins are unknown.
+ */
+margin_inner_mm?: number | null, 
+/**
+ * Adds `light_table` to the result: the queried sheet's front face with the other side seen
+ * through the paper.
+ */
+include_light_table?: boolean, };
 
-export type ImpositionPreviewResult = { sheet: SheetGeometry, registration_front?: SheetGeometry | null, plan: SignaturePlan, feed_order: Array<FeedToken>, summary: ImpositionSummary, };
+export type ThroughCellGeometry = { 
+/**
+ * 1-based page number within the signature.
+ */
+label: number, 
+/**
+ * The page is printed head-to-head (turned 180°) in its own side's upright frame.
+ */
+rotate_180: boolean, 
+/**
+ * Quarter turn of the page as seen through the paper: the back cell's `quarter_turn`,
+ * negated, because the mirror reverses the sense of rotation.
+ */
+quarter_turn: -1 | 0 | 1, 
+/**
+ * Placed page rectangle, already clipped to its cell and mirrored left to right.
+ */
+x: number, y: number, w: number, h: number, };
+
+export type LightTableGeometry = { 
+/**
+ * Front face of the sheet.
+ */
+front: SheetGeometry, 
+/**
+ * The other side's pages at perfect registration (zero offsets).
+ */
+back: Array<ThroughCellGeometry>, 
+/**
+ * Millimetres a back page moves right in this view per mm of `back_offset_x_mm`.
+ */
+shift_per_offset_x: number, 
+/**
+ * Millimetres a back page moves up in this view per mm of `back_offset_y_mm`.
+ */
+shift_per_offset_y: number, };
+
+export type ImpositionPreviewResult = { sheet: SheetGeometry, light_table?: LightTableGeometry | null, plan: SignaturePlan, 
+/**
+ * Creep shift (mm) of every bifolium of the largest signature, outermost first. A placed
+ * cell's `bifolium` indexes it.
+ */
+bifolium_creep_mm: Array<number>, summary: ImpositionSummary, 
+/**
+ * Warnings for the previewed spec that the query gave enough context to judge.
+ */
+structured_warnings: Array<StructuredWarning>, };
 
 export type PhysicalSplitSpec = { title: string, subtitle?: string, author_line?: string, node_ids: Array<NodeId>, include_toc?: boolean, toc?: Partial<TocConfig>, };
 
@@ -730,6 +823,10 @@ reverse_manual_backs?: boolean,
  * Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
  */
 creep_mm?: number, 
+/**
+ * `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
+ */
+creep_mode?: CreepMode, 
 /**
  * Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
  */

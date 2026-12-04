@@ -24,7 +24,7 @@
   "hero.downloadApp": "Download App",
 
   "plate1.alt": "Two facing pages of The Little Gingerbread Man as typeset by Quire, with a colour illustration, running heads and page numbers",
-  "plate1.caption": "A spread from the bundled tutorial book.",
+  "plate1.caption": "A spread typeset by Quire.",
 
   "vs.body": "<code>bookbinder-js</code> (often called <em>bookbinding js</em> or <em>bookbind js</em>) imposes a PDF you have already laid out. Quire does that too, and can make the pages first.",
 

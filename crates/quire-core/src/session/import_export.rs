@@ -9,9 +9,10 @@ use crate::error::SessionError;
 use crate::images::image_mime_to_ext;
 use crate::importer::{Importer, ImporterRegistry, SniffedSource};
 use crate::impose::{
-    ImposedResult, extract_pdf_pages, generate_calibration_sheet_pdf,
-    impose_loaded_pdf_with_options, impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition,
-    parse_page_range, plan_signatures_for_document, sheet_size_slug,
+    CreepMode, ImposedResult, creep_excessive_warning, effective_creep_mm, extract_pdf_pages,
+    generate_calibration_sheet_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,
+    inspect_pdf, load_pdf_for_imposition, parse_page_range, plan_signatures_for_document,
+    sheet_size_slug,
 };
 use crate::model::{AssetId, AssetStore, Block, NodeId, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
@@ -282,7 +283,12 @@ impl QuireSession {
                 let raw_pdf = project
                     .source_pdf_bytes()
                     .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
-                let mut imposed = impose_pdf_with_options(raw_pdf, &imp_spec, signature_index)?;
+                let mut imposed = impose_pdf_with_options(
+                    raw_pdf,
+                    &imp_spec,
+                    vol.paper_caliper_mm,
+                    signature_index,
+                )?;
                 for warn in project.source.import_warnings() {
                     if warn.starts_with("source PDF appears damaged or truncated:")
                         && !imposed.warnings.iter().any(|w| w == warn)
@@ -296,13 +302,14 @@ impl QuireSession {
             if !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, margin_inner_mm) = {
+            let (imp_spec, caliper_mm, margin_inner_mm) = {
                 let vol = self
                     .project()?
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 (
                     engine_imposition(&vol.imposition, false),
+                    vol.paper_caliper_mm,
                     vol.layout.margin_inner_mm,
                 )
             };
@@ -313,13 +320,14 @@ impl QuireSession {
                 .ok_or_else(|| SessionError::InvalidInput("missing compiled book in cache".into()))?
                 .pdf_bytes;
 
-            let mut imposed = impose_pdf_with_options(raw_pdf, &imp_spec, signature_index)?;
-            if imp_spec.creep_mm > 0.0 && imp_spec.creep_mm >= margin_inner_mm - 2.0 {
-                imposed.warnings.push(format!(
-                    "creep_mm ({:.1} mm) approaches or exceeds margin_inner_mm ({:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
-                    imp_spec.creep_mm, margin_inner_mm
-                ));
-            }
+            let mut imposed =
+                impose_pdf_with_options(raw_pdf, &imp_spec, caliper_mm, signature_index)?;
+            imposed.warnings.extend(creep_excessive_warning(
+                &imp_spec,
+                caliper_mm,
+                &imposed.plan,
+                margin_inner_mm,
+            ));
             Ok(imposed)
         })();
         self.record_result("impose_pdf", &sw, res, |r| {
@@ -373,13 +381,17 @@ impl QuireSession {
             if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, title_slug) = {
+            let (imp_spec, caliper_mm, title_slug) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let slug = ascii_slug(&vol.title);
-                (engine_imposition(&vol.imposition, is_pdf), slug)
+                (
+                    engine_imposition(&vol.imposition, is_pdf),
+                    vol.paper_caliper_mm,
+                    slug,
+                )
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
 
@@ -411,7 +423,8 @@ impl QuireSession {
                 let opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
                 for sig in 1..=num_sigs {
-                    let imposed = impose_loaded_pdf_with_options(&loaded, &imp_spec, Some(sig))?;
+                    let imposed =
+                        impose_loaded_pdf_with_options(&loaded, &imp_spec, caliper_mm, Some(sig))?;
                     let fname = format!(
                         "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}-{sheet_tag}.pdf"
                     );
@@ -474,7 +487,7 @@ impl QuireSession {
             if node_id.is_none() && !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
                 self.compile_and_inspect(volume_id)?;
             }
-            let (imp_spec, real_max_sheets) = {
+            let (imp_spec, caliper_mm, real_max_sheets) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
@@ -509,7 +522,7 @@ impl QuireSession {
                         .clone(),
                 };
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
-                (imp, real_max)
+                (imp, vol.paper_caliper_mm, real_max)
             };
             imp_spec.validate().map_err(SessionError::InvalidInput)?;
 
@@ -519,8 +532,10 @@ impl QuireSession {
             let real_bifolia = real_max_sheets * layers;
             let mut test_imp = imp_spec.clone();
             test_imp.sheets_per_signature = 1;
+            test_imp.creep_mode = CreepMode::Manual;
             test_imp.creep_mm = if layers > 1 && real_bifolia > 1 {
-                imp_spec.creep_mm * (layers - 1) as f64 / (real_bifolia - 1) as f64
+                effective_creep_mm(&imp_spec, caliper_mm, real_max_sheets) * (layers - 1) as f64
+                    / (real_bifolia - 1) as f64
             } else {
                 0.0
             };
@@ -563,7 +578,9 @@ impl QuireSession {
                 let end = sheet_start.saturating_add(pps - 1).min(total);
                 let pages: Vec<usize> = (sheet_start..=end).collect();
                 let subset = extract_pdf_pages(raw_pdf, &pages)?;
-                return Ok(impose_pdf_with_options(&subset, &test_imp, None)?.pdf_bytes);
+                return Ok(
+                    impose_pdf_with_options(&subset, &test_imp, caliper_mm, None)?.pdf_bytes,
+                );
             }
 
             // Explicit chapter: typeset ONLY the parity-aligned chapter window.
@@ -593,7 +610,7 @@ impl QuireSession {
             if !imposed_sheet {
                 Ok(preview_pdf)
             } else {
-                Ok(impose_pdf_with_options(&preview_pdf, &test_imp, None)?.pdf_bytes)
+                Ok(impose_pdf_with_options(&preview_pdf, &test_imp, caliper_mm, None)?.pdf_bytes)
             }
         })();
         self.record_result("export_test_print_pdf", &sw, res, |b| {

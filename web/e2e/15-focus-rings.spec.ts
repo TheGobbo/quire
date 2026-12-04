@@ -30,7 +30,7 @@ interface FocusRingReport {
 async function openTutorial(page: Page, viewport = { width: 1366, height: 768 }) {
   await openStudio(page, viewport);
   await page.getByTestId('welcome-tutorial-book').click();
-  await expect(page.getByTestId('project-title')).toHaveText('The Little Gingerbread Man');
+  await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toBeHidden();
 }
@@ -227,6 +227,30 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   expect(handleBefore.height, 'vertical split handle ::before hit area is tall enough to show ring').toBeGreaterThanOrEqual(
     8,
   );
+});
+
+test('focus-visible rings never clip on the sheet orientation pair and the Impose preview tools', async ({
+  page,
+}) => {
+  await openTutorial(page);
+  await page.getByTestId('ribbon-tab-impose').click();
+  for (const id of ['sheet-orientation-portrait', 'sheet-orientation-landscape']) {
+    await expectUnclippedFocusRing(page, page.getByTestId(id), `ribbon ${id}`);
+  }
+
+  await page.getByTestId('ribbon-impose-options').click();
+  const dialog = page.getByTestId('impose-options-dialog');
+  await expect(dialog).toBeVisible();
+  await page.getByTestId('impose-preview-sheet').click();
+  for (const id of [
+    'toggle-print-guides-dialog',
+    'btn-rotate-preview',
+    'impose-preview-side',
+    'sheet-orientation-portrait-dialog',
+    'sheet-orientation-landscape-dialog',
+  ]) {
+    await expectUnclippedFocusRing(page, page.getByTestId(id), id);
+  }
 });
 
 test('modal dialog shells suppress focus-visible outline on Shift', async ({ page }) => {

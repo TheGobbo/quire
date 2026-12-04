@@ -173,6 +173,8 @@ export interface QNumberInputProps {
   integer?: boolean;
   unit?: string;
   disabled?: boolean;
+  /** Shows the value and stays focusable and hoverable, but cannot be changed. */
+  readOnly?: boolean;
   ariaLabel?: string;
   title?: string;
   testId?: string;
@@ -191,6 +193,7 @@ export function QNumberInput({
   integer = false,
   unit,
   disabled = false,
+  readOnly = false,
   ariaLabel,
   title,
   testId,
@@ -237,7 +240,7 @@ export function QNumberInput({
       });
     }
     onPendingChange?.(false);
-    if (raw === null) return;
+    if (raw === null || readOnly) return;
     const parsed = parseTypedNumber(raw, {
       min,
       max,
@@ -258,7 +261,9 @@ export function QNumberInput({
       step={step}
       format={numberFormat}
       disabled={disabled}
+      readOnly={readOnly}
       onValueCommit={(next, details) => {
+        if (readOnly) return;
         onPendingChange?.(false);
         if (isTypingRef.current && rawTextRef.current !== null) {
           commitTyped(undefined, true);
@@ -276,6 +281,7 @@ export function QNumberInput({
         }
       }}
       onValueChange={(next, details) => {
+        if (readOnly) return;
         if (details.reason === 'input-change' || details.reason === 'input-commit') {
           return;
         }
@@ -297,6 +303,7 @@ export function QNumberInput({
       }}
       className={styles.numRoot}
       data-q-slot="number-input"
+      data-readonly={readOnly ? '' : undefined}
       data-q-tip={tipText}
     >
       {label && (
@@ -336,6 +343,7 @@ export function QNumberInput({
               !e.altKey &&
               max !== undefined &&
               !disabled &&
+              !readOnly &&
               !e.nativeEvent.isComposing
             ) {
               // Reach exact `max` on ARIA spinbutton End instead of snapping down to the step grid.

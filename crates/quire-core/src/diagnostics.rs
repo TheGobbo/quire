@@ -11,8 +11,8 @@ use crate::images::{
     inspect_layout_artwork, inspect_referenced_images,
 };
 use crate::impose::{
-    ImpositionSpec, SignaturePlan, imposition_plan_warnings, parse_page_range,
-    plan_signatures_for_document,
+    ImpositionSpec, SignaturePlan, creep_excessive_warning, imposition_plan_warnings,
+    parse_page_range, plan_signatures_for_document,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -136,6 +136,8 @@ pub fn classify_warning(raw: &str) -> StructuredWarning {
         WarningCode::SourcePdfDamaged
     } else if low.starts_with("source pdf contains mixed page sizes") {
         WarningCode::MixedPageSizes
+    } else if low.starts_with("creep (") && low.contains("margin_inner_mm") {
+        WarningCode::CreepExcessive
     } else if low.contains("trim_marks is enabled") {
         WarningCode::TrimMarksSuppressed
     } else if (low.contains("exceeds ") && (low.contains("scale") || low.contains("1:1")))
@@ -148,8 +150,6 @@ pub fn classify_warning(raw: &str) -> StructuredWarning {
         WarningCode::OuterMarginsNarrow
     } else if low.contains("no glyph in loaded fonts") {
         WarningCode::MissingGlyphs
-    } else if low.contains("creep_mm") {
-        WarningCode::CreepExcessive
     } else if low.contains("page_range") {
         if low.starts_with("page_range selects ") && low.contains("duplicate page(s)") {
             WarningCode::PageRangeApplied
@@ -192,6 +192,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::PagesScaledDown
             | WarningCode::SpineThick
             | WarningCode::InnerGutterNarrow
+            | WarningCode::CreepExcessive
     )
 }
 
@@ -480,6 +481,12 @@ pub fn analyze_document(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
         ));
     }
+    warnings.extend(creep_excessive_warning(
+        imposition,
+        book.paper_caliper_mm,
+        &signature_plan,
+        book.layout.margin_inner_mm,
+    ));
     let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
     if book.layout.margin_inner_mm < min_safe_gutter_mm {
         warnings.push(format!(
@@ -695,6 +702,14 @@ pub fn refresh_imposition_diagnostics(
             diag.push_warning(WarningCode::PagesScaledDown, w);
         }
     } else {
+        if let Some(w) = creep_excessive_warning(
+            imposition,
+            paper_caliper_mm,
+            &diag.signature_plan,
+            layout.margin_inner_mm,
+        ) {
+            diag.push_warning(WarningCode::CreepExcessive, w);
+        }
         let min_safe_gutter_mm = (diag.estimated_spine_mm * 0.35 + 4.0).max(8.0);
         if layout.margin_inner_mm < min_safe_gutter_mm {
             diag.push_warning(
@@ -1112,6 +1127,11 @@ mod tests {
             "page_range selects 2 duplicate page(s), which will print more than once",
         );
         assert_eq!(range_dups.code, WarningCode::PageRangeApplied);
+
+        let creep = classify_warning(
+            "creep (6.00 mm) approaches or exceeds margin_inner_mm (8.0 mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
+        );
+        assert_eq!(creep.code, WarningCode::CreepExcessive);
 
         let font_scaled = classify_warning(
             "requested font 'Scaled Down Sans' is not loaded (loaded: Liberation Serif); Typst fell back to another font",

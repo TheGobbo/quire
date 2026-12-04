@@ -594,8 +594,17 @@ impl AssetLibrary {
         let dst_dir = self.root.join(category);
         let existing = find_asset_file_by_id(&dst_dir, asset_id);
         if !overwrite && existing.is_some() {
-            return Err(HostOpError::invalid_input(format!(
+            return Err(HostOpError::conflict(format!(
                 "asset '{asset_id}' already exists in {category}; pass overwrite: true or remove it first"
+            )));
+        }
+        if !overwrite
+            && session.has_project()
+            && !session.project().is_ok_and(|p| p.is_pdf())
+            && session.has_custom_asset(asset_id)
+        {
+            return Err(HostOpError::conflict(format!(
+                "asset '{asset_id}' already exists in the open book; pass overwrite: true or remove it first"
             )));
         }
 

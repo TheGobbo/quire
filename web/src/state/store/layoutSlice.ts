@@ -68,13 +68,14 @@ export function createLayoutSlice(
     updateTypography: async (
       patch: TypographyPatch,
       autoPreview = true,
-      opts?: { recompileIfCompiled?: boolean },
+      opts?: { recompileIfCompiled?: boolean; volumeId?: number },
     ): Promise<boolean> => {
       const callGen = get().projectGen;
-      const targetVolId = get().activeVolumeId;
+      const targetVolId = opts?.volumeId ?? get().activeVolumeId;
       const shownBefore = get().volumeSettings;
       const wantsRecompile = Boolean(
         opts?.recompileIfCompiled &&
+          targetVolId === get().activeVolumeId &&
           (get().diagnostics !== null || get().compileState === 'compiling'),
       );
       let resolveResult!: (ok: boolean) => void;
@@ -395,8 +396,11 @@ export function createLayoutSlice(
                 }));
               }
 
-              // Paper caliper only moves the spine estimate; the imposed sheets stay valid.
-              if (isCaliperOnlyPatch(nextPatch)) return true;
+              // In manual creep mode, paper caliper only moves the spine estimate and the imposed
+              // sheets stay valid; in auto creep mode, caliper drives the imposed creep directly.
+              if (isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto') {
+                return true;
+              }
 
               // Re-impose only sheets that exist; before the first explicit impose the Sheets view
               // keeps showing its "Impose onto printer sheets" card.

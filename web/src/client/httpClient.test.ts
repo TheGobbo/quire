@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
-import { QuireError } from './types';
+import { type ImpositionPreviewResult, QuireError } from './types';
 
 function jsonResponse(
   body: unknown,
@@ -86,7 +86,7 @@ describe('LocalHttpQuireClient', () => {
     let initCalls = 0;
     let assetCalls = 0;
     const callOrder: string[] = [];
-    const previewRes = {
+    const previewRes: ImpositionPreviewResult = {
       sheet: {
         sheet_w: 297,
         sheet_h: 210,
@@ -120,8 +120,9 @@ describe('LocalHttpQuireClient', () => {
         total_sheets: 1,
         pages_per_sheet: 4,
       },
-      feed_order: [],
+      bifolium_creep_mm: [0],
       summary: makeTestVolumeSettings().imposition_summary,
+      structured_warnings: [],
     };
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

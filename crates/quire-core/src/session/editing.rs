@@ -13,7 +13,8 @@ use crate::images::{
     inspect_image_with_caption, inspect_layout_artwork,
 };
 use crate::impose::{
-    compute_imposition_summary, imposition_plan_warnings, plan_signatures_for_document,
+    compute_imposition_summary, creep_excessive_warning, imposition_plan_warnings,
+    plan_signatures_for_document,
 };
 use crate::model::{
     Asset, AssetId, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
@@ -167,7 +168,7 @@ impl QuireSession {
             chapter_count,
             node_count,
             page_basis,
-            warnings,
+            mut warnings,
             compiled_signature_plan,
             compiled_spine_mm,
             compiled_warnings,
@@ -261,6 +262,14 @@ impl QuireSession {
             vol.paper_caliper_mm,
             max_sheets_in_sig,
         );
+        if !project.is_pdf() {
+            warnings.extend(creep_excessive_warning(
+                &vol.imposition,
+                vol.paper_caliper_mm,
+                &active_plan,
+                vol.layout.margin_inner_mm,
+            ));
+        }
         let structured_warnings = classify_warnings(&warnings);
         Ok(VolumeSettingsView {
             volume_id: vol.id,

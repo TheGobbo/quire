@@ -523,32 +523,30 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(impose).toBeVisible();
     await expect(caliper).toHaveValue('0.107');
 
-    // Measure from a stack computes single-sheet caliper, guards out-of-range values, and applies cleanly.
-    await page.getByTestId('btn-caliper-stack-toggle').click();
-    await expect(page.getByTestId('caliper-stack-panel')).toBeVisible();
+    // Stack fields and caliper stay linked both ways; an out-of-range stack only alerts.
     const stackSheets = page.getByTestId('input-caliper-stack-sheets');
     const stackMm = page.getByTestId('input-caliper-stack-mm');
+    await expect(stackMm).toHaveValue('53.5');
     await stackSheets.fill('100');
     await stackSheets.blur();
     await stackMm.fill('60');
     await stackMm.blur();
     await expect(page.getByTestId('caliper-stack-error')).toBeVisible();
-    await expect(page.getByTestId('btn-apply-caliper-stack')).toBeDisabled();
+    await expect(caliper).toHaveValue('0.107');
     await stackSheets.fill('500');
     await stackSheets.blur();
     await stackMm.fill('51.5');
     await stackMm.blur();
-    await expect(page.getByTestId('caliper-stack-result')).toContainText('0.103');
-    await page.getByTestId('btn-apply-caliper-stack').click();
-    await expect(page.getByTestId('caliper-stack-panel')).toBeHidden();
+    await expect(page.getByTestId('caliper-stack-error')).toBeHidden();
     await expect(caliper).toHaveValue('0.103');
+    await caliper.fill('0.104');
+    await caliper.blur();
+    await expect(stackMm).toHaveValue('52');
 
-    // Duplex preview SVG panels expose pointer-events hit areas and show hover tips reliably.
+    // The Duplex light table's turn edge has a 14-unit hit band and shows its hover tip reliably.
     await page.getByTestId('impose-preview-duplex').click();
-    const flipPanel = page.getByTestId('impose-preview-flip');
-    await expect(flipPanel).toBeVisible();
-    await expect(flipPanel.locator('rect[pointer-events="all"]')).toHaveCount(1);
-    await flipPanel.hover();
+    await expect(page.getByTestId('impose-preview-light-table')).toBeVisible();
+    await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
 
     await impose.getByRole('button', { name: 'Close' }).last().click();

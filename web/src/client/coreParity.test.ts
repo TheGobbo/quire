@@ -313,6 +313,8 @@ describe('quire-core mirror parity', () => {
       `back_offset_y_mm: ${IMPOSE_DIALOG_DEFAULTS.back_offset_y_mm}.0`,
     );
     expect(imposeDefault).toContain(`creep_mm: ${IMPOSE_DIALOG_DEFAULTS.creep_mm}.0`);
+    expect(IMPOSE_DIALOG_DEFAULTS.creep_mode).toBe('manual');
+    expect(imposeDefault).toContain('creep_mode: CreepMode::Manual');
     expect(imposeDefault).toContain('scaling_mode: ScalingMode::Original');
     expect(imposeDefault).toContain('page_positioning: PagePositioning::SpineAligned');
     expect(imposeDefault).toContain(

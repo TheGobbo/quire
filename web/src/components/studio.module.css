@@ -450,7 +450,8 @@
   gap: 12px;
   padding: 32px 28px;
   border-radius: var(--q-radius-lg);
-  border: 2px dashed var(--q-border-strong);
+  /* Oklab keeps the accent's hue; an oklch blend with the tan border can swing it to green. */
+  border: 2px dashed color-mix(in oklab, var(--q-accent) 35%, var(--q-border-strong));
   background: var(--q-bg-surface);
   box-shadow: var(--q-shadow-md);
   transition: border-color 140ms ease, background-color 140ms ease;
@@ -607,6 +608,12 @@
   background: var(--q-warn-subtle);
 }
 
+/* An offer (restore a draft, an update) rather than a problem. */
+.bannerAccent {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+}
+
 /* Shared Stage Chrome (Spread & Imposed Sheet views) */
 .spreadStage {
   position: relative;
@@ -701,6 +708,15 @@
   grid-template-columns: max-content auto;
   align-items: center;
   gap: 6px;
+}
+
+/* A third column: a two-row field column (`ribbonGridSpan`) sits second, extra controls after it. */
+.ribbonGridWide {
+  grid-template-columns: max-content auto auto;
+}
+
+.ribbonGridSpan {
+  grid-row: span 2;
 }
 
 /* Word-style stack of up to three small commands (18px switch rows fill the 62px body). */
@@ -1095,20 +1111,6 @@
 
   .topBar:not([data-bare])
     > [data-q-slot='tabs-list']
-    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true'])
-    > [data-q-slot='tabs-tab-icon'] {
-    display: inline-flex;
-  }
-
-  .topBar:not([data-bare])
-    > [data-q-slot='tabs-list']
-    > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true'])
-    > [data-q-slot='tabs-tab-label'] {
-    display: none;
-  }
-
-  .topBar:not([data-bare])
-    > [data-q-slot='tabs-list']
     > [data-q-slot='tabs-tab'][data-selected]::after,
   .topBar:not([data-bare])
     > [data-q-slot='tabs-list']
@@ -1438,7 +1440,7 @@
   background: var(--q-ink-primary);
 }
 
-/* Non-printing guides (fold, trim, margins). */
+/* Non-printing guides (fold, trim, margins): the dashes march once when drawn, then rest. */
 .npGuide {
   fill: none;
   stroke: var(--q-guide-nonprint);
@@ -1446,7 +1448,7 @@
   stroke-dasharray: 6 4;
   vector-effect: non-scaling-stroke;
   pointer-events: none;
-  animation: npGuideBreathe 2.4s ease-in-out infinite alternate;
+  animation: npGuideMarch 1.5s ease-out;
 }
 
 /* A guide drawn on the workbench rather than on paper (e.g. the creep cross-section). */
@@ -1454,41 +1456,32 @@
   stroke: var(--q-guide-nonprint-bench);
 }
 
-.npGuideLine {
-  position: absolute;
-  border: 0 dashed var(--q-guide-nonprint);
-  pointer-events: none;
-  animation: npGuideBreathe 2.4s ease-in-out infinite alternate;
-}
-
-@keyframes npGuideBreathe {
+@keyframes npGuideMarch {
   from {
-    opacity: 0.55;
+    stroke-dashoffset: 30;
   }
   to {
-    opacity: 1;
+    stroke-dashoffset: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .npGuide,
-  .npGuideLine {
+  .npGuide {
     animation: none;
-    opacity: 0.85;
   }
 }
 
-/* Sheet fold lines (axis geometry only; positions come from engine FoldLayout fractions). */
-.foldGuide {
-  inset-block: 0;
-  width: 0;
-  border-inline-start-width: 2px;
+/* Sheet fold lines over the imposed sheet (positions come from engine FoldLayout fractions). */
+.foldGuides {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 
-.foldGuideHoriz {
-  inset-inline: 0;
-  height: 0;
-  border-block-start-width: 2px;
+.foldGuides .npGuide {
+  stroke-width: 2;
 }
 
 /* Canvas banners share the oversize band's slim padding, so a one-line notice is one band. */

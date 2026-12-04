@@ -1,4 +1,4 @@
-import { PageFrame, Palette, RotateCcw } from '@/ui/icons';
+import { BookOpen, DropCap, PageFrame, Palette, RotateCcw } from '@/ui/icons';
 import { useState } from 'react';
 import type {
   ChapterHeadingStyle,
@@ -127,6 +127,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
           <div ref={setControlsEl} className={styles.bookOptControls}>
             <div className={styles.bookOptSection}>
               <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                <PageFrame size={15} aria-hidden="true" />
                 {t('bookOpt.sectionLayout')}
               </h3>
               <div className={studioStyles.formGrid}>
@@ -242,6 +243,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
             <div className={styles.bookOptSection}>
               <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                <DropCap size={15} aria-hidden="true" />
                 {t('bookOpt.sectionDropCaps')}
               </h3>
               <div className={studioStyles.formGrid} style={{ alignItems: 'flex-start' }}>
@@ -428,6 +430,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
             <div className={styles.bookOptSection}>
               <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
+                <BookOpen size={15} aria-hidden="true" />
                 {t('bookOpt.sectionChrome')}
               </h3>
               <div className={studioStyles.formRow}>

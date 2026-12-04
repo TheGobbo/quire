@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChapterView, VolumeSettingsView } from '@/client/types';
+import { type ChapterView, QuireError, type VolumeSettingsView } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import {
   BASE_SIGNATURE_PLAN,
@@ -85,10 +85,49 @@ describe('createStudioStore (assets, fonts & images)', () => {
     // A compile the core kept stays in place.
     store.setState({ diagnostics: compiledDiagnostics, compileState: 'ready' });
     settings = { ...makeTestVolumeSettings(), compiled_signature_plan: BASE_SIGNATURE_PLAN };
-    await store.getState().removeLocalAsset('pages', 'page-lowres');
+    expect(await store.getState().removeLocalAssets('pages', ['page-lowres'], 'page-lowres')).toBe(
+      true,
+    );
     expect(store.getState().volumeSettings?.artwork_diagnostics).toBeUndefined();
     expect(store.getState().diagnostics).toBe(compiledDiagnostics);
     expect(store.getState().compileState).toBe('ready');
+    expect(store.getState().toasts.at(-1)?.message).toBe('Removed "page-lowres"');
+
+    // A host that removed nothing reports false and warns instead of confirming.
+    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce(false);
+    expect(await store.getState().removeLocalAssets('pages', ['page-gone'], 'page-gone')).toBe(
+      false,
+    );
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'warn',
+      message: 'Could not remove "page-gone"',
+    });
+
+    // A removal that throws partway still refreshes the list and reports the underlying error.
+    vi.mocked(mockClient.removeLocalAsset!)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('EBUSY'));
+    const listCalls = vi.mocked(mockClient.listLocalAssets).mock.calls.length;
+    expect(
+      await store.getState().removeLocalAssets('pages', ['page-a', 'page-b'], 'page-family'),
+    ).toBe(false);
+    expect(vi.mocked(mockClient.listLocalAssets).mock.calls.length).toBe(listCalls + 1);
+    expect(store.getState().problemLog[0]?.raw).toBe('EBUSY');
+    expect(store.getState().toasts.at(-1)?.tone).toBe('danger');
+
+    // Structured `asset_exists` conflict triggers onConflict without logging a problem or danger toast.
+    const onConflict = vi.fn();
+    const problemsBefore = store.getState().problemLog.length;
+    vi.mocked(mockClient.registerCraftAsset).mockRejectedValueOnce(
+      new QuireError("asset 'init-a' already exists in the open book", 'asset_exists'),
+    );
+    expect(
+      await store
+        .getState()
+        .registerCraftAsset('initials', 'init-a', makeFile('A.svg', [1]), false, { onConflict }),
+    ).toBe(false);
+    expect(onConflict).toHaveBeenCalledTimes(1);
+    expect(store.getState().problemLog.length).toBe(problemsBefore);
 
     handle.dispose();
   });

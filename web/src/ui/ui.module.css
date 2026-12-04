@@ -361,6 +361,14 @@
   opacity: var(--q-disabled-opacity);
 }
 
+.numRoot[data-readonly] .numSteppers {
+  display: none;
+}
+
+.numRoot[data-readonly] .numGroup {
+  background: var(--q-bg-surface-subtle);
+}
+
 .numRoot[data-disabled],
 .numRoot:has(input:disabled) {
   opacity: var(--q-disabled-opacity);
@@ -770,6 +778,55 @@
   box-shadow: var(--q-shadow-sm);
 }
 
+.segItem > [data-q-slot='segmented-icon'] {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Text or icon, shared by tabs and segmented controls. `fit` shows text until the control no
+   longer fits its row; then it sets data-q-compact and every unselected item that has an icon
+   shows the icon only. The selected item keeps its text. */
+.segFit {
+  display: flex;
+  align-items: flex-start;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.segRoot[data-q-labels='fit'] [data-q-slot='segmented-icon'] {
+  display: none;
+}
+
+:is(.tabsList, .segRoot)[data-q-compact]
+  :is(.tabsTab, .segItem)[data-has-icon]:not(
+    [data-selected],
+    [aria-selected='true'],
+    [data-checked],
+    [aria-checked='true']
+  )
+  :is([data-q-slot='tabs-tab-icon'], [data-q-slot='segmented-icon']) {
+  display: inline-flex;
+}
+
+:is(.tabsList, .segRoot)[data-q-compact]
+  :is(.tabsTab, .segItem)[data-has-icon]:not(
+    [data-selected],
+    [aria-selected='true'],
+    [data-checked],
+    [aria-checked='true']
+  )
+  :is([data-q-slot='tabs-tab-label'], [data-q-slot='segmented-label']) {
+  display: none;
+}
+
+.segRoot[data-q-labels='hide'] [data-q-slot='segmented-label'] {
+  display: none;
+}
+
+.segRoot[data-q-labels='hide'] .segItem {
+  padding-inline: 6px;
+}
+
 /* Tabs */
 .tabsRoot {
   display: flex;
@@ -1050,12 +1107,6 @@
 
 .toolbarGroupBody > :last-child:not([data-q-variant='ribbon']) {
   margin-inline-end: var(--q-ribbon-cmd-pad);
-}
-
-/* A block whose trailing control is a bare icon button already has that inset in the button's
-   own padding (Impose > Sheet: the rotate button). */
-.toolbarGroupBody > :last-child:has(.btn-ghost.btn-iconOnly:last-child) {
-  margin-inline-end: 0;
 }
 
 .toolbarGroupLabel {
@@ -1631,7 +1682,7 @@
   color: var(--q-danger);
 }
 
-/* Ribbon command count (QBadgedIcon): a small warn pill on the icon's top-end corner. */
+/* Ribbon command count (QBadgedIcon): a small opaque pill on the icon's top-end corner. */
 .badgedIcon {
   position: relative;
   display: inline-flex;
@@ -1657,6 +1708,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Oklab keeps the accent's hue; an oklch blend with the near-grey surface can drift it. */
+.iconCountBadgeAccent {
+  border-color: var(--q-accent);
+  background: color-mix(in oklab, var(--q-accent-fill) 16%, var(--q-bg-surface));
+  color: var(--q-accent);
+}
+
 .separator {
   background: var(--q-border-subtle);
   height: 1px;
@@ -1667,8 +1725,11 @@
 .toastStack {
   position: fixed;
   inset: auto;
-  inset-block-end: calc(var(--q-statusbar-h) + 12px);
-  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). */
+  /* --q-toast-lift: set by QToastStack only while the stack would cover an open dialog's footer
+     buttons. */
+  inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
+  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). The
+     place does not change while a dialog is open; the stack is in the top layer above it. */
   inset-inline-start: 14px;
   margin: 0;
   padding: 0;
@@ -1687,20 +1748,15 @@
    notices never block page navigation buttons. */
 @media (max-width: 900px), (max-height: 500px) {
   .toastStack {
-    inset-block-end: calc(var(--q-statusbar-h) + var(--q-canvas-pill-h, 32px) + 20px);
+    inset-block-end: max(
+      calc(var(--q-statusbar-h) + var(--q-canvas-pill-h, 32px) + 20px),
+      var(--q-toast-lift, 0px)
+    );
   }
 }
 
-/* Keep notices off desktop modal footers and top-right dismiss buttons while a centered dialog is
-   open. Compact/mobile dialogs pin their watched preview directly under the header, so they keep
-   the raised bottom-start position above the footer instead. */
-@media (min-width: 901px) and (min-height: 501px) {
-  :global(body:has([data-q-slot="dialog"])) .toastStack {
-    inset-block-start: calc(var(--q-tour-dock-top, 0px) + 8px);
-    inset-block-end: auto;
-    inset-inline-start: 12px;
-    max-width: min(320px, calc(100vw - 88px));
-  }
+.toastStack:empty {
+  display: none;
 }
 
 .toastStack::backdrop {
@@ -1789,6 +1845,17 @@
 
   .segItem {
     min-height: 36px;
+  }
+
+  .segRoot[data-q-labels='hide'] .segItem,
+  .segRoot[data-q-compact] .segItem {
+    min-width: 36px;
+    justify-content: center;
+  }
+
+  .toolbar .segItem {
+    min-height: 28px;
+    min-width: 32px;
   }
 
   /* Ribbon tracks fit two stacked field rows inside --q-ribbon-panel-h (96px). */

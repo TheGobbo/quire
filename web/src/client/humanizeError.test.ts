@@ -360,6 +360,16 @@ describe('humanizeError', () => {
     }
   });
 
+  it('localizes the effective creep named by creep_excessive', () => {
+    for (const { code, tr } of NON_ENGLISH) {
+      const out = humanizeWarningText(
+        'creep (4.20 mm) approaches or exceeds margin_inner_mm (6.0 mm)',
+        tr.t,
+      );
+      expect(out.startsWith(tr.t('impose.creep')), code).toBe(true);
+    }
+  });
+
   it('localizes 500-char image caption length errors cleanly across all locales', () => {
     const samples = [
       'caption_override exceeds maximum length of 500 characters (got 600)',

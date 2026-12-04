@@ -352,6 +352,16 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
     );
 
     let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
+    let creep_mode_enum = imp_patch["creep_mode"]["enum"]
+        .as_array()
+        .or_else(|| {
+            imp_patch["creep_mode"]["anyOf"]
+                .as_array()
+                .and_then(|arr| arr.iter().find_map(|s| s["enum"].as_array()))
+        })
+        .expect("set_imposition.patch.creep_mode enum schema");
+    assert!(creep_mode_enum.contains(&json!("manual")));
+    assert!(creep_mode_enum.contains(&json!("auto")));
     for (field, lo, hi) in [
         ("sheet_width_mm", 100.0, 1000.0),
         ("sheet_height_mm", 100.0, 1000.0),
