@@ -15,7 +15,7 @@ import styles from './OptionsDialog.module.css';
 import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
+import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSectionHeading, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
 import {
   BookOptionsPreview,
   type BookPreviewTab,
@@ -111,7 +111,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             {t('bookOpt.resetDefaults')}
           </QButton>
           <QButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             ariaLabel={t('bookOpt.closeAria')}
             onClick={requestClose}
@@ -126,10 +126,9 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
           <div className={styles.bookOptControlsWrap}>
           <div ref={setControlsEl} className={styles.bookOptControls}>
             <div className={styles.bookOptSection}>
-              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-                <PageFrame size={15} aria-hidden="true" />
+              <QSectionHeading ruled icon={<PageFrame size={15} aria-hidden="true" />}>
                 {t('bookOpt.sectionLayout')}
-              </h3>
+              </QSectionHeading>
               <div className={studioStyles.formGrid}>
                 <QSelect<ChapterStart>
                   label={t('typeset.chapterStart')}
@@ -242,10 +241,9 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             </div>
 
             <div className={styles.bookOptSection}>
-              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-                <DropCap size={15} aria-hidden="true" />
+              <QSectionHeading ruled icon={<DropCap size={15} aria-hidden="true" />}>
                 {t('bookOpt.sectionDropCaps')}
-              </h3>
+              </QSectionHeading>
               <div className={studioStyles.formGrid} style={{ alignItems: 'flex-start' }}>
                 <QSelect<'none' | 'typographic' | 'woodcut'>
                   label={t('typeset.dropCap')}
@@ -429,10 +427,9 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             </div>
 
             <div className={styles.bookOptSection}>
-              <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-                <BookOpen size={15} aria-hidden="true" />
+              <QSectionHeading ruled icon={<BookOpen size={15} aria-hidden="true" />}>
                 {t('bookOpt.sectionChrome')}
-              </h3>
+              </QSectionHeading>
               <div className={studioStyles.formRow}>
                 <QSwitch
                   label={t('typeset.runningHeaders')}

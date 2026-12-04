@@ -21,15 +21,15 @@ import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import {
-  matchesMedia,
   QButton,
   QDialog,
   QNumberInput,
   QScrollCue,
+  QSectionHeading,
   QSegmentedControl,
   QSelect,
   QSwitch,
-  scrollElementIntoContainer,
+  usePreviewLinks,
   useRevealScroll,
   useVerticalScrollEdges,
 } from '@/ui';
@@ -49,8 +49,8 @@ import {
   type ImposePreviewLink,
   type ImposePreviewSide,
   type ImposePreviewTab,
-  linkOf,
 } from './ImposePreview';
+import { IMPOSE_PREVIEW_LINKS } from './imposePreviewStage';
 import { type MarkSwitch, MarkSwitches } from './MarkSwitches';
 import { SheetControls } from './SheetControls';
 import { useImpositionPreview } from './useImpositionPreview';
@@ -156,34 +156,24 @@ function ImposeOptionsBody({
   // turns to the inner sheet, where those marks print. Any other edit turns back.
   const [innerSheet, setInnerSheet] = useState(false);
   // Hovering or focusing a field, or hovering a figure part, accents the figure parts of that link.
-  const [hoverLink, setHoverLink] = useState<ImposePreviewLink | null>(null);
-  const [focusLink, setFocusLink] = useState<ImposePreviewLink | null>(null);
-  const linked = hoverLink ?? focusLink;
-  /** `target`: the field a click on the figure part goes to (one per link at a time). */
-  const linkAttrs = (link: ImposePreviewLink, target = false) => ({
-    'data-link': link,
-    'data-link-target': target ? '' : undefined,
-  });
+  const {
+    linked,
+    setHoverLink,
+    linkAttrs,
+    activateLink: goToLinkField,
+    controlsHandlers,
+  } = usePreviewLinks(IMPOSE_PREVIEW_LINKS, controlsEl);
   const linkProps = (link: ImposePreviewLink, target = false) => ({
     className: styles.linkField,
     ...linkAttrs(link, target),
   });
 
-  /** A click on a linked figure part scrolls its field into view and focuses its control. */
-  const goToLinkField = (link: ImposePreviewLink) => {
-    const field = controlsEl?.querySelector(`[data-link="${link}"][data-link-target]`);
-    const control = [...(field?.querySelectorAll<HTMLElement>('input, button, [tabindex]') ?? [])].find(
-      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0,
-    );
-    if (!control) return;
-    const reduce = matchesMedia('(prefers-reduced-motion: reduce)');
-    scrollElementIntoContainer(control, { block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-    control.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
-  };
-
-  /** Editing a setting brings forward the preview that shows its effect. */
+  /**
+   * Editing a setting brings forward the preview that shows its effect.
+   * Once the user is on Signatures, stay there instead of jumping away on edits.
+   */
   const focus = (next: ImposePreviewTab, nextSide?: ImposePreviewSide) => {
-    setTab(next);
+    setTab((cur) => (cur === 'signatures' ? cur : next));
     if (nextSide) setSide(nextSide);
     setInnerSheet(false);
   };
@@ -245,8 +235,6 @@ function ImposeOptionsBody({
   };
 
   const spineTicksWouldBeSkipped = Boolean(imp.spine_bounds_marks && summary?.spine_bounds_suppressed);
-  // The Signatures figure draws a collation mark on each gathering's spine only with two or more.
-  const collationTab: ImposePreviewTab = sheetsPerSig.length > 1 ? 'signatures' : 'sheet';
   const maxSewingStations = summary?.max_sewing_stations ?? 12;
 
   const creepMode: CreepMode = imp.creep_mode ?? 'manual';
@@ -314,10 +302,7 @@ function ImposeOptionsBody({
       <div
         ref={setControlsEl}
         className={styles.bookOptControls}
-        onPointerOver={(e) => setHoverLink(linkOf(e.target))}
-        onPointerLeave={() => setHoverLink(null)}
-        onFocus={(e) => setFocusLink(linkOf(e.target))}
-        onBlur={() => setFocusLink(null)}
+        {...controlsHandlers}
       >
         {planWarnings.length > 0 && (
           <div
@@ -331,10 +316,9 @@ function ImposeOptionsBody({
         )}
 
         <div className={styles.bookOptSection}>
-          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-            <Layers size={15} aria-hidden="true" />
+          <QSectionHeading ruled icon={<Layers size={15} aria-hidden="true" />}>
             {t('impose.section.signatures')}
-          </h3>
+          </QSectionHeading>
           <div className={studioStyles.formGrid}>
             <div {...linkProps('gathering')}>
               <QSelect<SigPresetId>
@@ -417,10 +401,9 @@ function ImposeOptionsBody({
 
         {/* Sheet layout → Front / Back preview */}
         <div className={styles.bookOptSection}>
-          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-            <SheetFold size={15} aria-hidden="true" />
+          <QSectionHeading ruled icon={<SheetFold size={15} aria-hidden="true" />}>
             {t('impose.section.layout')}
-          </h3>
+          </QSectionHeading>
           <div className={studioStyles.formGrid}>
             <SheetControls
               variant="form"
@@ -513,10 +496,9 @@ function ImposeOptionsBody({
 
         {/* Printer & duplex → Duplex preview */}
         <div className={styles.bookOptSection}>
-          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-            <Printer size={15} aria-hidden="true" />
+          <QSectionHeading ruled icon={<Printer size={15} aria-hidden="true" />}>
             {t('impose.section.duplex')}
-          </h3>
+          </QSectionHeading>
           <div className={studioStyles.formGrid}>
             <div {...linkProps('printer', true)}>
               <QSelect<DuplexMode>
@@ -607,10 +589,9 @@ function ImposeOptionsBody({
 
         {/* Folding & creep → Creep preview */}
         <div className={styles.bookOptSection}>
-          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-            <Creep size={15} aria-hidden="true" />
+          <QSectionHeading ruled icon={<Creep size={15} aria-hidden="true" />}>
             {t('impose.section.creep')}
-          </h3>
+          </QSectionHeading>
           <div className={studioStyles.formGrid3}>
             <QNumberInput
               label={t('impose.caliperStackSheets')}
@@ -707,19 +688,18 @@ function ImposeOptionsBody({
           </div>
         </div>
 
-        {/* Printed marks → Front / Back, or Signatures for the marks it draws on the spines */}
+        {/* Printed marks → Front / Back by default, staying on Signatures if active */}
         <div className={styles.bookOptSection}>
-          <h3 className={`${studioStyles.optSectionTitle} ${studioStyles.optSectionTitleRule}`}>
-            <CropMarks size={15} aria-hidden="true" />
+          <QSectionHeading ruled icon={<CropMarks size={15} aria-hidden="true" />}>
             {t('impose.section.marks')}
-          </h3>
+          </QSectionHeading>
           <div className={styles.bookOptSwitchGrid}>
             <MarkSwitches
               variant="form"
               imp={imp}
               summary={summary}
               onPatch={onPatch}
-              onEdit={(mark) => (mark === 'collation' ? focus(collationTab, 'front') : focus('sheet', 'front'))}
+              onEdit={() => focus('sheet', 'front')}
               cellProps={(mark) => linkAttrs(MARK_LINK[mark], true)}
             />
             <div className={styles.markCell} {...linkAttrs('spineTicks', true)}>
@@ -795,10 +775,7 @@ function ImposeOptionsBody({
                   { value: 'all_folios', label: t('impose.sewingAll') },
                 ]}
                 onChange={(mode) => {
-                  // Turning sewing on or off shows best as stitches on the gatherings; a change of
-                  // mode moves the marks to another sheet, which only Front / Back shows.
-                  if (mode === 'none' || sewing.mode === 'none') focus('signatures');
-                  else focusSewing(mode);
+                  focusSewing(mode);
                   onPatch({ sewing_marks: { mode } });
                 }}
               />
@@ -837,7 +814,7 @@ function ImposeOptionsBody({
                 integer
                 testId="input-sewing-stations"
                 onChange={(stations) => {
-                  focus('signatures');
+                  focusSewing(sewing.mode);
                   onPatch({ sewing_marks: { stations } });
                 }}
               />
@@ -1025,7 +1002,7 @@ export function ImposeOptionsDialog() {
           >
             {t('impose.resetDefaults')}
           </QButton>
-          <QButton variant="primary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </div>

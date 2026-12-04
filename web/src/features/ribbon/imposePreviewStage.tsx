@@ -1,6 +1,8 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { MarkBox, PlacedCellGeometry, SheetGeometry } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
+import { useI18n } from '@/i18n';
+import { findPreviewLink } from '@/ui';
 import styles from './OptionsDialog.module.css';
 
 export type ImposePreviewTab = 'signatures' | 'sheet' | 'duplex' | 'creep';
@@ -22,7 +24,7 @@ export type ImposePreviewLink =
   | 'spineTicks'
   | 'sewing';
 
-const PREVIEW_LINKS: readonly ImposePreviewLink[] = [
+export const IMPOSE_PREVIEW_LINKS: readonly ImposePreviewLink[] = [
   'creep',
   'registration',
   'flip',
@@ -38,9 +40,7 @@ const PREVIEW_LINKS: readonly ImposePreviewLink[] = [
 
 /** The `data-link` of the nearest linked element at or above `target`, if any. */
 export function linkOf(target: EventTarget | null): ImposePreviewLink | null {
-  const el = target instanceof Element ? target.closest('[data-link]') : null;
-  const link = el?.getAttribute('data-link');
-  return PREVIEW_LINKS.find((l) => l === link) ?? null;
+  return findPreviewLink(target, IMPOSE_PREVIEW_LINKS);
 }
 
 /* Paper stays cream in both themes, so anything drawn ON paper uses the shared --q-paper-* tokens.
@@ -114,7 +114,6 @@ export function PaperStage({
   ariaLabel,
   tip,
   testId,
-  link,
   accent = false,
   data,
   children,
@@ -127,8 +126,6 @@ export function PaperStage({
   ariaLabel: string;
   tip?: string | null;
   testId?: string;
-  /** Makes the whole figure the hover and click area of this link. */
-  link?: ImposePreviewLink;
   /** Accents the paper's outline (its link is hovered or focused). */
   accent?: boolean;
   data?: Record<string, string | number | undefined>;
@@ -160,10 +157,8 @@ export function PaperStage({
       data-rotated={rotated ? 'true' : undefined}
       data-q-tip={tip ?? undefined}
       data-q-tip-place={tip ? 'pointer' : undefined}
-      data-link={link}
       {...dataAttrs}
     >
-      {link && <rect width="100%" height="100%" fill="transparent" pointerEvents="all" />}
       <g transform={rotated ? `translate(${viewH} 0) rotate(90)` : undefined}>
         <rect
           x={STAGE_PAD}
@@ -174,6 +169,7 @@ export function PaperStage({
           fill={PAPER}
           stroke={accent ? PAPER_ACCENT : PAPER_RULE}
           strokeWidth={accent ? 1.6 : 1.1}
+          className={styles.paperSheetRect}
           data-testid="impose-preview-paper"
         />
         {model && frame && (
@@ -348,7 +344,7 @@ export function DottedBlock({ r, stroke = PAGE_INK_2 }: { r: MarkBox; stroke?: s
 }
 
 /** A text block where it prints. Linked to a hovered field, it takes the paper accent. */
-export function SolidBlock({ r, linked }: { r: MarkBox; linked: boolean }) {
+export function SolidBlock({ r, linked, testId }: { r: MarkBox; linked: boolean; testId?: string }) {
   return (
     <rect
       x={r.x}
@@ -358,6 +354,7 @@ export function SolidBlock({ r, linked }: { r: MarkBox; linked: boolean }) {
       fill="none"
       stroke={linked ? PAPER_ACCENT : PAGE_INK}
       strokeWidth={linked ? 1.6 : 1.1}
+      data-testid={testId}
     />
   );
 }
@@ -385,4 +382,100 @@ export function HitArea({ r, band, inside = false }: { r: MarkBox; band: number;
 /** CSS translate for a glide group (attributes would not transition). */
 export function glide(x: number, y = 0): CSSProperties {
   return { transform: `translate(${x}px, ${y}px)` };
+}
+
+/**
+ * Compact paper-backed symbol legend shared by Impose & Sewing Options and the Kitchen Sink
+ * figure swatch. Shows only the symbols drawn by the active sheet mode so the row stays tidy.
+ */
+export function SheetFigureLegend({
+  mode,
+  showTurned = false,
+}: {
+  mode: 'sheet' | 'duplex' | 'creep';
+  showTurned?: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.sheetLegend} data-testid="impose-preview-legend">
+      {mode === 'sheet' && (
+        <span className={styles.sheetLegendItem}>
+          <svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="17" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+            <line x1="2.5" y1="6" x2="15.5" y2="6" stroke={PAPER_ACCENT} strokeWidth="1.3" strokeDasharray="4 2.5" />
+          </svg>
+          {t('impose.preview.legendFoldGuide')}
+        </span>
+      )}
+      {mode === 'duplex' && (
+        <>
+          <span className={styles.sheetLegendItem}>
+            <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+              <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK_2} strokeWidth="1.3" strokeDasharray="0.1 2.6" strokeLinecap="round" />
+            </svg>
+            {t('impose.preview.legendFront')}
+          </span>
+          <span className={styles.sheetLegendItem}>
+            <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+              <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK} strokeWidth="1.1" />
+            </svg>
+            {t('impose.preview.legendBack')}
+          </span>
+          <span className={styles.sheetLegendItem}>
+            <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="13" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+              <line x1="2.2" y1="2" x2="2.2" y2="10" stroke={PAPER_ACCENT} strokeWidth="2.4" strokeLinecap="round" />
+            </svg>
+            {t('impose.preview.legendTurnEdge')}
+          </span>
+        </>
+      )}
+      {mode === 'creep' && (
+        <>
+          <span className={styles.sheetLegendItem}>
+            <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+              <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK_2} strokeWidth="1.3" strokeDasharray="0.1 2.6" strokeLinecap="round" />
+            </svg>
+            {t('impose.preview.legendOuter')}
+          </span>
+          <span className={styles.sheetLegendItem}>
+            <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+              <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK} strokeWidth="1.1" />
+            </svg>
+            {t('impose.preview.legendInner')}
+          </span>
+        </>
+      )}
+      {mode !== 'creep' && (
+        <span className={styles.sheetLegendItem}>
+          <svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="14" height="14" rx="2" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+            <rect x="2.5" y="2.5" width="10" height="10" rx="2" fill="none" stroke={PAPER_ACCENT} strokeWidth="1.1" />
+            <text x="7.5" y="8" textAnchor="middle" dominantBaseline="central" fontSize="7.5" fontWeight="700" fill={PAPER_ACCENT}>
+              1
+            </text>
+          </svg>
+          {t('impose.preview.legendPageOne')}
+        </span>
+      )}
+      {showTurned && (
+        <span className={styles.sheetLegendItem}>
+          <svg width="15" height="15" viewBox="0 0 15 15" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="14" height="14" rx="2" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
+            <g transform="rotate(180 7.5 7.5)">
+              <text x="7.5" y="7" textAnchor="middle" dominantBaseline="central" fontSize="8" fontWeight="700" fill={PAGE_INK}>
+                6
+              </text>
+              <line x1="4.5" y1="11.6" x2="10.5" y2="11.6" stroke={PAGE_INK} strokeWidth="1.1" />
+            </g>
+          </svg>
+          {t('impose.preview.legendTurned')}
+        </span>
+      )}
+    </div>
+  );
 }

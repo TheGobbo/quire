@@ -619,23 +619,92 @@ test.describe('Impose & Sewing Options figures', () => {
   test('Signatures and Front / Back figures take the user to the setting each part shows', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
 
-    // Signatures: the figure shows the gatherings, so a click on it goes to Sheets per signature,
-    // and that field accents the figure.
+    const hoverCenter = async (loc: ReturnType<Page['getByTestId']>) => {
+      const box = (await loc.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    };
+
+    // Front / Back draws one solid page-usage contour per placed page cell; hovering the empty
+    // margin/canvas leaves it plain, while hovering a drawn page block highlights it.
+    const sheetFace = page.getByTestId('impose-preview-sheet-face');
+    const pageBlocks = sheetFace.getByTestId('impose-preview-page-block');
+    await expect(pageBlocks).toHaveCount(2);
+    await sheetFace.hover({ position: { x: 4, y: 4 } });
+    await expect(pageBlocks.first()).toHaveAttribute('stroke', 'var(--q-paper-ink)');
+    await hoverCenter(pageBlocks.first());
+    await expect(pageBlocks.first()).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
+    await page.mouse.move(1, 1);
+
+    // Creep (Sheet, Stacked, Edge): hovering empty canvas leaves blocks plain; hovering drawn
+    // creep blocks highlights them.
+    await page.getByTestId('impose-preview-creep-tab').click();
+    const creepStacked = page.getByTestId('impose-preview-creep-stacked');
+    const stackedBlock = creepStacked.getByTestId('impose-preview-creep-block').first();
+    await creepStacked.hover({ position: { x: 4, y: 4 } });
+    await expect(stackedBlock).toHaveAttribute('stroke', 'var(--q-paper-ink)');
+    await hoverCenter(stackedBlock);
+    await expect(stackedBlock).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
+
+    await page.getByTestId('impose-preview-creep-view-sheet').click();
+    const creepSheet = page.getByTestId('impose-preview-creep-sheet');
+    const sheetCreepBlock = creepSheet.getByTestId('impose-preview-creep-block').first();
+    await creepSheet.hover({ position: { x: 4, y: 4 } });
+    await expect(sheetCreepBlock).toHaveAttribute('stroke', 'var(--q-paper-ink)');
+    await hoverCenter(sheetCreepBlock);
+    await expect(sheetCreepBlock).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
+
+    await page.getByTestId('impose-preview-creep-view-edge').click();
+    const creepEdge = page.getByTestId('impose-preview-creep');
+    const edgeBlock = creepEdge.getByTestId('impose-preview-creep-edge-block').first();
+    await creepEdge.hover({ position: { x: 4, y: 4 } });
+    await expect(edgeBlock).toHaveAttribute('stroke', 'var(--q-ink-primary)');
+    await hoverCenter(edgeBlock);
+    await expect(edgeBlock).toHaveAttribute('stroke', 'var(--q-accent)');
+    await page.mouse.move(1, 1);
+
+    // Signatures: hovering empty canvas does not highlight; hovering or clicking the drawn
+    // signature itself highlights it and focuses Sheets per signature.
     await page.getByTestId('impose-preview-folding').click();
     const gatherings = page.getByTestId('impose-preview-signatures');
     await expect(gatherings).not.toHaveAttribute('data-linked', '');
-    await gatherings.click({ position: { x: 24, y: 48 } });
+    await gatherings.hover({ position: { x: 24, y: 48 } });
+    await expect(gatherings).not.toHaveAttribute('data-linked', '');
+    const gatheringShape = page.getByTestId('impose-preview-gathering-shape');
+    await gatheringShape.hover();
+    await expect(gatherings).toHaveAttribute('data-linked', '');
+    await gatheringShape.click();
     await expect(page.getByTestId('input-sheets-per-sig')).toBeFocused();
     await expect(gatherings).toHaveAttribute('data-linked', '');
 
-    // Front / Back: a printed mark goes to the switch that prints it, and takes the paper accent.
+    // Staying on Signatures: editing printed marks or fold keeps Signatures active and syncs live.
+    await pickOption(page, 'select-mark-tone', 'Light gray (subtle)');
+    await expect(gatherings).toBeVisible();
+    const collationMark = page.getByTestId('impose-preview-sig-collation');
+    await expect(collationMark).toHaveAttribute('fill', 'rgb(158, 158, 158)');
+    await pickOption(page, 'select-sewing-mode', 'Outside spine');
+    await expect(gatherings).toBeVisible();
+    const kettleBefore = (await page.getByTestId('impose-preview-kettle-tail').boundingBox())!;
+    await setField(page, 'input-sewing-margin', '45');
+    await expect(gatherings).toBeVisible();
+    await expect(gatherings).toHaveAttribute('data-sewing-margin', '45');
+    const kettleAfter = (await page.getByTestId('impose-preview-kettle-tail').boundingBox())!;
+    expect(kettleAfter.y, 'tail kettle stitch moves upward as head/tail margin grows').toBeLessThan(kettleBefore.y - 4);
+    await setField(page, 'input-sewing-tape', '16');
+    await expect(gatherings).toBeVisible();
+    await expect(page.getByTestId('impose-preview-sewing-tape').first()).toBeVisible();
+    await pickOption(page, 'select-impose-format-dialog', 'Quarto (4-up)');
+    await expect(gatherings).toBeVisible();
+    await expect(gatherings).toHaveAttribute('data-bifolia-per-sheet', '2');
+    // Even as a single-signature gathering (Quarto on tutorial book), the collation mark renders with the chosen tone.
+    await expect(collationMark).toHaveAttribute('fill', 'rgb(158, 158, 158)');
+
+    // Front / Back: clicking a switch never leaves its preview mark stuck highlighted once the
+    // pointer leaves the dialog, while clicking the mark itself focuses and highlights the switch.
     await page.getByTestId('impose-preview-sheet').click();
     await page.getByTestId('switch-fold-marks-dialog').click();
     const foldMarks = page.getByTestId('schematic-printed-fold-marks');
     await expect(foldMarks).toHaveCount(1);
-    // Neither hovered nor focused, the switch leaves the marks plain.
     await page.mouse.move(1, 1);
-    await page.getByTestId('input-offset-x').focus();
     await expect(foldMarks).not.toHaveAttribute('data-linked', '');
     const tick = (await foldMarks.locator('line').first().boundingBox())!;
     await page.mouse.click(tick.x + tick.width / 2, tick.y + tick.height / 2);

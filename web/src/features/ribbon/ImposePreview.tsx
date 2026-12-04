@@ -47,6 +47,7 @@ import {
   PageLabel,
   PaperStage,
   type ScaleText,
+  SheetFigureLegend,
   type SheetFrame,
   SheetGuides,
   SolidBlock,
@@ -373,7 +374,11 @@ export function ImposePreview(props: ImposePreviewProps) {
             gatheringMode={gatheringMode}
             sewingEnabled={sewingOn}
             sewingStations={sewing?.stations}
+            sewingMarginMm={sewing?.margin_mm}
+            sewingTapeWidthMm={sewing?.tape_width_mm}
+            spineHeightMm={model?.cells.find((c) => c.h > 0)?.h}
             collationMarks={imp.collation_marks}
+            collationInk={markInk(imp.mark_tone ?? 'black')}
             creepMm={effectiveSummary?.effective_creep_mm ?? 0}
             linked={linked}
             className={styles.bookOptSvgPlain}
@@ -434,10 +439,33 @@ export function ImposePreview(props: ImposePreviewProps) {
         )}
       </div>
 
-      {tab === 'sheet' && props.innerSheet && (
-        <div className={styles.bookOptCaption} data-testid="impose-preview-inner-caption">
-          {t('impose.preview.innerSheet')}
+      {tab === 'sheet' && (
+        <div
+          className={styles.bookOptCaption}
+          data-testid={props.innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}
+        >
+          {t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')}
+          {props.innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
         </div>
+      )}
+      {tab === 'duplex' && (
+        <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
+          {t('impose.preview.captionDuplex')}
+        </div>
+      )}
+      {tab === 'creep' && creepView !== 'edge' && (
+        <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
+          {t('impose.preview.captionCreep')}
+        </div>
+      )}
+      {(tab === 'sheet' || tab === 'duplex' || (tab === 'creep' && creepView !== 'edge')) && (
+        <SheetFigureLegend
+          mode={tab}
+          showTurned={
+            (model?.rows ?? 1) > 1 ||
+            Boolean(tab === 'duplex' && effectiveSummary?.back_needs_180)
+          }
+        />
       )}
       {creepExcessive && (
         <span
@@ -529,7 +557,6 @@ function SheetFace({
       contentKey={layoutKey(model, rotated, `${side}|${model?.rotate_180}`)}
       ariaLabel={ariaLabel}
       testId="impose-preview-sheet-face"
-      link="format"
       accent={linked === 'format'}
       data={{ side }}
     >
@@ -628,14 +655,23 @@ function SheetFaceContent({
         {model.cells.map((c) => {
           if (c.w <= 0 || c.h <= 0) return null;
           const r = box(c);
+          const block = pageBlock(0, 0, r.w, r.h);
+          const pageLabelSize = Math.max(6, Math.min(labelSize, block.h * 0.48, block.w * 0.55));
           return (
-            <g key={`${c.col}-${c.row}`} className={styles.previewGlide} style={glide(r.x, r.y)}>
+            <g
+              key={`${c.col}-${c.row}`}
+              data-link="format"
+              className={styles.previewGlide}
+              style={glide(r.x, r.y)}
+            >
+              <SolidBlock r={block} linked={linked === 'format'} testId="impose-preview-page-block" />
+              <HitArea r={block} band={10} inside />
               <PageLabel
                 cx={r.w / 2}
                 cy={r.h / 2}
                 label={c.label}
                 angle={cellAngle(c, model)}
-                size={labelSize}
+                size={pageLabelSize}
                 fill={linked === 'format' ? PAPER_ACCENT : PAGE_INK}
               />
             </g>

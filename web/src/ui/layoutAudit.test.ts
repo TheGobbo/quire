@@ -6,6 +6,8 @@ import {
   contrastRatio,
   groupContrastIssues,
   intersection,
+  isPointScrolledAway,
+  isScrollableOverflow,
   parseCssColor,
   topModalLayer,
 } from './layoutAudit';
@@ -375,4 +377,30 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       expect(secondary).toBeGreaterThan(muted);
     });
   }
+});
+
+describe('isPointScrolledAway', () => {
+  const pane = { left: 0, top: 100, right: 400, bottom: 500 };
+
+  it('identifies scrollable overflow keywords only', () => {
+    expect(isScrollableOverflow('auto')).toBe(true);
+    expect(isScrollableOverflow('scroll')).toBe(true);
+    expect(isScrollableOverflow('hidden')).toBe(false);
+    expect(isScrollableOverflow('clip')).toBe(false);
+    expect(isScrollableOverflow('visible')).toBe(false);
+  });
+
+  it('marks points outside a scrollable axis as scrolled away', () => {
+    expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'hidden', overflowY: 'auto' }])).toBe(true);
+    expect(isPointScrolledAway(420, 300, [{ rect: pane, overflowX: 'auto', overflowY: 'hidden' }])).toBe(true);
+    expect(isPointScrolledAway(200, 300, [{ rect: pane, overflowX: 'auto', overflowY: 'auto' }])).toBe(false);
+  });
+
+  it('does NOT hide points pushed past non-scrollable hidden or clip boxes', () => {
+    // A control clipped past a fixed workspaceBody (overflow: clip) is unreachable, not scrolled away.
+    expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'clip', overflowY: 'clip' }])).toBe(false);
+    expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(false);
+    // Horizontal scroller does not excuse vertical overflow past a clipped Y axis.
+    expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'auto', overflowY: 'clip' }])).toBe(false);
+  });
 });

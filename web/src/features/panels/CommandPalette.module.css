@@ -14,12 +14,43 @@
 
 .paletteInput {
   width: 100%;
-  padding: 8px 12px 8px 34px;
+  padding: 8px 34px 8px 34px;
   border-radius: var(--q-radius-sm);
   border: 1px solid var(--q-border-strong);
   background: var(--q-bg-input);
   color: var(--q-ink-primary);
   font-size: var(--q-text-md);
+}
+
+.paletteInput::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.paletteClearBtn {
+  position: absolute;
+  inset-inline-end: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--q-radius-xs);
+  background: transparent;
+  color: var(--q-ink-muted);
+  cursor: pointer;
+}
+
+.paletteClearBtn:hover {
+  background: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+}
+
+.paletteClearBtn:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
 }
 
 .paletteInput:focus {

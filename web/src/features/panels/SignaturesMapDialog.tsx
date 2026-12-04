@@ -268,7 +268,7 @@ export function SignaturesMapDialog() {
               ? t('busy.allSignaturesZip')
               : t('sig.downloadAllZip')}
           </QButton>
-          <QButton variant="primary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </div>

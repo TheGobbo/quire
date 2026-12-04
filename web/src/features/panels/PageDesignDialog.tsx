@@ -206,7 +206,7 @@ export function PageDesignDialog() {
                 height: layout.trim_height_mm.toFixed(0),
               })}
             </span>
-            <QButton variant="primary" size="sm" onClick={requestClose}>
+            <QButton variant="secondary" size="sm" onClick={requestClose}>
               {t('common.close')}
             </QButton>
           </div>

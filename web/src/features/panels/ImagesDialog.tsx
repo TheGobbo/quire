@@ -375,7 +375,7 @@ export function ImagesDialog() {
       dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <QButton
-          variant="primary"
+          variant="secondary"
           size="sm"
           ariaLabel={t('images.closeAria')}
           onClick={requestClose}

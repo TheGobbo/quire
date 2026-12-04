@@ -19,7 +19,7 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QDialog, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
+import { QBadge, QButton, QDialog, QSectionHeading, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
 import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
@@ -407,7 +407,7 @@ export function SettingsDialog() {
       wide
       testId="settings-dialog"
       footer={
-        <QButton variant="primary" size="sm" onClick={() => setSettingsOpen(false)}>
+        <QButton variant="secondary" size="sm" onClick={() => setSettingsOpen(false)}>
           {t('common.close')}
         </QButton>
       }
@@ -416,7 +416,7 @@ export function SettingsDialog() {
         {/* Runtime Mode */}
         <section className={styles.section}>
           <div className={studioStyles.blockCardHeader}>
-            <h3 className={studioStyles.optSectionTitle}>{t('settings.runtime')}</h3>
+            <QSectionHeading>{t('settings.runtime')}</QSectionHeading>
             <QBadge tone="accent">
               {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
             </QBadge>
@@ -425,7 +425,7 @@ export function SettingsDialog() {
             <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}>
               <span className={styles.bannerText}>{t('settings.browserDisclaimer')}</span>
               <QButton
-                variant="primary"
+                variant="secondary"
                 size="xs"
                 icon={<Download size={13} />}
                 onClick={() => {
@@ -444,7 +444,7 @@ export function SettingsDialog() {
         {/* Appearance & Language */}
         <section className={studioStyles.formGrid}>
           <div className={styles.sectionTight}>
-            <h3 className={studioStyles.optSectionTitle}>{t('settings.appearance')}</h3>
+            <QSectionHeading>{t('settings.appearance')}</QSectionHeading>
             <div>
               <QSegmentedControl<ThemePreference>
                 value={preference}
@@ -519,7 +519,7 @@ export function SettingsDialog() {
           </div>
 
           <div className={styles.sectionTight}>
-            <h3 className={studioStyles.optSectionTitle}>{t('settings.language')}</h3>
+            <QSectionHeading>{t('settings.language')}</QSectionHeading>
             <QSelect
               value={locale}
               ariaLabel={t('settings.language')}
@@ -534,7 +534,7 @@ export function SettingsDialog() {
 
         {/* Memory & Performance tradeoff */}
         <section className={styles.section}>
-          <h3 className={studioStyles.optSectionTitle}>{t('settings.memoryTitle')}</h3>
+          <QSectionHeading>{t('settings.memoryTitle')}</QSectionHeading>
           <div>
             <QSegmentedControl<MemoryProfile>
               value={memoryProfile}
@@ -611,7 +611,7 @@ export function SettingsDialog() {
             <section className={styles.section} data-testid="settings-custom-theme">
               <div className={studioStyles.blockCardHeader}>
                 <div className={studioStyles.ribbonRow}>
-                  <h3 className={studioStyles.optSectionTitle}>{t('settings.customTheme')}</h3>
+                  <QSectionHeading>{t('settings.customTheme')}</QSectionHeading>
                   <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
                     {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
                   </QBadge>
@@ -688,7 +688,7 @@ export function SettingsDialog() {
             <QSeparator />
             <section className={styles.section} data-testid="settings-mcp-section">
               <div className={studioStyles.blockCardHeader}>
-                <h3 className={studioStyles.optSectionTitle}>{t('settings.mcpTitle')}</h3>
+                <QSectionHeading>{t('settings.mcpTitle')}</QSectionHeading>
                 <div className={studioStyles.ribbonRow}>
                   <QButton
                     variant="ghost"
@@ -700,7 +700,7 @@ export function SettingsDialog() {
                     {t('settings.copyMcpUrl')}
                   </QButton>
                   <QButton
-                    variant="primary"
+                    variant="secondary"
                     size="xs"
                     testId="settings-copy-mcp-snippet"
                     icon={copiedKey === mcpProvider ? <Check size={12} /> : <Copy size={12} />}
@@ -795,10 +795,10 @@ export function SettingsDialog() {
         {/* Diagnostics: copyable report for failed imports / compiles */}
         <section className={styles.sectionTight} data-testid="settings-diagnostics">
           <div className={studioStyles.blockCardHeader}>
-            <h3 className={studioStyles.optSectionTitle}>{t('settings.diagnostics')}</h3>
+            <QSectionHeading>{t('settings.diagnostics')}</QSectionHeading>
             <div className={styles.actionsRow}>
               <QButton
-                variant="primary"
+                variant="secondary"
                 size="xs"
                 testId="settings-copy-report"
                 icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
@@ -872,7 +872,7 @@ export function SettingsDialog() {
         <section className={styles.section}>
           <div className={studioStyles.blockCardHeader}>
             <div>
-              <h3 className={studioStyles.optSectionTitle}>{t('settings.versionTitle')}</h3>
+              <QSectionHeading>{t('settings.versionTitle')}</QSectionHeading>
               <div className={styles.metaText}>
                 {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
               </div>

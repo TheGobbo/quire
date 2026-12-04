@@ -46,6 +46,10 @@
   min-width: 0;
 }
 
+.optField > [data-q-slot='segmented-control'] {
+  align-self: flex-start;
+}
+
 .bookOptPreviewPane {
   display: flex;
   flex-direction: column;
@@ -194,13 +198,34 @@
   filter: var(--q-shadow-paper-drop);
 }
 
-/* Impose & Sewing Options: preview figures draw their own paper, so no drop-shadow filter. */
+/* Impose & Sewing Options: preview figures draw their own paper, so only the sheet rect takes a soft drop. */
 .bookOptSvgPlain {
   width: 100%;
   height: 100%;
   max-height: 100%;
   max-width: 100%;
   display: block;
+}
+
+.paperSheetRect {
+  filter: var(--q-shadow-sheet-drop);
+}
+
+.sheetLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  flex-shrink: 0;
+}
+
+.sheetLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .bookOptCaption {
@@ -295,9 +320,22 @@
   .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewStage,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptCaption,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptNote,
+  .bookOptPreviewPane[data-collapsed='true'] .sheetLegend,
   .bookOptPreviewPane[data-collapsed='true'] > [data-q-preview-chips],
   .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewHeader > :not(.bookOptPreviewTitle):not(.bookOptPreviewToggle) {
     display: none;
+  }
+
+  /* Keep the pinned phone preview strip compact (<= 240px): single-line caption, hide desktop legend row. */
+  .bookOptPreviewPane > .sheetLegend {
+    display: none;
+  }
+
+  .bookOptPreviewPane > .bookOptCaption {
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .bookOptPreviewToggle {

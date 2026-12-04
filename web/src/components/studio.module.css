@@ -928,19 +928,6 @@
   margin: 0;
 }
 
-.optSectionTitleRule {
-  display: flex;
-  width: 100%;
-  gap: 10px;
-}
-
-.optSectionTitleRule::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--q-border-subtle);
-}
-
 .optHint {
   font-family: var(--q-font-ui);
   font-size: var(--q-text-xs);

@@ -89,9 +89,19 @@ function quireSpaRoutesPlugin(): Plugin {
     }
     next();
   };
+  const devKitchenSinkRewrite = (req: { url?: string }, _res: unknown, next: () => void) => {
+    if (req.url) {
+      const [pathname, search = ''] = req.url.split('?');
+      if (pathname === '/kitchen-sink' || pathname === '/kitchen-sink/') {
+        req.url = `/kitchen-sink.html${search ? `?${search}` : ''}`;
+      }
+    }
+    next();
+  };
   return {
     name: 'quire-spa-routes',
     configureServer(server) {
+      server.middlewares.use(devKitchenSinkRewrite);
       server.middlewares.use(rewrite);
     },
     configurePreviewServer(server) {

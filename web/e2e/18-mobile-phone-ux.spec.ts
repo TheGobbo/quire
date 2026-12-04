@@ -599,4 +599,54 @@ test.describe('Mobile & phone UX invariants', () => {
       await context.close();
     }
   });
+
+  test('390x844 Impose & Sewing Options keeps labels="fit" preview tabs single-line in German', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem('quire.locale', 'de');
+    });
+    await openImposeOptions(page, { width: 390, height: 844 });
+    await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+
+    for (const tabId of [
+      'impose-preview-folding',
+      'impose-preview-sheet',
+      'impose-preview-duplex',
+      'impose-preview-creep-tab',
+    ]) {
+      await page.getByTestId(tabId).click();
+      const tabBox = (await page.getByTestId(tabId).boundingBox())!;
+      // Single-line item height stays compact; wrapping to two lines balloons above 40px.
+      expect(tabBox.height, `${tabId} stays single-line in de`).toBeLessThanOrEqual(34);
+    }
+    const audit = await auditLayout(page);
+    expect(audit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
+  });
+
+  test('390x844 Settings toast stays clear of footer buttons and body controls', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    // Loading the tutorial book queues an import toast; opening Settings and triggering Copy Report
+    // raises a second toast so the phone modal toast cap and footer-lane placement are both exercised.
+    await page.getByTestId('welcome-tutorial-book').click();
+    await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId('tour-exit').click();
+    await expect(page.getByTestId('tour-bar')).toHaveCount(0);
+
+    await page.getByTestId('btn-settings').click();
+    const settingsDialog = page.getByTestId('settings-dialog');
+    await expect(settingsDialog).toBeVisible();
+    await page.getByTestId('settings-copy-report').click();
+
+    const visibleToasts = page.locator('[data-testid="toast-stack"] > [data-q-persistent-overlay]:visible');
+    await expect(visibleToasts).toHaveCount(1);
+
+    const audit = await auditLayout(page);
+    expect(audit.overlayOverlaps).toEqual([]);
+    expect(audit.occludedControls).toEqual([]);
+
+    // Dismissing the visible toast keeps Settings open.
+    await visibleToasts.getByRole('button', { name: 'Dismiss notification' }).click();
+    await expect(settingsDialog).toBeVisible();
+  });
 });

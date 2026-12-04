@@ -9,6 +9,7 @@ import {
   BENCH_INK_2,
   BENCH_INK_3,
   DottedBlock,
+  HitArea,
   type ImposePreviewLink,
   PAGE_INK,
   PAPER,
@@ -95,7 +96,6 @@ export function CreepSheet({
       ariaLabel={withScale(ariaLabel, k)}
       tip={scaleNote(k)}
       testId="impose-preview-creep-sheet"
-      link="creep"
       data={{ 'shift-drawn': k.toFixed(2) }}
     >
       {(frame, m) => {
@@ -111,7 +111,8 @@ export function CreepSheet({
                 <g key={`${c.col}-${c.row}`} data-creep-mm={Math.abs(c.creep_dx_mm)}>
                   <DottedBlock r={base} />
                   <g data-link="creep" className={styles.previewGlide} style={glide(moved.x - base.x)}>
-                    <SolidBlock r={base} linked={creepLinked} />
+                    <SolidBlock r={base} linked={creepLinked} testId="impose-preview-creep-block" />
+                    <HitArea r={base} band={10} inside />
                     <PageLabel
                       cx={base.x + base.w / 2}
                       cy={base.y + base.h / 2}
@@ -207,7 +208,6 @@ export function CreepStacked({
       role="img"
       aria-label={withScale(ariaLabel, k)}
       data-testid="impose-preview-creep-stacked"
-      data-link="creep"
       data-layers={layers.length}
       data-shift-drawn={k.toFixed(2)}
       data-q-tip={scaleNote(k) ?? undefined}
@@ -241,7 +241,8 @@ export function CreepStacked({
                   style={glide(dx)}
                   opacity={opacity}
                 >
-                  <SolidBlock r={b} linked={creepLinked} />
+                  <SolidBlock r={b} linked={creepLinked} testId={innermost ? 'impose-preview-creep-block' : undefined} />
+                  <HitArea r={b} band={8} inside />
                   {innermost && (
                     <PageLabel
                       cx={b.x + b.w / 2}
@@ -357,7 +358,6 @@ export function CreepEdge({
       // The tip is hover-only, so a screen reader hears the same facts here.
       aria-label={[ariaLabel, tip, lineTip].join(' · ')}
       data-testid="impose-preview-creep"
-      data-link="creep"
       data-bifolia-per-sheet={perSheet}
       data-drawn-bifolia={leaves.length}
       data-q-tip={tip}
@@ -377,15 +377,27 @@ export function CreepEdge({
           {/* Printed text block on each leaf: creep pulls inner bifolia toward the spine. */}
           <g data-link="creep" className={styles.previewGlide} style={glide(-l.shift)}>
             {[cy - l.r - blockOff, cy + l.r + blockOff].map((y) => (
-              <line
-                key={y}
-                x1={l.b0}
-                y1={y}
-                x2={l.b1}
-                y2={y}
-                stroke={creepLinked ? BENCH_ACCENT : BENCH_INK}
-                strokeWidth={creepLinked ? 2 : blockW}
-              />
+              <g key={y}>
+                <line
+                  x1={l.b0}
+                  y1={y}
+                  x2={l.b1}
+                  y2={y}
+                  stroke="transparent"
+                  strokeWidth={12}
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="stroke"
+                />
+                <line
+                  x1={l.b0}
+                  y1={y}
+                  x2={l.b1}
+                  y2={y}
+                  stroke={creepLinked ? BENCH_ACCENT : BENCH_INK}
+                  strokeWidth={creepLinked ? 2 : blockW}
+                  data-testid="impose-preview-creep-edge-block"
+                />
+              </g>
             ))}
           </g>
         </g>

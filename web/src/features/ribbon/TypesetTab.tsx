@@ -250,7 +250,7 @@ export function TypesetTab() {
                 min={0}
                 max={5}
                 step={0.2}
-                unit={t('unit.em')}
+                unit={t('unit.indent')}
                 disabled={disabled}
                 testId="input-indent"
                 onChange={(indent_em) => void updateTypography({ indent_em })}

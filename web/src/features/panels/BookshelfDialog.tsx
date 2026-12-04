@@ -164,7 +164,7 @@ export function BookshelfDialog() {
               {t('common.refresh')}
             </QButton>
           )}
-          <QButton variant="primary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         </>

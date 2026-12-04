@@ -26,8 +26,16 @@ export interface SignatureDiagram3DProps {
   sewingEnabled: boolean;
   /** Number of sewing stations (2..maxSewingStations). */
   sewingStations?: number;
+  /** Head/tail inset for sewing stations in mm (default 15). */
+  sewingMarginMm?: number;
+  /** Sewing tape width in mm (0 = no tapes / single hole per station). */
+  sewingTapeWidthMm?: number;
+  /** Placed page spine height in mm, for proportional station margin and tape scaling. */
+  spineHeightMm?: number;
   /** Whether stepped spine collation marks are enabled. */
   collationMarks: boolean;
+  /** Ink CSS color for printed collation marks (follows engine MarkTone). */
+  collationInk?: string;
   /** Optional creep compensation in mm (subtle visual hint on nested leaves). */
   creepMm?: number;
   /** The form link being hovered or focused: its parts of the figure take the accent. */
@@ -84,9 +92,8 @@ const FOLD_OUTLINE = {
   light: { opacity: 0.42, width: 0.45 },
 } as const;
 const MAX_RIBS = 7;
-/** Head and tail stations are kettle stitches; these are their heights as a fraction of the spine. */
-const STATION_TAIL = 0.07;
-const STATION_HEAD = 0.93;
+/** Default spine height (mm) when no sheet geometry is loaded yet (A5 height). */
+const DEFAULT_SPINE_HEIGHT_MM = 210;
 /** Collation marks start near the head and step down by their own height, signature by signature. */
 const STAIR_TOP = 0.81;
 const STAIR_BOTTOM = 0.17;
@@ -119,17 +126,31 @@ function bifoliumWeight(k: number, perSheet: number): 'heavy' | 'medium' | 'ligh
   return k === 0 || perSheet > 1 ? 'heavy' : 'medium';
 }
 
-function stationHeights(count: number): number[] {
-  return Array.from(
-    { length: count },
-    (_, i) => STATION_TAIL + ((STATION_HEAD - STATION_TAIL) * i) / (count - 1),
-  );
-}
-
-/** Half the length of a stitch lying along the fold between its two holes. */
-function stitchHalfLength(stationCount: number, spineHeight: number): number {
-  const gap = ((STATION_HEAD - STATION_TAIL) * spineHeight) / (stationCount - 1);
-  return Math.min(gap * 0.26, 7);
+/**
+ * Sewing station positions (0 = tail, 1 = head) and interior stitch half-length along a spine of
+ * rendered height `spineHeight`. Mirrors `crates/quire-core/src/impose/geometry.rs` sewing inset
+ * and tape-width bounds (`margin_mm <= 0.35 * seg_h`, `half_tape <= 0.40 * step`).
+ */
+function sewingLayout(
+  count: number,
+  spineHeight: number,
+  spineHeightMm: number,
+  marginMm: number,
+  tapeWidthMm: number,
+) {
+  const segH = Math.max(40, spineHeightMm);
+  const endInset = clamp(marginMm / segH, 0.04, 0.35);
+  const tail = endInset;
+  const head = 1 - endInset;
+  const span = Math.max(0.1, head - tail);
+  const stepFrac = span / (count - 1);
+  const stations = Array.from({ length: count }, (_, i) => tail + stepFrac * i);
+  const hasTape = tapeWidthMm > 0.25;
+  const halfTapeFrac = hasTape ? Math.min((tapeWidthMm * 0.5) / segH, stepFrac * 0.4) : 0;
+  const stitchHalf = hasTape
+    ? Math.max(2.2, halfTapeFrac * spineHeight)
+    : Math.min(stepFrac * spineHeight * 0.16, 4.2);
+  return { stations, hasTape, stitchHalf };
 }
 
 /** Height fraction of the collation mark on signature `index`, and the mark's own height. */
@@ -230,8 +251,12 @@ interface GatheringSpec {
   creepMm: number;
   sewing: boolean;
   stations: number;
+  sewingMarginMm: number;
+  sewingTapeWidthMm: number;
+  spineHeightMm: number;
   /** Draw this gathering's own collation mark (it is S1 of the volume). */
   collationMark: { centre: number; height: number } | null;
+  collationInk: string;
   format: SignatureDiagram3DProps['format'];
   linked: ImposePreviewLink | null;
   /** Single-booklet stage: there is margin on both sides for notes. */
@@ -355,8 +380,15 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
 
   const crestY = (z: number) => oy - z * CZ;
   const sheetsLinked = spec.linked === 'gathering';
-  const stations = stationHeights(spec.stations);
-  const stitchHalf = stitchHalfLength(spec.stations, H) * CZ;
+  const sewingGeo = sewingLayout(
+    spec.stations,
+    H,
+    spec.spineHeightMm,
+    spec.sewingMarginMm,
+    spec.sewingTapeWidthMm,
+  );
+  const { stations, hasTape } = sewingGeo;
+  const stitchHalf = sewingGeo.stitchHalf * CZ;
   const tailKettleY = crestY(stations[0] * H);
 
   // Uncut bolts: until the book is trimmed, the bifolia folded inside one printed sheet stay joined
@@ -418,7 +450,11 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <g style={{ filter: 'var(--q-paper-filter, none)' }}>
+      <g
+        style={{ filter: 'var(--q-paper-filter, none)' }}
+        data-link="gathering"
+        data-testid="impose-preview-gathering-shape"
+      >
         {backToFront.map((leaf) => {
           const d = leafPath(leaf);
           const weight = bifoliumWeight(leaf.bifolium, per);
@@ -471,7 +507,11 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
 
 
         {collationPath && (
-          <path d={collationPath} fill={spec.linked === 'collation' ? PAPER_ACCENT : PAPER_INK} />
+          <path
+            d={collationPath}
+            fill={spec.linked === 'collation' ? PAPER_ACCENT : spec.collationInk}
+            data-testid="impose-preview-sig-collation"
+          />
         )}
 
         {spec.sewing && (
@@ -481,6 +521,35 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
             strokeLinecap="round"
             fill="none"
           >
+            {hasTape &&
+              stations.map((frac, i) => {
+                if (i === 0 || i === stations.length - 1) return null;
+                const z = frac * H;
+                const tape = foldBand(
+                  project,
+                  0,
+                  foldR,
+                  foldR,
+                  foldR,
+                  z + sewingGeo.stitchHalf,
+                  z - sewingGeo.stitchHalf,
+                  Math.PI * 0.86,
+                  Math.PI * 0.14,
+                );
+                return (
+                  <path
+                    key={`tape-${i}`}
+                    d={tape}
+                    fill={PAPER_DEEP}
+                    fillOpacity={0.78}
+                    stroke={spec.linked === 'sewing' ? PAPER_ACCENT : PAPER_INK}
+                    strokeOpacity={spec.linked === 'sewing' ? 0.8 : 0.35}
+                    strokeWidth={0.55 * scale}
+                    strokeLinejoin="round"
+                    data-testid="impose-preview-sewing-tape"
+                  />
+                );
+              })}
             <line
               x1={ox}
               y1={crestY(stations[0] * H)}
@@ -496,7 +565,7 @@ function Gathering({ spec, ids }: { spec: GatheringSpec; ids: PaintIds }) {
               const kettle = i === 0 || i === stations.length - 1;
               if (kettle) {
                 return (
-                  <g key={i}>
+                  <g key={i} data-testid={i === 0 ? 'impose-preview-kettle-tail' : 'impose-preview-kettle-head'}>
                     <circle cx={ox} cy={y} r={2.3 * scale} strokeWidth={1.25 * scale} fill={PAPER} />
                     <circle cx={ox} cy={y} r={0.75 * scale} fill={THREAD} stroke="none" />
                   </g>
@@ -629,7 +698,11 @@ interface BookblockSpec {
   bifoliaPerSheet: number;
   sewing: boolean;
   stations: number;
+  sewingMarginMm: number;
+  sewingTapeWidthMm: number;
+  spineHeightMm: number;
   collation: boolean;
+  collationInk: string;
   linked: ImposePreviewLink | null;
 }
 
@@ -698,13 +771,20 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
     by - z * CZ - (u * SPINE_DEPTH + v * PAGE_DEPTH) * CD,
   ];
 
-  const stations = stationHeights(spec.stations);
+  const sewingGeo = sewingLayout(
+    spec.stations,
+    H,
+    spec.spineHeightMm,
+    spec.sewingMarginMm,
+    spec.sewingTapeWidthMm,
+  );
+  const { stations, hasTape, stitchHalf } = sewingGeo;
   const stair = collationStair(sigCount, H);
-  const stitchHalf = stitchHalfLength(spec.stations, H);
 
   const ground: ReactNode[] = [];
   const faces: ReactNode[] = [];
   const marks: ReactNode[] = [];
+  const tapes: ReactNode[] = [];
   const thread: ReactNode[] = [];
   const markHits: ReactNode[] = [];
   const labels: ReactNode[] = [];
@@ -804,7 +884,13 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         Math.PI * 0.76,
         Math.PI * 0.24,
       );
-      marks.push(<path key={`mark-${i}`} d={d} fill={spec.linked === 'collation' ? PAPER_ACCENT : PAPER_INK} />);
+      marks.push(
+        <path
+          key={`mark-${i}`}
+          d={d}
+          fill={spec.linked === 'collation' ? PAPER_ACCENT : spec.collationInk}
+        />,
+      );
       markHits.push(<LinkHit key={`mark-hit-${i}`} d={d} link="collation" />);
     }
 
@@ -829,6 +915,30 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
         const z = frac * H;
         const kettle = s === 0 || s === stations.length - 1;
         if (!kettle) {
+          if (hasTape) {
+            tapes.push(
+              <path
+                key={`tape-${i}-${s}`}
+                d={foldBand(
+                  project,
+                  mid,
+                  half,
+                  bulge,
+                  0,
+                  z + stitchHalf,
+                  z - stitchHalf,
+                  Math.PI * 0.96,
+                  Math.PI * 0.04,
+                )}
+                fill={PAPER_DEEP}
+                fillOpacity={0.78}
+                stroke={spec.linked === 'sewing' ? PAPER_ACCENT : PAPER_INK}
+                strokeOpacity={spec.linked === 'sewing' ? 0.8 : 0.35}
+                strokeWidth={0.5}
+                strokeLinejoin="round"
+              />,
+            );
+          }
           // Same stitch as on the single gathering: thread lying along the fold between two holes.
           const up = project(mid, -bulge, z + stitchHalf);
           const down = project(mid, -bulge, z - stitchHalf);
@@ -881,7 +991,11 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   return (
     <g data-rib-bifolia={shown.map(bifoliaOf).join(',')}>
       {ground}
-      <g style={{ filter: 'var(--q-paper-filter, none)' }}>
+      <g
+        style={{ filter: 'var(--q-paper-filter, none)' }}
+        data-link="gathering"
+        data-testid="impose-preview-bookblock-shape"
+      >
         {faces}
         {marks}
         <g
@@ -891,6 +1005,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
           strokeLinecap="round"
           strokeLinejoin="round"
         >
+          {tapes}
           {thread}
         </g>
         {/* After the thread, so a mark wins where the two bands cross. */}
@@ -924,7 +1039,11 @@ export function SignatureDiagram3D({
   gatheringMode,
   sewingEnabled,
   sewingStations = 5,
+  sewingMarginMm = 15,
+  sewingTapeWidthMm = 0,
+  spineHeightMm = DEFAULT_SPINE_HEIGHT_MM,
   collationMarks,
+  collationInk = PAPER_INK,
   creepMm = 0,
   linked = null,
   className,
@@ -975,19 +1094,25 @@ export function SignatureDiagram3D({
 
   const pageW = 93;
   const pageH = 136;
-  const stair = collationStair(sigs, pageH);
+  const heroLeafH = single ? 146 : pageH;
+  const stair = collationStair(sigs, heroLeafH);
+  const heroCollation = collationMarks ? { centre: stair.centre(0), height: stair.markHeight } : null;
   const hero: GatheringSpec = single
     ? {
         ox: 170,
         oy: 215,
         leafW: 100,
-        leafH: 146,
+        leafH: heroLeafH,
         sheets: heroSheets,
         bifoliaPerSheet,
         creepMm,
         sewing: sewingEnabled,
         stations,
-        collationMark: null,
+        sewingMarginMm,
+        sewingTapeWidthMm,
+        spineHeightMm,
+        collationMark: heroCollation,
+        collationInk,
         format,
         linked,
         wide: true,
@@ -1002,7 +1127,11 @@ export function SignatureDiagram3D({
         creepMm,
         sewing: sewingEnabled,
         stations,
-        collationMark: collationMarks ? { centre: stair.centre(0), height: stair.markHeight } : null,
+        sewingMarginMm,
+        sewingTapeWidthMm,
+        spineHeightMm,
+        collationMark: heroCollation,
+        collationInk,
         format,
         linked,
         wide: false,
@@ -1021,12 +1150,11 @@ export function SignatureDiagram3D({
       data-gathering-bifolia={heroSheets * bifoliaPerSheet}
       data-drawn-sheets={drawnSheets}
       data-drawn-bifolia={drawnSheets * bifoliaPerSheet}
+      data-sewing-margin={sewingEnabled ? sewingMarginMm : undefined}
+      data-sewing-tape={sewingEnabled ? sewingTapeWidthMm : undefined}
       data-testid="impose-preview-signatures"
-      // The whole figure shows the gatherings: it takes the user to their size.
-      data-link="gathering"
       data-linked={linked === 'gathering' ? '' : undefined}
     >
-      <rect width={VIEW_W} height={VIEW_H} fill="transparent" pointerEvents="all" />
       <defs>
         {/* Leaves: shadow pooling in the gutter, light opening toward the fore-edge. */}
         <linearGradient id={ids.leafRight} x1="0" y1="0" x2="1" y2="0">
@@ -1090,7 +1218,11 @@ export function SignatureDiagram3D({
               bifoliaPerSheet,
               sewing: sewingEnabled,
               stations,
+              sewingMarginMm,
+              sewingTapeWidthMm,
+              spineHeightMm,
               collation: collationMarks,
+              collationInk,
               linked,
             }}
             ids={ids}

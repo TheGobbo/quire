@@ -787,7 +787,7 @@ export function AssetsDialog() {
         testId="assets-dialog"
         dirtyGuard={dirtyGuard}
         footer={({ requestClose }) => (
-          <QButton variant="primary" size="sm" onClick={requestClose}>
+          <QButton variant="secondary" size="sm" onClick={requestClose}>
             {t('common.close')}
           </QButton>
         )}

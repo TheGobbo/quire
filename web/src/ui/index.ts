@@ -12,6 +12,7 @@ export {
   type VerticalScrollEdges,
 } from './useVerticalScrollEdges';
 export { matchesMedia, useMediaQuery } from './useMediaQuery';
+export { findPreviewLink, previewLinkAttrs, usePreviewLinks } from './usePreviewLinks';
 export { useTopLayer } from './topLayer';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
@@ -28,7 +29,15 @@ export {
   type QLightboxProps,
   type QScrollCueProps,
 } from './QOverlays';
-export { QBadge, QSeparator, QToastStack, type QBadgeTone, type ToastNotice } from './QPrimitives';
+export {
+  QBadge,
+  QSectionHeading,
+  QSeparator,
+  QToastStack,
+  type QBadgeTone,
+  type QSectionHeadingProps,
+  type ToastNotice,
+} from './QPrimitives';
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';
 export { QSelect, type QSelectOption, type QSelectProps } from './QSelect';
 export {

@@ -1,4 +1,4 @@
-import { Search } from '@/ui/icons';
+import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -695,6 +695,21 @@ export function CommandPalette() {
             }
           }}
         />
+        {query.length > 0 && (
+          <button
+            type="button"
+            className={styles.paletteClearBtn}
+            aria-label={t('common.reset')}
+            data-testid="command-palette-clear"
+            onClick={() => {
+              setQuery('');
+              setActiveIdx(0);
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       <div id={listId} className={styles.paletteList} role="listbox" aria-label={t('palette.title')}>

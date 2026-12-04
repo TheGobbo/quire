@@ -289,13 +289,14 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
     ).not.toBe(ribbonPrimary.backgroundColor);
     expect(ribbonPrimary.outlineOffset, `ribbonPrimary (${theme}): inset outline`).toBeLessThan(0);
 
-    // Check a standard .btn-primary in a dialog footer as well.
-    await page.getByTestId('btn-more-typeset-options').click();
-    const bookOptions = page.getByTestId('typeset-craft-dialog');
-    await expect(bookOptions).toBeVisible();
+    // Check a standard .btn-primary in a dialog footer (Auto-Split's commit action).
+    await page.getByTestId('ribbon-tab-structure').click();
+    await page.getByTestId('ribbon-auto-split').click();
+    const splitDialog = page.getByTestId('auto-split-dialog');
+    await expect(splitDialog).toBeVisible();
     const footerPrimary = await expectUnclippedFocusRing(
       page,
-      bookOptions.locator('[data-q-dialog-footer] [data-q-variant="primary"]').last(),
+      splitDialog.locator('[data-q-dialog-footer] [data-q-variant="primary"]').last(),
       `dialog footer primary (${theme})`,
     );
     expect(
@@ -304,8 +305,9 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
     ).not.toBe(footerPrimary.backgroundColor);
     expect(footerPrimary.outlineOffset, `dialog footer primary (${theme}): inset outline`).toBeLessThan(0);
 
-    await bookOptions.locator('[data-q-dialog-dismiss]').click();
-    await expect(bookOptions).toBeHidden();
+    await splitDialog.locator('[data-q-dialog-dismiss]').click();
+    await expect(splitDialog).toBeHidden();
+    await page.getByTestId('ribbon-tab-typeset').click();
 
     if (i === 0) {
       await page.getByTestId('btn-theme-toggle').click();

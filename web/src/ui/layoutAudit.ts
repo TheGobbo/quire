@@ -71,7 +71,7 @@ const SCROLLER_QUERY =
   '[role="toolbar"], [data-q-slot="ribbon-toolbar"], [data-q-slot="ribbon-track"], [data-q-slot="tabs-list"]';
 const CONTRAST_ROOT_QUERY =
   '[data-testid="top-bar"], [data-q-slot="ribbon-toolbar"], [data-testid="status-bar"], [data-q-slot="dialog"], ' +
-  '[data-testid="left-pane"], aside, [data-testid="craft-inspector"]';
+  '[data-testid="left-pane"], aside, [data-testid="craft-inspector"], [data-q-audit-root]';
 const DISABLED_QUERY = ':disabled, [aria-disabled="true"]';
 const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
@@ -271,15 +271,47 @@ function cutByViewport(el: Element): boolean {
   return true;
 }
 
-/** The point is outside an ancestor that clips its overflow, so the element is scrolled out of view there. */
-function scrolledAway(el: Element, x: number, y: number): boolean {
-  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
-    const r = node.getBoundingClientRect();
-    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return true;
+export interface ScrollAncestorBox {
+  rect: Box;
+  overflowX: string;
+  overflowY: string;
+}
+
+/** True when a CSS overflow keyword establishes a scrollable axis the user can scroll to reach off-bounds controls. */
+export function isScrollableOverflow(overflow: string): boolean {
+  return overflow === 'auto' || overflow === 'scroll';
+}
+
+/**
+ * True when `(x, y)` sits outside an ancestor that actually scrolls on that axis (scrolled out of
+ * view). Non-scrollable `hidden`/`clip` ancestors do NOT count as scrolled away, so a control pushed
+ * past a fixed container edge is still reported by `occludedControls`.
+ */
+export function isPointScrolledAway(
+  x: number,
+  y: number,
+  ancestors: readonly ScrollAncestorBox[],
+): boolean {
+  for (const { rect, overflowX, overflowY } of ancestors) {
+    if (isScrollableOverflow(overflowX) && (x < rect.left || x >= rect.right)) return true;
+    if (isScrollableOverflow(overflowY) && (y < rect.top || y >= rect.bottom)) return true;
   }
   return false;
+}
+
+/** The point is outside an ancestor scrollport on a scrollable axis, so the element is scrolled out of view there. */
+function scrolledAway(el: Element, x: number, y: number): boolean {
+  const ancestors: ScrollAncestorBox[] = [];
+  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (!isScrollableOverflow(style.overflowX) && !isScrollableOverflow(style.overflowY)) continue;
+    ancestors.push({
+      rect: node.getBoundingClientRect(),
+      overflowX: style.overflowX,
+      overflowY: style.overflowY,
+    });
+  }
+  return isPointScrolledAway(x, y, ancestors);
 }
 
 function lineCount(el: Element): number {
@@ -537,7 +569,8 @@ export function measureLayout(): LayoutMeasurements {
 
   const disabledParityIssues: LayoutMeasurements['disabledParityIssues'] = [];
   for (const el of document.querySelectorAll<HTMLElement>(DISABLED_QUERY)) {
-    if (!shown(el)) continue;
+    // Busy buttons stay at full opacity with cursor: progress so the active spinner stays legible.
+    if (!shown(el) || el.getAttribute('aria-busy') === 'true') continue;
     const opacity = effectiveOpacity(el);
     const cursor = getComputedStyle(el).cursor;
     if (opacity >= 0.99 && cursor !== 'not-allowed') {
