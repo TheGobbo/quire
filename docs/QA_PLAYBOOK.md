@@ -36,7 +36,7 @@ writeFileSync(out + '/illustrated.epub', f.buildSampleEpub());
 writeFileSync(out + '/rtl.epub', f.buildSampleEpub({ rtl: true }));
 writeFileSync(out + '/sample.pdf', f.buildSamplePdf());
 " "$QA/corpus")
-cp "$WEB/public/samples/little-gingerbread-man.epub" "$QA/corpus/"
+cp "$WEB/public/samples/canterville-ghost.epub" "$QA/corpus/"
 ```
 
 Importing `fixtures.ts` directly needs Node 22.6 or later (on 22.x, add
