@@ -1,12 +1,13 @@
 import { MEMORY_PROFILE_LIMITS, humanizeWarningText } from '@/client/humanizeError';
-import type {
-  ChapterPreview,
-  EditBlockOptions,
-  ImageSpecPatch,
-  QuireClient,
-  ReplaceTextOptions,
-  SmartTypographyOptions,
-  TextFormat,
+import {
+  QuireError,
+  type ChapterPreview,
+  type EditBlockOptions,
+  type ImageSpecPatch,
+  type QuireClient,
+  type ReplaceTextOptions,
+  type SmartTypographyOptions,
+  type TextFormat,
 } from '@/client/types';
 import {
   blockIndexToSpreadPage,
@@ -957,6 +958,14 @@ export function createEditorSlice(
         } catch (err) {
           const raw = err instanceof Error ? err.message : String(err);
           const isTransportErr =
+            (err instanceof QuireError &&
+              (err.code === 'wasm_panic' ||
+                err.code === 'wasm_oom' ||
+                err.code === 'session_expired' ||
+                err.code === 'server_busy' ||
+                err.code === 'request_timeout' ||
+                err.code === 'network_error' ||
+                err.code === 'internal')) ||
             /^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError|Load failed)\b|^Failed to reach Local Native server|^WASM (?:worker|panic:|out of memory)|^(?:Session expired|Unknown or expired Mcp-Session-Id)|^HTTP 5\d\d\b/i.test(
               raw,
             );

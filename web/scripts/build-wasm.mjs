@@ -23,9 +23,12 @@ function run(cmd, args, cwd = repoRoot) {
 const profile = process.env.QUIRE_WASM_PROFILE || 'wasm-release';
 const skipOpt = process.env.QUIRE_WASM_SKIP_OPT === '1' || profile === 'dev';
 const targetProfileDir = profile === 'dev' ? 'debug' : profile;
+const isCi = Boolean(process.env.CI && !/^(?:0|false)$/i.test(process.env.CI.trim()));
+const locked = isCi || process.env.QUIRE_CARGO_LOCKED === '1';
 console.log(`[quire-wasm] Building quire-wasm (${profile})...`);
 run('cargo', [
   'build',
+  ...(locked ? ['--locked'] : []),
   '--manifest-path',
   path.join(repoRoot, 'Cargo.toml'),
   '--profile',

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { QuireError } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import {
@@ -828,6 +829,53 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await stale;
     expect(store.getState().chapterPreview).toMatchObject({ node_id: 2, page_offset: 0 });
     expect(store.getState().previewSpreadPage).toBe(1);
+
+    handle.dispose();
+  });
+
+  it('routes typed transport QuireError codes out of markup editBlock while keeping invalid_input inline', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Markup syntax rejection (`invalid_input`) stays inline on the block without logging a global problem.
+    vi.mocked(mockClient.editBlock).mockRejectedValueOnce(
+      new QuireError('unclosed <b> tag', 'invalid_input'),
+    );
+    const inlineRes = await store.getState().editBlock(1, 0, {
+      newText: '<b>broken',
+      format: 'markup',
+    });
+    expect(inlineRes).toBeNull();
+    expect(store.getState().textBlockErrors['1:0']).toBe('unclosed <b> tag');
+    expect(store.getState().problemLog).toHaveLength(0);
+
+    // Typed transport errors rethrow to global problem handling even when message text has no transport keywords.
+    for (const code of [
+      'wasm_panic',
+      'wasm_oom',
+      'session_expired',
+      'server_busy',
+      'request_timeout',
+      'network_error',
+      'internal',
+    ] as const) {
+      const before = store.getState().problemLog.length;
+      const msg = `opaque failure (${code})`;
+      vi.mocked(mockClient.editBlock).mockRejectedValueOnce(new QuireError(msg, code));
+      await store.getState().editBlock(1, 0, { newText: 'ok', format: 'markup' });
+      expect(store.getState().problemLog.length, `code=${code} must report globally`).toBe(
+        before + 1,
+      );
+      expect(store.getState().textBlockErrors['1:0']).not.toBe(msg);
+    }
 
     handle.dispose();
   });

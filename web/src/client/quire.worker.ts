@@ -664,14 +664,14 @@ async function handleCall(
             // mirrors crates/quire-cli/src/assets/mod.rs
             throw new QuireError(
               `font '${conflicts[0]}' already exists in local library; pass overwrite: true or remove it first`,
-              'invalid_input',
+              'asset_exists',
             );
           }
           if (conflicts.length > 1) {
             // mirrors crates/quire-cli/src/assets/mod.rs
             throw new QuireError(
               `fonts (${conflicts.join(', ')}) already exist in local library; pass overwrite: true or remove them first`,
-              'invalid_input',
+              'asset_exists',
             );
           }
         }
@@ -718,7 +718,7 @@ async function handleCall(
         // mirrors crates/quire-cli/src/assets/mod.rs
         throw new QuireError(
           `font '${existing}' already exists in local library; pass overwrite: true or remove it first`,
-          'invalid_input',
+          'asset_exists',
         );
       }
       const faces = s.add_user_font_bytes(filename, bytes);
@@ -866,23 +866,24 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           : err.message || err.name
         : String(err);
     let message = rawMsg;
-    let isFatalTrap = false;
+    let fatalCode: 'wasm_panic' | 'wasm_oom' | undefined;
     if (recordedPanic) {
       message = `WASM panic: ${recordedPanic}`;
-      isFatalTrap = true;
+      fatalCode = 'wasm_panic';
     } else if (/^(?:RuntimeError:\s*)?unreachable$/i.test(rawMsg.trim())) {
       // On wasm32, Rust's allocation failure handler aborts directly with an `unreachable` trap
       // without running the panic hook. No recorded panic + bare `unreachable` => real OOM.
       message = 'WASM out of memory (allocation aborted)';
-      isFatalTrap = true;
+      fatalCode = 'wasm_oom';
     }
     const rawCode =
-      !isFatalTrap && err && typeof err === 'object'
+      !fatalCode && err && typeof err === 'object'
         ? (err as { code?: unknown }).code
         : undefined;
-    const errorCode = typeof rawCode === 'string' && rawCode ? rawCode : undefined;
+    const errorCode =
+      fatalCode ?? (typeof rawCode === 'string' && rawCode ? rawCode : undefined);
     const errorOversize =
-      !isFatalTrap && err && typeof err === 'object'
+      !fatalCode && err && typeof err === 'object'
         ? extractOversizeErrorDetails((err as { oversize?: unknown }).oversize)
         : undefined;
     const response: WorkerResponse = {

@@ -280,6 +280,7 @@ export function ImposePreview(props: ImposePreviewProps) {
 
       <div
         className={styles.bookOptPreviewStage}
+        data-testid="impose-preview-stage"
         data-tab={tab}
         data-view={tab === 'creep' ? creepView : undefined}
         data-stale={stale ? '' : undefined}

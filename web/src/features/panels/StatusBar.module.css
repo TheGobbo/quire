@@ -178,6 +178,7 @@
     gap: 5px;
   }
 
+  .statusSegCompact,
   .statusSegClean {
     display: none;
   }

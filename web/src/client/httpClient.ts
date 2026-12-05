@@ -70,7 +70,19 @@ interface RawApiInfo {
 const SESSION_EXPIRED_MESSAGE = 'Local Quire session expired or server restarted';
 
 export function isSessionExpiredError(status: number, bodyText: string): boolean {
-  return status === 404 && /session/i.test(bodyText);
+  if (status !== 404) return false;
+  const trimmed = bodyText.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { code?: unknown; error?: unknown };
+      if (parsed?.code === 'session_expired') return true;
+      if (typeof parsed?.code === 'string' && parsed.code.length > 0) return false;
+      if (typeof parsed?.error === 'string') return /session/i.test(parsed.error);
+    } catch {
+      // Fall through to plain-text fallback below.
+    }
+  }
+  return /session/i.test(bodyText);
 }
 
 const STATELESS_RECOVERABLE_TOOLS = new Set([
@@ -99,7 +111,13 @@ function buildQuireError(fallbackMessage: string, meta?: StructuredErrorMeta): E
   return code ? new QuireError(message, code, oversize) : new Error(message);
 }
 
-function buildHttpQuireError(raw: string, fallback: string, messagePrefix?: string): Error {
+function buildHttpQuireError(
+  raw: string,
+  fallback: string,
+  messagePrefix?: string,
+  status?: number,
+): Error {
+  const defaultCode = status !== undefined && status >= 500 ? 'internal' : undefined;
   const trimmed = raw.trim();
   if (trimmed) {
     try {
@@ -111,15 +129,18 @@ function buildHttpQuireError(raw: string, fallback: string, messagePrefix?: stri
       const detail =
         typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
       const message = messagePrefix ? `${messagePrefix}${detail}` : detail;
-      const code = typeof parsed?.code === 'string' && parsed.code ? parsed.code : undefined;
+      const code =
+        typeof parsed?.code === 'string' && parsed.code ? parsed.code : defaultCode;
       const oversize = extractOversizeErrorDetails(parsed?.oversize);
       return code ? new QuireError(message, code, oversize) : new Error(message);
     } catch {
       // Plain-text response body.
     }
-    return new Error(messagePrefix ? `${messagePrefix}${trimmed}` : trimmed);
+    const message = messagePrefix ? `${messagePrefix}${trimmed}` : trimmed;
+    return defaultCode ? new QuireError(message, defaultCode) : new Error(message);
   }
-  return new Error(messagePrefix ? `${messagePrefix}${fallback}` : fallback);
+  const message = messagePrefix ? `${messagePrefix}${fallback}` : fallback;
+  return defaultCode ? new QuireError(message, defaultCode) : new Error(message);
 }
 
 export class LocalHttpQuireClient implements QuireClient {
@@ -174,7 +195,9 @@ export class LocalHttpQuireClient implements QuireClient {
         canShutdown: raw?.can_shutdown ?? true,
         draftRecovery: true,
       },
-      localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
+      localMcpUrl:
+        raw?.local_mcp_url ??
+        `${typeof window !== 'undefined' ? window.location.origin : this.baseUrl}/mcp`,
       customThemeCssPresent: Boolean(raw?.custom_theme_css_present),
       customThemeCssPath: raw?.custom_theme_css_path ?? null,
     };
@@ -293,11 +316,26 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async init(): Promise<RuntimeInfo> {
     if (!this.hasInitialInfo) {
-      const infoResp = await fetch(`${this.baseUrl}/api/info`, {
-        headers: this.headers(),
-      });
+      let infoResp: Response;
+      try {
+        infoResp = await fetch(`${this.baseUrl}/api/info`, {
+          headers: this.headers(),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new QuireError(
+          `Failed to reach Local Native server (/api/info): ${detail}`,
+          'network_error',
+        );
+      }
       if (!infoResp.ok) {
-        throw new Error(`Failed to reach Local Native server (/api/info: ${infoResp.status})`);
+        const raw = await infoResp.text().catch(() => infoResp.statusText);
+        throw buildHttpQuireError(
+          raw,
+          `Failed to reach Local Native server (/api/info: ${infoResp.status})`,
+          undefined,
+          infoResp.status,
+        );
       }
       const rawInfo = (await infoResp.json()) as RawApiInfo;
       this.info = this.mapRuntimeInfo(rawInfo);
@@ -363,7 +401,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
         return { sessionExpired: true, expiredSessionId: sentSid };
       }
-      throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `);
+      throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `, resp.status);
     }
     const data = (await resp.json()) as JsonRpcResponse;
     if (data.error) {

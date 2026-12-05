@@ -554,6 +554,16 @@ describe('humanizeError', () => {
       expect(humanizeError(new QuireError('timed out', 'request_timeout'), tr.t).message, code).toBe(
         tr.t('errors.requestTimeout'),
       );
+      expect(humanizeError(new QuireError('panic details', 'wasm_panic'), tr.t).message, code).toBe(
+        tr.t('errors.engineCrashed'),
+      );
+      expect(humanizeError(new QuireError('oom details', 'wasm_oom'), tr.t).message, code).toBe(
+        tr.t('errors.outOfMemory'),
+      );
+      expect(
+        humanizeError(new QuireError('unreachable host', 'network_error'), tr.t).message,
+        code,
+      ).toBe(tr.t('errors.serverUnreachable'));
       expect(
         humanizeError(new QuireError('signature_index must be >= 1', 'invalid_input'), tr.t).message,
         code,

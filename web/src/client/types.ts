@@ -234,11 +234,26 @@ export interface RuntimeCapabilities {
   draftRecovery: boolean;
 }
 
+export type AdapterErrorCode =
+  | 'asset_exists'
+  | 'io_error'
+  | 'internal'
+  | 'payload_too_large'
+  | 'forbidden'
+  | 'session_expired'
+  | 'server_busy'
+  | 'request_timeout'
+  | 'wasm_panic'
+  | 'wasm_oom'
+  | 'network_error';
+
+export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});
+
 export class QuireError extends Error {
-  readonly code?: ErrorCode | string;
+  readonly code?: QuireErrorCode;
   readonly oversize?: OversizeErrorDetails;
 
-  constructor(message: string, code?: ErrorCode | string, oversize?: OversizeErrorDetails) {
+  constructor(message: string, code?: QuireErrorCode, oversize?: OversizeErrorDetails) {
     super(message);
     this.name = 'QuireError';
     this.code = code;
@@ -349,7 +364,7 @@ export interface QuireClient {
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
   setMemoryProfile?(profile: MemoryProfile): Promise<void>;
   setMaxCompilePagesOverride?(maxPages: number | null): Promise<void>;
-  onFatalReset?(listener: (rawError: string) => void): () => void;
+  onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
 
   setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;

@@ -416,12 +416,12 @@ impl AssetLibrary {
             }
             if !conflicts.is_empty() {
                 if conflicts.len() == 1 {
-                    return Err(HostOpError::invalid_input(format!(
+                    return Err(HostOpError::conflict(format!(
                         "font '{}' already exists in local library; pass overwrite: true or remove it first",
                         conflicts[0]
                     )));
                 }
-                return Err(HostOpError::invalid_input(format!(
+                return Err(HostOpError::conflict(format!(
                     "fonts ({}) already exist in local library; pass overwrite: true or remove them first",
                     conflicts.join(", ")
                 )));
@@ -525,7 +525,7 @@ impl AssetLibrary {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(safe_name.as_str());
-            return Err(HostOpError::invalid_input(format!(
+            return Err(HostOpError::conflict(format!(
                 "font '{existing_name}' already exists in local library; pass overwrite: true or remove it first"
             )));
         }

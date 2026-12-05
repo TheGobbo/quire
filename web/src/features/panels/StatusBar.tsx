@@ -190,7 +190,11 @@ export function StatusBar() {
               </span>
             )}
             {sigCount > 0 && (
-              <span className={styles.statusSeg} data-seg="sigs" data-q-tip={estimateTip}>
+              <span
+                className={`${styles.statusSeg} ${styles.statusSegCompact}`}
+                data-seg="sigs"
+                data-q-tip={estimateTip}
+              >
                 <button
                   type="button"
                   className={`${styles.statusLink} ${styles.statusLinkOpen}`}

@@ -277,4 +277,80 @@ describe('WasmWorkerQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('propagates typed wasm_oom and wasm_panic codes on fatal traps and worker.onerror', async () => {
+    const workers: FakeWorker[] = [];
+    let mode: 'oom' | 'panic' = 'oom';
+    let terminated = 0;
+
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {
+        workers.push(this);
+      }
+      postMessage(data: PostedMessage) {
+        if (data.method === 'init') {
+          this.onmessage?.({
+            data: { id: data.id, ok: true, result: { version: '2026.11.29' } },
+          } as MessageEvent);
+        } else if (data.method === 'compileBook') {
+          this.onmessage?.({
+            data: {
+              id: data.id,
+              ok: false,
+              error: 'opaque fatal text without keywords',
+              errorCode: mode === 'oom' ? 'wasm_oom' : 'wasm_panic',
+            },
+          } as MessageEvent);
+        }
+      }
+      terminate() {
+        terminated += 1;
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const fatalEvents: Array<{ msg: string; code?: string }> = [];
+      const client = new WasmWorkerQuireClient();
+      client.onFatalReset((msg, code) => fatalEvents.push({ msg, code }));
+      await client.init();
+
+      // Typed wasm_oom triggers worker reset even when the message text lacks OOM keywords.
+      mode = 'oom';
+      await expect(client.compileBook(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'wasm_oom',
+      });
+      expect(terminated).toBe(1);
+      expect(fatalEvents[0]).toEqual({ msg: 'opaque fatal text without keywords', code: 'wasm_oom' });
+
+      // Re-init after reset and verify typed wasm_panic also resets cleanly.
+      await client.init();
+      mode = 'panic';
+      await expect(client.compileBook(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'wasm_panic',
+      });
+      expect(terminated).toBe(2);
+      expect(fatalEvents[1]).toEqual({
+        msg: 'opaque fatal text without keywords',
+        code: 'wasm_panic',
+      });
+
+      // worker.onerror preserves OOM classification instead of hardcoding wasm_panic.
+      await client.init();
+      const workerRef = workers.at(-1) ?? null;
+      workerRef?.onerror?.({ message: 'WebAssembly.Memory allocation failed' } as ErrorEvent);
+      expect(fatalEvents[2]).toEqual({
+        msg: 'WebAssembly.Memory allocation failed',
+        code: 'wasm_oom',
+      });
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

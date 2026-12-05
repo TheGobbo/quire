@@ -243,6 +243,12 @@ function classifyByQuireCode(
       return generic(t('errors.serverBusy'));
     case 'request_timeout':
       return generic(t('errors.requestTimeout'));
+    case 'wasm_panic':
+      return generic(t('errors.engineCrashed'));
+    case 'wasm_oom':
+      return generic(t('errors.outOfMemory'));
+    case 'network_error':
+      return generic(t('errors.serverUnreachable'));
     case 'volume_too_large': {
       const oversize: OversizeDetails | null = err.oversize
         ? {

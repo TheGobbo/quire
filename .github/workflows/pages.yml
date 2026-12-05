@@ -28,15 +28,16 @@ jobs:
     steps:
       # Production is always main. A call from release.yml runs on a tag ref, which would
       # otherwise roll the site back to the tagged tree; those runs only sync release.json.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: 1.100.1
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Detect wasm-bindgen version
         id: wbg
@@ -45,7 +46,7 @@ jobs:
           echo "version=$WBG_VER" >> "$GITHUB_OUTPUT"
 
       - name: Cache wasm-bindgen-cli
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wbg.outputs.version }}
@@ -59,7 +60,7 @@ jobs:
 
       - name: Cache Binaryen
         id: binaryen-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.local/binaryen
           key: binaryen-${{ runner.os }}-${{ env.BINARYEN_VERSION }}
@@ -79,11 +80,11 @@ jobs:
           echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/.local/binaryen/bin/wasm-opt" --version
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: pnpm

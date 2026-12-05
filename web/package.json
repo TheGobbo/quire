@@ -13,6 +13,7 @@
     "test:unit": "vitest run",
     "test": "playwright test",
     "test:e2e": "playwright test",
+    "test:matrix-smoke": "playwright test --grep @matrix-smoke",
     "test:e2e:record": "QUIRE_E2E_RECORD=1 playwright test",
     "fixture:grand-chronicle": "node e2e/scripts/generate-large-fixture.mjs"
   },

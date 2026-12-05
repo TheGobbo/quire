@@ -85,6 +85,9 @@ function mimeForFont(filename: string): string {
   }
 }
 
+const FATAL_WASM_ERROR_CODES = new Set(['wasm_panic', 'wasm_oom']);
+const FATAL_WASM_OOM_RE =
+  /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i;
 const FATAL_WASM_ERROR_RE =
   /WASM panic:|WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed|RuntimeError:\s*unreachable|^unreachable$|recursive use of an object/i;
 
@@ -96,7 +99,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   private maxCompilePagesOverride: number | null = null;
   private seq = 1;
   private pending = new Map<number, PendingCall>();
-  private fatalListeners = new Set<(rawError: string) => void>();
+  private fatalListeners = new Set<(rawError: string, code?: string) => void>();
   private loadedUserFonts = new Map<string, Uint8Array>();
   private onBootProgress?: (progress: BootProgress) => void;
 
@@ -117,7 +120,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     },
   };
 
-  onFatalReset(listener: (rawError: string) => void): () => void {
+  onFatalReset(listener: (rawError: string, code?: string) => void): () => void {
     this.fatalListeners.add(listener);
     return () => {
       this.fatalListeners.delete(listener);
@@ -133,9 +136,10 @@ export class WasmWorkerQuireClient implements QuireClient {
       entry.reject(reason);
     }
     this.pending.clear();
+    const code = reason instanceof QuireError ? reason.code : undefined;
     for (const listener of this.fatalListeners) {
       try {
-        listener(reason.message);
+        listener(reason.message, code);
       } catch {
         // Never allow a UI listener failure to break worker cleanup.
       }
@@ -178,10 +182,17 @@ export class WasmWorkerQuireClient implements QuireClient {
         entry.resolve(result);
       } else {
         const msg = error || 'WASM worker call failed';
-        const err = errorCode
+        let err = errorCode
           ? new QuireError(msg, errorCode, extractOversizeErrorDetails(errorOversize))
           : new Error(msg);
-        if (FATAL_WASM_ERROR_RE.test(msg)) {
+        const isTypedFatal =
+          err instanceof QuireError && err.code !== undefined && FATAL_WASM_ERROR_CODES.has(err.code);
+        if (isTypedFatal || FATAL_WASM_ERROR_RE.test(msg)) {
+          if (!isTypedFatal) {
+            const inferredCode =
+              !/WASM panic:/i.test(msg) && FATAL_WASM_OOM_RE.test(msg) ? 'wasm_oom' : 'wasm_panic';
+            err = new QuireError(msg, inferredCode);
+          }
           // A WASM memory trap leaves linear memory / borrow state poisoned; recycle cleanly.
           entry.reject(err);
           this.resetBrokenWorker(err);
@@ -191,7 +202,10 @@ export class WasmWorkerQuireClient implements QuireClient {
       }
     };
     this.worker.onerror = (event) => {
-      const err = new Error(event.message || 'WASM worker crashed unexpectedly');
+      const msg = event.message || 'WASM worker crashed unexpectedly';
+      const inferredCode =
+        !/WASM panic:/i.test(msg) && FATAL_WASM_OOM_RE.test(msg) ? 'wasm_oom' : 'wasm_panic';
+      const err = new QuireError(msg, inferredCode);
       this.resetBrokenWorker(err);
     };
   }

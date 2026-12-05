@@ -24,6 +24,8 @@ function makeClient() {
 
 describe('LocalHttpQuireClient', () => {
   it('detects 404 session-expired errors via isSessionExpiredError', () => {
+    expect(isSessionExpiredError(404, '{"error":"gone","code":"session_expired"}')).toBe(true);
+    expect(isSessionExpiredError(404, '{"error":"session asset missing","code":"asset_not_found"}')).toBe(false);
     expect(isSessionExpiredError(404, 'Unknown or expired Mcp-Session-Id')).toBe(true);
     expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(true);
     expect(isSessionExpiredError(404, 'Asset not found')).toBe(false);
@@ -636,6 +638,35 @@ describe('LocalHttpQuireClient', () => {
       });
 
       await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('tags uncoded HTTP 5xx responses as internal and /api/info network failures as network_error', async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/info')) {
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.endsWith('/mcp')) {
+        return new Response('Internal server boom', { status: 500, statusText: 'Internal Server Error' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const networkClient = new LocalHttpQuireClient('http://127.0.0.1:7420');
+      await expect(networkClient.init()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'network_error',
+      });
+
+      const httpClient = makeClient();
+      await expect(httpClient.init()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'internal',
+      });
     } finally {
       vi.unstubAllGlobals();
     }

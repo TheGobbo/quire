@@ -36,7 +36,7 @@ To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA ag
 
 | Tool | Install | Notes |
 |---|---|---|
-| Rust stable + `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown` | |
+| Rust (`rust-toolchain.toml`) + `wasm32-unknown-unknown` | Installed automatically via `rustup` from `rust-toolchain.toml` | |
 | `wasm-bindgen-cli` | `cargo install wasm-bindgen-cli --version <version> --locked` | Must match the `wasm-bindgen` version in `Cargo.lock`. `make wasm` prints the exact command when the CLI is missing. |
 | `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | Required by CI, release tags, and Pages deploys, and required to stay safely under the `24.50 MiB` release WASM size budget. Without it `make wasm` skips `wasm-opt -Oz --converge` (unoptimized release WASM is ~`24.07 MiB`, near the ceiling, while `wasm-opt` shrinks it to ~`21.9 MiB`), and the size budget still applies. |
 | Node.js 22+ | [nodejs.org](https://nodejs.org/) | |
@@ -56,6 +56,7 @@ make dev         # Fast debug native build + serve on loopback
 make serve       # Run ./target/release/quire serve on loopback
 make check       # Run make check-rust and make check-web
 make e2e         # Rebuild WASM + UI + debug binary, then run the dual-runtime Playwright E2E suite (or make e2e-record for videos)
+make e2e-smoke   # Rebuild WASM + UI + debug binary, then run the fast opposing-extreme @matrix-smoke subset
 make report      # Open the Playwright HTML report & recordings
 make release     # Stamp today's CalVer, run make check, commit and tag (DRY_RUN=1, VERSION=, PUSH=1)
 ```
@@ -88,11 +89,11 @@ pnpm typecheck && pnpm test:unit && pnpm lint
 make e2e   # make wasm + make front + cargo build -p quire-cli, then pnpm test:e2e in web/
 ```
 
-CI runs the Rust and Web checks and builds `web/dist` on pull requests, manual runs, and tagged
+CI runs the Rust and Web checks (plus a macOS + Windows `cargo test --locked` matrix) and builds `web/dist` on pull requests, manual runs, and tagged
 releases (before native binaries are built or published). It gates the release WASM size on every
 release tag and manual run, and on pull requests when `crates/`, `Cargo.toml`, `Cargo.lock`,
-`web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. CI does not run the E2E suite:
-run `make e2e` locally.
+`rust-toolchain.toml`, `web/scripts/build-wasm.mjs`, or `.github/workflows/ci.yml` change. CI does
+not run the E2E suite: run `make e2e` (or `make e2e-smoke`) locally.
 
 ### Optional Local Dev Accelerator (`blaze`)
 

@@ -399,6 +399,7 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     padding: 3px;
+    margin-block: -3px;
     scrollbar-width: none;
   }
 

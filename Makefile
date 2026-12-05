@@ -6,7 +6,7 @@ BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 VERSION ?=
 
-.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report release
+.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web e2e e2e-smoke e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -76,6 +76,10 @@ check: check-rust check-web ## Run all Rust and Web checks (bootstraps dev WASM 
 e2e: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the dual-runtime Playwright E2E suite
 	cargo build -p quire-cli
 	cd web && pnpm test:e2e
+
+e2e-smoke: wasm front ## Rebuild WASM + Studio UI + debug binary, then run the fast opposing-extreme @matrix-smoke Playwright subset
+	cargo build -p quire-cli
+	cd web && pnpm test:matrix-smoke
 
 e2e-record: wasm front ## Same as e2e, with video recordings + HTML report
 	cargo build -p quire-cli

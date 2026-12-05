@@ -23,8 +23,6 @@ import type {
   StudioStore,
 } from './types';
 
-const FONT_CONFLICT_RE = /already exists? in local library/i;
-
 export type ProjectSliceActions = Pick<
   StudioActions,
   | 'connectClient'
@@ -383,14 +381,16 @@ export function createProjectSlice(
     }
   };
 
-  const handleFatalWorkerReset = (rawError: string) => {
+  const handleFatalWorkerReset = (rawError: string, code?: string) => {
     resetWorkspaceState('error');
     h.reportProblem(rawError, 'WASM engine');
     const isOom =
-      !/WASM panic:/i.test(rawError) &&
-      /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
-        rawError,
-      );
+      code === 'wasm_oom' ||
+      (code === undefined &&
+        !/WASM panic:/i.test(rawError) &&
+        /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+          rawError,
+        ));
     void deps.draftStore.loadDraftMeta(isOom).then((draft) => {
       if (draft && !rt.disposed) set({ recoveredDraft: draft });
     });
@@ -974,9 +974,8 @@ export function createProjectSlice(
         try {
           result = await client.registerUserFont(file.name, bytes, overwrite);
         } catch (err) {
-          const raw = err instanceof Error ? err.message : String(err);
-          if (!overwrite && FONT_CONFLICT_RE.test(raw)) {
-            return { status: 'conflict', message: raw };
+          if (!overwrite && err instanceof QuireError && err.code === 'asset_exists') {
+            return { status: 'conflict', message: err.message };
           }
           throw err;
         }

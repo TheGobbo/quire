@@ -154,8 +154,9 @@ describe('createStudioStore (assets, fonts & images)', () => {
       registerUserFont: vi.fn(async (_filename: string, _bytes: Uint8Array, overwrite = true) => {
         const extracted = ['EBGaramond-Regular.ttf', 'EBGaramond-Italic.ttf'];
         if (!overwrite && installedFonts.some((f) => extracted.includes(f))) {
-          throw new Error(
+          throw new QuireError(
             'fonts (EBGaramond-Regular.ttf, EBGaramond-Italic.ttf) already exist in local library; pass overwrite: true or remove them first',
+            'asset_exists',
           );
         }
         for (const name of extracted) {

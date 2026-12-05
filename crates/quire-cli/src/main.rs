@@ -686,31 +686,297 @@ mod tests {
         assert!(run_mcp_config(&["--token".into(), "secret".into()]).is_err());
     }
 
-    #[test]
-    fn cli_production_sources_contain_no_em_dash() {
-        fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-                .expect("read src dir")
-                .map(|e| e.expect("dir entry").path())
-                .collect();
-            entries.sort();
-            for path in entries {
-                if path.is_dir() {
-                    if path.file_name().and_then(|n| n.to_str()) == Some("tests") {
+    fn collect_prod_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read src dir")
+            .map(|e| e.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) == Some("tests") {
+                    continue;
+                }
+                collect_prod_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+                && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Walks Rust source across comments, char literals (`'"'`, `'\''`, `'\u{...}'`), normal
+    /// strings, raw strings (`r#"..."#`), and balanced `#[cfg(test)]` blocks, returning
+    /// production-only code (newlines preserved) plus production string literals with 1-based lines.
+    fn lex_rust_production(src: &str) -> (String, Vec<(usize, String)>) {
+        fn char_literal_end(src: &str, i: usize) -> Option<usize> {
+            let bytes = src.as_bytes();
+            if bytes.get(i + 1) == Some(&b'\\') {
+                let mut j = i + 2;
+                if j >= bytes.len() {
+                    return None;
+                }
+                j += 1;
+                while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
+                    j += 1;
+                }
+                return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
+            }
+            let ch = src.get(i + 1..)?.chars().next()?;
+            if ch == '\n' || ch == '\'' {
+                return None;
+            }
+            let end = i + 1 + ch.len_utf8();
+            (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
+        }
+
+        let bytes = src.as_bytes();
+        let mut code = String::with_capacity(src.len());
+        let mut literals: Vec<(usize, String)> = Vec::new();
+        let mut i = 0usize;
+        let mut line = 1usize;
+        let mut cfg_test_pending = false;
+        let mut cfg_test_brace_depth: Option<usize> = None;
+
+        while i < bytes.len() {
+            let in_test = cfg_test_brace_depth.is_some();
+            if bytes[i] == b'\n' {
+                line += 1;
+                code.push('\n');
+                i += 1;
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                let mut depth = 1usize;
+                while i < bytes.len() && depth > 0 {
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                        code.push('\n');
+                        i += 1;
+                    } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            } else if bytes[i] == b'\''
+                && let Some(end) = char_literal_end(src, i)
+            {
+                i = end;
+            } else if bytes[i] == b'r'
+                && (bytes.get(i + 1) == Some(&b'#') || bytes.get(i + 1) == Some(&b'"'))
+            {
+                let mut j = i + 1;
+                let mut hashes = 0usize;
+                while bytes.get(j) == Some(&b'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    let start_line = line;
+                    i = j + 1;
+                    let start = i;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\n' {
+                            line += 1;
+                            code.push('\n');
+                        }
+                        if bytes[i] == b'"'
+                            && bytes
+                                .get(i + 1..i + 1 + hashes)
+                                .is_some_and(|s| s.iter().all(|&b| b == b'#'))
+                        {
+                            if !in_test {
+                                literals.push((start_line, src[start..i].to_string()));
+                            }
+                            i += 1 + hashes;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if !in_test {
+                    code.push('r');
+                }
+                i += 1;
+            } else if bytes[i] == b'"' {
+                let start_line = line;
+                i += 1;
+                let start = i;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        if bytes.get(i + 1) == Some(&b'\n') {
+                            line += 1;
+                            code.push('\n');
+                        }
+                        i += 2;
                         continue;
                     }
-                    collect_rs_files(&path, out);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-                    && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
-                {
-                    out.push(path);
+                    if bytes[i] == b'\n' {
+                        line += 1;
+                        code.push('\n');
+                    }
+                    if bytes[i] == b'"' {
+                        if !in_test {
+                            literals.push((start_line, src[start..i].to_string()));
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            } else {
+                let ch = src[i..].chars().next().unwrap();
+                if !in_test && src[i..].starts_with("#[cfg(test)]") {
+                    cfg_test_pending = true;
+                    i += "#[cfg(test)]".len();
+                    continue;
+                }
+                if cfg_test_pending {
+                    if ch == '{' {
+                        cfg_test_pending = false;
+                        cfg_test_brace_depth = Some(1);
+                    } else if ch == ';' {
+                        cfg_test_pending = false;
+                    }
+                    i += ch.len_utf8();
+                    continue;
+                }
+                if let Some(depth) = cfg_test_brace_depth {
+                    if ch == '{' {
+                        cfg_test_brace_depth = Some(depth + 1);
+                    } else if ch == '}' {
+                        cfg_test_brace_depth = if depth == 1 { None } else { Some(depth - 1) };
+                    }
+                    i += ch.len_utf8();
+                    continue;
+                }
+                code.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        (code, literals)
+    }
+
+    fn contains_word(haystack_lower: &str, needle: &str) -> bool {
+        let mut from = 0usize;
+        while let Some(off) = haystack_lower[from..].find(needle) {
+            let start = from + off;
+            let end = start + needle.len();
+            let before_ok = start == 0
+                || !haystack_lower[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let after_ok = end == haystack_lower.len()
+                || !haystack_lower[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if before_ok && after_ok {
+                return true;
+            }
+            from = end;
+        }
+        false
+    }
+
+    fn scan_dead_code_attrs(rel_str: &str, raw: &str, violations: &mut Vec<String>) {
+        let (code, _) = lex_rust_production(raw);
+        let bytes = code.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let is_attr = (bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'['))
+                || (bytes[i] == b'#'
+                    && bytes.get(i + 1) == Some(&b'!')
+                    && bytes.get(i + 2) == Some(&b'['));
+            if !is_attr {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            let mut bracket_depth = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'[' {
+                    bracket_depth += 1;
+                } else if bytes[i] == b']' {
+                    bracket_depth -= 1;
+                    if bracket_depth == 0 {
+                        i += 1;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let attr = &code[start..i];
+            if (attr.contains("allow(") || attr.contains("expect("))
+                && (contains_word(attr, "dead_code") || contains_word(attr, "unused"))
+            {
+                let line_no = code[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+                violations.push(format!("{rel_str}:{line_no}: {}", attr.trim()));
+            }
+        }
+    }
+
+    fn scan_adapter_neutral_strings(rel_str: &str, raw: &str, violations: &mut Vec<String>) {
+        const FORBIDDEN_PHRASES: &[&str] = &[
+            "book options",
+            "impose options",
+            "craft inspector",
+            "command palette",
+            "settings dialog",
+            "assets dialog",
+            "images dialog",
+            "smart typography",
+            "left pane",
+            "left sidebar",
+            "studio sidebar",
+            "status bar",
+            "browser wasm",
+            "local native",
+            "quire serve",
+            "quire mcp",
+            "quire studio",
+            "studio ui",
+            "/api/",
+            "/mcp",
+        ];
+        const FORBIDDEN_WORDS: &[&str] = &["ribbon", "mcp"];
+
+        let (_, literals) = lex_rust_production(raw);
+        for (line_no, lit) in literals {
+            let lower = lit.to_ascii_lowercase();
+            for phrase in FORBIDDEN_PHRASES {
+                if lower.contains(phrase) {
+                    violations.push(format!(
+                        "{rel_str}:{line_no} mentions UI/adapter phrase {phrase:?}: {lit:?}"
+                    ));
+                }
+            }
+            for word in FORBIDDEN_WORDS {
+                if contains_word(&lower, word) {
+                    violations.push(format!(
+                        "{rel_str}:{line_no} mentions UI/adapter term {word:?}: {lit:?}"
+                    ));
                 }
             }
         }
+    }
 
+    #[test]
+    fn cli_production_sources_contain_no_em_dash() {
         let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
-        collect_rs_files(&src_root, &mut files);
+        collect_prod_rs_files(&src_root, &mut files);
         assert!(
             files.len() >= 15,
             "expected to scan all quire-cli production sources, found only {}",
@@ -731,31 +997,96 @@ mod tests {
                 checked_main = true;
             }
             let src = fs::read_to_string(path).expect("read source file");
-            let lines: Vec<&str> = src.lines().collect();
-            let mut prod_end = lines.len();
-            for (idx, line) in lines.iter().enumerate() {
-                if line.trim() == "#[cfg(test)]"
-                    && let Some(next) = lines.get(idx + 1..)
-                    && let Some(first_non_empty) = next.iter().find(|l| !l.trim().is_empty())
-                {
-                    let trimmed = first_non_empty.trim();
-                    if trimmed.starts_with("mod ") && trimmed.ends_with('{') {
-                        prod_end = idx;
-                        break;
-                    }
-                }
-            }
-            for (idx, line) in lines[..prod_end].iter().enumerate() {
+            let (_, literals) = lex_rust_production(&src);
+            for (line_no, lit) in literals {
                 assert!(
-                    !line.contains('\u{2014}'),
-                    "src/{rel_str}:{} contains a literal em-dash in production source",
-                    idx + 1
+                    !lit.contains('\u{2014}'),
+                    "src/{rel_str}:{line_no} contains a literal em-dash in production source"
                 );
             }
         }
         assert!(
             checked_mcp_mod && checked_router && checked_main,
             "expected key production sources to be scanned"
+        );
+    }
+
+    #[test]
+    fn workspace_production_sources_contain_no_allow_dead_code() {
+        // Self-test: lexer stays synced past `'"'` char literals and balanced `#[cfg(test)]` blocks.
+        let mut probe = Vec::new();
+        scan_dead_code_attrs(
+            "probe.rs",
+            "fn f() -> bool { ch == '\"' }\n#[cfg(test)] mod t { #[allow(dead_code)] fn ok() {} }\n#[allow(dead_code)]\nfn bad() {}\n#[allow(unused)]\nfn bad2() {}\n#![allow(dead_code)]\n",
+            &mut probe,
+        );
+        assert_eq!(
+            probe.len(),
+            3,
+            "scanner must catch all 3 dead_code/unused attrs after '\"' and #[cfg(test)]: {probe:?}"
+        );
+
+        let workspace_crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let expected_crates = ["quire-core", "quire-import-epub", "quire-wasm", "quire-cli"];
+        let mut violations = Vec::new();
+        for crate_name in expected_crates {
+            let src_root = workspace_crates.join(crate_name).join("src");
+            let mut files = Vec::new();
+            collect_prod_rs_files(&src_root, &mut files);
+            assert!(
+                !files.is_empty(),
+                "expected production sources in crates/{crate_name}/src"
+            );
+            for path in files {
+                let rel = path.strip_prefix(&workspace_crates).unwrap();
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let raw = fs::read_to_string(&path).expect("read source file");
+                scan_dead_code_attrs(&rel_str, &raw, &mut violations);
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "L2 ratchet: production Rust code must not use #[allow(dead_code)] / #[allow(unused)]: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn core_production_strings_are_adapter_neutral() {
+        // Self-test: lexer must catch forbidden UI/adapter phrases even after `'"'` char literals.
+        let mut probe = Vec::new();
+        scan_adapter_neutral_strings(
+            "probe.rs",
+            "fn f() -> bool { c == '\"' }\nfn msg() -> &'static str { \"open Book Options in Quire Studio\" }\n",
+            &mut probe,
+        );
+        assert!(
+            probe.len() >= 2,
+            "adapter-neutral scanner must stay synced past '\"' char literals: {probe:?}"
+        );
+
+        let core_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../quire-core/src");
+        let mut files = Vec::new();
+        collect_prod_rs_files(&core_src, &mut files);
+        assert!(
+            files.len() >= 20,
+            "expected to scan all quire-core production sources, found only {}",
+            files.len()
+        );
+
+        let mut violations = Vec::new();
+        for path in &files {
+            let rel = path.strip_prefix(&core_src).unwrap();
+            let rel_str = format!(
+                "crates/quire-core/src/{}",
+                rel.to_string_lossy().replace('\\', "/")
+            );
+            let raw = fs::read_to_string(path).expect("read source file");
+            scan_adapter_neutral_strings(&rel_str, &raw, &mut violations);
+        }
+        assert!(
+            violations.is_empty(),
+            "L3 ratchet: quire-core production strings must stay adapter-neutral:\n{}",
+            violations.join("\n")
         );
     }
 }

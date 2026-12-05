@@ -761,4 +761,42 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await impP;
     handle.dispose();
   });
+
+  it('uses typed wasm_oom vs wasm_panic codes on onFatalReset for draft recovery afterOom flag', async () => {
+    let fireFatal: ((rawError: string, code?: string) => void) | null = null;
+    const loadDraftMeta = vi.fn(async () => null);
+    const mockClient = createMockClient({
+      onFatalReset: vi.fn((cb) => {
+        fireFatal = cb;
+        return () => {
+          fireFatal = null;
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      draftStore: {
+        loadDraftMeta,
+        loadDraft: vi.fn(async () => null),
+        saveDraft: vi.fn(async () => undefined),
+        clearDraft: vi.fn(async () => undefined),
+      },
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    expect(fireFatal).not.toBeNull();
+
+    // Typed wasm_oom passes afterOom=true even when rawError lacks OOM wording.
+    fireFatal!('opaque worker abort', 'wasm_oom');
+    expect(loadDraftMeta).toHaveBeenLastCalledWith(true);
+
+    // Typed wasm_panic passes afterOom=false even if rawError mentions allocation/memory.
+    fireFatal!('panic inside allocation helper', 'wasm_panic');
+    expect(loadDraftMeta).toHaveBeenLastCalledWith(false);
+
+    handle.dispose();
+  });
 });

@@ -668,6 +668,42 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
     );
     assert_eq!(ok_overwrite["isError"], false, "{ok_overwrite}");
 
+    // Registering a font that already exists in local_assets fails with structured `asset_exists`.
+    let sample_font = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+    )
+    .expect("read LiberationSerif-Regular.ttf");
+    let font_b64 = encode_base64(&sample_font);
+    let font_first = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_font",
+            "filename": "ContractFont.ttf",
+            "base64_data": font_b64,
+            "overwrite": false
+        }),
+        None,
+    );
+    assert_eq!(font_first["isError"], false, "{font_first}");
+    let font_dup = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_font",
+            "filename": "ContractFont.ttf",
+            "base64_data": font_b64,
+            "overwrite": false
+        }),
+        None,
+    );
+    let font_dup_structured = assert_structured_error(&font_dup, "duplicate font conflict");
+    assert_eq!(
+        font_dup_structured["code"], "asset_exists",
+        "{font_dup_structured}"
+    );
+
     // Out-of-range `signature_index` (both 0 and > num_sigs) carries `invalid_input` in MCP `_meta.quire_error`.
     let files = Arc::new(FileStore::new().unwrap());
     let http = http_ctx(&files);
