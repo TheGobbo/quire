@@ -1,10 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Block, Inline, LiteraryNode, NodeId, Work};
+use crate::model::{
+    AssetId, Block, ImageSpec, Inline, LiteraryNode, MAX_IMAGE_CAPTION_CHARS, NodeId, Work,
+    validate_text_field,
+};
 
 use super::smarten::SmartRule;
+use super::{ImageCaptionState, image_caption_state, masked_paired_image_at};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -277,10 +281,11 @@ fn replace_segments(
     out
 }
 
-/// Deterministic find-and-replace across either specified nodes (containers automatically expanded)
-/// or the entire work, with full `dry_run` preview support, per-node counts and paged samples.
+/// Deterministic find-and-replace across text blocks, titles, and active `caption_override`
+/// entries for visible images appearing in scope.
 pub fn replace_text(
     work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     scope: Option<&[NodeId]>,
     find: &str,
     replace: &str,
@@ -296,6 +301,21 @@ pub fn replace_text(
         None => None,
     };
 
+    // Validate candidate `caption_override` replacements up front on BOTH dry-run and apply so
+    // preview and apply agree and a length/control error rejects atomically without partial edits.
+    if !image_overrides.is_empty() {
+        let mut checked: HashSet<AssetId> = HashSet::new();
+        validate_override_replacements(
+            &work.tree,
+            expanded_scope.as_ref(),
+            image_overrides,
+            &mut checked,
+            find,
+            replace,
+            opts,
+        )?;
+    }
+
     let mut report = ReplaceReport {
         dry_run,
         replacements: 0,
@@ -305,11 +325,14 @@ pub fn replace_text(
         samples: Vec::new(),
     };
     let mut cursor = SampleCursor::new(opts.samples);
+    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
+        image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+        handled_overrides: &mut HashSet<AssetId>,
         find: &str,
         replace: &str,
         opts: &ReplaceOptions,
@@ -343,19 +366,70 @@ pub fn replace_text(
                         count += tc;
                     }
                 }
-                for (bidx, block) in node.blocks.iter_mut().enumerate() {
+                for bidx in 0..node.blocks.len() {
+                    if masked_paired_image_at(&node.blocks, bidx, image_overrides).is_some() {
+                        continue;
+                    }
                     let wants = cursor.wants(node.id);
-                    let before_text = wants.then(|| block.plain_text());
+                    let has_image = wants && node.blocks[bidx].contains_image();
+                    let before_snap = wants.then(|| {
+                        let handled_before = if has_image {
+                            snapshot_block_handled(&node.blocks[bidx], handled_overrides)
+                        } else {
+                            HashSet::new()
+                        };
+                        let block_before = (!dry_run).then(|| node.blocks[bidx].clone());
+                        let overrides_before = if !dry_run && has_image {
+                            snapshot_block_overrides(&node.blocks[bidx], image_overrides)
+                        } else {
+                            BTreeMap::new()
+                        };
+                        (block_before, overrides_before, handled_before)
+                    });
                     let bc = if dry_run {
-                        replace_in_block(&mut block.clone(), find, replace, opts)
+                        replace_in_block(
+                            &mut node.blocks[bidx].clone(),
+                            image_overrides,
+                            handled_overrides,
+                            find,
+                            replace,
+                            opts,
+                            true,
+                        )
                     } else {
-                        replace_in_block(block, find, replace, opts)
+                        replace_in_block(
+                            &mut node.blocks[bidx],
+                            image_overrides,
+                            handled_overrides,
+                            find,
+                            replace,
+                            opts,
+                            false,
+                        )
                     };
                     if bc == 0 {
                         continue;
                     }
-                    if let Some(text) = before_text {
-                        let segs = replace_segments(&text, find, replace, opts);
+                    if let Some((block_before, overrides_before, handled_before)) = before_snap {
+                        let segs = if let Some(ref blk) = block_before {
+                            replace_block_segments(
+                                blk,
+                                &overrides_before,
+                                &handled_before,
+                                find,
+                                replace,
+                                opts,
+                            )
+                        } else {
+                            replace_block_segments(
+                                &node.blocks[bidx],
+                                image_overrides,
+                                &handled_before,
+                                find,
+                                replace,
+                                opts,
+                            )
+                        };
                         report.samples.push(sample_from_segments(
                             node.id,
                             Some(bidx),
@@ -380,6 +454,8 @@ pub fn replace_text(
             walk(
                 &mut node.children,
                 scope,
+                image_overrides,
+                handled_overrides,
                 find,
                 replace,
                 opts,
@@ -393,6 +469,8 @@ pub fn replace_text(
     walk(
         &mut work.tree,
         expanded_scope.as_ref(),
+        image_overrides,
+        &mut handled_overrides,
         find,
         replace,
         opts,
@@ -405,11 +483,226 @@ pub fn replace_text(
     Ok(report)
 }
 
-pub(super) fn replace_in_block(
-    block: &mut Block,
+fn validate_override_replacements(
+    nodes: &[LiteraryNode],
+    scope: Option<&HashSet<NodeId>>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    checked: &mut HashSet<AssetId>,
     find: &str,
     replace: &str,
     opts: &ReplaceOptions,
+) -> Result<(), String> {
+    fn check_blocks(
+        blocks: &[Block],
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        checked: &mut HashSet<AssetId>,
+        find: &str,
+        replace: &str,
+        opts: &ReplaceOptions,
+    ) -> Result<(), String> {
+        for block in blocks {
+            match block {
+                Block::Image { asset_id, .. } => {
+                    if let ImageCaptionState::Override(ov) =
+                        image_caption_state(image_overrides, asset_id)
+                        && !ov.trim().is_empty()
+                        && checked.insert(asset_id.clone())
+                    {
+                        let mut cand = ov.to_string();
+                        if replace_in_string(&mut cand, find, replace, opts) > 0 {
+                            let field = format!("caption_override on image '{}'", asset_id.0);
+                            validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                        }
+                    }
+                }
+                Block::BlockQuote(children) => {
+                    check_blocks(children, image_overrides, checked, find, replace, opts)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    for node in nodes {
+        if scope.map(|s| s.contains(&node.id)).unwrap_or(true) {
+            check_blocks(&node.blocks, image_overrides, checked, find, replace, opts)?;
+        }
+        validate_override_replacements(
+            &node.children,
+            scope,
+            image_overrides,
+            checked,
+            find,
+            replace,
+            opts,
+        )?;
+    }
+    Ok(())
+}
+
+fn replace_block_segments(
+    block: &Block,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &HashSet<AssetId>,
+    find: &str,
+    replace: &str,
+    opts: &ReplaceOptions,
+) -> Vec<DiffSegment> {
+    match block {
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => {
+            let mut out = vec![DiffSegment {
+                text: format!("[Image: {}]", asset_id.0),
+                after: None,
+                rule: None,
+            }];
+            match image_caption_state(image_overrides, asset_id) {
+                ImageCaptionState::Hidden => {}
+                ImageCaptionState::Override(ov) => {
+                    if !ov.trim().is_empty() && !handled_overrides.contains(asset_id) {
+                        out.push(DiffSegment {
+                            text: ": ".into(),
+                            after: None,
+                            rule: None,
+                        });
+                        out.extend(replace_segments(ov, find, replace, opts));
+                    }
+                }
+                ImageCaptionState::Source => {
+                    if let Some(c) = caption {
+                        out.push(DiffSegment {
+                            text: ": ".into(),
+                            after: None,
+                            rule: None,
+                        });
+                        out.extend(replace_segments(c, find, replace, opts));
+                    } else if !alt.is_empty() {
+                        out.push(DiffSegment {
+                            text: format!(" (alt: {alt})"),
+                            after: None,
+                            rule: None,
+                        });
+                    }
+                }
+            }
+            out
+        }
+        Block::BlockQuote(children) => {
+            let mut out = Vec::new();
+            let mut preview_handled = handled_overrides.clone();
+            let mut emitted_any = false;
+            for (idx, child) in children.iter().enumerate() {
+                if masked_paired_image_at(children, idx, image_overrides).is_some() {
+                    continue;
+                }
+                if emitted_any {
+                    out.push(DiffSegment {
+                        text: "\n".into(),
+                        after: None,
+                        rule: None,
+                    });
+                }
+                out.extend(replace_block_segments(
+                    child,
+                    image_overrides,
+                    &preview_handled,
+                    find,
+                    replace,
+                    opts,
+                ));
+                mark_image_overrides_seen(child, image_overrides, &mut preview_handled);
+                emitted_any = true;
+            }
+            out
+        }
+        _ => replace_segments(&block.plain_text(), find, replace, opts),
+    }
+}
+
+fn snapshot_block_handled(block: &Block, handled: &HashSet<AssetId>) -> HashSet<AssetId> {
+    fn collect(block: &Block, src: &HashSet<AssetId>, out: &mut HashSet<AssetId>) {
+        match block {
+            Block::Image { asset_id, .. } => {
+                if src.contains(asset_id) {
+                    out.insert(asset_id.clone());
+                }
+            }
+            Block::BlockQuote(children) => {
+                for child in children {
+                    collect(child, src, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashSet::new();
+    collect(block, handled, &mut out);
+    out
+}
+
+fn snapshot_block_overrides(
+    block: &Block,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> BTreeMap<AssetId, ImageSpec> {
+    fn collect(
+        block: &Block,
+        src: &BTreeMap<AssetId, ImageSpec>,
+        out: &mut BTreeMap<AssetId, ImageSpec>,
+    ) {
+        match block {
+            Block::Image { asset_id, .. } => {
+                if let Some(spec) = src.get(asset_id) {
+                    out.insert(asset_id.clone(), spec.clone());
+                }
+            }
+            Block::BlockQuote(children) => {
+                for child in children {
+                    collect(child, src, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    collect(block, image_overrides, &mut out);
+    out
+}
+
+fn mark_image_overrides_seen(
+    block: &Block,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    seen: &mut HashSet<AssetId>,
+) {
+    match block {
+        Block::Image { asset_id, .. } => {
+            if matches!(
+                image_caption_state(image_overrides, asset_id),
+                ImageCaptionState::Override(_)
+            ) {
+                seen.insert(asset_id.clone());
+            }
+        }
+        Block::BlockQuote(children) => {
+            for child in children {
+                mark_image_overrides_seen(child, image_overrides, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn replace_in_block(
+    block: &mut Block,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &mut HashSet<AssetId>,
+    find: &str,
+    replace: &str,
+    opts: &ReplaceOptions,
+    dry_run: bool,
 ) -> usize {
     match block {
         Block::Paragraph {
@@ -418,10 +711,24 @@ pub(super) fn replace_in_block(
         | Block::Heading {
             content: inlines, ..
         } => replace_in_inlines(inlines, find, replace, opts),
-        Block::BlockQuote(blocks) => blocks
-            .iter_mut()
-            .map(|b| replace_in_block(b, find, replace, opts))
-            .sum(),
+        Block::BlockQuote(blocks) => {
+            let mut total = 0;
+            for idx in 0..blocks.len() {
+                if masked_paired_image_at(blocks, idx, image_overrides).is_some() {
+                    continue;
+                }
+                total += replace_in_block(
+                    &mut blocks[idx],
+                    image_overrides,
+                    handled_overrides,
+                    find,
+                    replace,
+                    opts,
+                    dry_run,
+                );
+            }
+            total
+        }
         Block::List { items, .. } => items
             .iter_mut()
             .map(|item| replace_in_inlines(item, find, replace, opts))
@@ -439,8 +746,31 @@ pub(super) fn replace_in_block(
             total
         }
         Block::Image {
-            caption: Some(c), ..
-        } => replace_in_string(c, find, replace, opts),
+            asset_id, caption, ..
+        } => match image_caption_state(image_overrides, asset_id) {
+            ImageCaptionState::Hidden => 0,
+            ImageCaptionState::Override(ov) => {
+                if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
+                    return 0;
+                }
+                if dry_run {
+                    replace_in_string(&mut ov.to_string(), find, replace, opts)
+                } else {
+                    let ov_mut = image_overrides
+                        .get_mut(asset_id)
+                        .and_then(|s| s.caption_override.as_mut())
+                        .expect("override present");
+                    replace_in_string(ov_mut, find, replace, opts)
+                }
+            }
+            ImageCaptionState::Source => {
+                if let Some(c) = caption {
+                    replace_in_string(c, find, replace, opts)
+                } else {
+                    0
+                }
+            }
+        },
         _ => 0,
     }
 }

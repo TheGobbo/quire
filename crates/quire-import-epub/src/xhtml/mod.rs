@@ -5,7 +5,7 @@ mod parser;
 mod ruby;
 mod tags;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use quick_xml::escape::unescape;
@@ -15,14 +15,15 @@ use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::collapse_inline_ws;
 use quire_core::model::{AssetId, Block, Inline, TextDirection};
 
-use crate::budget::ImportContentBudget;
-use crate::opf::CssAlignRules;
+use crate::budget::{ImportContentBudget, ImportWarningLog};
+use crate::opf::{CssAlignRules, OriginAllocator, OriginId};
 use crate::zip_io::{ZipBudget, ZipIndex};
 
 use figures::ImageImporter;
 use footnotes::collect_footnote_defs;
 use parser::{SectionInput, SectionParser};
 
+pub(crate) use align::ComplexCssRuleCache;
 pub(crate) use figures::upgrade_lightbox_thumbnails;
 
 #[derive(Debug, Default)]
@@ -37,8 +38,8 @@ pub(crate) struct XhtmlDocMeta {
 #[derive(Debug, Clone)]
 pub(crate) enum BlockAlignOrigin {
     None,
-    CssClass(String),
-    Quote(Vec<Option<String>>),
+    CssClass(OriginId),
+    Quote(Vec<Option<OriginId>>),
 }
 
 pub(crate) struct ParsedSection {
@@ -59,6 +60,8 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     fragment_splits: Option<&HashMap<&str, &str>>,
     allow_leading_continuation: bool,
     manifest_css_rules: &CssAlignRules,
+    origin_alloc: &mut OriginAllocator,
+    shared_css_cache: &mut ComplexCssRuleCache,
     book_is_rtl: bool,
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
@@ -67,9 +70,10 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     manifest_by_path: &HashMap<String, String>,
     assets: &mut quire_core::model::AssetStore,
     seen_assets: &mut HashMap<String, AssetId>,
+    failed_assets: &mut HashSet<String>,
     data_uri_seq: &mut usize,
     linked_image_targets: &mut HashMap<AssetId, String>,
-    import_warnings: &mut Vec<String>,
+    import_warnings: &mut ImportWarningLog,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
     let footnote_defs = collect_footnote_defs(xhtml, content_budget)?;
     SectionParser::new(
@@ -91,10 +95,13 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             manifest_by_path,
             assets,
             seen_assets,
+            failed_assets,
             data_uri_seq,
             linked_image_targets,
         },
         footnote_defs,
+        origin_alloc,
+        shared_css_cache,
         content_budget,
         import_warnings,
     )
@@ -191,12 +198,14 @@ mod tests {
             zw.finish().unwrap();
         }
         let mut archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
-        let mut warnings = Vec::new();
+        let mut warnings = ImportWarningLog::new();
         let zip_index = ZipIndex::build(&archive, &mut warnings).unwrap();
         let xhtml = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
         );
         let css_rules = CssAlignRules::default();
+        let mut origin_alloc = OriginAllocator::new();
+        let mut shared_css_cache = ComplexCssRuleCache::default();
         let (sections, _) = parse_xhtml_sections(
             &xhtml,
             "OEBPS/ch1.xhtml",
@@ -205,6 +214,8 @@ mod tests {
             None,
             false,
             &css_rules,
+            &mut origin_alloc,
+            &mut shared_css_cache,
             false,
             &mut archive,
             &zip_index,
@@ -213,6 +224,7 @@ mod tests {
             &HashMap::new(),
             &mut quire_core::model::AssetStore::default(),
             &mut HashMap::new(),
+            &mut HashSet::new(),
             &mut 0,
             &mut HashMap::new(),
             &mut warnings,

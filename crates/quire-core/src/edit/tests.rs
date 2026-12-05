@@ -79,7 +79,17 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text(", 1512.".into()),
     ]);
     assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
-    let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", &exact());
+    let mut overrides = BTreeMap::new();
+    let mut handled = std::collections::HashSet::new();
+    let n = replace_in_block(
+        &mut blk,
+        &mut overrides,
+        &mut handled,
+        "—Basle, 1512",
+        "—BASLE, 1512",
+        &exact(),
+        false,
+    );
     assert_eq!(n, 1);
     assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
 
@@ -90,7 +100,18 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text("OF BOOKS".into()),
     ]);
     assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
-    assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", &exact()), 1);
+    assert_eq!(
+        replace_in_block(
+            &mut lb_blk,
+            &mut overrides,
+            &mut handled,
+            "  ",
+            " ",
+            &exact(),
+            false,
+        ),
+        1
+    );
     assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
 }
 
@@ -918,8 +939,14 @@ fn smart_typography_curls_quotes_across_inline_span_boundaries() {
         }],
         ..Work::default()
     };
-    let res =
-        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let res = apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     assert_eq!(res.substitutions, 6);
     let Block::Paragraph { ref content, .. } = work.tree[0].blocks[0] else {
         panic!("expected paragraph");
@@ -945,7 +972,16 @@ fn find_and_replace_does_not_bridge_embedded_footnotes_and_markup_entities_scale
         }],
         ..Work::default()
     };
-    let res = replace_text(&mut work, None, "Alpha beta", "REPL", &exact(), false).unwrap();
+    let res = replace_text(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        "Alpha beta",
+        "REPL",
+        &exact(),
+        false,
+    )
+    .unwrap();
     assert_eq!(res.replacements, 0);
 
     // 2. Entity parser handles >16-byte entity candidates consistently.
@@ -1114,6 +1150,7 @@ fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup()
     };
     let smart_res = apply_smart_typography(
         &mut smart_work,
+        &mut BTreeMap::new(),
         None,
         false,
         &SmartTypographyOptions::default(),
@@ -1224,7 +1261,14 @@ fn smarten_balances_paired_quotes_around_short_words_and_tags_while_fixing_ocr_c
         ..Work::default()
     };
 
-    apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     for (idx, (_, expected, expect_balanced_pair)) in cases.iter().enumerate() {
         let Block::Paragraph { ref content, .. } = work.tree[0].blocks[idx] else {
             panic!("expected paragraph");
@@ -1240,8 +1284,14 @@ fn smarten_balances_paired_quotes_around_short_words_and_tags_while_fixing_ocr_c
     }
 
     // Strict idempotency on the smartened work.
-    let second =
-        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let second = apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     assert_eq!(second.substitutions, 0);
 
     // Subset commutativity across DoubleQuotes, SingleQuotes, and Primes.
@@ -1409,8 +1459,14 @@ fn smart_typography_preserves_space_after_footnotes_and_handles_quotes_cleanly()
         ..Work::default()
     };
 
-    let report =
-        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let report = apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     let expected_subs: usize = cases.iter().map(|(_, _, n)| *n).sum();
     assert_eq!(report.substitutions, expected_subs);
 
@@ -1426,8 +1482,14 @@ fn smart_typography_preserves_space_after_footnotes_and_handles_quotes_cleanly()
     }
 
     // Strict idempotency on the smartened work.
-    let second =
-        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let second = apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     assert_eq!(second.substitutions, 0);
 }
 
@@ -1500,7 +1562,14 @@ fn smart_typography_closes_digit_ended_single_quotes_and_keeps_4digit_years_quot
         }],
         ..Work::default()
     };
-    apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     for (idx, (src, expected)) in markup_cases.iter().enumerate() {
         let Block::Paragraph { ref content, .. } = work.tree[0].blocks[idx] else {
             panic!("expected paragraph");
@@ -1513,8 +1582,14 @@ fn smart_typography_closes_digit_ended_single_quotes_and_keeps_4digit_years_quot
     }
 
     // Strict idempotency and SingleQuotes/Primes subset commutativity.
-    let second =
-        apply_smart_typography(&mut work, None, false, &SmartTypographyOptions::default()).unwrap();
+    let second = apply_smart_typography(
+        &mut work,
+        &mut BTreeMap::new(),
+        None,
+        false,
+        &SmartTypographyOptions::default(),
+    )
+    .unwrap();
     assert_eq!(second.substitutions, 0);
 
     for sample in [

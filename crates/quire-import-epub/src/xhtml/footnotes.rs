@@ -7,7 +7,9 @@ use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::{collapse_ws, normalize_inlines};
 use quire_core::model::Inline;
 
-use crate::budget::{ImportContentBudget, count_inline_nodes, count_inline_words};
+use crate::budget::{
+    ImportContentBudget, count_inline_bytes, count_inline_nodes, count_inline_words,
+};
 use crate::opf::{attr_value, local_name};
 
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
@@ -18,6 +20,7 @@ pub(super) struct FootnoteDef {
     pub(super) inlines: Vec<Inline>,
     pub(super) inline_count: usize,
     pub(super) word_count: usize,
+    pub(super) text_bytes: usize,
 }
 
 /// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`
@@ -187,12 +190,14 @@ pub(super) fn collect_footnote_defs(
                     if !cleaned.is_empty() {
                         let inline_count = count_inline_nodes(&cleaned);
                         let word_count = count_inline_words(&cleaned);
+                        let text_bytes = count_inline_bytes(&cleaned);
                         defs.insert(
                             id,
                             FootnoteDef {
                                 inlines: cleaned,
                                 inline_count,
                                 word_count,
+                                text_bytes,
                             },
                         );
                     }

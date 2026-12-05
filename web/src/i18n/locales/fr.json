@@ -1701,6 +1701,8 @@
   "warn.editLostRuby": "La modification a recouvert {count} annotation(s) ruby et les a remplacées par du texte brut. Utilisez le mode Balisage pour les conserver.",
   "warn.editLostFootnotes": "La modification a recouvert {count} note(s) de bas de page en ligne et les a converties en texte brut. Utilisez le mode Balisage pour les conserver.",
   "warn.editFallbackPlain": "La mise en forme du bloc n'a pas pu être préservée partiellement et a été remplacée par du texte brut. Utilisez le mode Balisage pour éditer sans perte.",
+  "warn.editMaskedCaption": "Légende source enregistrée, mais l'image « {id} » utilise une légende personnalisée active. Modifiez-la ou choisissez Original dans Illustrations pour afficher ce changement.",
+  "warn.editHiddenImageCaption": "Légende source enregistrée, mais l'image « {id} » est masquée. Modifiez son placement dans Illustrations pour afficher ce changement.",
   "errors.payloadTooLarge": "Ce fichier ou cette requête dépasse la taille maximale autorisée.",
   "errors.requestTimeout": "La requête a expiré avant de se terminer. Réessayez.",
   "errors.signatureIndexMin": "Le numéro de cahier doit être au moins 1.",

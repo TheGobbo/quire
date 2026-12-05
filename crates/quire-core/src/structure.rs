@@ -81,17 +81,20 @@ pub fn group_literary_nodes(
         return Err("member_ids must not be empty".into());
     }
 
-    let mut unique = HashSet::with_capacity(member_ids.len());
-    for &id in member_ids {
-        if !unique.insert(id) {
-            return Err(format!("duplicate node_id {} in member_ids", id.0));
+    let new_id = {
+        let node_map = work.node_map();
+        let mut unique_check = HashSet::with_capacity(member_ids.len());
+        for &id in member_ids {
+            if !unique_check.insert(id) {
+                return Err(format!("duplicate node_id {} in member_ids", id.0));
+            }
+            if !node_map.contains_key(&id) {
+                return Err(format!("unknown node_id {}", id.0));
+            }
         }
-        if work.find_node(id).is_none() {
-            return Err(format!("unknown node_id {}", id.0));
-        }
-    }
-
-    let new_id = NodeId(work.max_node_id() + 1);
+        NodeId(node_map.keys().map(|id| id.0).max().unwrap_or(0) + 1)
+    };
+    let unique: HashSet<NodeId> = member_ids.iter().copied().collect();
     let mut title_opt = Some(title);
 
     fn try_group_in(
@@ -281,6 +284,7 @@ pub fn set_physical_splits(
         return Err("physical volume splits are only available for literary projects".into());
     };
 
+    let node_map = work.node_map();
     let reading_pos: HashMap<NodeId, usize> = work
         .reading_order_nodes()
         .into_iter()
@@ -292,7 +296,7 @@ pub fn set_physical_splits(
     let prev_leaves: Vec<HashSet<NodeId>> = prev_volumes
         .iter()
         .map(|v| {
-            work.expand_node_ids(&v.node_ids)
+            Work::expand_node_ids_with_map(&v.node_ids, &node_map)
                 .unwrap_or_else(|_| v.node_ids.clone())
                 .into_iter()
                 .collect()
@@ -329,7 +333,7 @@ pub fn set_physical_splits(
         if spec.node_ids.is_empty() {
             return Err(format!("physical book {} has empty node_ids", idx + 1));
         }
-        let expanded_ids = work.expand_node_ids(&spec.node_ids)?;
+        let expanded_ids = Work::expand_node_ids_with_map(&spec.node_ids, &node_map)?;
         if expanded_ids.is_empty() {
             return Err(format!(
                 "physical book {} resolved to zero content nodes",
@@ -427,25 +431,23 @@ pub fn set_physical_splits(
     let Some(work) = project.work() else {
         return Ok(estimates);
     };
+    let reading_order = work.reading_order_nodes();
     for (v_idx, vol) in project.volumes.iter().enumerate() {
         let positions: Vec<usize> = vol
             .node_ids
             .iter()
             .filter_map(|id| reading_pos.get(id).copied())
             .collect();
-        if let (Some(&min_p), Some(&max_p)) = (positions.first(), positions.last()) {
+        if let (Some(&min_p), Some(&max_p)) = (positions.first(), positions.last())
+            && max_p > min_p + 1
+        {
             let in_vol: HashSet<NodeId> = vol.node_ids.iter().copied().collect();
-            let skipped: Vec<u32> = work
-                .reading_order_nodes()
-                .into_iter()
-                .enumerate()
-                .filter(|(p, n)| {
-                    *p > min_p
-                        && *p < max_p
-                        && !in_vol.contains(&n.id)
-                        && !crate::model::is_auto_excluded_boilerplate(n)
+            let skipped: Vec<u32> = reading_order[min_p + 1..max_p]
+                .iter()
+                .filter(|n| {
+                    !in_vol.contains(&n.id) && !crate::model::is_auto_excluded_boilerplate(n)
                 })
-                .map(|(_, n)| n.id.0)
+                .map(|n| n.id.0)
                 .collect();
             if !skipped.is_empty()
                 && let Some(est) = estimates.get_mut(v_idx)
@@ -485,9 +487,10 @@ pub fn unassigned_non_boilerplate_nodes(project: &Project) -> Vec<u32> {
     let Some(work) = project.work() else {
         return Vec::new();
     };
+    let node_map = work.node_map();
     let mut assigned: HashSet<NodeId> = HashSet::new();
     for vol in &project.volumes {
-        if let Ok(expanded) = work.expand_node_ids(&vol.node_ids) {
+        if let Ok(expanded) = Work::expand_node_ids_with_map(&vol.node_ids, &node_map) {
             assigned.extend(expanded);
         } else {
             assigned.extend(vol.node_ids.iter().copied());

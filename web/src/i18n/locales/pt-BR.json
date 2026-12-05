@@ -1701,6 +1701,8 @@
   "warn.editLostRuby": "A edição sobrepôs {count} anotação(ões) ruby e as substituiu por texto simples. Use o modo Marcação para preservá-las.",
   "warn.editLostFootnotes": "A edição sobrepôs {count} nota(s) de rodapé inline e as converteu em texto simples. Use o modo Marcação para preservá-las.",
   "warn.editFallbackPlain": "A formatação do bloco não pôde ser preservada parcialmente e foi substituída por texto simples. Use o modo Marcação para editar sem perda.",
+  "warn.editMaskedCaption": "Legenda original salva, mas a imagem \"{id}\" tem uma legenda personalizada ativa. Atualize-a ou escolha Usar original em Ilustrações para exibir esta alteração.",
+  "warn.editHiddenImageCaption": "Legenda original salva, mas a imagem \"{id}\" está oculta. Altere o posicionamento em Ilustrações para exibir esta alteração.",
   "errors.payloadTooLarge": "Este arquivo ou solicitação excede o tamanho máximo permitido.",
   "errors.requestTimeout": "A solicitação expirou antes de concluir. Tente novamente.",
   "errors.signatureIndexMin": "O número do caderno deve ser pelo menos 1.",

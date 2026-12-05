@@ -239,6 +239,21 @@ describe('humanizeError', () => {
         ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
       },
       {
+        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 16 MiB of table of contents data); simplify or split the source EPUB first',
+        enMust: 'too many paragraphs, words, or chapters to import as one file',
+        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
+      },
+      {
+        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 32 MiB of internal path resolution); simplify or split the source EPUB first',
+        enMust: 'too many paragraphs, words, or chapters to import as one file',
+        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
+      },
+      {
+        raw: 'source import failed: invalid archive: OEBPS/ch1.xhtml: entry exceeds decompressed size limit (0 bytes)',
+        enMust: 'exceeds the maximum archive size limit',
+        ptMust: 'ultrapassa o limite máximo de tamanho',
+      },
+      {
         raw: 'source import failed: invalid document structure: unrecognized rust detail tail',
         enMust: 'Choose Details to inspect the error.',
         ptMust: 'Abra Detalhes para inspecionar o erro.',
@@ -367,6 +382,18 @@ describe('humanizeError', () => {
     }
   });
 
+  it('localizes masked source-caption edit warnings across all 5 locales', () => {
+    const raw =
+      "edited source caption is currently masked by an active caption_override on image 'author's-map.png'; update or clear caption_override to display this change";
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      const out = humanizeWarningText(raw, tr.t);
+      expect(out, code).toBe(tr.t('warn.editMaskedCaption', { id: "author's-map.png" }));
+      expect(out, code).toContain("author's-map.png");
+      expect(out, code).not.toContain('caption_override');
+      if (code !== 'en') expectCleanTranslated(code, out);
+    }
+  });
+
   it('localizes the effective creep named by creep_excessive', () => {
     for (const { code, tr } of NON_ENGLISH) {
       const out = humanizeWarningText(
@@ -380,6 +407,7 @@ describe('humanizeError', () => {
   it('localizes 500-char image caption length errors cleanly across all locales', () => {
     const samples = [
       'caption_override exceeds maximum length of 500 characters (got 600)',
+      "caption_override on image 'fig-1.png' exceeds maximum length of 500 characters (got 600)",
       'Caption_override exceeds maximum length of 500 characters (got 600)',
       'image caption exceeds maximum length of 500 characters (got 600)',
       'caption exceeds maximum length of 500 characters (got 600)',
@@ -775,5 +803,27 @@ describe('formatSmartTypographyToast', () => {
     expect(humanizeMarkupError('block text exceeds maximum size of 524288 bytes', en.t)).toBe(
       en.t('errors.markupTooLarge'),
     );
+  });
+
+  it('localizes apostrophe-bearing caption_override length errors and hidden-image caption warnings', () => {
+    const rawErr =
+      "caption_override on image 'author's-map.png' exceeds maximum length of 500 characters (got 520)";
+    const rawWarn =
+      "edited source caption belongs to hidden image 'author's-map.png'; change image placement to display this change";
+    const enErr = humanizeError(rawErr, en.t);
+    expect(enErr.localized).toBe(true);
+    expect(enErr.message).toBe(en.t('err.captionTooLong', { max: '500', got: '520' }));
+    const enWarn = humanizeWarningText(rawWarn, en.t);
+    expect(enWarn).toBe(en.t('warn.editHiddenImageCaption', { id: "author's-map.png" }));
+    for (const { code, tr } of NON_ENGLISH) {
+      const locErr = humanizeError(rawErr, tr.t);
+      expect(locErr.localized, `${code} caption_override error`).toBe(true);
+      expect(locErr.message).toBe(tr.t('err.captionTooLong', { max: '500', got: '520' }));
+      const locWarn = humanizeWarningText(rawWarn, tr.t);
+      expect(locWarn, `${code} hidden image warning`).toBe(
+        tr.t('warn.editHiddenImageCaption', { id: "author's-map.png" }),
+      );
+      expect(locWarn).not.toBe(enWarn);
+    }
   });
 });

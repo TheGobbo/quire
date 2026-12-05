@@ -7,19 +7,22 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::{
     collapse_ws, is_text_scene_break, looks_like_section_heading, normalize_inlines,
-    strip_leading_list_bullet,
+    path_has_cover_token, strip_leading_list_bullet,
 };
 use quire_core::model::{Block, Inline, SourceWritingMode, TextDirection};
 
-use crate::budget::ImportContentBudget;
+use crate::budget::{
+    ImportContentBudget, ImportWarningLog, MAX_EPUB_PATH_BYTES, format_xml_error, short_path,
+};
 use crate::opf::{
-    CssAlignRules, attr_value, css_declares_vertical_rl, inspect_writing_mode_meta, local_name,
-    parse_css_align_rules,
+    CssAlignRules, OriginAllocator, OriginId, attr_value, css_declares_vertical_rl,
+    inspect_writing_mode_meta, local_name, parse_css_align_rules,
 };
 use crate::zip_io::{file_stem, percent_decode, resolve_path};
 
 use super::align::{
-    AlignEntry, AlignSource, current_align, is_align_container_tag, resolve_element_align,
+    AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack,
+    collect_relevant_ancestor_class_ids, is_align_container_tag, resolve_element_align,
     sync_origins,
 };
 use super::figures::{
@@ -36,6 +39,8 @@ use super::tags::{
 use super::{BlockAlignOrigin, ParsedSection, XhtmlDocMeta, push_entity_ref, push_styled_text};
 
 const MAX_HEAD_STYLE_BYTES: usize = 256 * 1024;
+/// Maximum HTML `<title>` text retained per document so malformed multi-megabyte titles stay bounded.
+const MAX_HTML_TITLE_BYTES: usize = 16 * 1024;
 /// A note reference longer than this is not a marker, so its text is not collected further.
 const MAX_NOTEREF_LABEL_BYTES: usize = 64;
 
@@ -54,12 +59,16 @@ pub(super) struct SectionInput<'a> {
 pub(super) struct SectionParser<'a, R> {
     input: SectionInput<'a>,
     images: ImageImporter<'a, R>,
+    origin_alloc: &'a mut OriginAllocator,
+    shared_css_cache: &'a mut ComplexCssRuleCache,
     content_budget: &'a mut ImportContentBudget,
-    import_warnings: &'a mut Vec<String>,
+    import_warnings: &'a mut ImportWarningLog,
     footnote_defs: HashMap<String, FootnoteDef>,
     referenced_footnotes: HashSet<String>,
     doc_meta: XhtmlDocMeta,
     local_css_rules: Option<CssAlignRules>,
+    html_open: bool,
+    html_class_attr: Option<String>,
 
     sections: Vec<ParsedSection>,
     pending_nodes: usize,
@@ -88,15 +97,19 @@ pub(super) struct SectionParser<'a, R> {
     link_depth: usize,
     in_blockquote: bool,
     quote_blocks: Vec<Block>,
-    quote_origins: Vec<Option<String>>,
+    quote_origins: Vec<Option<OriginId>>,
     figure: Option<FigureState>,
-    align_stack: Vec<(String, AlignEntry)>,
-    dir_stack: Vec<(String, TextDirection)>,
+    align_stack: AlignStack,
+    ancestors: AncestorStack,
+    dir_stack: DirStack,
 
     in_list: Option<bool>,
     list_items: Vec<Vec<Inline>>,
     in_list_item: bool,
     list_item_inlines: Vec<Inline>,
+    list_has_visible: bool,
+    leading_list_blocks: Vec<Block>,
+    trailing_list_blocks: Vec<Block>,
 
     table_depth: usize,
     table_headers: Vec<Vec<Inline>>,
@@ -105,12 +118,17 @@ pub(super) struct SectionParser<'a, R> {
     cur_row_is_header: bool,
     in_cell: bool,
     cell_inlines: Vec<Inline>,
+    table_has_visible: bool,
+    leading_table_blocks: Vec<Block>,
+    trailing_table_blocks: Vec<Block>,
 
     active_heading: Option<u8>,
     active_para: bool,
     explicit_para: bool,
     active_block_align: Option<AlignSource>,
     inlines: Vec<Inline>,
+    inlines_has_visible: bool,
+    pending_post_block_images: Vec<Block>,
     em_depth: usize,
     strong_depth: usize,
     sup_depth: usize,
@@ -123,8 +141,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         input: SectionInput<'a>,
         images: ImageImporter<'a, R>,
         footnote_defs: HashMap<String, FootnoteDef>,
+        origin_alloc: &'a mut OriginAllocator,
+        shared_css_cache: &'a mut ComplexCssRuleCache,
         content_budget: &'a mut ImportContentBudget,
-        import_warnings: &'a mut Vec<String>,
+        import_warnings: &'a mut ImportWarningLog,
     ) -> Self {
         // Only treat blocks preceding the first fragment anchor as a continuation of the previous
         // chapter when the file has no unfragmented TOC entry of its own and a previous chapter exists.
@@ -134,17 +154,21 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             input.default_title.to_string()
         };
         let cur_is_continuation = input.allow_leading_continuation;
-        let is_cover_page = input.source_path.to_ascii_lowercase().contains("cover");
+        let is_cover_page = path_has_cover_token(input.source_path);
         let is_lightbox_wrapper = input.source_path.to_ascii_lowercase().contains(".wrap-");
         Self {
             input,
             images,
+            origin_alloc,
+            shared_css_cache,
             content_budget,
             import_warnings,
             footnote_defs,
             referenced_footnotes: HashSet::new(),
             doc_meta: XhtmlDocMeta::default(),
             local_css_rules: None,
+            html_open: false,
+            html_class_attr: None,
 
             sections: Vec::new(),
             pending_nodes: 0,
@@ -175,13 +199,17 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             quote_blocks: Vec::new(),
             quote_origins: Vec::new(),
             figure: None,
-            align_stack: Vec::new(),
-            dir_stack: Vec::new(),
+            align_stack: AlignStack::default(),
+            ancestors: AncestorStack::default(),
+            dir_stack: DirStack::default(),
 
             in_list: None,
             list_items: Vec::new(),
             in_list_item: false,
             list_item_inlines: Vec::new(),
+            list_has_visible: false,
+            leading_list_blocks: Vec::new(),
+            trailing_list_blocks: Vec::new(),
 
             table_depth: 0,
             table_headers: Vec::new(),
@@ -190,12 +218,17 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             cur_row_is_header: false,
             in_cell: false,
             cell_inlines: Vec::new(),
+            table_has_visible: false,
+            leading_table_blocks: Vec::new(),
+            trailing_table_blocks: Vec::new(),
 
             active_heading: None,
             active_para: false,
             explicit_para: false,
             active_block_align: None,
             inlines: Vec::new(),
+            inlines_has_visible: false,
+            pending_post_block_images: Vec::new(),
             em_depth: 0,
             strong_depth: 0,
             sup_depth: 0,
@@ -227,7 +260,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 Ok(Event::Eof) => break,
                 Err(err) => {
                     let source_path = self.input.source_path;
-                    return Err(ImportError::Parse(format!("{source_path}: {err}")));
+                    return Err(ImportError::Parse(format_xml_error(source_path, &err)));
                 }
                 _ => {}
             }
@@ -236,11 +269,23 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         self.finish()
     }
 
+    fn has_complex_css(&self) -> bool {
+        !self.input.manifest_css_rules.complex_rules.is_empty()
+            || self
+                .local_css_rules
+                .as_ref()
+                .is_some_and(|l| !l.complex_rules.is_empty())
+    }
+
     fn on_start(&mut self, e: &BytesStart<'_>) -> Result<(), ImportError> {
         let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
         let is_void = is_html_void_tag(&tag);
         if tag == "html" {
             capture_doc_meta(e, &mut self.doc_meta);
+            if !is_void {
+                self.html_open = true;
+                self.html_class_attr = attr_value(e, "class");
+            }
         }
         if tag == "head" {
             self.in_head = true;
@@ -329,21 +374,42 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
 
         let elem_dir = element_dir(e);
         self.pop_implicitly_closed_block(&tag);
-        let eff_is_rtl = self.is_rtl_context(elem_dir);
-        if let Some(d) = elem_dir
-            && !is_void
-        {
-            self.dir_stack.push((tag.clone(), d));
+        if self.content_budget.take_complex_css_warning() {
+            self.push_complex_css_budget_warning();
         }
-        let active_css = self
-            .local_css_rules
-            .as_ref()
-            .unwrap_or(self.input.manifest_css_rules);
+        let eff_is_rtl = self.is_rtl_context(elem_dir);
+        if !is_void {
+            self.dir_stack.push(&tag, elem_dir);
+        }
         let align_entry = if is_align_container_tag(&tag) && !is_void {
-            Some(resolve_element_align(&tag, e, active_css, eff_is_rtl))
+            Some(resolve_element_align(
+                &tag,
+                e,
+                &mut self.ancestors,
+                self.input.manifest_css_rules,
+                self.local_css_rules.as_ref(),
+                self.shared_css_cache,
+                self.content_budget,
+                eff_is_rtl,
+            ))
         } else {
             None
         };
+        if !is_void && self.has_complex_css() && !self.content_budget.is_complex_css_exhausted() {
+            let classes = attr_value(e, "class")
+                .map(|c| {
+                    collect_relevant_ancestor_class_ids(
+                        &c,
+                        self.input.manifest_css_rules,
+                        self.local_css_rules.as_ref(),
+                    )
+                })
+                .unwrap_or_default();
+            self.ancestors.push(&tag, classes, self.content_budget);
+        }
+        if self.content_budget.take_complex_css_warning() {
+            self.push_complex_css_budget_warning();
+        }
 
         // A block container ends the open paragraph: implicit bare text, and also a `<p>` that
         // the source left unclosed. The `<p>` already lost its alignment and direction entries
@@ -372,6 +438,9 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                     self.cur_row_is_header = false;
                     self.in_cell = false;
                     self.cell_inlines.clear();
+                    self.table_has_visible = false;
+                    self.leading_table_blocks.clear();
+                    self.trailing_table_blocks.clear();
                 }
                 self.table_depth += 1;
             }
@@ -392,6 +461,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.flush_text_block()?;
                 self.flush_list()?;
                 self.in_list = Some(tag == "ol");
+                self.list_has_visible = false;
             }
             "li" if self.table_depth == 0 => {
                 if self.in_list.is_some() {
@@ -407,28 +477,34 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                     self.list_item_inlines.clear();
                 } else {
                     self.flush_text_block()?;
-                    self.begin_para(true);
+                    // Stray `<li>` outside a list opens an implicit paragraph, not an explicit `<p>`.
+                    self.begin_para(false);
                 }
             }
             "p" if self.table_depth == 0 => {
                 if !self.in_list_item {
                     self.flush_text_block()?;
-                    if let Some(entry) = align_entry.clone() {
-                        self.align_stack.push((tag.clone(), entry));
-                    }
+                    let eff_align = if let Some(entry) = align_entry {
+                        self.align_stack.push(tag.clone(), entry)
+                    } else {
+                        self.align_stack.current()
+                    };
                     self.begin_para(true);
+                    self.active_block_align = eff_align;
                     return Ok(());
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
                 self.flush_text_block()?;
                 self.flush_list()?;
-                if let Some(entry) = align_entry.clone() {
-                    self.align_stack.push((tag.clone(), entry));
-                }
+                let eff_align = if let Some(entry) = align_entry {
+                    self.align_stack.push(tag.clone(), entry)
+                } else {
+                    self.align_stack.current()
+                };
                 let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
                 self.active_heading = Some(lvl);
-                self.active_block_align = current_align(&self.align_stack);
+                self.active_block_align = eff_align;
                 return Ok(());
             }
             "blockquote" if self.table_depth == 0 => {
@@ -465,7 +541,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
 
         if let Some(entry) = align_entry {
-            self.align_stack.push((tag, entry));
+            self.align_stack.push(tag, entry);
         }
         Ok(())
     }
@@ -501,7 +577,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         if self.in_head_style {
             self.push_head_style(txt);
         } else if self.in_title {
-            self.html_title.push_str(txt);
+            let added = push_bounded_utf8(&mut self.html_title, txt, MAX_HTML_TITLE_BYTES);
+            if added > 0 {
+                self.content_budget.add_text_bytes(added)?;
+            }
         } else if !self.in_head && self.skip_depth == 0 && self.footnote_aside_depth == 0 {
             if self.noteref_depth == 0 {
                 self.push_body_text(txt)?;
@@ -523,7 +602,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.in_head_style = false;
             return Ok(());
         }
-        if tag == "title" {
+        if tag == "title" && self.in_title {
             self.in_title = false;
             return Ok(());
         }
@@ -543,6 +622,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.noteref_depth -= 1;
             if self.noteref_depth == 0 {
                 self.close_noteref();
+                // `<a noteref>` ran `track_figure_start` and incremented `pg_boilerplate_depth`
+                // before `open_anchor` set `noteref_depth`, so close them on its matching `</a>`.
+                self.track_figure_end()?;
+                self.track_pg_boilerplate_end()?;
             }
             return Ok(());
         }
@@ -573,15 +656,21 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 }
             }
             "table" => {
-                if self.table_depth == 1
-                    && (!self.table_headers.is_empty() || !self.table_rows.is_empty())
-                {
-                    self.content_budget.add_blocks(1)?;
-                    let tbl = Block::Table {
-                        headers: std::mem::take(&mut self.table_headers),
-                        rows: std::mem::take(&mut self.table_rows),
-                    };
-                    self.push_block(tbl, None);
+                if self.table_depth == 1 {
+                    for pending in std::mem::take(&mut self.leading_table_blocks) {
+                        self.push_block(pending, None);
+                    }
+                    if !self.table_headers.is_empty() || !self.table_rows.is_empty() {
+                        self.content_budget.add_blocks(1)?;
+                        let tbl = Block::Table {
+                            headers: std::mem::take(&mut self.table_headers),
+                            rows: std::mem::take(&mut self.table_rows),
+                        };
+                        self.push_block(tbl, None);
+                    }
+                    for pending in std::mem::take(&mut self.trailing_table_blocks) {
+                        self.push_block(pending, None);
+                    }
                 }
                 self.table_depth = self.table_depth.saturating_sub(1);
             }
@@ -640,13 +729,16 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             _ => {}
         }
 
-        if is_align_container_tag(&tag)
-            && let Some(pos) = self.align_stack.iter().rposition(|(t, _)| t == &tag)
-        {
-            self.align_stack.truncate(pos);
+        if tag == "html" {
+            self.html_open = false;
         }
-        if let Some(pos) = self.dir_stack.iter().rposition(|(t, _)| t == &tag) {
-            self.dir_stack.truncate(pos);
+        if is_align_container_tag(&tag) {
+            self.align_stack.truncate_to_last_tag(&tag);
+        }
+        self.dir_stack.truncate_to_last_tag(&tag);
+        if self.has_complex_css() {
+            self.ancestors
+                .truncate_to_last_tag(&tag, self.content_budget);
         }
 
         self.track_figure_end()?;
@@ -656,6 +748,19 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     fn finish(mut self) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
         self.flush_text_block()?;
         self.flush_list()?;
+        for pending in std::mem::take(&mut self.leading_table_blocks) {
+            self.push_block(pending, None);
+        }
+        for pending in std::mem::take(&mut self.trailing_table_blocks) {
+            self.push_block(pending, None);
+        }
+        if self.in_blockquote && !self.quote_blocks.is_empty() {
+            self.in_blockquote = false;
+            self.content_budget.add_blocks(1)?;
+            let quote = Block::BlockQuote(std::mem::take(&mut self.quote_blocks));
+            let origin = BlockAlignOrigin::Quote(std::mem::take(&mut self.quote_origins));
+            self.push_section_block(quote, origin);
+        }
         self.append_unreferenced_footnotes()?;
         self.strip_lightbox_back_link();
         let used_html_title_fallback = self.resolve_final_title();
@@ -689,10 +794,15 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
     }
 
+    fn push_complex_css_budget_warning(&mut self) {
+        self.import_warnings.push_summary(format!(
+            "{}: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
+            short_path(self.input.source_path)
+        ));
+    }
+
     fn push_head_style(&mut self, txt: &str) {
-        if self.head_style_buf.len() < MAX_HEAD_STYLE_BYTES {
-            self.head_style_buf.push_str(txt);
-        }
+        push_bounded_utf8(&mut self.head_style_buf, txt, MAX_HEAD_STYLE_BYTES);
     }
 
     fn close_head_style(&mut self) {
@@ -704,13 +814,50 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             let manifest_css_rules = self.input.manifest_css_rules;
             let rules = self
                 .local_css_rules
-                .get_or_insert_with(|| manifest_css_rules.clone());
-            parse_css_align_rules(&self.head_style_buf, rules);
+                .get_or_insert_with(|| CssAlignRules::new_local_overlay(manifest_css_rules));
+            let prev_rev = rules.complex_revision;
+            parse_css_align_rules(
+                &self.head_style_buf,
+                rules,
+                Some(manifest_css_rules),
+                self.origin_alloc,
+            );
+            if rules.complex_revision != prev_rev {
+                let raw = self.html_class_attr.as_deref().unwrap_or("");
+                let style_units = self
+                    .ancestors
+                    .depth()
+                    .saturating_add(1)
+                    .saturating_mul(4)
+                    .saturating_add(raw.len());
+                if self.content_budget.meter_complex_css(style_units) {
+                    self.ancestors.clear_local_caches();
+                    if self.html_open {
+                        let classes = if raw.is_empty() {
+                            Vec::new()
+                        } else {
+                            collect_relevant_ancestor_class_ids(
+                                raw,
+                                manifest_css_rules,
+                                self.local_css_rules.as_ref(),
+                            )
+                        };
+                        self.ancestors
+                            .refresh_html_frame(classes, self.content_budget);
+                    }
+                }
+                if self.content_budget.take_complex_css_warning() {
+                    self.push_complex_css_budget_warning();
+                }
+            }
         }
         self.head_style_buf.clear();
     }
 
     fn push_section(&mut self, section: ParsedSection) -> Result<(), ImportError> {
+        if !section.title.is_empty() {
+            self.content_budget.add_text_bytes(section.title.len())?;
+        }
         if !section.is_continuation {
             self.pending_nodes = self.pending_nodes.saturating_add(1);
             self.content_budget
@@ -806,6 +953,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.close_section(title, self.cur_is_continuation)?;
             }
         }
+        self.content_budget.add_text_bytes(new_title.len())?;
         self.cur_title = new_title.to_string();
         self.cur_is_continuation = false;
         self.matched_any_fragment = true;
@@ -875,10 +1023,18 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         Ok(())
     }
 
-    /// Pop dangling alignment and direction entries FIRST when lenient HTML implicitly
-    /// closes an open `<p>` or `<h1..h6>` upon entering another block element, so the
-    /// new element resolves `dir` and `text-align: end` cleanly without stale state.
+    /// Pop dangling alignment, direction, and ancestor entries FIRST when lenient HTML implicitly
+    /// closes an open `<li>`, `<p>`, or `<h1..h6>` upon entering another block element, so the
+    /// new element resolves `dir`, `text-align: end`, and complex selectors cleanly without stale state.
     fn pop_implicitly_closed_block(&mut self, tag: &str) {
+        if tag == "li" && self.table_depth == 0 && self.in_list.is_some() && self.in_list_item {
+            if self.has_complex_css() {
+                self.ancestors
+                    .truncate_to_last_tag("li", self.content_budget);
+            }
+            self.dir_stack.truncate_to_last_tag("li");
+            return;
+        }
         if self.table_depth != 0
             || self.in_list_item
             || !matches!(
@@ -907,18 +1063,24 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             return;
         }
         if self.explicit_para {
-            remove_last_tag(&mut self.align_stack, "p");
-            remove_last_tag(&mut self.dir_stack, "p");
+            self.align_stack.remove_last_tag("p");
+            self.dir_stack.remove_last_tag("p");
+            if self.has_complex_css() {
+                self.ancestors.remove_last_tag("p", self.content_budget);
+            }
         }
         if let Some(lvl) = self.active_heading {
             let htag = format!("h{lvl}");
-            remove_last_tag(&mut self.align_stack, &htag);
-            remove_last_tag(&mut self.dir_stack, &htag);
+            self.align_stack.remove_last_tag(&htag);
+            self.dir_stack.remove_last_tag(&htag);
+            if self.has_complex_css() {
+                self.ancestors.remove_last_tag(&htag, self.content_budget);
+            }
         }
     }
 
     fn is_rtl_context(&self, elem_dir: Option<TextDirection>) -> bool {
-        let inherited_dir = elem_dir.or_else(|| self.dir_stack.last().map(|(_, d)| *d));
+        let inherited_dir = elem_dir.or_else(|| self.dir_stack.current());
         match inherited_dir {
             Some(TextDirection::Rtl) => true,
             Some(TextDirection::Ltr) => false,
@@ -951,6 +1113,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             } else {
                 self.content_budget.add_inlines(1 + fn_def.inline_count)?;
                 self.content_budget.add_words(fn_def.word_count)?;
+                self.content_budget.add_text_bytes(fn_def.text_bytes)?;
             }
             let note = Inline::Footnote(fn_def.inlines.clone());
             if !self.in_cell
@@ -961,17 +1124,39 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.begin_para(false);
             }
             self.inline_target().push(note);
+            self.mark_inline_target_visible();
             self.noteref_depth = 1;
             self.noteref_label.clear();
             self.link_depth = self.link_depth.saturating_sub(1);
+            // `</a>` returns early via `noteref_depth`, so pop this anchor from ancestor/dir stacks now.
+            if self.has_complex_css() {
+                self.ancestors.remove_last_tag("a", self.content_budget);
+            }
+            self.dir_stack.remove_last_tag("a");
+            if self.content_budget.take_complex_css_warning() {
+                self.push_complex_css_budget_warning();
+            }
             return Ok(());
         }
-        if !href.trim().starts_with('#')
-            && !href.trim().starts_with("http://")
-            && !href.trim().starts_with("https://")
-        {
-            self.active_link_href = Some(resolve_path(self.input.file_dir, &percent_decode(&href)));
-            self.link_depth = 1;
+        let trimmed_href = href.trim();
+        let is_non_archive_href = trimmed_href.starts_with('#')
+            || ["http://", "https://", "mailto:", "tel:", "data:"]
+                .iter()
+                .any(|scheme| {
+                    trimmed_href
+                        .get(..scheme.len())
+                        .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+                });
+        if !is_non_archive_href {
+            self.content_budget
+                .add_path_work(self.input.file_dir.len().saturating_add(href.len()).max(1))?;
+            if href.len() <= MAX_EPUB_PATH_BYTES * 4 {
+                let resolved = resolve_path(self.input.file_dir, &percent_decode(&href));
+                if self.images.zip_index.has_exact(&resolved) {
+                    self.active_link_href = Some(resolved);
+                    self.link_depth = 1;
+                }
+            }
         }
         Ok(())
     }
@@ -992,7 +1177,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     fn begin_para(&mut self, explicit: bool) {
         self.active_para = true;
         self.explicit_para = explicit;
-        self.active_block_align = current_align(&self.align_stack);
+        self.active_block_align = self.align_stack.current();
     }
 
     fn begin_para_for_ruby(&mut self) {
@@ -1017,13 +1202,30 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
     }
 
+    fn mark_inline_target_visible(&mut self) {
+        if self.in_cell {
+            self.table_has_visible = true;
+        } else if self.in_list_item {
+            self.list_has_visible = true;
+        } else if self.table_depth == 0 {
+            self.inlines_has_visible = true;
+        }
+    }
+
     fn push_body_text(&mut self, txt: &str) -> Result<(), ImportError> {
         if self.ruby.active {
             return self.ruby.push_text(txt, self.content_budget);
         }
+        let visible = has_visible_text(txt);
         let target = if self.in_cell {
+            if visible {
+                self.table_has_visible = true;
+            }
             &mut self.cell_inlines
         } else if self.in_list_item {
+            if visible {
+                self.list_has_visible = true;
+            }
             &mut self.list_item_inlines
         } else if self.table_depth == 0 {
             if !self.active_para && self.active_heading.is_none() && !txt.trim().is_empty() {
@@ -1031,6 +1233,9 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
             if !self.active_para && self.active_heading.is_none() {
                 return Ok(());
+            }
+            if visible {
+                self.inlines_has_visible = true;
             }
             &mut self.inlines
         } else {
@@ -1062,10 +1267,21 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     }
 
     fn push_scene_break(&mut self) -> Result<(), ImportError> {
+        if self.in_list_item {
+            return self.push_line_break();
+        }
+        if self.in_list.is_some() {
+            self.content_budget.add_blocks(1)?;
+            if !self.list_has_visible {
+                self.leading_list_blocks.push(Block::SceneBreak);
+            } else {
+                self.trailing_list_blocks.push(Block::SceneBreak);
+            }
+            return Ok(());
+        }
         self.flush_text_block()?;
-        self.flush_list()?;
         self.content_budget.add_blocks(1)?;
-        self.push_section_block(Block::SceneBreak, BlockAlignOrigin::None);
+        self.push_block(Block::SceneBreak, None);
         Ok(())
     }
 
@@ -1076,14 +1292,44 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         {
             self.is_lightbox_wrapper = true;
         }
+        let mut emitted = Vec::with_capacity(1);
         self.images.push_image(
             e,
             self.active_link_href.as_deref(),
             self.content_budget,
             self.import_warnings,
-            &mut self.cur_blocks,
+            &mut emitted,
         )?;
-        sync_origins(&self.cur_blocks, &mut self.cur_origins);
+        // Missing or unresolvable images must never split or disturb surrounding text.
+        if emitted.is_empty() {
+            return Ok(());
+        }
+        if self.table_depth > 0 {
+            if !self.table_has_visible || !self.leading_table_blocks.is_empty() {
+                self.leading_table_blocks.extend(emitted);
+            } else {
+                self.trailing_table_blocks.extend(emitted);
+            }
+            return Ok(());
+        }
+        if self.in_list.is_some() {
+            if !self.list_has_visible || !self.leading_list_blocks.is_empty() {
+                self.leading_list_blocks.extend(emitted);
+            } else {
+                self.trailing_list_blocks.extend(emitted);
+            }
+            return Ok(());
+        }
+        // Inside any open heading or paragraph (including bare text in `<div>`) with visible text
+        // already accumulated, defer the image until the block flushes so headings stay single
+        // blocks and mid-sentence inline glyphs/math never shatter a paragraph into fragments.
+        if (self.active_heading.is_some() || self.active_para) && self.inlines_has_visible {
+            self.pending_post_block_images.extend(emitted);
+            return Ok(());
+        }
+        for blk in emitted {
+            self.push_block(blk, None);
+        }
         Ok(())
     }
 
@@ -1098,6 +1344,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     }
 
     fn close_ruby_element(&mut self) -> Result<(), ImportError> {
+        let before = self.inline_target().len();
         let target = if self.in_cell {
             &mut self.cell_inlines
         } else if self.in_list_item {
@@ -1112,10 +1359,15 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.sup_depth,
             self.sub_depth,
             self.content_budget,
-        )
+        )?;
+        if self.inline_target().len() > before {
+            self.mark_inline_target_visible();
+        }
+        Ok(())
     }
 
     fn close_ruby_span(&mut self) -> Result<(), ImportError> {
+        let before = self.inline_target().len();
         let target = if self.in_cell {
             &mut self.cell_inlines
         } else if self.in_list_item {
@@ -1130,11 +1382,15 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.sup_depth,
             self.sub_depth,
             self.content_budget,
-        )
+        )?;
+        if self.inline_target().len() > before {
+            self.mark_inline_target_visible();
+        }
+        Ok(())
     }
 
     /// Appends a finished block to the open blockquote, or to the current section.
-    fn push_block(&mut self, block: Block, css_class: Option<String>) {
+    fn push_block(&mut self, block: Block, css_class: Option<OriginId>) {
         if self.in_blockquote {
             self.quote_blocks.push(block);
             self.quote_origins.push(css_class);
@@ -1151,6 +1407,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     }
 
     fn flush_text_block(&mut self) -> Result<(), ImportError> {
+        self.inlines_has_visible = false;
         let align_src = self.active_block_align.take();
         let align = align_src.as_ref().map(|s| s.align);
         let css_cls = align_src.and_then(|s| s.css_class);
@@ -1187,10 +1444,14 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.explicit_para = false;
             self.inlines.clear();
         }
+        for img in std::mem::take(&mut self.pending_post_block_images) {
+            self.push_block(img, None);
+        }
         Ok(())
     }
 
     fn flush_list(&mut self) -> Result<(), ImportError> {
+        self.list_has_visible = false;
         if self.in_list_item {
             self.in_list_item = false;
             let cleaned = normalize_inlines(std::mem::take(&mut self.list_item_inlines));
@@ -1200,10 +1461,16 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
         }
         if let Some(ordered) = self.in_list.take() {
+            for pending in std::mem::take(&mut self.leading_list_blocks) {
+                self.push_block(pending, None);
+            }
             let items = std::mem::take(&mut self.list_items);
             if !items.is_empty() {
                 self.content_budget.add_blocks(1)?;
                 self.push_block(Block::List { ordered, items }, None);
+            }
+            for pending in std::mem::take(&mut self.trailing_list_blocks) {
+                self.push_block(pending, None);
             }
         }
         Ok(())
@@ -1229,17 +1496,19 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     /// Strip trivial "back" navigation link from Gutenberg click-to-zoom lightbox image wrappers
     /// and never let them inherit a bogus `<title>` such as "THE FULL PROJECT GUTENBERG LICENSE".
     fn strip_lightbox_back_link(&mut self) {
+        let is_back = |b: &Block| {
+            matches!(b, Block::Paragraph { .. })
+                && b.plain_text().trim().eq_ignore_ascii_case("back")
+        };
         let is_image_plus_back = self.is_lightbox_wrapper
             || (self.cur_blocks.len() == 2
-                && matches!(self.cur_blocks[0], Block::Image { .. })
-                && self.cur_blocks[1]
-                    .plain_text()
-                    .trim()
-                    .eq_ignore_ascii_case("back"));
+                && ((matches!(self.cur_blocks[0], Block::Image { .. })
+                    && is_back(&self.cur_blocks[1]))
+                    || (is_back(&self.cur_blocks[0])
+                        && matches!(self.cur_blocks[1], Block::Image { .. }))));
         if is_image_plus_back {
             self.is_lightbox_wrapper = true;
-            self.cur_blocks
-                .retain(|b| !b.plain_text().trim().eq_ignore_ascii_case("back"));
+            self.cur_blocks.retain(|b| !is_back(b));
             self.cur_origins.clear();
             sync_origins(&self.cur_blocks, &mut self.cur_origins);
         }
@@ -1350,10 +1619,28 @@ fn element_dir(e: &BytesStart<'_>) -> Option<TextDirection> {
     })
 }
 
-fn remove_last_tag<T>(stack: &mut Vec<(String, T)>, tag: &str) {
-    if let Some(pos) = stack.iter().rposition(|(t, _)| t == tag) {
-        stack.remove(pos);
+fn push_bounded_utf8(buf: &mut String, txt: &str, max_bytes: usize) -> usize {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 {
+        return 0;
     }
+    if txt.len() <= remaining {
+        buf.push_str(txt);
+        txt.len()
+    } else {
+        let mut end = remaining;
+        while end > 0 && !txt.is_char_boundary(end) {
+            end -= 1;
+        }
+        buf.push_str(&txt[..end]);
+        end
+    }
+}
+
+fn has_visible_text(s: &str) -> bool {
+    s.chars().any(|c| {
+        !c.is_whitespace() && !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}')
+    })
 }
 
 fn capture_doc_meta(e: &BytesStart<'_>, meta: &mut XhtmlDocMeta) {

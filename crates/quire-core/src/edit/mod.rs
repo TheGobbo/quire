@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
-    AssetId, Block, Caption, ImageSpec, Inline, MAX_IMAGE_CAPTION_CHARS, NodeId, NodeKind,
-    TextAlign, Work, format_image_plain_text, image_source_caption, is_cover_title,
+    AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, MAX_IMAGE_CAPTION_CHARS, NodeId,
+    NodeKind, TextAlign, Work, format_image_plain_text, image_source_caption, is_cover_title,
     validate_text_field,
 };
 
@@ -358,14 +358,99 @@ pub fn edit_block_text_with(
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
 ) -> Result<EditBlockResult, String> {
-    edit_block_text_with_detail(work, node_id, block_index, new_text, format, align_patch)
-        .map(|(res, _)| res)
+    let empty = BTreeMap::new();
+    edit_block_text_with_detail(
+        work,
+        &empty,
+        node_id,
+        block_index,
+        new_text,
+        format,
+        align_patch,
+    )
+    .map(|(res, _)| res)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CaptionMaskReason {
+    Override,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImageCaptionState<'a> {
+    Hidden,
+    Override(&'a str),
+    Source,
+}
+
+pub(super) fn image_caption_state<'a>(
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    asset_id: &AssetId,
+) -> ImageCaptionState<'a> {
+    match image_overrides.get(asset_id) {
+        Some(spec) if spec.placement == ImagePlacement::Hidden => ImageCaptionState::Hidden,
+        Some(spec) => match spec.caption_override.as_deref() {
+            Some(ov) => ImageCaptionState::Override(ov),
+            None => ImageCaptionState::Source,
+        },
+        None => ImageCaptionState::Source,
+    }
+}
+
+pub(super) fn image_caption_mask(
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    asset_id: &AssetId,
+) -> Option<CaptionMaskReason> {
+    match image_caption_state(image_overrides, asset_id) {
+        ImageCaptionState::Hidden => Some(CaptionMaskReason::Hidden),
+        ImageCaptionState::Override(_) => Some(CaptionMaskReason::Override),
+        ImageCaptionState::Source => None,
+    }
+}
+
+/// Returns the preceding image's `AssetId` and mask reason when `blocks[idx]` is a paired
+/// `"Fig. N"` caption paragraph suppressed by an active `caption_override` or `Hidden` placement.
+pub(super) fn masked_paired_image_at<'a>(
+    blocks: &'a [Block],
+    idx: usize,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> Option<(&'a AssetId, CaptionMaskReason)> {
+    if idx == 0 {
+        return None;
+    }
+    if let Some(Block::Image { asset_id, .. }) = blocks.get(idx - 1)
+        && matches!(
+            image_source_caption(blocks, idx - 1),
+            Some(Caption::Paired(_))
+        )
+        && let Some(reason) = image_caption_mask(image_overrides, asset_id)
+    {
+        Some((asset_id, reason))
+    } else {
+        None
+    }
+}
+
+fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> String {
+    match reason {
+        CaptionMaskReason::Override => format!(
+            "edited source caption is currently masked by an active caption_override on image '{}'; update or clear caption_override to display this change",
+            asset_id.0
+        ),
+        CaptionMaskReason::Hidden => format!(
+            "edited source caption belongs to hidden image '{}'; change image placement to display this change",
+            asset_id.0
+        ),
+    }
 }
 
 /// Internal variant returning `(result, text_changed)` so session undo history can label
-/// alignment-only edits `"edit_block_align"` even when `new_text` matches the existing text.
+/// alignment-only edits `"edit_block_align"` even when `new_text` matches the existing text,
+/// and warn when an edited source caption is masked by an active `caption_override`.
 pub(crate) fn edit_block_text_with_detail(
     work: &mut Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
     node_id: NodeId,
     block_index: usize,
     new_text: Option<String>,
@@ -384,12 +469,11 @@ pub(crate) fn edit_block_text_with_detail(
             node_id.0
         ));
     }
-    let block = node
-        .blocks
-        .get_mut(block_index)
-        .ok_or_else(|| format!("block index {block_index} out of bounds"))?;
+    if block_index >= node.blocks.len() {
+        return Err(format!("block index {block_index} out of bounds"));
+    }
 
-    match block {
+    match &mut node.blocks[block_index] {
         Block::Paragraph {
             content: inlines,
             align,
@@ -436,6 +520,14 @@ pub(crate) fn edit_block_text_with_detail(
                     align_changed = true;
                 }
             }
+            // Decide pairing on the post-edit paragraph so un-pairing never emits a false
+            // warning and editing a paragraph into a masked/hidden "Fig. N" caption warns accurately.
+            if text_changed
+                && let Some((asset_id, reason)) =
+                    masked_paired_image_at(&node.blocks, block_index, image_overrides)
+            {
+                warnings.push(masked_caption_warning(asset_id, reason));
+            }
 
             Ok((
                 EditBlockResult {
@@ -445,7 +537,9 @@ pub(crate) fn edit_block_text_with_detail(
                 text_changed,
             ))
         }
-        Block::Image { caption, .. } => {
+        Block::Image {
+            asset_id, caption, ..
+        } => {
             if align_patch.is_some() {
                 return Err(
                     "cannot set text alignment on an image block; adjust image alignment instead"
@@ -481,10 +575,14 @@ pub(crate) fn edit_block_text_with_detail(
                 ));
             }
             *caption = next;
+            let warnings = image_caption_mask(image_overrides, asset_id)
+                .map(|reason| masked_caption_warning(asset_id, reason))
+                .into_iter()
+                .collect();
             Ok((
                 EditBlockResult {
                     changed: true,
-                    warnings: Vec::new(),
+                    warnings,
                 },
                 true,
             ))
@@ -547,7 +645,7 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     let mut out = Vec::new();
     for node in work.reading_order_nodes() {
         let title_low = node.title.trim().to_ascii_lowercase();
-        let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
+        let has_images = node.blocks.iter().any(Block::contains_image);
         let sample: String = node
             .blocks
             .iter()

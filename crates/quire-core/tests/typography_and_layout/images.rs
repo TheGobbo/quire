@@ -1054,3 +1054,202 @@ fn long_plate_caption_expands_band_on_small_trim_and_warns_past_cap() {
         diag_mini.warnings
     );
 }
+
+#[test]
+fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
+    let fig_top = AssetId("fig-top.png".into());
+    let fig_bq = AssetId("fig-bq.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig-top.png", "image/png", common::make_png(200, 150));
+    assets.insert("fig-bq.png", "image/png", common::make_png(200, 150));
+
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: fig_top.clone(),
+                    alt: String::new(),
+                    caption: None,
+                },
+                Block::paragraph(vec![Inline::Text(
+                    "Fig. 1. Top-level paired caption.".into(),
+                )]),
+                Block::BlockQuote(vec![
+                    Block::Image {
+                        asset_id: fig_bq.clone(),
+                        alt: String::new(),
+                        caption: None,
+                    },
+                    Block::paragraph(vec![Inline::Text(
+                        "Fig. 2. Blockquote paired caption.".into(),
+                    )]),
+                ]),
+                Block::paragraph(vec![Inline::Text("Ordinary body text.".into())]),
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let mut session = common::make_session(work, false).unwrap();
+
+    // 1. Hiding fig_top hides BOTH the image and its paired "Fig. 1." caption, while overriding
+    //    fig_bq inside Block::BlockQuote replaces its paired "Fig. 2." caption without duplicating it.
+    session
+        .configure_image(
+            fig_top.clone(),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::Hidden),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .configure_image(
+            fig_bq.clone(),
+            ImageSpecPatch {
+                caption_override: Some(Some("Custom blockquote caption.".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let project = session.project().unwrap();
+    let book = &project.volumes[0];
+    let work_ref = project.work().unwrap();
+    let nodes: Vec<_> = work_ref.reading_order_nodes();
+    let mut prepared = std::collections::HashMap::new();
+    for id in [&fig_top, &fig_bq] {
+        prepared.insert(
+            id.clone(),
+            quire_core::typeset::PreparedAsset {
+                vpath: format!("/assets/{}", id.0),
+                width_px: Some(200),
+                height_px: Some(150),
+                intrinsic_size: Some((200.0, 150.0)),
+            },
+        );
+    }
+    let src = quire_core::typeset::generate_typst_source(
+        work_ref,
+        book,
+        &nodes,
+        &prepared,
+        &project.image_overrides,
+    );
+    assert!(
+        !src.contains("Fig. 1. Top-level paired caption."),
+        "hiding an image must also hide its paired Fig. N caption:\n{src}"
+    );
+    assert!(
+        !src.contains("Fig. 2. Blockquote paired caption."),
+        "blockquote image caption_override must consume its paired Fig. N caption:\n{src}"
+    );
+    assert!(
+        src.contains("Custom blockquote caption."),
+        "blockquote image caption_override must print:\n{src}"
+    );
+    assert!(src.contains("Ordinary body text."));
+
+    // 2. Hiding the blockquote image also hides its paired caption cleanly, while prose starting
+    //    with "Plate armour..." is NOT misclassified as a paired caption and stays visible.
+    session
+        .configure_image(
+            fig_bq.clone(),
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::Hidden),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let project = session.project().unwrap();
+    let src_hidden = quire_core::typeset::generate_typst_source(
+        project.work().unwrap(),
+        &project.volumes[0],
+        &project.work().unwrap().reading_order_nodes(),
+        &prepared,
+        &project.image_overrides,
+    );
+    assert!(
+        !src_hidden.contains("Custom blockquote caption.")
+            && !src_hidden.contains("Fig. 2. Blockquote paired caption."),
+        "hiding blockquote image must suppress both override and paired caption:\n{src_hidden}"
+    );
+
+    // 3. High regression guard: setting `full_page_plate` on an image inside `Block::BlockQuote`
+    //    must close `#pad[...]` around the plate so Typst compiles without container-pagebreak error.
+    let plate_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::BlockQuote(vec![
+                    Block::paragraph(vec![Inline::Text("Quoted lead.".into())]),
+                    Block::Image {
+                        asset_id: fig_bq.clone(),
+                        alt: String::new(),
+                        caption: None,
+                    },
+                    Block::paragraph(vec![Inline::Text("Fig. 2. Plate in quote.".into())]),
+                    Block::paragraph(vec![Inline::Text("Quoted tail.".into())]),
+                ]),
+                Block::Image {
+                    asset_id: fig_top.clone(),
+                    alt: String::new(),
+                    caption: None,
+                },
+                Block::paragraph(vec![Inline::Text(
+                    "Plate armour was already obsolete by the seventeenth century.".into(),
+                )]),
+            ],
+            children: Vec::new(),
+        }],
+        assets: session.project().unwrap().work().unwrap().assets.clone(),
+        ..Default::default()
+    };
+    let Some(mut plate_sess) = common::make_session(plate_work, true) else {
+        return;
+    };
+    plate_sess
+        .configure_image(
+            fig_bq,
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::FullPagePlate),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    plate_sess
+        .configure_image(
+            fig_top,
+            ImageSpecPatch {
+                placement: Some(ImagePlacement::Hidden),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = plate_sess
+        .compile_and_inspect(1)
+        .expect("full_page_plate inside Block::BlockQuote must compile cleanly");
+    assert!(diag.total_pages >= 2);
+    let plate_src = quire_core::typeset::generate_typst_source(
+        plate_sess.project().unwrap().work().unwrap(),
+        &plate_sess.project().unwrap().volumes[0],
+        &plate_sess
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes(),
+        &prepared,
+        &plate_sess.project().unwrap().image_overrides,
+    );
+    assert!(
+        plate_src.contains("Plate armour was already obsolete"),
+        "ordinary prose starting with 'Plate ' must never be deleted when preceding image is hidden"
+    );
+}

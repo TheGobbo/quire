@@ -154,6 +154,7 @@ impl RubyState {
             return Ok(());
         }
         if self.in_rt {
+            content_budget.add_text_bytes(txt.len())?;
             self.rt.push_str(txt);
         } else {
             content_budget.add_text_words(txt)?;

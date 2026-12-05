@@ -384,6 +384,15 @@ impl Block {
             Block::Image { caption, .. } => caption.as_deref().map(count_script_words).unwrap_or(0),
         }
     }
+
+    /// Returns `true` if this block is an image or contains one nested inside a blockquote.
+    pub fn contains_image(&self) -> bool {
+        match self {
+            Block::Image { .. } => true,
+            Block::BlockQuote(inner) => inner.iter().any(Block::contains_image),
+            _ => false,
+        }
+    }
 }
 
 /// Format-agnostic literary structure node.
@@ -615,17 +624,6 @@ impl Work {
         out
     }
 
-    pub fn max_node_id(&self) -> u32 {
-        fn walk(nodes: &[LiteraryNode]) -> u32 {
-            nodes
-                .iter()
-                .map(|n| n.id.0.max(walk(&n.children)))
-                .max()
-                .unwrap_or(0)
-        }
-        walk(&self.tree)
-    }
-
     pub fn total_words(&self) -> usize {
         self.tree.iter().map(LiteraryNode::word_count).sum()
     }
@@ -652,7 +650,7 @@ pub(crate) fn is_cover_title(title_low: &str) -> bool {
 /// Glossary, Index, Epilogue, Afterword, and illustrated Frontispiece plates).
 pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     let title_low = node.title.trim().to_ascii_lowercase();
-    let has_images = node.blocks.iter().any(|b| matches!(b, Block::Image { .. }));
+    let has_images = node.blocks.iter().any(Block::contains_image);
     let sample: String = node
         .blocks
         .iter()
@@ -763,16 +761,273 @@ pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>>
     }
 }
 
+fn is_roman_numeral(s: &str) -> bool {
+    if s.is_empty() || s.len() > 15 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    for &(prefix, max_rep) in &[
+        (b"m".as_slice(), 3usize),
+        (b"cm", 1),
+        (b"d", 1),
+        (b"cd", 1),
+        (b"c", 3),
+        (b"xc", 1),
+        (b"l", 1),
+        (b"xl", 1),
+        (b"x", 3),
+        (b"ix", 1),
+        (b"v", 1),
+        (b"iv", 1),
+        (b"i", 3),
+    ] {
+        let mut count = 0;
+        while count < max_rep && bytes[i..].starts_with(prefix) {
+            i += prefix.len();
+            count += 1;
+        }
+    }
+    i == bytes.len()
+}
+
+fn is_letter_digit_label(core_low: &str) -> bool {
+    let bytes = core_low.as_bytes();
+    let letters = bytes.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+    if !(1..=2).contains(&letters) {
+        return false;
+    }
+    let rest = &bytes[letters..];
+    let after_sep = match rest.first() {
+        Some(b'-' | b'.') => &rest[1..],
+        _ => rest,
+    };
+    after_sep.first().is_some_and(u8::is_ascii_digit)
+        && after_sep
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'.' || *b == b'-')
+}
+
+fn is_roman_numeral_label(s: &str) -> bool {
+    if is_roman_numeral(s) {
+        return true;
+    }
+    // Allow a single-letter sub-plate suffix (`iia`, `ivb`) on a valid Roman numeral.
+    s.len() >= 2
+        && s.as_bytes().last().is_some_and(u8::is_ascii_alphabetic)
+        && is_roman_numeral(&s[..s.len() - 1])
+}
+
+fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(first_ch) = trimmed.chars().next() else {
+        return false;
+    };
+    if matches!(first_ch, ':' | '.' | '-' | '\u{2013}' | '\u{2014}' | '#') {
+        return true;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(mut tok) = parts.next() else {
+        return false;
+    };
+    let tok_low = tok.to_ascii_lowercase();
+    if tok_low == "no." || tok_low == "no" {
+        let Some(next) = parts.next() else {
+            return false;
+        };
+        tok = next;
+    }
+    let next_word = parts.next();
+
+    let stripped = tok.trim_start_matches(['(', '[']);
+    if stripped.is_empty() {
+        return false;
+    }
+    // Split at separator punctuation so glued forms like `IV.\u{2014}The` and `3(a):` yield the
+    // leading numeral/label (`IV`, `3`), while glued parentheticals are inspected below.
+    let mut core_end = stripped.len();
+    let mut split_ch: Option<char> = None;
+    for (idx, ch) in stripped.char_indices() {
+        if matches!(
+            ch,
+            ':' | ';' | ',' | '(' | ')' | '[' | ']' | '\u{2013}' | '\u{2014}'
+        ) {
+            core_end = idx;
+            split_ch = Some(ch);
+            break;
+        }
+        if matches!(ch, '.' | '-') {
+            let after = &stripped[idx + ch.len_utf8()..];
+            if !after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                core_end = idx;
+                split_ch = Some(ch);
+                break;
+            }
+        }
+    }
+    let core = stripped[..core_end].trim_end_matches(['.', '-']);
+    if core.is_empty() {
+        return false;
+    }
+    // Commas and semicolons introduce parenthetical prose clauses ("Figure 7, however, shows..."),
+    // not caption delimiters; parentheticals like "(above)" or glued "(a):" are inspected by what
+    // follows them so "Figure 3 (above) shows..." and "Figure 3(above) shows..." are rejected
+    // while "Figure 3 (above)", "Figure 3 (above): ...", and "Figure 3(a): ..." pass.
+    let mut after_label_word = next_word;
+    let mut paren_had_delim = false;
+    let glued_paren = matches!(split_ch, Some('(' | '[')).then(|| &stripped[core_end..]);
+    let paren_start = glued_paren.or_else(|| {
+        after_label_word.filter(|w| w.chars().next().is_some_and(|c| c == '(' || c == '['))
+    });
+    if let Some(w) = paren_start
+        && let Some(open) = w.chars().next().filter(|&c| c == '(' || c == '[')
+    {
+        let close = if open == '(' { ')' } else { ']' };
+        let mut cur = w;
+        let mut pending_next = if glued_paren.is_some() {
+            after_label_word.take()
+        } else {
+            None
+        };
+        loop {
+            if let Some(pos) = cur.find(close) {
+                let tail = &cur[pos + close.len_utf8()..];
+                if tail
+                    .chars()
+                    .next()
+                    .is_some_and(|c| matches!(c, ':' | '.' | '-' | '\u{2013}' | '\u{2014}'))
+                {
+                    paren_had_delim = true;
+                }
+                after_label_word = pending_next.or_else(|| parts.next());
+                break;
+            }
+            match pending_next.take().or_else(|| parts.next()) {
+                Some(n) => cur = n,
+                None => {
+                    after_label_word = None;
+                    break;
+                }
+            }
+        }
+    }
+    let has_label_delim = split_ch.is_some_and(|c| !matches!(c, ',' | ';' | '(' | '['))
+        || paren_had_delim
+        || tok.len() > stripped.len()
+        || after_label_word.is_some_and(|w| {
+            w.chars()
+                .next()
+                .is_some_and(|c| matches!(c, ':' | '-' | '\u{2013}' | '\u{2014}' | '.'))
+        });
+
+    let core_low = core.to_ascii_lowercase();
+    let valid_label = if core.as_bytes()[0].is_ascii_digit() {
+        core_low
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    } else if is_letter_digit_label(&core_low) {
+        true
+    } else if is_roman_numeral_label(&core_low) {
+        let roman_part = if is_roman_numeral(&core_low) {
+            core
+        } else {
+            &core[..core.len() - 1]
+        };
+        roman_part.bytes().all(|b| b.is_ascii_uppercase())
+            || has_label_delim
+            || after_label_word.is_none()
+    } else if core.len() == 1 && core.as_bytes()[0].is_ascii_alphabetic() {
+        core.as_bytes()[0].is_ascii_uppercase() || has_label_delim || after_label_word.is_none()
+    } else if allow_unlabeled_title {
+        // `Fig.` / `Illus.` without a numeral still accept title-cased captions (`Illus. Frontispiece`)
+        // while rejecting prose sentences (`Fig. shows the layout`).
+        core.chars().next().is_some_and(char::is_uppercase)
+    } else {
+        false
+    };
+
+    if !valid_label {
+        return false;
+    }
+    // Reject flowing prose like "Figure 8 knots are tied by sailors.",
+    // "Fig. 3 shows the apparatus...", "Figure 7, however, shows...",
+    // "Figure 3 (above) shows...", and "Figure 2 I have already described in the last chapter."
+    // where no structural caption delimiter separates the label from a prose clause.
+    if !has_label_delim && let Some(word) = after_label_word {
+        if word.chars().next().is_some_and(char::is_lowercase) {
+            return false;
+        }
+        let word_trim = word.trim_end_matches([',', ';', ':', '.', '!', '?']);
+        if matches!(
+            word_trim,
+            "I" | "I'm"
+                | "I've"
+                | "I'd"
+                | "I'll"
+                | "I\u{2019}m"
+                | "I\u{2019}ve"
+                | "I\u{2019}d"
+                | "I\u{2019}ll"
+                | "We"
+                | "He"
+                | "She"
+                | "They"
+                | "You"
+                | "It"
+                | "And"
+                | "But"
+                | "Or"
+                | "Nor"
+                | "Yet"
+                | "So"
+                | "However"
+                | "Therefore"
+                | "Thus"
+                | "Then"
+                | "While"
+                | "When"
+                | "Where"
+                | "Because"
+                | "Although"
+                | "Though"
+                | "Since"
+                | "Unless"
+                | "Until"
+                | "If"
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn is_short_figure_caption(plain: &str) -> bool {
     let trimmed = plain.trim();
     if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {
         return false;
     }
-    let low = trimmed.to_ascii_lowercase();
-    low.starts_with("fig.")
-        || low.starts_with("fig ")
-        || low.starts_with("figure ")
-        || low.starts_with("plate ")
-        || low.starts_with("diagram ")
-        || low.starts_with("illus.")
+    for abbrev in ["fig.", "illus."] {
+        if trimmed
+            .get(..abbrev.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(abbrev))
+        {
+            return looks_like_figure_label(&trimmed[abbrev.len()..], true);
+        }
+    }
+    for prefix in ["fig ", "figure ", "plate ", "diagram "] {
+        if trimmed
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            return looks_like_figure_label(&trimmed[prefix.len()..], false);
+        }
+    }
+    false
 }

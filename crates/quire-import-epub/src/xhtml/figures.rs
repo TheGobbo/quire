@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 use base64::Engine as _;
@@ -10,7 +10,9 @@ use quire_core::importer::ImportError;
 use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::{AssetId, AssetStore, Block, Work};
 
-use crate::budget::ImportContentBudget;
+use crate::budget::{
+    ImportContentBudget, ImportWarningLog, MAX_EPUB_PATH_BYTES, MAX_FAILED_ASSETS, short_path,
+};
 use crate::opf::attr_value;
 use crate::zip_io::{
     MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, guess_mime, percent_decode, read_zip_into,
@@ -29,14 +31,21 @@ pub(crate) fn upgrade_lightbox_thumbnails(
     if linked_image_targets.is_empty() || lightbox_full_images.is_empty() {
         return;
     }
-    let pixel_area = |id: &AssetId| -> Option<u64> {
-        let asset = work.assets.get(id)?;
-        let (w, h) = image::ImageReader::new(Cursor::new(&asset.bytes))
-            .with_guessed_format()
-            .ok()?
-            .into_dimensions()
-            .ok()?;
-        Some(u64::from(w) * u64::from(h))
+    let mut area_cache: HashMap<AssetId, Option<u64>> = HashMap::new();
+    let mut pixel_area = |id: &AssetId| -> Option<u64> {
+        if let Some(&cached) = area_cache.get(id) {
+            return cached;
+        }
+        let area = work.assets.get(id).and_then(|asset| {
+            let (w, h) = image::ImageReader::new(Cursor::new(&asset.bytes))
+                .with_guessed_format()
+                .ok()?
+                .into_dimensions()
+                .ok()?;
+            Some(u64::from(w) * u64::from(h))
+        });
+        area_cache.insert(id.clone(), area);
+        area
     };
 
     let mut upgrade_map: HashMap<AssetId, AssetId> = HashMap::new();
@@ -142,24 +151,62 @@ pub(super) fn attach_figure_caption(
             .collect::<Vec<_>>()
             .join(" "),
     );
-    let mut images = blocks[figure.first_block..]
-        .iter()
-        .enumerate()
-        .filter(|(i, b)| {
-            matches!(b, Block::Image { .. })
-                && !(cap_start..cap_end).contains(&(figure.first_block + i))
-        })
-        .map(|(i, _)| figure.first_block + i);
-    let (Some(image_idx), None) = (images.next(), images.next()) else {
-        return;
-    };
     if text.is_empty() {
         return;
     }
-    if let Some(Block::Image { caption, .. }) = blocks.get_mut(image_idx)
-        && caption.is_none()
-    {
-        *caption = Some(text);
+    // Locate a single image inside the figure (including one nested inside a blockquote).
+    fn count_images(blocks: &[Block], skip: Option<std::ops::Range<usize>>) -> usize {
+        let mut n = 0usize;
+        for (i, b) in blocks.iter().enumerate() {
+            if skip.as_ref().is_some_and(|r| r.contains(&i)) {
+                continue;
+            }
+            match b {
+                Block::Image { .. } => n += 1,
+                Block::BlockQuote(inner) => n += count_images(inner, None),
+                _ => {}
+            }
+        }
+        n
+    }
+    fn attach_single_image(
+        blocks: &mut [Block],
+        skip: Option<std::ops::Range<usize>>,
+        caption_text: &mut Option<String>,
+    ) -> bool {
+        for (i, b) in blocks.iter_mut().enumerate() {
+            if skip.as_ref().is_some_and(|r| r.contains(&i)) {
+                continue;
+            }
+            match b {
+                Block::Image { caption, .. } => {
+                    if caption.is_none() {
+                        *caption = caption_text.take();
+                        return true;
+                    }
+                    return false;
+                }
+                Block::BlockQuote(inner) => {
+                    if attach_single_image(inner, None, caption_text) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    let rel_cap = (cap_start - figure.first_block)..(cap_end - figure.first_block);
+    if count_images(&blocks[figure.first_block..], Some(rel_cap.clone())) != 1 {
+        return;
+    }
+    let mut caption_slot = Some(text);
+    if attach_single_image(
+        &mut blocks[figure.first_block..],
+        Some(rel_cap),
+        &mut caption_slot,
+    ) {
         sync_origins(blocks, origins);
         blocks.drain(cap_start..cap_end);
         origins.drain(cap_start..cap_end);
@@ -176,6 +223,7 @@ pub(super) struct ImageImporter<'a, R> {
     pub(super) manifest_by_path: &'a HashMap<String, String>,
     pub(super) assets: &'a mut AssetStore,
     pub(super) seen_assets: &'a mut HashMap<String, AssetId>,
+    pub(super) failed_assets: &'a mut HashSet<String>,
     pub(super) data_uri_seq: &'a mut usize,
     pub(super) linked_image_targets: &'a mut HashMap<AssetId, String>,
 }
@@ -187,7 +235,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
         e: &BytesStart<'_>,
         active_link_href: Option<&str>,
         content_budget: &mut ImportContentBudget,
-        import_warnings: &mut Vec<String>,
+        import_warnings: &mut ImportWarningLog,
         blocks: &mut Vec<Block>,
     ) -> Result<(), ImportError> {
         let source_path = self.source_path;
@@ -208,6 +256,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
             match decode_data_uri_image(trimmed_src) {
                 Some((mime, img_bytes)) => {
                     content_budget.add_blocks(1)?;
+                    content_budget.add_text_bytes(alt.len())?;
                     *self.data_uri_seq += 1;
                     let ext = mime_to_ext(&mime);
                     let id_str = format!("embedded/data-image-{:04}.{ext}", *self.data_uri_seq);
@@ -223,9 +272,12 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     });
                 }
                 None => {
-                    import_warnings.push(format!(
-                        "{source_path}: unsupported or malformed data: URI image was omitted"
-                    ));
+                    import_warnings.push_with(|| {
+                        format!(
+                            "{}: unsupported or malformed data: URI image was omitted",
+                            short_path(source_path)
+                        )
+                    });
                 }
             }
             return Ok(());
@@ -239,13 +291,44 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                 .get(..8)
                 .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
         {
-            import_warnings.push(format!(
-                "{source_path}: remote image '{trimmed_src}' is not fetched offline and was omitted"
-            ));
+            import_warnings.push_with(|| {
+                format!(
+                    "{}: remote image '{}' is not fetched offline and was omitted",
+                    short_path(source_path),
+                    short_path(trimmed_src)
+                )
+            });
+            return Ok(());
+        }
+
+        content_budget
+            .add_path_work(self.file_dir.len().saturating_add(trimmed_src.len()).max(1))?;
+        if trimmed_src.len() > MAX_EPUB_PATH_BYTES * 4 {
+            import_warnings.push_with(|| {
+                format!(
+                    "{}: missing image '{}' not found in EPUB archive",
+                    short_path(source_path),
+                    short_path(trimmed_src)
+                )
+            });
             return Ok(());
         }
 
         let path = resolve_path(self.file_dir, &percent_decode(trimmed_src));
+        if path.len() > MAX_EPUB_PATH_BYTES || self.zip_index.resolve(&path).is_none() {
+            import_warnings.push_with(|| {
+                format!(
+                    "{}: missing image '{}' not found in EPUB archive",
+                    short_path(source_path),
+                    short_path(&path)
+                )
+            });
+            return Ok(());
+        }
+
+        if self.failed_assets.contains(&path) {
+            return Ok(());
+        }
 
         let asset_id = if let Some(existing) = self.seen_assets.get(&path) {
             existing.clone()
@@ -265,9 +348,16 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     return Err(ImportError::InvalidArchive(msg));
                 }
                 Err(_) => {
-                    import_warnings.push(format!(
-                        "{source_path}: missing image '{path}' not found in EPUB archive"
-                    ));
+                    import_warnings.push_with(|| {
+                        format!(
+                            "{}: missing image '{}' not found in EPUB archive",
+                            short_path(source_path),
+                            short_path(&path)
+                        )
+                    });
+                    if self.failed_assets.len() < MAX_FAILED_ASSETS {
+                        self.failed_assets.insert(path);
+                    }
                     return Ok(());
                 }
             }
@@ -288,6 +378,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
         };
 
         content_budget.add_blocks(1)?;
+        content_budget.add_text_bytes(alt.len().saturating_add(asset_id.0.len()))?;
         if let Some(link) = active_link_href {
             self.linked_image_targets
                 .insert(asset_id.clone(), link.to_string());

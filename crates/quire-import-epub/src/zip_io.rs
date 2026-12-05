@@ -6,6 +6,8 @@ use zip::ZipArchive;
 
 use quire_core::importer::ImportError;
 
+use crate::budget::{ImportWarningLog, MAX_EPUB_PATH_BYTES, short_path};
+
 /// Per-entry decompressed byte limit inside an EPUB (64 MiB).
 pub(crate) const MAX_EPUB_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// Aggregate decompressed byte budget across an entire EPUB (256 MiB).
@@ -29,12 +31,13 @@ impl ZipBudget {
 pub(crate) struct ZipIndex {
     exact: HashSet<String>,
     by_nfc: HashMap<String, String>,
+    has_non_ascii: bool,
 }
 
 impl ZipIndex {
     pub(crate) fn build<R: Read + std::io::Seek>(
         archive: &ZipArchive<R>,
-        warnings: &mut Vec<String>,
+        warnings: &mut ImportWarningLog,
     ) -> Result<Self, ImportError> {
         if archive.len() > MAX_EPUB_ZIP_ENTRIES {
             return Err(ImportError::InvalidStructure(format!(
@@ -46,25 +49,53 @@ impl ZipIndex {
         let mut exact = HashSet::with_capacity(archive.len());
         let mut by_nfc = HashMap::with_capacity(archive.len());
         let mut warned_dups: HashSet<String> = HashSet::new();
+        let mut has_non_ascii = false;
         for name in archive.file_names().flatten() {
             let owned = name.into_owned();
+            if owned.len() > MAX_EPUB_PATH_BYTES {
+                return Err(ImportError::InvalidStructure(format!(
+                    "EPUB exceeds import content limit (maximum {MAX_EPUB_PATH_BYTES} bytes per archive path); simplify or repack the source EPUB first"
+                )));
+            }
+            if !owned.is_ascii() {
+                has_non_ascii = true;
+            }
             let norm_nfc: String = normalize_path(&owned).nfc().collect();
             if !owned.ends_with('/')
                 && !exact.insert(owned.clone())
                 && warned_dups.insert(owned.clone())
             {
-                warnings.push(format!(
-                    "EPUB archive contains duplicate entry '{owned}'; using last occurrence"
-                ));
+                warnings.push_with(|| {
+                    format!(
+                        "EPUB archive contains duplicate entry '{}'; using last occurrence",
+                        short_path(&owned)
+                    )
+                });
             }
             by_nfc.insert(norm_nfc, owned);
         }
-        Ok(Self { exact, by_nfc })
+        Ok(Self {
+            exact,
+            by_nfc,
+            has_non_ascii,
+        })
+    }
+
+    pub(crate) fn has_exact(&self, normalized_path: &str) -> bool {
+        normalized_path.len() <= MAX_EPUB_PATH_BYTES && self.exact.contains(normalized_path)
     }
 
     pub(crate) fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
+        // Any archive entry in `self` is <= MAX_EPUB_PATH_BYTES; NFC cannot shrink a valid UTF-8
+        // path by more than ~4x, so longer lookups can never match and skip NFC allocation in O(1).
+        if normalized_path.len() > MAX_EPUB_PATH_BYTES * 4 {
+            return None;
+        }
         if self.exact.contains(normalized_path) {
             return Some(normalized_path);
+        }
+        if !self.has_non_ascii || normalized_path.is_ascii() {
+            return self.by_nfc.get(normalized_path).map(String::as_str);
         }
         let key: String = normalized_path.nfc().collect();
         self.by_nfc.get(&key).map(String::as_str)
@@ -76,7 +107,7 @@ pub(crate) fn read_zip_string<R: Read + std::io::Seek>(
     zip_index: &ZipIndex,
     path: &str,
     budget: &mut ZipBudget,
-    warnings: &mut Vec<String>,
+    warnings: &mut ImportWarningLog,
 ) -> Result<String, ImportError> {
     let mut buf = Vec::new();
     read_zip_into(archive, zip_index, path, &mut buf, budget)?;
@@ -94,17 +125,26 @@ pub(crate) fn read_zip_into<R: Read + std::io::Seek>(
     let actual_name = zip_index.resolve(&normalized).unwrap_or(&normalized);
     let file = archive
         .by_name(actual_name)
-        .map_err(|e| ImportError::InvalidArchive(format!("{normalized}: {e}")))?;
+        .map_err(|e| ImportError::InvalidArchive(format!("{}: {e}", short_path(&normalized))))?;
     let allowed = MAX_EPUB_ENTRY_BYTES.min(budget.remaining_total);
     let start_len = out.len();
     let mut limited = file.take(allowed.saturating_add(1) as u64);
-    limited
-        .read_to_end(out)
-        .map_err(|e| ImportError::InvalidArchive(format!("{normalized}: {e}")))?;
+    let read_res = limited.read_to_end(out);
     let read_bytes = out.len().saturating_sub(start_len);
-    if read_bytes > allowed {
+    if let Err(e) = read_res {
+        // Charge bytes actually inflated before the error (e.g. bad CRC-32 at EOF) so a corrupt
+        // entry cannot bypass the import-wide decompression budget by failing repeatedly.
+        budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes.max(4096));
         return Err(ImportError::InvalidArchive(format!(
-            "{normalized}: entry exceeds decompressed size limit ({allowed} bytes)"
+            "{}: {e}",
+            short_path(&normalized)
+        )));
+    }
+    if read_bytes > allowed {
+        budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
+        return Err(ImportError::InvalidArchive(format!(
+            "{}: entry exceeds decompressed size limit ({allowed} bytes)",
+            short_path(&normalized)
         )));
     }
     budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
@@ -113,7 +153,7 @@ pub(crate) fn read_zip_into<R: Read + std::io::Seek>(
 
 /// Decodes XML/XHTML bytes handling UTF-16 LE/BE (with or without BOM), UTF-8 (with or
 /// without BOM), and legacy Windows-1252/Latin-1 chapters (recording a warning on fallback).
-pub(crate) fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut Vec<String>) -> String {
+pub(crate) fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut ImportWarningLog) -> String {
     // 1) UTF-16 LE BOM or BOM-less LE XML (`<\0`)
     if raw.starts_with(&[0xFF, 0xFE]) || (raw.len() >= 4 && raw[0] == b'<' && raw[1] == 0) {
         let body = raw.strip_prefix(&[0xFF, 0xFE]).unwrap_or(raw);
@@ -142,9 +182,12 @@ pub(crate) fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut Vec<String
         return s.to_string();
     }
     // 4) Non-UTF-8 legacy single-byte encoding (Latin-1 / Windows-1252) -> decode cleanly + warn
-    warnings.push(format!(
-        "{path}: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1"
-    ));
+    warnings.push_with(|| {
+        format!(
+            "{}: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1",
+            short_path(path)
+        )
+    });
     decode_windows_1252(body)
 }
 
@@ -181,6 +224,32 @@ pub(crate) fn file_stem(path: &str) -> String {
 
 pub(crate) fn resolve_path(base_dir: &str, href: &str) -> String {
     let stripped = href.split(['#', '?']).next().unwrap_or(href);
+    // Fast path: when `base_dir` is already normalized and `stripped` is a plain relative path
+    // with no `.`/`..`/`\`/`//`, concatenate directly instead of re-splitting a deep directory
+    // prefix on every element.
+    if !stripped.is_empty()
+        && !stripped.starts_with('/')
+        && !stripped.ends_with('/')
+        && !stripped.starts_with('.')
+        && !stripped.contains('\\')
+        && !stripped.contains("//")
+        && !stripped.contains("/.")
+        && !base_dir.starts_with('/')
+        && !base_dir.ends_with('/')
+        && !base_dir.contains('\\')
+        && !base_dir.contains("//")
+        && !base_dir.contains("..")
+        && !base_dir.contains("/.")
+    {
+        if base_dir.is_empty() {
+            return stripped.to_string();
+        }
+        let mut out = String::with_capacity(base_dir.len() + 1 + stripped.len());
+        out.push_str(base_dir);
+        out.push('/');
+        out.push_str(stripped);
+        return out;
+    }
     let combined = if base_dir.is_empty() || stripped.starts_with('/') {
         stripped.trim_start_matches('/').to_string()
     } else {
@@ -272,10 +341,72 @@ mod tests {
             zw.finish().unwrap();
         }
         let archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
-        let mut warnings = Vec::new();
+        let mut warnings = ImportWarningLog::new();
         let err = ZipIndex::build(&archive, &mut warnings)
             .err()
             .expect("archive past MAX_EPUB_ZIP_ENTRIES must fail");
         assert!(matches!(err, ImportError::InvalidStructure(msg) if msg.contains("ZIP entries")));
+    }
+
+    #[test]
+    fn zip_index_rejects_oversized_paths_and_read_zip_charges_failed_reads() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        // 1. Archive entry exceeding MAX_EPUB_PATH_BYTES is rejected during ZipIndex::build.
+        let mut long_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut long_buf);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let long_name = format!("OEBPS/{}.xhtml", "d".repeat(MAX_EPUB_PATH_BYTES));
+            zw.start_file(long_name, opts).unwrap();
+            zw.finish().unwrap();
+        }
+        let archive = ZipArchive::new(Cursor::new(long_buf.into_inner())).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let err = ZipIndex::build(&archive, &mut warnings)
+            .err()
+            .expect("entry past MAX_EPUB_PATH_BYTES must fail");
+        assert!(
+            matches!(err, ImportError::InvalidStructure(msg) if msg.contains("exceeds import content limit") && msg.contains("archive path"))
+        );
+
+        // 2. Failed read_zip_into (bad CRC) still deducts read bytes from ZipBudget.
+        let payload = vec![b'Z'; 128 * 1024];
+        let mut bad_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut bad_buf);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("OEBPS/bad.bin", opts).unwrap();
+            zw.write_all(&payload).unwrap();
+            zw.finish().unwrap();
+        }
+        let mut bytes = bad_buf.into_inner();
+        let marker = b"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ";
+        let pos = bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("stored payload found");
+        bytes[pos] ^= 0xFF;
+
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let index = ZipIndex::build(&archive, &mut warnings).unwrap();
+        let mut budget = ZipBudget {
+            remaining_total: 256 * 1024,
+        };
+        let mut out = Vec::new();
+        assert!(
+            read_zip_into(&mut archive, &index, "OEBPS/bad.bin", &mut out, &mut budget).is_err()
+        );
+        assert!(
+            budget.remaining_total <= 128 * 1024,
+            "failed CRC read must charge bytes against ZipBudget (remaining={})",
+            budget.remaining_total
+        );
+        // Oversized non-ASCII resolve returns None in O(1) without panicking.
+        let huge_non_ascii = "é".repeat(MAX_EPUB_PATH_BYTES * 3);
+        assert!(index.resolve(&huge_non_ascii).is_none());
     }
 }

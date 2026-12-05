@@ -112,44 +112,62 @@ pub(super) fn generate_typst_source_with_options(
     let _ = writeln!(
         out,
         r#"#set document(title: "{title}")
+// Binary-search helpers over document-ordered, comemo-cached `query(<label>)` arrays
+// (eliminating per-page `.before(here())` / `.after(here())` cache misses in chapter-dense books).
+#let quire-has-on-page(items, target) = {{
+  let lo = 0
+  let hi = items.len()
+  while lo < hi {{
+    let mid = calc.quo(lo + hi, 2)
+    let mp = items.at(mid).location().page()
+    if mp == target {{ return true }}
+    if mp < target {{ lo = mid + 1 }} else {{ hi = mid }}
+  }}
+  false
+}}
+
+#let quire-last-before-page(items, target) = {{
+  let lo = 0
+  let hi = items.len()
+  while lo < hi {{
+    let mid = calc.quo(lo + hi, 2)
+    if items.at(mid).location().page() < target {{
+      lo = mid + 1
+    }} else {{
+      hi = mid
+    }}
+  }}
+  lo - 1
+}}
+
 // Helper: returns true strictly on empty verso pages inserted by `#pagebreak(to: "odd")`.
-#let quire-is-blank-page() = {{
-  let prev = query(selector(<quire-bg>).before(here()))
-  let next = query(selector(<quire-bg>).after(here()))
+#let quire-is-blank-page(target) = {{
+  let items = query(<quire-bg>)
+  let idx = quire-last-before-page(items, target)
   (
-    prev.len() > 0
-    and prev.last().value == "start"
-    and prev.last().location().page() < here().page()
-    and next.len() > 0
-    and next.first().location().page() > here().page()
+    idx >= 0
+    and items.at(idx).value == "start"
+    and idx + 1 < items.len()
+    and items.at(idx + 1).location().page() > target
   )
 }}
 
-#let quire-is-toc-page() = {{
-  let starts = query(selector(<quire-toc-start>).before(here()))
-  let ends = query(selector(<quire-toc-end>).after(here()))
+#let quire-is-toc-page(target) = {{
+  let starts = query(<quire-toc-start>)
+  if starts.len() == 0 {{ return false }}
+  let ends = query(<quire-toc-end>)
   (
-    starts.len() > 0
-    and ends.len() > 0
-    and starts.last().location().page() <= here().page()
-    and ends.first().location().page() >= here().page()
+    ends.len() > 0
+    and starts.first().location().page() <= target
+    and ends.last().location().page() >= target
   )
 }}
 
-#let quire-is-plate-page() = {{
-  let plates = query(selector(<quire-plate>))
-  plates.any(el => el.location().page() == here().page())
-}}
+#let quire-is-plate-page(target) = quire-has-on-page(query(<quire-plate>), target)
 
-#let quire-is-divider-page() = {{
-  let divs = query(selector(<quire-divider-page>))
-  divs.any(el => el.location().page() == here().page())
-}}
+#let quire-is-divider-page(target) = quire-has-on-page(query(<quire-divider-page>), target)
 
-#let quire-is-chapter-open-page() = {{
-  let starts = query(selector(<quire-chapter-top>))
-  starts.any(el => el.location().page() == here().page())
-}}
+#let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
 
 #set page(
   width: {w}mm,
@@ -160,12 +178,14 @@ pub(super) fn generate_typst_source_with_options(
   footer-descent: 32%,
   header: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-divider-page() or quire-is-toc-page() or quire-is-chapter-open-page() {{ return }}
+    let pg = here().page()
+    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-divider-page(pg) or quire-is-toc-page(pg) or quire-is-chapter-open-page(pg) {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
-    if p < {min_p} or quire-is-blank-page() or quire-is-plate-page() or quire-is-divider-page() {{ return }}
+    let pg = here().page()
+    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-divider-page(pg) {{ return }}
     {footer_body}
   }},
 )
@@ -680,8 +700,9 @@ pub(super) fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title
     if calc.even(p) {{
       {even_row}
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)).before(here()))
-      let title = if ch.len() > 0 {{ ch.last().body }} else {{ [{right_txt}] }}
+      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
+      let ci = quire-last-before-page(ch, pg)
+      let title = if ci >= 0 {{ ch.at(ci).body }} else {{ [{right_txt}] }}
       {odd_row}
     }}"#
             )
@@ -691,8 +712,9 @@ pub(super) fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title
     if calc.even(p) {{
       align({even_outer})[{left_txt}]
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)).before(here()))
-      if ch.len() > 0 {{ align({odd_outer})[#ch.last().body] }} else {{ align({odd_outer})[{right_txt}] }}
+      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
+      let ci = quire-last-before-page(ch, pg)
+      if ci >= 0 {{ align({odd_outer})[#ch.at(ci).body] }} else {{ align({odd_outer})[{right_txt}] }}
     }}"#
         ),
     }
@@ -712,7 +734,7 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
             "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
         ),
         PageNumberPosition::TopOuter => {
-            "if not quire-is-chapter-open-page() { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
+            "if not quire-is-chapter-open-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#p]"
                 .to_string()
         }
     }
@@ -934,12 +956,12 @@ pub(super) fn emit_chapter(
             drop_cap_applied = true;
         }
 
-        // Consume a paired "Fig. N" paragraph even when overridden, so it never prints twice.
+        // Consume a paired "Fig. N" paragraph even when overridden or hidden, so it never prints
+        // twice or strands as an orphan caption for a hidden image.
         if let Block::Image { asset_id, alt, .. } = block {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
             let source = image_source_caption(&node.blocks, bi);
-            let consumed_caption = spec.placement != ImagePlacement::Hidden
-                && matches!(source, Some(Caption::Paired(_)));
+            let consumed_caption = matches!(source, Some(Caption::Paired(_)));
             // A consumed caption prints inside the image block, so a keep-with-next flag set on
             // the caption paragraph belongs to that block too.
             let sticky = keep_with_next
@@ -954,7 +976,9 @@ pub(super) fn emit_chapter(
                 prepared_assets,
                 sticky,
             );
-            suppress_next_indent = false;
+            if spec.placement != ImagePlacement::Hidden {
+                suppress_next_indent = false;
+            }
             bi += if consumed_caption { 2 } else { 1 };
             continue;
         }
@@ -989,17 +1013,30 @@ pub(super) fn emit_chapter(
                 emit_scene_break(out, layout, prepared_assets, keep_with_next);
                 suppress_next_indent = true;
             }
-            _ => {
-                emit_block(
+            Block::BlockQuote(inner) => {
+                let mut open_pads = 0usize;
+                emit_blockquote_blocks(
                     out,
-                    block,
+                    inner,
                     chapter_level,
                     layout,
                     prepared_assets,
                     image_overrides,
+                    &mut open_pads,
+                    1,
                 );
+                close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
             }
+            Block::List { ordered, items } => {
+                emit_list(out, *ordered, items);
+                suppress_next_indent = false;
+            }
+            Block::Table { headers, rows } => {
+                emit_table(out, headers, rows);
+                suppress_next_indent = false;
+            }
+            Block::Image { .. } => unreachable!("handled above"),
         }
         bi += 1;
     }
@@ -1264,119 +1301,172 @@ fn emit_image_block(
     }
 }
 
-fn emit_block(
+fn open_quote_pads(out: &mut String, open_pads: &mut usize, target: usize, layout: &LayoutSpec) {
+    let pad_open = if layout.text_direction == TextDirection::Rtl {
+        "#pad(right: 8mm, left: 4mm)[\n"
+    } else {
+        "#pad(left: 8mm, right: 4mm)[\n"
+    };
+    while *open_pads < target {
+        out.push_str(pad_open);
+        *open_pads += 1;
+    }
+}
+
+fn close_quote_pads(out: &mut String, open_pads: &mut usize, target: usize) {
+    while *open_pads > target {
+        out.push_str("]\n\n");
+        *open_pads -= 1;
+    }
+}
+
+/// Emits blockquote children while closing `#pad[...]` around any `FullPagePlate` image so
+/// Typst never sees `#pagebreak` inside a container, then reopening `#pad` for following prose.
+#[allow(clippy::too_many_arguments)]
+fn emit_blockquote_blocks(
     out: &mut String,
-    block: &Block,
+    blocks: &[Block],
     chapter_level: usize,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    open_pads: &mut usize,
+    target_pads: usize,
 ) {
-    match block {
-        Block::Paragraph {
-            content: inlines,
-            align,
-        } => {
-            emit_paragraph(out, inlines, *align, false);
-        }
-        Block::Heading {
-            level,
-            content,
-            align,
-        } => {
-            emit_heading(out, *level, content, *align, chapter_level);
-        }
-        Block::SceneBreak => {
-            emit_scene_break(out, layout, prepared_assets, false);
-        }
-        Block::BlockQuote(blocks) => {
-            if layout.text_direction == TextDirection::Rtl {
-                out.push_str("#pad(right: 8mm, left: 4mm)[\n");
-            } else {
-                out.push_str("#pad(left: 8mm, right: 4mm)[\n");
+    let mut idx = 0usize;
+    while idx < blocks.len() {
+        match &blocks[idx] {
+            Block::Image { asset_id, alt, .. } => {
+                let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+                let source = image_source_caption(blocks, idx);
+                let consumed_caption = matches!(source, Some(Caption::Paired(_)));
+                match spec.placement {
+                    ImagePlacement::Hidden => {}
+                    ImagePlacement::FullPagePlate => {
+                        close_quote_pads(out, open_pads, 0);
+                        emit_image_block(
+                            out,
+                            asset_id,
+                            alt,
+                            spec.resolve_caption(source),
+                            &spec,
+                            layout,
+                            prepared_assets,
+                            false,
+                        );
+                    }
+                    ImagePlacement::Inline => {
+                        open_quote_pads(out, open_pads, target_pads, layout);
+                        emit_image_block(
+                            out,
+                            asset_id,
+                            alt,
+                            spec.resolve_caption(source),
+                            &spec,
+                            layout,
+                            prepared_assets,
+                            false,
+                        );
+                    }
+                }
+                idx += if consumed_caption { 2 } else { 1 };
+                continue;
             }
-            for b in blocks {
-                emit_block(
+            Block::BlockQuote(inner) => {
+                emit_blockquote_blocks(
                     out,
-                    b,
+                    inner,
                     chapter_level,
                     layout,
                     prepared_assets,
                     image_overrides,
+                    open_pads,
+                    target_pads + 1,
                 );
+                close_quote_pads(out, open_pads, target_pads);
             }
-            out.push_str("]\n\n");
-        }
-        Block::List { ordered, items } => {
-            if !items.is_empty() {
-                let fn_name = if *ordered { "enum" } else { "list" };
-                let _ = writeln!(
-                    out,
-                    "#block(above: 2mm, below: 2mm)[#set par(first-line-indent: 0pt)\n#{fn_name}("
-                );
-                for item in items {
-                    out.push_str("  [");
-                    emit_inlines(out, item);
-                    out.push_str("],\n");
+            Block::Paragraph {
+                content: inlines,
+                align,
+            } => {
+                open_quote_pads(out, open_pads, target_pads, layout);
+                emit_paragraph(out, inlines, *align, false);
+            }
+            Block::Heading {
+                level,
+                content,
+                align,
+            } => {
+                open_quote_pads(out, open_pads, target_pads, layout);
+                emit_heading(out, *level, content, *align, chapter_level);
+            }
+            Block::SceneBreak => {
+                open_quote_pads(out, open_pads, target_pads, layout);
+                emit_scene_break(out, layout, prepared_assets, false);
+            }
+            Block::List { ordered, items } => {
+                if !items.is_empty() {
+                    open_quote_pads(out, open_pads, target_pads, layout);
+                    emit_list(out, *ordered, items);
                 }
-                out.push_str(")]\n\n");
+            }
+            Block::Table { headers, rows } => {
+                open_quote_pads(out, open_pads, target_pads, layout);
+                emit_table(out, headers, rows);
             }
         }
-        Block::Table { headers, rows } => {
-            let cols = headers
-                .len()
-                .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-                .max(1);
-            let _ = writeln!(
-                out,
-                "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#set par(first-line-indent: 0pt, justify: false)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"
-            );
-            if !headers.is_empty() {
-                out.push_str("  table.header(");
-                for ci in 0..cols {
-                    out.push_str("[#strong[");
-                    if let Some(cell) = headers.get(ci) {
-                        emit_inlines(out, cell);
-                    }
-                    out.push_str("]], ");
-                }
-                out.push_str("),\n");
-            }
-            for row in rows {
-                out.push_str("  ");
-                for ci in 0..cols {
-                    out.push('[');
-                    if let Some(cell) = row.get(ci) {
-                        emit_inlines(out, cell);
-                    }
-                    out.push_str("], ");
-                }
-                out.push('\n');
-            }
-            out.push_str(")]\n\n");
-        }
-        Block::Image {
-            asset_id,
-            alt,
-            caption,
-        } => {
-            let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
-            let source = caption
-                .as_deref()
-                .filter(|c| !c.trim().is_empty())
-                .map(Caption::Text);
-            emit_image_block(
-                out,
-                asset_id,
-                alt,
-                spec.resolve_caption(source),
-                &spec,
-                layout,
-                prepared_assets,
-                false,
-            );
-        }
+        idx += 1;
     }
+}
+
+fn emit_list(out: &mut String, ordered: bool, items: &[Vec<Inline>]) {
+    if !items.is_empty() {
+        let fn_name = if ordered { "enum" } else { "list" };
+        let _ = writeln!(
+            out,
+            "#block(above: 2mm, below: 2mm)[#set par(first-line-indent: 0pt)\n#{fn_name}("
+        );
+        for item in items {
+            out.push_str("  [");
+            emit_inlines(out, item);
+            out.push_str("],\n");
+        }
+        out.push_str(")]\n\n");
+    }
+}
+
+fn emit_table(out: &mut String, headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) {
+    let cols = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    let _ = writeln!(
+        out,
+        "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#set par(first-line-indent: 0pt, justify: false)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"
+    );
+    if !headers.is_empty() {
+        out.push_str("  table.header(");
+        for ci in 0..cols {
+            out.push_str("[#strong[");
+            if let Some(cell) = headers.get(ci) {
+                emit_inlines(out, cell);
+            }
+            out.push_str("]], ");
+        }
+        out.push_str("),\n");
+    }
+    for row in rows {
+        out.push_str("  ");
+        for ci in 0..cols {
+            out.push('[');
+            if let Some(cell) = row.get(ci) {
+                emit_inlines(out, cell);
+            }
+            out.push_str("], ");
+        }
+        out.push('\n');
+    }
+    out.push_str(")]\n\n");
 }
 
 fn emit_scene_break(

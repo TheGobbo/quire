@@ -264,7 +264,7 @@ pub fn preview_chapter_window(
         || node.word_count() > MAX_PREVIEW_WORDS
         || chapter_chars > MAX_PREVIEW_CHARS
         || est_full_pages > MAX_PREVIEW_EST_PAGES;
-    let (sliced_node_owned, was_truncated, approx_page_base, stable_total_est) =
+    let (sliced_node_owned, was_truncated, slice_start_idx, approx_page_base, stable_total_est) =
         if exceeds_single_shot_budget {
             let body_h_pt = ((preview_book.layout.trim_height_mm
                 - preview_book.layout.margin_top_mm
@@ -347,11 +347,12 @@ pub fn preview_chapter_window(
                     children: Vec::new(),
                 }),
                 truncated,
+                start_idx,
                 page_base,
                 Some(stable_est),
             )
         } else {
-            (None, false, 0, None)
+            (None, false, 0, 0, None)
         };
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
 
@@ -387,10 +388,19 @@ pub fn preview_chapter_window(
         &bad_assets,
     );
     if was_truncated {
-        warnings.push(format!(
-            "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
-            effective_node.blocks.len()
-        ));
+        if slice_start_idx == 0 {
+            warnings.push(format!(
+                "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
+                effective_node.blocks.len()
+            ));
+        } else {
+            warnings.push(format!(
+                "chapter exceeded preview budget and is showing a window of {} blocks starting at block {} (around page {})",
+                effective_node.blocks.len(),
+                slice_start_idx + 1,
+                approx_page_base + 1,
+            ));
+        }
     }
     let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
@@ -1190,9 +1200,53 @@ mod tests {
             preview
                 .warnings
                 .iter()
-                .any(|w| w.contains("exceeded preview budget")),
-            "expected truncation warning, got: {:?}",
+                .any(|w| w.contains("exceeded preview budget") && w.contains("opening")),
+            "expected opening-blocks truncation warning at page_offset=0, got: {:?}",
             preview.warnings
+        );
+
+        // Shifted preview window (page_offset > 0) reports the block window start rather than
+        // claiming it shows the chapter's opening blocks.
+        let many_blocks: Vec<Block> = (0..620)
+            .map(|i| {
+                Block::paragraph(vec![Inline::Text(format!(
+                    "Paragraph {i}: The quick brown fox jumps over the lazy dog repeatedly to fill pages cleanly in this long chapter."
+                ))])
+            })
+            .collect();
+        let long_work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: crate::model::NodeKind::Chapter,
+                title: "Long Ch".into(),
+                blocks: many_blocks,
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let long_project = crate::model::Project::from_work(long_work.clone());
+        let shifted = preview_chapter_window(
+            &long_work,
+            &long_project.volumes[0],
+            &long_work.tree[0],
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            2,
+            12,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+        )
+        .expect("shifted preview window succeeds");
+        assert!(
+            shifted.warnings.iter().any(|w| {
+                w.contains("exceeded preview budget")
+                    && w.contains("starting at block")
+                    && !w.contains("opening")
+            }),
+            "shifted preview window must not claim opening blocks: {:?}",
+            shifted.warnings
         );
     }
 

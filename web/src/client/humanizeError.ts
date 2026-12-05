@@ -310,7 +310,9 @@ function classifyByQuireCode(
         return generic(t('errors.quireAsSource'));
       }
       if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
-      if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
+      if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
+        return generic(t('errors.emptyFile'));
+      }
       return generic(t('errors.importFailed', { cause: importCause(raw, t) }));
     }
     case 'typeset_failed': {
@@ -403,7 +405,9 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
   }
   m = /request body exceeds (\d+) byte limit/i.exec(raw);
   if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
-  if (/empty upload body|0 bytes/i.test(raw)) return generic(t('errors.emptyFile'));
+  if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
+    return generic(t('errors.emptyFile'));
+  }
   if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
     return generic(t('errors.quireAsSource'));
   }
@@ -419,7 +423,7 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
     return generic(t('errors.imageTooLarge'));
   }
   m =
-    /(?:caption_override|(?:\bimage\s+)?caption)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
+    /(?:caption_override(?:\s+on image '.+?')?|(?:\bimage\s+)?caption)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
       raw,
     );
   if (m) {
@@ -521,6 +525,14 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
   }
   if (/block structure could not be partially spliced/i.test(raw)) {
     return t('warn.editFallbackPlain');
+  }
+  const maskedCaption = /masked by an active caption_override on image '(.+?)';/i.exec(raw);
+  if (maskedCaption) {
+    return t('warn.editMaskedCaption', { id: maskedCaption[1] });
+  }
+  const hiddenCaption = /belongs to hidden image '(.+?)';/i.exec(raw);
+  if (hiddenCaption) {
+    return t('warn.editHiddenImageCaption', { id: hiddenCaption[1] });
   }
   const scaleMatch =
     /(?:source pages|trim size|PDF page size) \(([^)]+mm)\)\s+exceeds?\s+(.+?)\s*\(([^)]+mm)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(

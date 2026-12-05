@@ -343,9 +343,12 @@ pub(super) fn is_rtl_script_char(ch: char) -> bool {
             | 0x0700..=0x077F // Syriac & Arabic Supplement
             | 0x0780..=0x07BF // Thaana
             | 0x07C0..=0x07FF // NKo
+            | 0x0800..=0x089F // Samaritan, Mandaic, Syriac Supplement & Arabic Extended-B
             | 0x08A0..=0x08FF // Arabic Extended-A
             | 0xFB1D..=0xFDFF // Hebrew & Arabic Presentation Forms-A
             | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
+            | 0x10800..=0x10FFF // Historical RTL scripts (Imperial Aramaic, Phoenician, etc.)
+            | 0x1E800..=0x1EFFF // Mende Kikakui, Adlam, Arabic Mathematical Symbols, etc.
     )
 }
 
@@ -625,7 +628,9 @@ pub(super) fn collect_content_warnings(
         }
 
         fn scan_blocks(&mut self, node_title: &str, blocks: &[Block]) {
-            for (idx, block) in blocks.iter().enumerate() {
+            let mut idx = 0usize;
+            while idx < blocks.len() {
+                let block = &blocks[idx];
                 match block {
                     Block::Paragraph {
                         content: inlines, ..
@@ -655,38 +660,34 @@ pub(super) fn collect_content_warnings(
                             }
                         }
                     }
-                    Block::Image {
-                        asset_id, caption, ..
-                    } => {
+                    Block::Image { asset_id, .. } => {
                         let spec = self.image_overrides.get(asset_id);
                         let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
-                        // A paired caption paragraph is scanned as a paragraph of its own.
-                        let source = caption.as_deref().map(Caption::Text);
+                        let source = image_source_caption(blocks, idx);
+                        let consumed_caption = matches!(source, Some(Caption::Paired(_)));
                         let printed = match spec {
                             Some(s) => s.resolve_caption(source),
                             None => source,
                         };
-                        if !hidden && let Some(Caption::Text(c)) = printed {
-                            self.scan_str(c, false);
+                        if !hidden {
+                            match printed {
+                                Some(Caption::Text(c)) => self.scan_str(c, false),
+                                Some(Caption::Paired(inlines)) => self.scan_inlines(inlines),
+                                None => {}
+                            }
                         }
                         if let Some(s) = spec
                             && s.placement == ImagePlacement::FullPagePlate
+                            && let Some(cap) = printed
                         {
-                            let plate_source = image_source_caption(blocks, idx);
-                            if let Some(cap) = s.resolve_caption(plate_source) {
-                                let plain = cap.plain_text();
-                                let (_, overflows) = plate_frame_mm_with_caption(
-                                    self.layout,
-                                    s.plate_fit,
-                                    Some(&plain),
-                                );
-                                if overflows && self.warned_plate_captions.insert(asset_id.clone())
-                                {
-                                    self.warnings.push(format!(
-                                        "plate caption for '{}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim",
-                                        asset_id.0
-                                    ));
-                                }
+                            let plain = cap.plain_text();
+                            let (_, overflows) =
+                                plate_frame_mm_with_caption(self.layout, s.plate_fit, Some(&plain));
+                            if overflows && self.warned_plate_captions.insert(asset_id.clone()) {
+                                self.warnings.push(format!(
+                                    "plate caption for '{}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim",
+                                    asset_id.0
+                                ));
                             }
                         }
                         if !hidden
@@ -711,8 +712,11 @@ pub(super) fn collect_content_warnings(
                                 asset_id.0
                             ));
                         }
+                        idx += if consumed_caption { 2 } else { 1 };
+                        continue;
                     }
                 }
+                idx += 1;
             }
         }
     }

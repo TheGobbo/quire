@@ -774,4 +774,80 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         "expected legacy RTL archive warning in inspect_structure, got {:?}",
         legacy_report.warnings
     );
+
+    // LTR book opening a paragraph with an RTL Hebrew word skips drop_cap instead of splitting
+    // the word onto the wrong visual edge; RTL book with Hebrew keeps drop_cap, while RTL book
+    // opening with Latin skips drop_cap.
+    let mixed_work = Work {
+        metadata: WorkMetadata {
+            title: "Mixed Script".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Hebrew Opener".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "שלום means peace and opens this English chapter with enough words for drop cap."
+                        .into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Latin Opener".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Once upon a time in a faraway land there lived a patient bookbinder.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    let mut ltr_book = Project::from_work(mixed_work.clone()).volumes[0].clone();
+    ltr_book.layout.text_direction = TextDirection::Ltr;
+    ltr_book.layout.drop_cap = DropCapStyle::Typographic {
+        font_family: None,
+        lines: 3,
+        gap_mm: 2.0,
+    };
+    let empty_assets = std::collections::HashMap::new();
+    let ltr_hebrew_src = quire_core::typeset::generate_typst_source(
+        &mixed_work,
+        &ltr_book,
+        &[&mixed_work.tree[0]],
+        &empty_assets,
+        &BTreeMap::new(),
+    );
+    assert!(
+        !ltr_hebrew_src.contains("#quire-dropcap("),
+        "LTR book opening with Hebrew word must skip drop_cap:\n{ltr_hebrew_src}"
+    );
+    let mut rtl_book = ltr_book.clone();
+    rtl_book.layout.text_direction = TextDirection::Rtl;
+    let rtl_hebrew_src = quire_core::typeset::generate_typst_source(
+        &mixed_work,
+        &rtl_book,
+        &[&mixed_work.tree[0]],
+        &empty_assets,
+        &BTreeMap::new(),
+    );
+    assert!(
+        rtl_hebrew_src.contains("#quire-dropcap("),
+        "RTL book opening with Hebrew word should keep drop_cap:\n{rtl_hebrew_src}"
+    );
+    let rtl_latin_src = quire_core::typeset::generate_typst_source(
+        &mixed_work,
+        &rtl_book,
+        &[&mixed_work.tree[1]],
+        &empty_assets,
+        &BTreeMap::new(),
+    );
+    assert!(
+        !rtl_latin_src.contains("#quire-dropcap("),
+        "RTL book opening with Latin word must skip drop_cap:\n{rtl_latin_src}"
+    );
 }

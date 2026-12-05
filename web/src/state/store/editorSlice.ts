@@ -995,7 +995,9 @@ export function createEditorSlice(
         if (gen !== get().projectGen) return res;
         await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         if (res.warnings && res.warnings.length > 0) {
-          h.pushToast('warn', humanizeWarningText(res.warnings[0], deps.i18n.t));
+          for (const w of res.warnings) {
+            h.pushToast('warn', humanizeWarningText(w, deps.i18n.t));
+          }
         }
         return res;
       });

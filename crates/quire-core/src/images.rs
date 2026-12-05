@@ -415,11 +415,6 @@ pub fn plate_frame_mm_with_caption(
     }
 }
 
-/// Frame dimensions `(width_mm, height_mm)` for a chapter `FullPagePlate`.
-pub fn plate_frame_mm(layout: &LayoutSpec, fit: PageArtworkFit, has_caption: bool) -> (f64, f64) {
-    plate_frame_mm_with_caption(layout, fit, has_caption.then_some("x")).0
-}
-
 /// The lower of the horizontal and vertical print DPI, rounded to 0.1 DPI.
 pub fn compute_effective_dpi(w_px: u32, h_px: u32, target_w_mm: f64, target_h_mm: f64) -> f64 {
     let dpi_x = f64::from(w_px) / (target_w_mm / MM_PER_INCH).max(0.01);

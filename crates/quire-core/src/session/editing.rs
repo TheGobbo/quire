@@ -470,7 +470,8 @@ impl QuireSession {
             let work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("toggle_node_excluded"))?;
-            let Some(target) = work.find_node(node_id) else {
+            let node_map = work.node_map();
+            let Some(&target) = node_map.get(&node_id) else {
                 return Err(SessionError::NodeNotFound(node_id.0));
             };
             if !target.children.is_empty() {
@@ -494,12 +495,12 @@ impl QuireSession {
                 return Err(SessionError::NodeNotFound(node_id.0));
             };
 
-            // Expand every volume's node_ids to canonical leaf lists.
+            // Expand every volume's node_ids to canonical leaf lists in O(N) total using `node_map`.
             let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
             for vol in &project.volumes {
-                let expanded = work
-                    .expand_node_ids(&vol.node_ids)
-                    .map_err(SessionError::InvalidInput)?;
+                let expanded =
+                    crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                        .map_err(SessionError::InvalidInput)?;
                 vol_leaves.push(expanded);
             }
             let continued_before = Self::continuation_snapshot(project);
@@ -713,12 +714,19 @@ impl QuireSession {
             self.require_editable_work("edit_block")?;
             snap = self.capture_node_snapshot("edit_block", node_id);
             let project = self.project_mut()?;
-            let work = project
-                .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("edit_block"))?;
-            let (edit_res, did_text_change) =
-                edit_block_text_with_detail(work, node_id, block_index, new_text, format, align)
-                    .map_err(SessionError::InvalidInput)?;
+            let ProjectSource::Literary(work) = &mut project.source else {
+                return Err(SessionError::UnsupportedForPdf("edit_block"));
+            };
+            let (edit_res, did_text_change) = edit_block_text_with_detail(
+                work,
+                &project.image_overrides,
+                node_id,
+                block_index,
+                new_text,
+                format,
+                align,
+            )
+            .map_err(SessionError::InvalidInput)?;
             text_changed = did_text_change;
             if edit_res.changed {
                 self.invalidate_compiled_all();
@@ -856,11 +864,19 @@ impl QuireSession {
                 snap = self.capture_scoped_text_snapshot("replace_text", scope);
             }
             let project = self.project_mut()?;
-            let work = project
-                .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("replace_text"))?;
-            let report = replace_text(work, scope, find, replace, opts, dry_run)
-                .map_err(SessionError::InvalidInput)?;
+            let ProjectSource::Literary(work) = &mut project.source else {
+                return Err(SessionError::UnsupportedForPdf("replace_text"));
+            };
+            let report = replace_text(
+                work,
+                &mut project.image_overrides,
+                scope,
+                find,
+                replace,
+                opts,
+                dry_run,
+            )
+            .map_err(SessionError::InvalidInput)?;
             if !dry_run && report.replacements > 0 {
                 self.invalidate_compiled_all();
             }
@@ -905,11 +921,12 @@ impl QuireSession {
                 snap = self.capture_scoped_text_snapshot("apply_smart_typography", scope);
             }
             let project = self.project_mut()?;
-            let work = project
-                .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("apply_smart_typography"))?;
-            let report = apply_smart_typography(work, scope, dry_run, opts)
-                .map_err(SessionError::InvalidInput)?;
+            let ProjectSource::Literary(work) = &mut project.source else {
+                return Err(SessionError::UnsupportedForPdf("apply_smart_typography"));
+            };
+            let report =
+                apply_smart_typography(work, &mut project.image_overrides, scope, dry_run, opts)
+                    .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 self.invalidate_compiled_all();
             }
@@ -988,6 +1005,7 @@ impl QuireSession {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
         }
         let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
+        let node_map = work.node_map();
         let target_vol = if let Some(vid) = volume_id {
             Some(
                 project
@@ -995,24 +1013,25 @@ impl QuireSession {
                     .ok_or(SessionError::VolumeNotFound(vid))?,
             )
         } else {
+            let used_set: std::collections::HashSet<NodeId> =
+                used_in_node_ids.iter().copied().collect();
             project
                 .volumes
                 .iter()
                 .find(|v| {
-                    let expanded = work
-                        .expand_node_ids(&v.node_ids)
-                        .unwrap_or_else(|_| v.node_ids.clone());
-                    used_in_node_ids.iter().any(|nid| expanded.contains(nid))
+                    let expanded =
+                        crate::model::Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                            .unwrap_or_else(|_| v.node_ids.clone());
+                    expanded.iter().any(|nid| used_set.contains(nid))
                 })
                 .or_else(|| project.volumes.first())
         };
         let mut source_captions = BTreeMap::new();
         if let Some(vol) = target_vol {
-            let expanded = work
-                .expand_node_ids(&vol.node_ids)
+            let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
                 .unwrap_or_else(|_| vol.node_ids.clone());
             for nid in expanded {
-                if let Some(node) = work.find_node(nid) {
+                if let Some(&node) = node_map.get(&nid) {
                     collect_source_captions(&node.blocks, &mut source_captions);
                 }
             }

@@ -57,12 +57,14 @@ pub(super) fn is_html_void_tag(tag: &str) -> bool {
 }
 
 pub(super) fn is_hidden_element(e: &BytesStart<'_>) -> bool {
-    for attr in e.attributes().flatten() {
+    let mut seen_style = false;
+    for attr in e.attributes().with_checks(false).flatten() {
         let k = local_name(attr.key.as_ref());
         if k.eq_ignore_ascii_case("hidden") {
             return true;
         }
-        if k.eq_ignore_ascii_case("style") {
+        if k.eq_ignore_ascii_case("style") && !seen_style {
+            seen_style = true;
             let v = attr.value.as_ref().to_ascii_lowercase();
             for decl in v.split(';') {
                 if let Some((prop, val)) = decl.split_once(':')

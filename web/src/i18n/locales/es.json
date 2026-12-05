@@ -1701,6 +1701,8 @@
   "warn.editLostRuby": "La edición cubrió {count} anotación(es) ruby y las reemplazó por texto plano. Usa el modo Marcado para conservarlas.",
   "warn.editLostFootnotes": "La edición cubrió {count} nota(s) al pie en línea y las convirtió en texto plano. Usa el modo Marcado para conservarlas.",
   "warn.editFallbackPlain": "No se pudo conservar parcialmente el formato del bloque y se reemplazó por texto plano. Usa el modo Marcado para editar sin pérdida.",
+  "warn.editMaskedCaption": "Pie de imagen original guardado, pero la imagen «{id}» tiene una sustitución de pie activa. Actualízala o elige Usar original en Ilustraciones para mostrar este cambio.",
+  "warn.editHiddenImageCaption": "Pie de imagen original guardado, pero la imagen «{id}» está oculta. Cambia su ubicación en Ilustraciones para mostrar este cambio.",
   "errors.payloadTooLarge": "Este archivo o solicitud supera el tamaño máximo permitido.",
   "errors.requestTimeout": "La solicitud agotó el tiempo de espera antes de completarse. Inténtalo de nuevo.",
   "errors.signatureIndexMin": "El número de cuadernillo debe ser al menos 1.",

@@ -1701,6 +1701,8 @@
   "warn.editLostRuby": "Edit overlapped {count} ruby annotation(s) and replaced them with plain text. Use Markup mode to keep annotations intact.",
   "warn.editLostFootnotes": "Edit overlapped {count} inline footnote(s) and flattened them to plain text. Use Markup mode to keep footnotes intact.",
   "warn.editFallbackPlain": "Block formatting could not be partially preserved and was replaced with plain text. Use Markup mode for lossless inline edits.",
+  "warn.editMaskedCaption": "Source caption saved, but image \"{id}\" has an active caption override. Update it or choose Use original in Illustrations to show this change.",
+  "warn.editHiddenImageCaption": "Source caption saved, but image \"{id}\" is hidden. Change its placement in Illustrations to show this change.",
   "errors.payloadTooLarge": "This file or request exceeds the maximum allowed size.",
   "errors.requestTimeout": "The request timed out before finishing. Try again.",
   "errors.signatureIndexMin": "Signature number must be at least 1.",

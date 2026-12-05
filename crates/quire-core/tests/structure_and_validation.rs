@@ -979,3 +979,74 @@ fn core_validation_formats_extreme_floats_compactly() {
     .unwrap_err();
     assert_compact(preview_err, "1e308");
 }
+
+#[test]
+fn large_3000_chapter_structure_ops_and_dense_running_headers_stay_linear_and_accurate() {
+    // 1. 3,000-chapter book partitioned across 30 physical volumes exercises Project::validate,
+    //    group_literary_nodes, set_physical_splits, and toggle_node_excluded without O(V*N)/O(M*N).
+    let work = make_flat_work(3_000, 10);
+    let mut session = common::make_session(work, false).unwrap();
+
+    let group_ids: Vec<NodeId> = (1..=100).map(NodeId).collect();
+    let container_id = session
+        .group_literary(NodeKind::Volume, "Arc 1".into(), &group_ids)
+        .expect("group 100 chapters cleanly");
+
+    let mut specs = Vec::with_capacity(30);
+    specs.push(PhysicalSplitSpec {
+        title: "Book 1".into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![container_id],
+        include_toc: Some(false),
+        toc: None,
+    });
+    for b in 1..30u32 {
+        let start = b * 100 + 1;
+        let end = (b + 1) * 100;
+        specs.push(PhysicalSplitSpec {
+            title: format!("Book {}", b + 1),
+            subtitle: None,
+            author_line: None,
+            node_ids: (start..=end).map(NodeId).collect(),
+            include_toc: Some(false),
+            toc: None,
+        });
+    }
+    let vols = session
+        .set_physical_splits(specs)
+        .expect("30-volume split succeeds");
+    assert_eq!(vols.len(), 30);
+    session
+        .project()
+        .unwrap()
+        .validate()
+        .expect("valid project");
+
+    assert!(session.toggle_node_excluded(NodeId(1500)).unwrap());
+    assert!(!session.toggle_node_excluded(NodeId(1500)).unwrap());
+    session.project().unwrap().validate().expect("still valid");
+
+    // 2. Chapter-dense compile with Recto chapter starts and running headers exercises binary-search
+    //    marker lookups on blank verso pages, chapter openers, and odd continuation pages.
+    let dense_work = make_flat_work(40, 260);
+    let Some(mut dense_sess) = common::make_session(dense_work, true) else {
+        return;
+    };
+    dense_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                running_headers: Some(true),
+                chapter_start: Some(quire_core::model::ChapterStart::Recto),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag = dense_sess.compile_and_inspect(1).unwrap();
+    assert!(
+        diag.total_pages >= 80,
+        "expected >=80 pages, got {}",
+        diag.total_pages
+    );
+}

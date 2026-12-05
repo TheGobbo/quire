@@ -495,7 +495,7 @@ impl Project {
         }
 
         let work_assets = self.work().map(|w| &w.assets);
-        match &self.source {
+        let work_node_map: Option<HashMap<NodeId, &LiteraryNode>> = match &self.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 if self.volumes.len() != 1 {
                     return Err(format!(
@@ -526,24 +526,26 @@ impl Project {
                 if pdf.bytes.is_empty() {
                     return Err("PDF project is missing source PDF bytes".into());
                 }
+                None
             }
             ProjectSource::Literary(work) => {
-                fn check_unique_node_ids(
-                    nodes: &[LiteraryNode],
-                    seen: &mut HashSet<NodeId>,
+                fn index_unique_nodes<'a>(
+                    nodes: &'a [LiteraryNode],
+                    map: &mut HashMap<NodeId, &'a LiteraryNode>,
                 ) -> Result<(), String> {
                     for node in nodes {
-                        if !seen.insert(node.id) {
+                        if map.insert(node.id, node).is_some() {
                             return Err(format!("duplicate node_id {} in work tree", node.id.0));
                         }
-                        check_unique_node_ids(&node.children, seen)?;
+                        index_unique_nodes(&node.children, map)?;
                     }
                     Ok(())
                 }
-                let mut seen_tree_ids = HashSet::new();
-                check_unique_node_ids(&work.tree, &mut seen_tree_ids)?;
+                let mut map = HashMap::new();
+                index_unique_nodes(&work.tree, &mut map)?;
+                Some(map)
             }
-        }
+        };
 
         for (aid, spec) in &self.image_overrides {
             let in_work = work_assets.is_some_and(|a| a.get(aid).is_some());
@@ -606,9 +608,12 @@ impl Project {
                         ));
                     }
                 }
-                ProjectSource::Literary(work) => {
+                ProjectSource::Literary(_) => {
+                    let node_map = work_node_map
+                        .as_ref()
+                        .expect("literary source always builds work_node_map");
                     for &nid in vol.layout.chapter_overrides.keys() {
-                        if work.find_node(nid).is_none() {
+                        if !node_map.contains_key(&nid) {
                             return Err(format!(
                                 "volume {} chapter_overrides references unknown node_id {}",
                                 vol.id, nid.0
@@ -616,7 +621,7 @@ impl Project {
                         }
                     }
                     for &nid in vol.layout.divider_page_assets.keys() {
-                        if work.find_node(nid).is_none() {
+                        if !node_map.contains_key(&nid) {
                             return Err(format!(
                                 "volume {} divider_page_assets references unknown node_id {}",
                                 vol.id, nid.0
@@ -624,7 +629,7 @@ impl Project {
                         }
                     }
                     for &nid in vol.layout.divider_page_framings.keys() {
-                        if work.find_node(nid).is_none() {
+                        if !node_map.contains_key(&nid) {
                             return Err(format!(
                                 "volume {} divider_page_framings references unknown node_id {}",
                                 vol.id, nid.0
@@ -632,7 +637,7 @@ impl Project {
                         }
                     }
                     for (&nid, indices) in &vol.layout.keep_with_next_blocks {
-                        let Some(node) = work.find_node(nid) else {
+                        let Some(&node) = node_map.get(&nid) else {
                             return Err(format!(
                                 "volume {} keep_with_next_blocks references unknown node_id {}",
                                 vol.id, nid.0
@@ -653,7 +658,7 @@ impl Project {
                     if vol.node_ids.is_empty() {
                         return Err(format!("volume {} has empty node_ids", vol.id));
                     }
-                    let expanded = work.expand_node_ids(&vol.node_ids)?;
+                    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)?;
                     if expanded.is_empty() {
                         return Err(format!("volume {} resolved to zero content nodes", vol.id));
                     }

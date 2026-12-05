@@ -1701,6 +1701,8 @@
   "warn.editLostRuby": "Die Bearbeitung hat {count} Ruby-Annotation(en) überschnitten und in Klartext umgewandelt. Für verlustfreie Bearbeitung den Modus Auszeichnung nutzen.",
   "warn.editLostFootnotes": "Die Bearbeitung hat {count} Fußnote(n) überschnitten und in Klartext umgewandelt. Für verlustfreie Bearbeitung den Modus Auszeichnung nutzen.",
   "warn.editFallbackPlain": "Die Blockformatierung konnte nicht teilweise erhalten werden und wurde durch Klartext ersetzt. Für verlustfreie Bearbeitung den Modus Auszeichnung nutzen.",
+  "warn.editMaskedCaption": "Quellbildunterschrift gespeichert, aber das Bild „{id}“ hat eine aktive benutzerdefinierte Bildunterschrift. Aktualisiere sie oder wähle Original unter Abbildungen, um diese Änderung anzuzeigen.",
+  "warn.editHiddenImageCaption": "Quellbildunterschrift gespeichert, aber das Bild „{id}“ ist ausgeblendet. Ändere seine Platzierung unter Abbildungen, um diese Änderung anzuzeigen.",
   "errors.payloadTooLarge": "Diese Datei oder Anfrage überschreitet die zulässige Höchstgröße.",
   "errors.requestTimeout": "Die Anfrage hat das Zeitlimit überschritten. Bitte erneut versuchen.",
   "errors.signatureIndexMin": "Die Lagennummer muss mindestens 1 sein.",

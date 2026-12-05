@@ -75,7 +75,7 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 
 /// Skip Browser-WASM-only artifacts when embedding the Studio UI inside the native Rust binary.
 /// Local Native Mode calls the in-process Rust engine directly and uses system/local fonts, so
-/// shipping the ~25 MB WASM module + static browser fonts inside `quire` would be pure dead weight.
+/// shipping the Browser WASM module + static browser fonts inside `quire` would be pure dead weight.
 /// The marketing landing page is web-only too: `index.html`, its localized copies
 /// (`pt-br/index.html`, `es/index.html`, `fr/index.html`, `de/index.html`), and the locale script
 /// they load. `sw.js` is never registered natively, and a baked-in `release.json` would go stale:

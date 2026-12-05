@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::importer::postprocess::is_collapsible_ws;
-use crate::model::{AssetId, DropCapStyle, Inline, LayoutSpec};
-use crate::typeset::fonts::is_cursive_joining_char;
+use crate::model::{AssetId, DropCapStyle, Inline, LayoutSpec, TextDirection};
+use crate::typeset::fonts::{is_cursive_joining_char, is_rtl_script_char};
 
 use super::assets::PreparedAsset;
 use super::inlines::{
@@ -45,8 +45,15 @@ pub(super) fn try_emit_drop_cap_paragraph(
         .iter()
         .filter(|t| matches!(t, DropCapToken::Word { .. }))
         .count();
-    // Never break a cursive-joining initial letter (e.g. Arabic/Syriac) away from its word.
-    if is_cursive_joining_char(initial_letter) || word_count < 5 {
+    // Never break a cursive-joining initial letter (e.g. Arabic/Syriac) away from its word,
+    // and never split an opening word whose script direction opposes the layout's `text_direction`
+    // (e.g. an RTL Hebrew opening word in an LTR book, where placing the first logical letter on
+    // the left edge would detach it to the visual end of the word).
+    let dir_mismatch = match layout.text_direction {
+        TextDirection::Ltr => is_rtl_script_char(initial_letter),
+        TextDirection::Rtl => !is_rtl_script_char(initial_letter),
+    };
+    if is_cursive_joining_char(initial_letter) || dir_mismatch || word_count < 5 {
         return false;
     }
 

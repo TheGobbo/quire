@@ -1,8 +1,15 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use quire_core::importer::ImportError;
 use quire_core::model::{Inline, count_script_words};
 
 /// Maximum literary nodes (sections/chapters) accepted in a single EPUB import.
 pub(crate) const MAX_EPUB_NODES: usize = 20_000;
+/// Maximum spine `<itemref>` entries accepted in a single EPUB OPF.
+pub(crate) const MAX_EPUB_SPINE_ITEMS: usize = 20_000;
+/// Maximum manifest `<item>` entries accepted in a single EPUB OPF.
+pub(crate) const MAX_EPUB_MANIFEST_ITEMS: usize = 40_000;
 /// Maximum structural blocks (paragraphs, headings, list items, table rows, images, etc.) across an EPUB.
 /// Sized for dialogue-heavy multi-million-word serials (~10 words/paragraph) while still stopping
 /// multi-million-block `<p>` bombs early during streaming parse.
@@ -11,6 +18,167 @@ pub(crate) const MAX_EPUB_BLOCKS: usize = 500_000;
 pub(crate) const MAX_EPUB_INLINES: usize = 2_000_000;
 /// Maximum words across an EPUB (> 11x the 450,000-word single-volume compile limit).
 pub(crate) const MAX_EPUB_WORDS: usize = 5_000_000;
+/// Maximum byte length of a single archive entry path or resolved internal EPUB path.
+pub(crate) const MAX_EPUB_PATH_BYTES: usize = 2048;
+/// Maximum cumulative bytes stored across OPF manifest IDs and resolved paths.
+pub(crate) const MAX_EPUB_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum distinct corrupt/unreadable archive assets remembered per import.
+pub(crate) const MAX_FAILED_ASSETS: usize = 4096;
+/// Maximum cumulative UTF-8 text bytes across an EPUB (caps footnote/title-cloning amplification bombs).
+pub(crate) const MAX_EPUB_TEXT_BYTES: usize = 48 * 1024 * 1024;
+/// Maximum cumulative spine itemref path work across an EPUB (caps repeated long-path spine DoS).
+pub(crate) const MAX_EPUB_SPINE_WORK: usize = 16 * 1024 * 1024;
+/// Maximum cumulative internal path-resolution bytes across `<img>` and `<a href>` elements.
+pub(crate) const MAX_EPUB_PATH_WORK: usize = 32 * 1024 * 1024;
+/// Maximum TOC entries parsed from NCX or EPUB 3 Nav.
+pub(crate) const MAX_EPUB_TOC_ENTRIES: usize = 50_000;
+/// Maximum cumulative UTF-8 bytes stored across parsed TOC entries (labels, paths, fragments).
+pub(crate) const MAX_EPUB_TOC_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum total complex CSS alignment matching work units across an entire EPUB import
+/// (shared across all spine documents and repeated itemrefs) before falling back to simple rules.
+pub(crate) const MAX_EPUB_COMPLEX_CSS_WORK: usize = 1_000_000;
+
+/// Maximum per-item import warnings retained before summarizing overflow.
+pub(crate) const MAX_IMPORT_WARNINGS: usize = 256;
+/// Maximum byte length of a single import warning message.
+const MAX_WARNING_BYTES: usize = 512;
+/// Maximum byte length of a single path embedded inside an import warning.
+const MAX_WARNING_PATH_BYTES: usize = 160;
+
+/// Truncates `s` to at most `max_bytes` on a UTF-8 char boundary, appending `"..."` if truncated.
+pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> Cow<'_, str> {
+    if s.len() <= max_bytes {
+        return Cow::Borrowed(s);
+    }
+    let keep = max_bytes.saturating_sub(3);
+    let mut end = keep.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + 3);
+    out.push_str(&s[..end]);
+    out.push_str("...");
+    Cow::Owned(out)
+}
+
+/// Maximum byte length of a single formatted XML parse error message.
+const MAX_PARSE_ERROR_BYTES: usize = 512;
+
+/// Formats a `quick_xml::Error` with a bounded UTF-8 byte ceiling without allocating the full
+/// error display (which can otherwise echo multi-megabyte mismatched tag names).
+pub(crate) fn format_xml_error(prefix: &str, err: &quick_xml::Error) -> String {
+    struct BoundedFmt {
+        buf: String,
+        limit: usize,
+        truncated: bool,
+    }
+    impl std::fmt::Write for BoundedFmt {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            if self.truncated {
+                return Ok(());
+            }
+            let rem = self.limit.saturating_sub(self.buf.len());
+            if s.len() <= rem {
+                self.buf.push_str(s);
+            } else {
+                let keep = rem.saturating_sub(3);
+                let mut end = keep.min(s.len());
+                while end > 0 && !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.buf.push_str(&s[..end]);
+                self.buf.push_str("...");
+                self.truncated = true;
+            }
+            Ok(())
+        }
+    }
+    let mut out = BoundedFmt {
+        buf: String::with_capacity(256),
+        limit: MAX_PARSE_ERROR_BYTES,
+        truncated: false,
+    };
+    let _ = std::fmt::write(&mut out, format_args!("{}: {err}", short_path(prefix)));
+    out.buf
+}
+
+/// Truncates a source path or identifier for display inside import warnings and error messages,
+/// preserving both the prefix and trailing filename on UTF-8 boundaries.
+pub(crate) fn short_path(path: &str) -> Cow<'_, str> {
+    if path.len() <= MAX_WARNING_PATH_BYTES {
+        return Cow::Borrowed(path);
+    }
+    let budget = MAX_WARNING_PATH_BYTES.saturating_sub(3);
+    let head_budget = budget / 2;
+    let tail_budget = budget - head_budget;
+    let mut head_end = head_budget.min(path.len());
+    while head_end > 0 && !path.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = path.len().saturating_sub(tail_budget).max(head_end);
+    while tail_start < path.len() && !path.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let mut out = String::with_capacity(head_end + 3 + (path.len() - tail_start));
+    out.push_str(&path[..head_end]);
+    out.push_str("...");
+    out.push_str(&path[tail_start..]);
+    Cow::Owned(out)
+}
+
+/// Bounded, deduplicated collector for non-fatal EPUB import warnings.
+///
+/// Caps per-item warnings at `MAX_IMPORT_WARNINGS` (skipping message formatting once full) and
+/// truncates individual warnings to `MAX_WARNING_BYTES`, while always allowing book-level summary
+/// warnings via `push_summary`.
+#[derive(Debug, Default)]
+pub(crate) struct ImportWarningLog {
+    entries: Vec<String>,
+    seen: HashSet<String>,
+    per_item_count: usize,
+    omitted_count: usize,
+}
+
+impl ImportWarningLog {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a per-item warning (missing image, duplicate spine ref, encoding fallback, etc.).
+    /// Skips invoking `make` once `MAX_IMPORT_WARNINGS` unique per-item warnings are stored.
+    pub(crate) fn push_with(&mut self, make: impl FnOnce() -> String) {
+        if self.per_item_count >= MAX_IMPORT_WARNINGS {
+            self.omitted_count = self.omitted_count.saturating_add(1);
+            return;
+        }
+        let raw = make();
+        let msg = truncate_utf8(&raw, MAX_WARNING_BYTES).into_owned();
+        if self.seen.insert(msg.clone()) {
+            self.per_item_count += 1;
+            self.entries.push(msg);
+        }
+    }
+
+    /// Records a book-level summary warning (vertical writing mode, DRM, complex-CSS budget,
+    /// language override, RTL note), bypassing the per-item warning cap so critical notices are
+    /// never crowded out by hundreds of missing-image warnings.
+    pub(crate) fn push_summary(&mut self, msg: impl AsRef<str>) {
+        let bounded = truncate_utf8(msg.as_ref(), MAX_WARNING_BYTES).into_owned();
+        if self.seen.insert(bounded.clone()) {
+            self.entries.push(bounded);
+        }
+    }
+
+    pub(crate) fn into_vec(mut self) -> Vec<String> {
+        if self.omitted_count > 0 {
+            self.entries.push(format!(
+                "... and {} additional import warning(s) omitted",
+                self.omitted_count
+            ));
+        }
+        self.entries
+    }
+}
 
 /// Incremental content budget shared across all spine XHTML files during EPUB import.
 /// Enforced during streaming XML parsing so pathological EPUBs abort before accumulating
@@ -21,6 +189,14 @@ pub(crate) struct ImportContentBudget {
     blocks: usize,
     inlines: usize,
     words: usize,
+    text_bytes: usize,
+    spine_work: usize,
+    path_work: usize,
+    toc_entries: usize,
+    toc_bytes: usize,
+    complex_css_work: usize,
+    complex_css_exhausted: bool,
+    complex_css_warning_emitted: bool,
 }
 
 impl ImportContentBudget {
@@ -90,10 +266,96 @@ impl ImportContentBudget {
         Ok(())
     }
 
+    pub(crate) fn add_text_bytes(&mut self, bytes: usize) -> Result<(), ImportError> {
+        let next = self.text_bytes.saturating_add(bytes);
+        if next > MAX_EPUB_TEXT_BYTES {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {} MiB of text); split the source EPUB into smaller files first",
+                MAX_EPUB_TEXT_BYTES / (1024 * 1024)
+            )));
+        }
+        self.text_bytes = next;
+        Ok(())
+    }
+
+    pub(crate) fn add_spine_work(&mut self, units: usize) -> Result<(), ImportError> {
+        let next = self.spine_work.saturating_add(units);
+        if next > MAX_EPUB_SPINE_WORK {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {} MiB of spine path work); simplify or split the source EPUB first",
+                MAX_EPUB_SPINE_WORK / (1024 * 1024)
+            )));
+        }
+        self.spine_work = next;
+        Ok(())
+    }
+
+    pub(crate) fn add_path_work(&mut self, bytes: usize) -> Result<(), ImportError> {
+        let next = self.path_work.saturating_add(bytes);
+        if next > MAX_EPUB_PATH_WORK {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {} MiB of internal path resolution); simplify or split the source EPUB first",
+                MAX_EPUB_PATH_WORK / (1024 * 1024)
+            )));
+        }
+        self.path_work = next;
+        Ok(())
+    }
+
+    pub(crate) fn add_toc_entry(&mut self, bytes: usize) -> Result<(), ImportError> {
+        let next_entries = self.toc_entries.saturating_add(1);
+        if next_entries > MAX_EPUB_TOC_ENTRIES {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {MAX_EPUB_TOC_ENTRIES} table of contents entries); simplify or split the source EPUB first"
+            )));
+        }
+        let next_bytes = self.toc_bytes.saturating_add(bytes);
+        if next_bytes > MAX_EPUB_TOC_BYTES {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {} MiB of table of contents data); simplify or split the source EPUB first",
+                MAX_EPUB_TOC_BYTES / (1024 * 1024)
+            )));
+        }
+        self.toc_entries = next_entries;
+        self.toc_bytes = next_bytes;
+        Ok(())
+    }
+
+    pub(crate) fn is_complex_css_exhausted(&self) -> bool {
+        self.complex_css_exhausted
+    }
+
+    /// Charges `units` against the import-wide complex CSS matching budget. Returns `false` once
+    /// the budget is exhausted so callers fall back to simple `.class` / `tag.class` rules.
+    pub(crate) fn meter_complex_css(&mut self, units: usize) -> bool {
+        if self.complex_css_exhausted {
+            return false;
+        }
+        let next = self.complex_css_work.saturating_add(units);
+        if next > MAX_EPUB_COMPLEX_CSS_WORK {
+            self.complex_css_work = MAX_EPUB_COMPLEX_CSS_WORK;
+            self.complex_css_exhausted = true;
+            return false;
+        }
+        self.complex_css_work = next;
+        true
+    }
+
+    /// Returns `true` at most once per EPUB import when the complex CSS budget has been exhausted.
+    pub(crate) fn take_complex_css_warning(&mut self) -> bool {
+        if self.complex_css_exhausted && !self.complex_css_warning_emitted {
+            self.complex_css_warning_emitted = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Streams word counting across large text nodes in strictly O(n) time so a single
     /// multi-megabyte paragraph aborts as soon as `MAX_EPUB_WORDS` is exceeded and a long
     /// whitespace-free run never degrades to O(n^2) scanning.
     pub(crate) fn add_text_words(&mut self, text: &str) -> Result<(), ImportError> {
+        self.add_text_bytes(text.len())?;
         const CHUNK_BYTES: usize = 64 * 1024;
         const MAX_WS_LOOKAHEAD: usize = 1024;
         let mut rest = text;
@@ -133,6 +395,20 @@ pub(crate) fn count_inline_nodes(inlines: &[Inline]) -> usize {
             | Inline::Subscript(_)
             | Inline::Ruby { .. }
             | Inline::LineBreak => 1,
+        })
+        .sum()
+}
+
+pub(crate) fn count_inline_bytes(inlines: &[Inline]) -> usize {
+    inlines
+        .iter()
+        .map(|inl| match inl {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => s.len(),
+            Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+                count_inline_bytes(children)
+            }
+            Inline::Ruby { base, annotation } => base.len() + annotation.len(),
+            Inline::LineBreak => 1,
         })
         .sum()
 }

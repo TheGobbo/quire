@@ -602,3 +602,350 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
     // Smart typography handles closing quote after trailing space ("2. " -> “2. ”).
     assert_eq!(quire_core::edit::smarten_text("\"2. \""), "“2. ”");
 }
+
+#[test]
+fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning() {
+    let fig_a = AssetId("fig-a.png".into());
+    let fig_hidden = AssetId("fig-hidden.png".into());
+    let fig_paired = AssetId("fig-paired.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert("fig-a.png", "image/png", vec![1, 2, 3]);
+    assets.insert("fig-hidden.png", "image/png", vec![4, 5, 6]);
+    assets.insert("fig-paired.png", "image/png", vec![7, 8, 9]);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Caption Test".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: fig_a.clone(),
+                        alt: "Alt".into(),
+                        caption: Some("Original \"colour\" caption".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_hidden.clone(),
+                        alt: String::new(),
+                        caption: Some("Hidden \"colour\" caption".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_paired.clone(),
+                        alt: String::new(),
+                        caption: None,
+                    },
+                    Block::paragraph(vec![Inline::Text(
+                        "Fig. 1. Original paired caption.".into(),
+                    )]),
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![
+                    // Repeated image reference must not be double-edited in `caption_override`.
+                    Block::Image {
+                        asset_id: fig_a.clone(),
+                        alt: "Alt".into(),
+                        caption: Some("Original \"colour\" caption".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, false).unwrap();
+
+    session
+        .configure_image(
+            fig_a.clone(),
+            quire_core::model::ImageSpecPatch {
+                caption_override: Some(Some("Override \"colour\" -- plate...".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .configure_image(
+            fig_hidden.clone(),
+            quire_core::model::ImageSpecPatch {
+                caption_override: Some(Some(String::new())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .configure_image(
+            fig_paired.clone(),
+            quire_core::model::ImageSpecPatch {
+                caption_override: Some(Some("Custom override caption".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 1. replace_text edits active caption_override once (skipping masked source caption, blank
+    //    override, and duplicate asset occurrence), supports dry-run and undo, and rejects
+    //    oversized override replacements atomically.
+    let dry = session
+        .replace_text(None, "colour", "color", true, true, false)
+        .unwrap();
+    assert_eq!(dry.replacements, 1, "only active override once: {dry:?}");
+    assert_eq!(dry.samples.len(), 1);
+    assert!(dry.samples[0].after.contains("Override \"color\""));
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override \"colour\" -- plate...")
+    );
+
+    // Dry-run AND apply both reject oversized caption_override replacements and name the image.
+    let too_long = "x".repeat(520);
+    let dry_err = session
+        .replace_text(None, "colour", &too_long, true, true, false)
+        .expect_err("dry-run must also reject oversized caption_override replacement");
+    assert!(
+        dry_err.to_string().contains("fig-a.png"),
+        "error should name asset: {dry_err}"
+    );
+    let apply_err = session
+        .replace_text(None, "colour", &too_long, true, false, false)
+        .expect_err("oversized caption_override replacement must be rejected atomically");
+    assert!(
+        apply_err.to_string().contains("fig-a.png"),
+        "error should name asset: {apply_err}"
+    );
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override \"colour\" -- plate...")
+    );
+
+    // Masked paired "Fig. 1." paragraph is skipped symmetrically by replace_text and smarten.
+    let masked_paired_rep = session
+        .replace_text(
+            None,
+            "Original paired",
+            "SHOULD NOT MATCH",
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        masked_paired_rep.replacements, 0,
+        "masked paired Fig. N paragraph must be skipped symmetrically with masked Block::Image.caption"
+    );
+
+    let real = session
+        .replace_text(None, "colour", "color", true, false, false)
+        .unwrap();
+    assert_eq!(real.replacements, 1);
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override \"color\" -- plate...")
+    );
+    session.undo().unwrap();
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override \"colour\" -- plate...")
+    );
+
+    // 2. apply_smart_typography curls quotes, dashes, and ellipsis inside active caption_override
+    //    once, stays idempotent, and supports undo.
+    let smart_dry = session.apply_smart_typography(None, true).unwrap();
+    assert_eq!(smart_dry.blocks_modified, 1);
+    assert!(smart_dry.substitutions >= 4);
+
+    let smart_real = session.apply_smart_typography(None, false).unwrap();
+    assert_eq!(smart_real.blocks_modified, 1);
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override “colour” — plate…")
+    );
+    let smart_again = session.apply_smart_typography(None, true).unwrap();
+    assert_eq!(smart_again.substitutions, 0, "must be idempotent");
+    session.undo().unwrap();
+    assert_eq!(
+        session.project().unwrap().image_overrides[&fig_a]
+            .caption_override
+            .as_deref(),
+        Some("Override \"colour\" -- plate...")
+    );
+
+    // 3. edit_block emits an explicit warning when editing a Block::Image source caption OR a
+    //    paired "Fig. N" paragraph masked by an active caption_override, stays silent on no-ops
+    //    and un-pairing edits, and warns when an edit turns a paragraph into a masked Fig. N.
+    let img_noop = session
+        .edit_block(NodeId(1), 0, "Original \"colour\" caption".into())
+        .unwrap();
+    assert!(!img_noop.changed);
+    assert!(
+        img_noop.warnings.is_empty(),
+        "no-op image caption edit must not emit masked warning: {:?}",
+        img_noop.warnings
+    );
+
+    let img_edit = session
+        .edit_block(NodeId(1), 0, "Updated source caption".into())
+        .unwrap();
+    assert!(img_edit.changed);
+    assert!(
+        img_edit
+            .warnings
+            .iter()
+            .any(|w| w.contains("caption_override") && w.contains("fig-a.png")),
+        "expected masking warning for Block::Image edit, got {:?}",
+        img_edit.warnings
+    );
+
+    let unpair_edit = session
+        .edit_block(
+            NodeId(1),
+            3,
+            "Ordinary prose no longer paired as a caption.".into(),
+        )
+        .unwrap();
+    assert!(unpair_edit.changed);
+    assert!(
+        unpair_edit.warnings.is_empty(),
+        "un-pairing edit must not emit false masking warning: {:?}",
+        unpair_edit.warnings
+    );
+
+    let repair_edit = session
+        .edit_block(NodeId(1), 3, "Fig. 1. Re-paired masked caption.".into())
+        .unwrap();
+    assert!(repair_edit.changed);
+    assert!(
+        repair_edit
+            .warnings
+            .iter()
+            .any(|w| w.contains("caption_override") && w.contains("fig-paired.png")),
+        "editing a paragraph into a masked Fig. N caption must warn, got {:?}",
+        repair_edit.warnings
+    );
+
+    // 4. N4 + N5: is_short_figure_caption accepts classical plate/supplementary labels while
+    //    rejecting prose like "Figure 8 knots are tied by sailors.", and hiding an image skips
+    //    its own caption and paired caption symmetrically in replace_text, smarten, and edit_block.
+    for caption in [
+        "PLATE IV.\u{2014}The Scriptorium.",
+        "Plate A",
+        "Plate C",
+        "Plate IIa",
+        "Figure A-1",
+        "Figure S1",
+        "Figure S1: Supplementary map",
+        "Figure 3 (above)",
+        "Figure 3 (above): Apparatus",
+        "Figure 3 (a) The cross section",
+        "Figure 3(a): The valve open",
+        "Figure 3(a)",
+        "Fig. 1. The Castle",
+        "Illus. Frontispiece",
+        "Figure 2 Portrait of the Author",
+        "Figure 1.2 A typical arrangement of the hull.",
+        "Fig 1 The castle at sunset.",
+        "Plate IV Frontispiece",
+        "Plate IV The Scriptorium.",
+        "Figure 3 Cross Section",
+        "Figure 3: Professor Jones drew from memory.",
+        "Figure 3. I have already described it.",
+    ] {
+        assert!(
+            quire_core::model::is_short_figure_caption(caption),
+            "expected caption match for {caption:?}"
+        );
+    }
+    for prose in [
+        "Plate armour was already obsolete by the seventeenth century.",
+        "Figure 8 knots are tied by sailors.",
+        "Figure 1 shows the results clearly.",
+        "Fig. 3 shows the apparatus clearly.",
+        "Figure 7, however, shows the results.",
+        "Figure 3 (above) shows the apparatus used in the trial.",
+        "Figure 3 (above), however, shows the results.",
+        "Figure 3(above) shows the apparatus used in the trial.",
+        "Figure 3(see note) shows the results.",
+        "Plate did not crack under heat.",
+        "Plate a dish for the guest.",
+        "Figure 2 I have already described in the last chapter.",
+        "Plate 3 I engraved myself.",
+        "Figure 2 He examined under a lens.",
+    ] {
+        assert!(
+            !quire_core::model::is_short_figure_caption(prose),
+            "expected prose rejection for {prose:?}"
+        );
+    }
+
+    // Hide fig-paired (clearing its caption_override first) and verify hidden symmetry AND that
+    // undelimited prose starting with "Figure N I ..." / "Figure N Professor ..." is NOT hidden.
+    session
+        .configure_image(
+            fig_paired.clone(),
+            quire_core::model::ImageSpecPatch {
+                placement: Some(quire_core::model::ImagePlacement::Hidden),
+                caption_override: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let hidden_rep = session
+        .replace_text(None, "Re-paired", "SHOULD NOT MATCH", true, false, false)
+        .unwrap();
+    assert_eq!(
+        hidden_rep.replacements, 0,
+        "hidden image paired caption must be skipped symmetrically by replace_text"
+    );
+    let hidden_edit = session
+        .edit_block(NodeId(1), 3, "Fig. 3. Still hidden".into())
+        .unwrap();
+    assert!(
+        hidden_edit
+            .warnings
+            .iter()
+            .any(|w| w.contains("hidden image") && w.contains("fig-paired.png")),
+        "editing paired caption of a hidden image must emit a warning: {:?}",
+        hidden_edit.warnings
+    );
+    let prose_after_hidden = session
+        .edit_block(
+            NodeId(1),
+            3,
+            "Figure 2 I have already described in the last chapter.".into(),
+        )
+        .unwrap();
+    assert!(
+        prose_after_hidden.warnings.is_empty(),
+        "undelimited prose after a hidden image must not be paired or warn: {:?}",
+        prose_after_hidden.warnings
+    );
+    let prose_rep = session
+        .replace_text(None, "last chapter", "previous chapter", true, false, false)
+        .unwrap();
+    assert_eq!(
+        prose_rep.replacements, 1,
+        "undelimited prose after hidden image must remain editable and visible"
+    );
+}

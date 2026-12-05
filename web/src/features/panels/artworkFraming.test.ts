@@ -231,10 +231,11 @@ describe('artworkFraming', () => {
     expect(captionFn).toContain(`max(${CAPTION_MIN_LEADING_GAP_PT})`);
     expect(captionFn).toContain(`(${CAPTION_FONT_PT} + leading_gap_pt)`);
 
-    const plateFn = imagesRust.slice(
-      imagesRust.indexOf('pub fn plate_frame_mm_with_caption'),
-      imagesRust.indexOf('pub fn plate_frame_mm('),
-    );
+    const plateStart = imagesRust.indexOf('pub fn plate_frame_mm_with_caption');
+    const plateEnd = imagesRust.indexOf('pub fn compute_effective_dpi(');
+    expect(plateStart).toBeGreaterThan(-1);
+    expect(plateEnd).toBeGreaterThan(plateStart);
+    const plateFn = imagesRust.slice(plateStart, plateEnd);
     expect(plateFn).toContain(`body_h * ${PLATE_MARGINS_NO_CAPTION_FILL}`);
     expect(plateFn).toContain(`body_h * ${PLATE_MARGINS_BASELINE_RESERVE_FRAC}`);
     expect(plateFn).toContain(`body_h * ${PLATE_MAX_RESERVE_FRAC}`);

@@ -2,11 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Block, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag};
+use crate::model::{
+    AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag,
+};
 
 use super::replace::{
     DiffSegment, SampleCursor, SampleWindow, TypographyDiffSample, sample_from_segments,
 };
+use super::{ImageCaptionState, image_caption_state, masked_paired_image_at};
 
 /// One rule of the smart-typography pass. Each substitution belongs to exactly one rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -88,11 +91,11 @@ pub struct NodeTypographyCount {
     pub substitutions: usize,
 }
 
-/// Applies (or previews when `dry_run = true`) craft bookbinding smart typography cleanup.
-/// Expands container IDs in `scope`, runs only `opts.rules` when given, and guarantees strict
-/// idempotency for every subset of rules.
+/// Applies (or previews when `dry_run = true`) smart typography across text blocks, titles, and
+/// active `caption_override` entries for visible images appearing in scope.
 pub fn apply_smart_typography(
     work: &mut Work,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     scope: Option<&[NodeId]>,
     dry_run: bool,
     opts: &SmartTypographyOptions,
@@ -117,10 +120,14 @@ pub fn apply_smart_typography(
     let mut pass = SmartPass::new(lang.as_deref(), RuleMask::from_rules(opts.rules.as_deref()));
     pass.write = !dry_run;
     let mut cursor = SampleCursor::new(opts.samples);
+    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
 
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         nodes: &mut [LiteraryNode],
         scope: Option<&HashSet<NodeId>>,
+        image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+        handled_overrides: &mut HashSet<AssetId>,
         pass: &mut SmartPass,
         cursor: &mut SampleCursor,
         report: &mut TypographyCleanReport,
@@ -146,9 +153,17 @@ pub fn apply_smart_typography(
                     node_subs += n;
                 }
 
-                for (bidx, block) in node.blocks.iter_mut().enumerate() {
+                for bidx in 0..node.blocks.len() {
+                    if masked_paired_image_at(&node.blocks, bidx, image_overrides).is_some() {
+                        continue;
+                    }
                     pass.begin(cursor.wants(node.id));
-                    let n = smarten_block(block, pass);
+                    let n = smarten_block(
+                        &mut node.blocks[bidx],
+                        image_overrides,
+                        handled_overrides,
+                        pass,
+                    );
                     if n == 0 {
                         continue;
                     }
@@ -178,13 +193,23 @@ pub fn apply_smart_typography(
                     });
                 }
             }
-            walk(&mut node.children, scope, pass, cursor, report);
+            walk(
+                &mut node.children,
+                scope,
+                image_overrides,
+                handled_overrides,
+                pass,
+                cursor,
+                report,
+            );
         }
     }
 
     walk(
         &mut work.tree,
         expanded_scope.as_ref(),
+        image_overrides,
+        &mut handled_overrides,
         &mut pass,
         &mut cursor,
         &mut report,
@@ -649,7 +674,12 @@ fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
 
 /// Smartens every text leaf of `block`, visiting them in `Block::plain_text` order so a traced
 /// sample reads like the Text view. Returns the substitution count.
-fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
+fn smarten_block(
+    block: &mut Block,
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &mut HashSet<AssetId>,
+    pass: &mut SmartPass,
+) -> usize {
     match block {
         Block::Paragraph {
             content: inlines, ..
@@ -660,11 +690,16 @@ fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
         Block::SceneBreak => 0,
         Block::BlockQuote(blocks) => {
             let mut n = 0;
-            for (idx, b) in blocks.iter_mut().enumerate() {
-                if idx > 0 {
+            let mut emitted_any = false;
+            for idx in 0..blocks.len() {
+                if masked_paired_image_at(blocks, idx, image_overrides).is_some() {
+                    continue;
+                }
+                if emitted_any {
                     pass.literal("\n");
                 }
-                n += smarten_block(b, pass);
+                n += smarten_block(&mut blocks[idx], image_overrides, handled_overrides, pass);
+                emitted_any = true;
             }
             n
         }
@@ -715,14 +750,30 @@ fn smarten_block(block: &mut Block, pass: &mut SmartPass) -> usize {
             caption,
         } => {
             pass.literal(&format!("[Image: {}]", asset_id.0));
-            if let Some(c) = caption {
-                pass.literal(": ");
-                pass.leaf(c)
-            } else {
-                if !alt.is_empty() {
-                    pass.literal(&format!(" (alt: {alt})"));
+            match image_caption_state(image_overrides, asset_id) {
+                ImageCaptionState::Hidden => 0,
+                ImageCaptionState::Override(ov) => {
+                    if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
+                        return 0;
+                    }
+                    let ov_mut = image_overrides
+                        .get_mut(asset_id)
+                        .and_then(|s| s.caption_override.as_mut())
+                        .expect("override present");
+                    pass.literal(": ");
+                    pass.leaf(ov_mut)
                 }
-                0
+                ImageCaptionState::Source => {
+                    if let Some(c) = caption {
+                        pass.literal(": ");
+                        pass.leaf(c)
+                    } else {
+                        if !alt.is_empty() {
+                            pass.literal(&format!(" (alt: {alt})"));
+                        }
+                        0
+                    }
+                }
             }
         }
     }

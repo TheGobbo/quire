@@ -379,14 +379,80 @@ pub fn is_toc_title(title: &str) -> bool {
     )
 }
 
+/// Iterates lowercase path tokens split on directory and punctuation boundaries, stripping
+/// trailing file extensions from the basename and leading/trailing digits from each token
+/// (e.g. `OEBPS/01_cover-page.xhtml` -> `oebps`, `cover`, `page`; `discovery.xhtml` -> `discovery`).
+fn path_tokens(path: &str) -> Vec<String> {
+    let lower = path.to_ascii_lowercase();
+    let segments: Vec<&str> = lower.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let last_idx = segments.len().saturating_sub(1);
+    let mut tokens = Vec::new();
+    for (idx, seg) in segments.into_iter().enumerate() {
+        let base = if idx == last_idx {
+            seg.rsplit_once('.')
+                .filter(|(_, ext)| matches!(*ext, "xhtml" | "html" | "htm" | "xml"))
+                .map(|(stem, _)| stem)
+                .unwrap_or(seg)
+        } else {
+            seg
+        };
+        for raw in base.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let trimmed = raw.trim_matches(|c: char| c.is_ascii_digit());
+            if !trimmed.is_empty() {
+                tokens.push(trimmed.to_string());
+            }
+        }
+    }
+    tokens
+}
+
+const COVER_PATH_TOKENS: &[&str] = &[
+    "cover",
+    "coverpage",
+    "coverpg",
+    "coverimage",
+    "coverimg",
+    "frontcover",
+    "bookcover",
+    "backcover",
+];
+
+const TITLE_PATH_TOKENS: &[&str] = &[
+    "title",
+    "titlepage",
+    "titlepg",
+    "halftitle",
+    "halftitlepage",
+    "fronttitle",
+];
+
+const TOC_PATH_TOKENS: &[&str] = &["toc", "tocpage"];
+
+/// Returns `true` when `path` carries a standalone cover token (such as `cover.xhtml`,
+/// `front-cover.xhtml`, `coverimage.xhtml`, or `00_cover01.xhtml`), without false-matching words
+/// like `discovery.xhtml`.
+pub fn path_has_cover_token(path: &str) -> bool {
+    path_tokens(path)
+        .iter()
+        .any(|tok| COVER_PATH_TOKENS.contains(&tok.as_str()))
+}
+
 pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
     let p = path.to_ascii_lowercase();
     let t = title.to_ascii_lowercase();
+    let tokens = path_tokens(path);
+    let has_token = |wanted: &[&str]| tokens.iter().any(|tok| wanted.contains(&tok.as_str()));
+    let has_table_of_contents_path = p.contains("table-of-contents")
+        || p.contains("table_of_contents")
+        || tokens
+            .windows(3)
+            .any(|w| w[0] == "table" && w[1] == "of" && w[2] == "contents");
+    let file_name = p.rsplit(['/', '\\']).next().unwrap_or("");
 
-    if p.contains("cover")
-        || p.contains("title")
-        || p.contains("toc")
-        || p.contains("table-of-contents")
+    if has_token(COVER_PATH_TOKENS)
+        || has_token(TITLE_PATH_TOKENS)
+        || has_token(TOC_PATH_TOKENS)
+        || has_table_of_contents_path
         || t == "cover"
         || t == "\"cover\""
         || t == "half title"
@@ -397,13 +463,20 @@ pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t.contains("preface")
         || t.contains("author’s note")
         || t.contains("author's note")
-        || (is_first && p.contains("wrap"))
+        || (is_first && has_token(&["wrap"]))
     {
         return NodeKind::FrontMatter;
     }
 
-    if p.contains("notes.html")
-        || t == "notes"
+    if matches!(
+        file_name,
+        "notes.html"
+            | "notes.xhtml"
+            | "endnotes.html"
+            | "endnotes.xhtml"
+            | "footnotes.html"
+            | "footnotes.xhtml"
+    ) || t == "notes"
         || t.contains("gutenberg")
         || t.contains("license")
         || t == "index"
@@ -483,5 +556,71 @@ mod tests {
             collapse_inline_ws(input),
             "Alpha Beta Gamma\u{202F}! DeltaEnd"
         );
+    }
+
+    #[test]
+    fn classify_node_anchors_front_and_back_matter_path_tokens() {
+        use super::{classify_node, path_has_cover_token};
+        use crate::model::NodeKind;
+
+        for chapter_path in [
+            "OEBPS/discovery.xhtml",
+            "OEBPS/recovery.xhtml",
+            "OEBPS/untitled.xhtml",
+            "OEBPS/entitled.xhtml",
+            "OEBPS/protocol.xhtml",
+            "OEBPS/aristocracy.xhtml",
+            "OEBPS/unwrapped.xhtml",
+            "OEBPS/keynotes.html",
+        ] {
+            assert_eq!(
+                classify_node(chapter_path, "Chapter", true),
+                NodeKind::Chapter,
+                "{chapter_path} must remain Chapter"
+            );
+            assert!(
+                !path_has_cover_token(chapter_path),
+                "{chapter_path} must not match cover token"
+            );
+        }
+
+        for front_path in [
+            "OEBPS/cover.xhtml",
+            "OEBPS/00_cover01.xhtml",
+            "OEBPS/front-cover.xhtml",
+            "OEBPS/coverimage.xhtml",
+            "OEBPS/bookcover.xhtml",
+            "OEBPS/backcover.xhtml",
+            "OEBPS/titlepage.xhtml",
+            "OEBPS/titlepg.xhtml",
+            "OEBPS/half-title.xhtml",
+            "OEBPS/halftitlepage.xhtml",
+            "OEBPS/nav-toc.xhtml",
+            "OEBPS/tocpage.xhtml",
+            "OEBPS/table-of-contents.xhtml",
+        ] {
+            assert_eq!(
+                classify_node(front_path, "Section", false),
+                NodeKind::FrontMatter,
+                "{front_path} must classify as FrontMatter"
+            );
+        }
+        assert!(path_has_cover_token("OEBPS/00_cover01.xhtml"));
+        assert!(path_has_cover_token("OEBPS/coverimage.xhtml"));
+        assert_eq!(
+            classify_node("OEBPS/wrap0000.xhtml", "Image", true),
+            NodeKind::FrontMatter
+        );
+        for back_path in [
+            "OEBPS/notes.html",
+            "OEBPS/endnotes.html",
+            "OEBPS/footnotes.xhtml",
+        ] {
+            assert_eq!(
+                classify_node(back_path, "Endnotes", false),
+                NodeKind::BackMatter,
+                "{back_path} must classify as BackMatter"
+            );
+        }
     }
 }
