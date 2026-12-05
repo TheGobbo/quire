@@ -76,6 +76,7 @@ export function TypesetTab() {
         scrollRightLabel={t('ribbon.scrollRight')}
       >
         <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
+          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
             <QSelect
               compact
@@ -102,6 +103,7 @@ export function TypesetTab() {
               }}
             />
             {currentTrimPreset === 'custom' && (
+              // mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate)
               <div className={styles.ribbonRow}>
                 <QNumberInput
                   ariaLabel={t('typeset.trimWidth')}
@@ -131,6 +133,7 @@ export function TypesetTab() {
             )}
           </div>
 
+          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
             <div className={styles.ribbonRow}>
               <QNumberInput
@@ -190,6 +193,7 @@ export function TypesetTab() {
         <QToolbarSeparator />
 
         <QToolbarGroup label={t('typeset.group.type')} disabled={disabled}>
+          {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
             <QSelect
               compact

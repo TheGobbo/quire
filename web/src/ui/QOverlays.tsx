@@ -48,11 +48,16 @@ const PERSISTENT_OVERLAY_SELECTORS = [
 ];
 export const PERSISTENT_OVERLAY_QUERY = PERSISTENT_OVERLAY_SELECTORS.join(', ');
 /**
- * @ui-sdk resolves `persistentElements` once, when a dialog opens. The toast stack stays mounted
- * (empty) so a notice raised later still counts as inside the dialog and its buttons take clicks.
- * The stack is not in PERSISTENT_OVERLAY_QUERY: layoutAudit measures each toast, not the stack.
+ * @ui-sdk resolves `persistentElements` once, when a dialog opens. The toast stack and tour host
+ * stay mounted (empty when idle) so a notice or tour card raised later still counts as inside the
+ * dialog and its buttons take clicks. Neither host is in PERSISTENT_OVERLAY_QUERY: layoutAudit
+ * measures visible toasts and `tour-bar`, not their empty wrappers.
  */
-const DIALOG_PERSISTENT_ELEMENTS = [...PERSISTENT_OVERLAY_SELECTORS, '[data-testid="toast-stack"]'];
+const DIALOG_PERSISTENT_ELEMENTS = [
+  ...PERSISTENT_OVERLAY_SELECTORS,
+  '[data-testid="toast-stack"]',
+  '[data-testid="tour-layer-host"]',
+];
 
 function isEventInPersistentOverlay(event: Event | undefined): boolean {
   if (!event) return false;

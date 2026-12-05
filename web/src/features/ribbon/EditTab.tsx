@@ -1,4 +1,5 @@
 import { Image as ImageIcon, Quote, Replace } from '@/ui/icons';
+import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup } from '@/ui';
@@ -7,12 +8,14 @@ export function EditTab() {
   const { t, tp } = useI18n();
   const {
     structure,
+    activeVolumeId,
     images,
     rightToolPanel,
     setRightToolPanel,
     setImagesModalOpen,
   } = useStudioShallow((s) => ({
     structure: s.structure,
+    activeVolumeId: s.activeVolumeId,
     images: s.images,
     rightToolPanel: s.rightToolPanel,
     setRightToolPanel: s.setRightToolPanel,
@@ -20,7 +23,11 @@ export function EditTab() {
   }));
 
   const hasProject = Boolean(structure);
-  const lowDpiCount = images.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
+  const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+  const activeNodeIds =
+    activeVol?.node_ids && activeVol.node_ids.length > 0 ? new Set(activeVol.node_ids) : null;
+  const scopedImages = filterImagesForVolume(images, activeNodeIds);
+  const lowDpiCount = scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
   const lowDpiText = lowDpiCount > 0 ? tp('images.lowDpiCount', lowDpiCount) : '';
 
   return (

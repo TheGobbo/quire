@@ -72,14 +72,15 @@ export {
 
 type CreepView = 'sheet' | 'stacked' | 'edge';
 
-// mirrors crates/quire-core/src/model/imposition.rs (MarkTone / MarkLineStyle)
-function markInk(tone: MarkTone): string {
+// mirrors crates/quire-core/src/model/imposition.rs (MarkTone)
+export function markInk(tone: MarkTone): string {
   const gray = tone === 'light_gray' ? 0.62 : tone === 'dark_gray' ? 0.35 : 0;
   const v = Math.round(gray * 255);
   return `rgb(${v}, ${v}, ${v})`;
 }
 
-function markDash(style: MarkLineStyle): string | undefined {
+// SVG preview dash patterns for each MarkLineStyle variant (enlarged vs PDF pt dashes for preview legibility).
+export function markDash(style: MarkLineStyle): string | undefined {
   return style === 'dashed' ? '3.1 2.5' : style === 'dotted' ? '1 2.1' : undefined;
 }
 

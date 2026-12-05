@@ -200,6 +200,7 @@ export function ImageControlsForm({
                   />
                 </div>
 
+                {/* mirrors crates/quire-core/src/model/layout.rs (ImageSpecPatch schemars ranges) */}
                 <QSlider
                   label={t('images.widthPercent')}
                   value={widthPercent}

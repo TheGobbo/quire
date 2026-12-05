@@ -18,7 +18,8 @@ import {
 } from '@/ui';
 import styles from '@/components/studio.module.css';
 
-const DEFAULT_TARGET_PAGES = 260;
+// mirrors crates/quire-core/src/command.rs (AutoSplit default target_pages)
+export const DEFAULT_TARGET_PAGES = 300;
 
 /**
  * Physical split dialogs, opened from the Structure ribbon or from canvas guidance

@@ -132,6 +132,7 @@ export function createLayoutSlice(
             for (const resolve of entry.resolvers) resolve(false);
             continue;
           }
+          rt.typoInFlightGen = entryGen;
           if (entryGen !== lastConfirmedGen) {
             confirmed.clear();
             lastConfirmedGen = entryGen;
@@ -269,6 +270,7 @@ export function createLayoutSlice(
         }
       } finally {
         rt.typoInFlight = false;
+        rt.typoInFlightGen = null;
         const waiters = rt.typoWaiters.splice(0);
         for (const w of waiters) w();
       }
@@ -326,6 +328,7 @@ export function createLayoutSlice(
             for (const resolve of entry.resolvers) resolve(false);
             continue;
           }
+          rt.impInFlightGen = entryGen;
           if (entryGen !== lastConfirmedGen) {
             confirmed.clear();
             lastConfirmedGen = entryGen;
@@ -427,6 +430,7 @@ export function createLayoutSlice(
         }
       } finally {
         rt.impInFlight = false;
+        rt.impInFlightGen = null;
         const waiters = rt.impWaiters.splice(0);
         for (const w of waiters) w();
       }

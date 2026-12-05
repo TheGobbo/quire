@@ -655,6 +655,7 @@ export function TextEditView() {
                 }`}
                 data-block-index={block.index}
                 data-block-align={alignAttr(block.align)}
+                data-q-active-block-editor={isActive ? 'true' : undefined}
                 data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
                 onKeyDown={(e) => {
                   if (isActive && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -680,9 +681,12 @@ export function TextEditView() {
                     wrapSelectionTag(e.target, e.key.toLowerCase() as 'b' | 'i');
                     return;
                   }
-                  if (e.key === 'Escape' && isActive && !isDirty && !blockError && !hasRemoveMe) {
+                  if (e.key === 'Escape' && isActive) {
                     e.preventDefault();
-                    closeEditor(false);
+                    e.stopPropagation();
+                    if (!isDirty && !blockError && !hasRemoveMe) {
+                      closeEditor(false);
+                    }
                   }
                 }}
               >

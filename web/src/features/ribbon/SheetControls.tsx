@@ -7,7 +7,7 @@ import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 import styles from './OptionsDialog.module.css';
 
 /** One entry per paper size, stored landscape; the orientation pair picks how the sheet lies. */
-const SHEET_PRESETS = [
+export const SHEET_PRESETS = [
   { id: 'a4', name: 'A4', long: 297, short: 210 },
   { id: 'letter', name: 'Letter', long: 279.4, short: 215.9 },
   { id: 'legal', name: 'Legal', long: 355.6, short: 215.9 },
@@ -142,6 +142,7 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
   );
 
   const custom = currentSheet === 'custom';
+  // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::validate)
   const dimensions = custom && (
     <>
       <QNumberInput

@@ -114,7 +114,10 @@ export function DownloadView() {
   }));
 
   const [manifestFailed, setManifestFailed] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    tone: 'ok' | 'accent' | 'warn';
+    text: string;
+  } | null>(null);
   const [checking, setChecking] = useState(false);
   const [pwaDevice, setPwaDevice] = useState<PwaDevice>(() => detectPwaDevice());
   const pwa = usePwaInstall();
@@ -147,27 +150,34 @@ export function DownloadView() {
 
   const handleCheckUpdates = async () => {
     setChecking(true);
-    setStatusMessage(null);
+    setStatusNotice(null);
     try {
       const latest = await fetchReleaseManifest(manifestUrl);
       setLatestRelease(latest);
       setManifestFailed(false);
       const installed = runtime?.version ?? APP_VERSION;
       if (compareCalVer(installed, latest.version) < 0) {
-        setStatusMessage(
-          isNative
+        setStatusNotice({
+          tone: 'accent',
+          text: isNative
             ? t('settings.updateAvailable', { latest: latest.version, current: installed })
             : t('settings.desktopReleaseAvailable', { latest: latest.version }),
-        );
+        });
       } else {
-        setStatusMessage(t('settings.upToDate', { version: latest.version }));
+        setStatusNotice({
+          tone: 'ok',
+          text: t('settings.upToDate', { version: latest.version }),
+        });
       }
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       const friendly = /Failed to fetch|NetworkError|Load failed/i.test(raw)
         ? t('settings.updateOffline')
         : raw;
-      setStatusMessage(t('settings.updateError', { error: friendly }));
+      setStatusNotice({
+        tone: 'warn',
+        text: t('settings.updateError', { error: friendly }),
+      });
     } finally {
       setChecking(false);
     }
@@ -383,14 +393,23 @@ export function DownloadView() {
             </div>
           )}
 
-          {statusMessage && (
-            <div
-              className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
-              data-testid="download-update-status"
-            >
-              <span>{statusMessage}</span>
-            </div>
-          )}
+          <div role="status" aria-live="polite" aria-atomic="true">
+            {statusNotice && (
+              <div
+                className={`${studioStyles.banner} ${
+                  statusNotice.tone === 'ok'
+                    ? studioStyles.bannerOk
+                    : statusNotice.tone === 'accent'
+                      ? studioStyles.bannerAccent
+                      : studioStyles.bannerWarn
+                }`}
+                data-tone={statusNotice.tone}
+                data-testid="download-update-status"
+              >
+                <span>{statusNotice.text}</span>
+              </div>
+            )}
+          </div>
 
           <div className={styles.downloadGrid}>
             {orderedCards.map((card) => {

@@ -41,6 +41,7 @@ export function CommandPalette() {
     noteCommandPaletteSearch,
     structure,
     capabilities,
+    sewingEnabled,
     setRibbonTab,
     setCanvasView,
     setBookOptionsOpen,
@@ -67,6 +68,10 @@ export function CommandPalette() {
     noteCommandPaletteSearch: s.noteCommandPaletteSearch,
     structure: s.structure,
     capabilities: s.capabilities,
+    sewingEnabled: Boolean(
+      s.volumeSettings?.imposition.sewing_marks?.mode &&
+        s.volumeSettings.imposition.sewing_marks.mode !== 'none',
+    ),
     setRibbonTab: s.setRibbonTab,
     setCanvasView: s.setCanvasView,
     setBookOptionsOpen: s.setBookOptionsOpen,
@@ -240,10 +245,54 @@ export function CommandPalette() {
         label: t('palette.cmd.trim.label'),
         group: gTypeset,
         hint: t('palette.cmd.trim.hint'),
-        keywords: 'trim size a5 trade pocket royal custom mm margins inner outer gutter',
+        keywords: 'trim size a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => goTab('typeset', '[data-testid="select-trim-preset"]', t('palette.cmd.trim.beacon')),
+      },
+      {
+        id: 'margin-inner',
+        label: t('palette.cmd.marginInner.label'),
+        group: gTypeset,
+        hint: t('palette.cmd.marginInner.hint'),
+        keywords: 'inside inner spine binding gutter margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goTab('typeset', '[data-testid="input-margin-inner"]', t('palette.cmd.marginInner.beacon')),
+      },
+      {
+        id: 'margin-outer',
+        label: t('palette.cmd.marginOuter.label'),
+        group: gTypeset,
+        hint: t('palette.cmd.marginOuter.hint'),
+        keywords: 'outside outer fore-edge fore edge margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goTab('typeset', '[data-testid="input-margin-outer"]', t('palette.cmd.marginOuter.beacon')),
+      },
+      {
+        id: 'margin-top',
+        label: t('palette.cmd.marginTop.label'),
+        group: gTypeset,
+        hint: t('palette.cmd.marginTop.hint'),
+        keywords: 'top head upper header margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goTab('typeset', '[data-testid="input-margin-top"]', t('palette.cmd.marginTop.beacon')),
+      },
+      {
+        id: 'margin-bottom',
+        label: t('palette.cmd.marginBottom.label'),
+        group: gTypeset,
+        hint: t('palette.cmd.marginBottom.hint'),
+        keywords: 'bottom foot tail lower footer margin margins mm page',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () =>
+          goTab('typeset', '[data-testid="input-margin-bottom"]', t('palette.cmd.marginBottom.beacon')),
       },
       {
         id: 'font',
@@ -375,13 +424,54 @@ export function CommandPalette() {
         run: () => goImposeOpt('[data-testid="input-custom-signatures"]', t('palette.cmd.customSignatures.beacon')),
       },
       {
-        id: 'scaling-margin',
-        label: t('palette.cmd.scalingMargin.label'),
+        id: 'page-scaling',
+        label: t('palette.cmd.pageScaling.label'),
         group: gImpose,
-        hint: t('palette.cmd.scalingMargin.hint'),
-        keywords: 'scaling fit proportional margin sheet border positioning centered spine',
+        hint: t('palette.cmd.pageScaling.hint'),
+        keywords: 'page scaling 1:1 original fit proportional shrink enlarge',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-scaling-mode"]', t('palette.cmd.scalingMargin.beacon')),
+        run: () =>
+          goImposeOpt('[data-testid="select-scaling-mode"]', t('palette.cmd.pageScaling.beacon')),
+      },
+      {
+        id: 'page-positioning',
+        label: t('palette.cmd.pagePositioning.label'),
+        group: gImpose,
+        hint: t('palette.cmd.pagePositioning.hint'),
+        keywords: 'cell alignment page positioning placement spine aligned centered fold',
+        requiresBook: true,
+        run: () =>
+          goImposeOpt(
+            '[data-testid="select-page-positioning"]',
+            t('palette.cmd.pagePositioning.beacon'),
+          ),
+      },
+      {
+        id: 'sheet-margin',
+        label: t('palette.cmd.sheetMargin.label'),
+        group: gImpose,
+        hint: t('palette.cmd.sheetMargin.hint'),
+        keywords: 'outer sheet margin border printer edge non-printable press mm',
+        requiresBook: true,
+        run: () =>
+          goImposeOpt('[data-testid="input-sheet-margin"]', t('palette.cmd.sheetMargin.beacon')),
+      },
+      {
+        id: 'sewing-margin',
+        label: t('palette.cmd.sewingMargin.label'),
+        group: gImpose,
+        hint: t('palette.cmd.sewingMargin.hint'),
+        keywords: 'kettle inset sewing margin head tail stitch spine edge mm',
+        requiresBook: true,
+        run: () =>
+          goImposeOpt(
+            sewingEnabled
+              ? '[data-testid="input-sewing-margin"]'
+              : '[data-testid="select-sewing-mode"]',
+            sewingEnabled
+              ? t('palette.cmd.sewingMargin.beacon')
+              : t('palette.cmd.sewingMarks.beacon'),
+          ),
       },
       {
         id: 'source-rotation',
@@ -592,6 +682,7 @@ export function CommandPalette() {
   }, [
     t,
     canTypeset,
+    sewingEnabled,
     setRibbonTab,
     setBookOptionsOpen,
     setImposeOptionsOpen,

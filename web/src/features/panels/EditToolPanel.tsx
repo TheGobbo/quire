@@ -110,7 +110,14 @@ function usePanelShell(panel: 'smart' | 'find') {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !modalDialogOpen(e)) setRightToolPanel(null);
+      if (e.key !== 'Escape' || e.defaultPrevented || modalDialogOpen(e)) return;
+      // Yield to overlays stacked visually above the docked tool panel (mobile nav drawer,
+      // or an active block editor that currently owns keyboard focus).
+      if (document.querySelector('[data-testid="left-pane-drawer"]')) return;
+      const target = e.target instanceof Element ? e.target : document.activeElement;
+      if (target?.closest('[data-q-active-block-editor="true"]')) return;
+      e.preventDefault();
+      setRightToolPanel(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);

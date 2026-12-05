@@ -12,9 +12,13 @@ import {
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
 import { IMAGE_RESET_DEFAULTS } from '@/features/panels/ImagesDialog';
+import { DEFAULT_TARGET_PAGES } from '@/features/panels/SplitDialogs';
 import { BOOK_OPTIONS_DEFAULTS } from '@/features/ribbon/BookOptionsDialog';
 import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/ImposeOptionsDialog';
-import { ENGINE_MAX_UNDO_DEPTH } from '@/state/store/helpers';
+import { markDash, markInk } from '@/features/ribbon/ImposePreview';
+import { frameAt } from '@/features/ribbon/imposePreviewStage';
+import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
+import { ENGINE_MAX_UNDO_DEPTH, sheetSizeSlug } from '@/state/store/helpers';
 import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -395,5 +399,253 @@ describe('quire-core mirror parity', () => {
     expect(hostRust).toContain('base.eq_ignore_ascii_case("NUL")');
     expect(hostRust).toContain("'\\u{00B9}' | '\\u{00B2}' | '\\u{00B3}'");
     expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9\\u00B9\\u00B2\\u00B3]');
+  });
+
+  it('matches SplitDialogs DEFAULT_TARGET_PAGES, ImposePreview marks, and back-side CTM against quire-core', () => {
+    const commandRust = readRust('crates/quire-core/src/command.rs');
+    const targetMatch = /target_pages:\s*args\.target_pages\.unwrap_or\((\d+)\)/.exec(commandRust);
+    expect(targetMatch).not.toBeNull();
+    expect(DEFAULT_TARGET_PAGES).toBe(Number(targetMatch![1]));
+
+    const impRust = readRust('crates/quire-core/src/model/imposition.rs');
+    expect(impRust).toContain('Self::Black => 0.0');
+    expect(impRust).toContain('Self::DarkGray => 0.35');
+    expect(impRust).toContain('Self::LightGray => 0.62');
+    expect(markInk('black')).toBe('rgb(0, 0, 0)');
+    expect(markInk('dark_gray')).toBe(`rgb(${Math.round(0.35 * 255)}, ${Math.round(0.35 * 255)}, ${Math.round(0.35 * 255)})`);
+    expect(markInk('light_gray')).toBe(`rgb(${Math.round(0.62 * 255)}, ${Math.round(0.62 * 255)}, ${Math.round(0.62 * 255)})`);
+    expect(impRust).toContain('Self::Solid => "[] 0 d"');
+    expect(impRust).toContain('Self::Dashed => "[2.5 2] 0 d"');
+    expect(impRust).toContain('Self::Dotted => "[0.7 1.5] 0 d"');
+    // SVG preview dash patterns are scaled up for viewBox legibility, but variant semantics match:
+    // solid has no dasharray, dashed has dash > gap, dotted has dash < gap.
+    expect(markDash('solid')).toBeUndefined();
+    const parseDash = (pattern: string | undefined) => {
+      const m = /^([0-9.]+)\s+([0-9.]+)$/.exec(pattern ?? '');
+      expect(m, `unexpected SVG dash pattern: ${pattern}`).not.toBeNull();
+      return [Number(m![1]), Number(m![2])] as const;
+    };
+    const [dashedOn, dashedOff] = parseDash(markDash('dashed'));
+    const [dottedOn, dottedOff] = parseDash(markDash('dotted'));
+    expect(dashedOn).toBeGreaterThan(dashedOff);
+    expect(dottedOn).toBeLessThan(dottedOff);
+
+    const renderRust = readRust('crates/quire-core/src/impose/render.rs');
+    expect(renderRust).toContain('"-1 0 0 -1 {:.4} {:.4} cm",\n                sheet_w - off_x,\n                sheet_h - off_y');
+    expect(renderRust).toContain('"1 0 0 1 {:.4} {:.4} cm", off_x, off_y');
+    const baseModel = {
+      sheet_w: 297,
+      sheet_h: 210,
+      cols: 2,
+      rows: 1,
+      margin: 0,
+      rotate_180: false,
+      off_x: 3.5,
+      off_y: -2.0,
+      cells: [],
+      vertical_folds: [],
+      horizontal_folds: [],
+      marks: {
+        fold: [],
+        trim: [],
+        spine_bounds: [],
+        collation: [],
+        sewing_lines: [],
+        sewing_dots: [],
+      },
+    };
+    const upright = frameAt(baseModel, 1, 0, 0);
+    expect(upright.cx(10)).toBeCloseTo(13.5, 6);
+    expect(upright.cy(20)).toBeCloseTo(18.0, 6);
+    const flipped = frameAt({ ...baseModel, rotate_180: true }, 1, 0, 0);
+    expect(flipped.cx(10)).toBeCloseTo(297 - 3.5 - 10, 6);
+    expect(flipped.cy(20)).toBeCloseTo(210 - -2.0 - 20, 6);
+  });
+
+  it('keeps Studio numeric input bounds and sheetSizeSlug presets aligned with quire-core validate()', () => {
+    const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
+    const impRust = readRust('crates/quire-core/src/model/imposition.rs');
+
+    const readBounds = (relPath: string, testId: string): { min: number; max: number } => {
+      const src = readRust(relPath);
+      const idx = src.indexOf(testId);
+      expect(idx, `${relPath} missing ${testId}`).toBeGreaterThan(-1);
+      const windowStart = Math.max(0, src.lastIndexOf('<Q', idx));
+      const slice = src.slice(windowStart, idx + 80);
+      const minMatch = /\bmin=\{(-?[0-9.]+)\}/.exec(slice);
+      const maxMatch = /\bmax=\{(-?[0-9.]+)\}/.exec(slice);
+      expect(minMatch, `${relPath} ${testId} missing literal min`).not.toBeNull();
+      expect(maxMatch, `${relPath} ${testId} missing literal max`).not.toBeNull();
+      return { min: Number(minMatch![1]), max: Number(maxMatch![1]) };
+    };
+
+    const parseRange = (src: string, pattern: RegExp): [number, number] => {
+      const m = pattern.exec(src);
+      expect(m, `Missing Rust bound matching ${pattern}`).not.toBeNull();
+      return [Number(m![1]), Number(m![2])];
+    };
+
+    const assertWithin = (ui: { min: number; max: number }, [rMin, rMax]: [number, number], label: string) => {
+      expect(ui.min, `${label} min`).toBeGreaterThanOrEqual(rMin);
+      expect(ui.max, `${label} max`).toBeLessThanOrEqual(rMax);
+    };
+
+    // TypesetTab.tsx bounds vs LayoutSpec::validate()
+    assertWithin(
+      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-width'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_width_mm\)/),
+      'trim_width_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-height'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_height_mm\)/),
+      'trim_height_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-font-size'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.font_size_pt\)/),
+      'font_size_pt',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-indent'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.indent_em\)/),
+      'indent_em',
+    );
+    // LayoutSpec::validate() requires every page margin >= 0 and horizontal/vertical sums to leave
+    // at least `minTextMm` on the page. Verify the Rust anchors and that UI bounds respect >= 0.
+    expect(layoutRust).toContain('if !val.is_finite() || val < 0.0');
+    const minTextMatch = /self\.margin_inner_mm \+ self\.margin_outer_mm > self\.trim_width_mm - ([0-9.]+)/.exec(layoutRust);
+    expect(minTextMatch).not.toBeNull();
+    const minTextMm = Number(minTextMatch![1]);
+    const trimWidthBounds = parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_width_mm\)/);
+    for (const tid of ['input-margin-inner', 'input-margin-outer', 'input-margin-top', 'input-margin-bottom']) {
+      const b = readBounds('web/src/features/ribbon/TypesetTab.tsx', tid);
+      expect(b.min, tid).toBeGreaterThanOrEqual(0);
+      expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
+    }
+
+    // BookOptionsDialog.tsx bounds vs LayoutSpec::validate()
+    assertWithin(
+      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-chapter-top-space'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.chapter_top_space_mm\)/),
+      'chapter_top_space_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-chapter-break-space'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.chapter_break_space_mm\)/),
+      'chapter_break_space_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-scene-break-height'),
+      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.scene_break_height_mm\)/),
+      'scene_break_height_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-drop-cap-lines'),
+      parseRange(layoutRust, /schemars\(range\(min = (\d+), max = (\d+)\)\)\)\]\s*\n\s*lines: u8/),
+      'drop_cap.lines',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-drop-cap-gap'),
+      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*gap_mm: f64/),
+      'drop_cap.gap_mm',
+    );
+
+    // SheetControls.tsx + ImposeOptionsDialog.tsx + ImposeDraftFields.tsx vs ImpositionSpec::validate()
+    const maxSheetsMatch = /pub const MAX_SHEETS_PER_SIGNATURE: usize = (\d+);/.exec(impRust);
+    const maxCreepMatch = /pub const MAX_CREEP_MM: f64 = ([0-9.]+);/.exec(impRust);
+    expect(maxSheetsMatch).not.toBeNull();
+    expect(maxCreepMatch).not.toBeNull();
+    const maxSheets = Number(maxSheetsMatch![1]);
+    const maxCreep = Number(maxCreepMatch![1]);
+
+    assertWithin(
+      readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-width'),
+      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_width_mm\)/),
+      'sheet_width_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-height'),
+      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_height_mm\)/),
+      'sheet_height_mm',
+    );
+    expect(readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheets-per-sig')).toEqual({
+      min: 1,
+      max: maxSheets,
+    });
+    expect(readRust('web/src/features/ribbon/ImposeDraftFields.tsx')).toContain(
+      `if (n < 1 || n > ${maxSheets})`,
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheet-margin'),
+      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_margin_mm\)/),
+      'sheet_margin_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-x'),
+      parseRange(impRust, /\((-?[0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.back_offset_x_mm\)/),
+      'back_offset_x_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-y'),
+      parseRange(impRust, /\((-?[0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.back_offset_y_mm\)/),
+      'back_offset_y_mm',
+    );
+    assertWithin(
+      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-creep-mm'),
+      [0, maxCreep],
+      'creep_mm',
+    );
+
+    // ImageControlsForm.tsx slider bounds vs ImageSpecPatch schemars ranges
+    assertWithin(
+      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-width'),
+      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub width_percent/),
+      'image.width_percent',
+    );
+    assertWithin(
+      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-contrast'),
+      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub contrast/),
+      'image.contrast',
+    );
+    assertWithin(
+      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-brightness'),
+      parseRange(layoutRust, /schemars\(range\(min = (-?[0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub brightness/),
+      'image.brightness',
+    );
+    const uiZoom = readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-zoom');
+    const rustZoom = parseRange(
+      layoutRust,
+      /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub zoom/,
+    );
+    assertWithin({ min: uiZoom.min / 100, max: uiZoom.max / 100 }, rustZoom, 'image.zoom');
+
+    // Parse `crates/quire-core/src/impose/plan.rs::sheet_size_slug` directly so every Rust branch
+    // and every SheetControls preset stays in lockstep with `helpers.ts::sheetSizeSlug`.
+    const planRust = readRust('crates/quire-core/src/impose/plan.rs');
+    const slugFnMatch = /pub fn sheet_size_slug\b[\s\S]*?^\}/m.exec(planRust);
+    expect(slugFnMatch, 'missing sheet_size_slug in plan.rs').not.toBeNull();
+    const rustBranches = [
+      ...slugFnMatch![0].matchAll(
+        /near\(w,\s*([0-9.]+)\)\s*&&\s*near\(h,\s*([0-9.]+)\)\s*\{\s*"([^"]+)"\.into\(\)/g,
+      ),
+    ];
+    expect(rustBranches.length).toBeGreaterThanOrEqual(SHEET_PRESETS.length * 2);
+    for (const [, wStr, hStr, expectedSlug] of rustBranches) {
+      expect(
+        sheetSizeSlug({ sheet_width_mm: Number(wStr), sheet_height_mm: Number(hStr) }),
+        `plan.rs ${wStr}x${hStr} -> ${expectedSlug}`,
+      ).toBe(expectedSlug);
+    }
+    for (const preset of SHEET_PRESETS) {
+      expect(sheetSizeSlug({ sheet_width_mm: preset.long, sheet_height_mm: preset.short })).toBe(
+        preset.id,
+      );
+      expect(sheetSizeSlug({ sheet_width_mm: preset.short, sheet_height_mm: preset.long })).toBe(
+        `${preset.id}-portrait`,
+      );
+    }
+    expect(slugFnMatch![0]).toContain('format!("{}x{}mm"');
+    expect(sheetSizeSlug({ sheet_width_mm: 250, sheet_height_mm: 180 })).toBe('250x180mm');
   });
 });

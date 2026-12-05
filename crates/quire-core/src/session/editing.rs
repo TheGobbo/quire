@@ -960,14 +960,7 @@ impl QuireSession {
             return Ok(Vec::new());
         };
         let node_map = work.node_map();
-        let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-            .unwrap_or_else(|_| vol.node_ids.clone());
-        let mut source_captions = BTreeMap::new();
-        for nid in expanded {
-            if let Some(&node) = node_map.get(&nid) {
-                collect_source_captions(&node.blocks, &mut source_captions);
-            }
-        }
+        let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
         let mut image_usages = BTreeMap::new();
         for node in work.reading_order_nodes() {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
@@ -1026,16 +1019,7 @@ impl QuireSession {
                 })
                 .or_else(|| project.volumes.first())
         };
-        let mut source_captions = BTreeMap::new();
-        if let Some(vol) = target_vol {
-            let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-                .unwrap_or_else(|_| vol.node_ids.clone());
-            for nid in expanded {
-                if let Some(&node) = node_map.get(&nid) {
-                    collect_source_captions(&node.blocks, &mut source_captions);
-                }
-            }
-        }
+        let source_captions = collect_volume_source_captions(work, target_vol, &node_map);
         let default_layout = LayoutSpec::default();
         let layout = target_vol.map_or(&default_layout, |v| &v.layout);
         let spec = project
@@ -1229,4 +1213,33 @@ impl QuireSession {
             "updated image print spec".to_string()
         })
     }
+}
+
+/// Collects each image's source caption for `target_vol`, preferring occurrences inside
+/// `target_vol` (including explicit `None` when the image appears uncaptioned there so inspection
+/// agrees with compiled `image_warnings`) and falling back to other volumes only for images that
+/// do not appear in `target_vol` at all.
+fn collect_volume_source_captions(
+    work: &crate::model::Work,
+    target_vol: Option<&crate::model::PhysicalBook>,
+    node_map: &std::collections::HashMap<NodeId, &crate::model::LiteraryNode>,
+) -> BTreeMap<AssetId, Option<String>> {
+    let mut source_captions = BTreeMap::new();
+    if let Some(vol) = target_vol {
+        let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+            .unwrap_or_else(|_| vol.node_ids.clone());
+        for nid in expanded {
+            if let Some(&node) = node_map.get(&nid) {
+                collect_source_captions(&node.blocks, &mut source_captions);
+            }
+        }
+    }
+    let mut fallback_captions = BTreeMap::new();
+    for node in work.reading_order_nodes() {
+        collect_source_captions(&node.blocks, &mut fallback_captions);
+    }
+    for (asset_id, caption) in fallback_captions {
+        source_captions.entry(asset_id).or_insert(caption);
+    }
+    source_captions
 }

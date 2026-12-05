@@ -686,4 +686,79 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     handle.dispose();
   });
+
+  it('guards close and book replacement while a typography or imposition patch is still in flight', async () => {
+    let releaseTypo!: () => void;
+    let releaseImp!: () => void;
+    const mockClient = createMockClient({
+      setTypography: vi.fn(async (_volId, patch) => {
+        await new Promise<void>((resolve) => {
+          releaseTypo = resolve;
+        });
+        const base = makeTestVolumeSettings();
+        return {
+          ...base,
+          layout: {
+            ...base.layout,
+            font_size_pt: patch.font_size_pt ?? base.layout.font_size_pt,
+          },
+        };
+      }),
+      setImposition: vi.fn(async (_volId, patch) => {
+        await new Promise<void>((resolve) => {
+          releaseImp = resolve;
+        });
+        const base = makeTestVolumeSettings();
+        return {
+          ...base,
+          imposition: {
+            ...base.imposition,
+            sheet_margin_mm: patch.sheet_margin_mm ?? base.imposition.sheet_margin_mm,
+          },
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('inflight.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // Start an in-flight typography write: hasUnsavedChanges is still false, yet close must prompt.
+    const typoP = store.getState().updateTypography({ font_size_pt: 11.5 }, false);
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    store.getState().requestCloseProject();
+    expect(store.getState().pendingReplace?.kind).toBe('close');
+    store.getState().cancelPendingReplace();
+
+    // Replacement must also prompt while the write is still in flight.
+    const replaceOk = await store
+      .getState()
+      .importEpub(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(replaceOk).toBe(false);
+    expect(store.getState().pendingReplace?.kind).toBe('replace');
+    store.getState().cancelPendingReplace();
+
+    releaseTypo();
+    await typoP;
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Save to clear hasUnsavedChanges, then verify in-flight imposition write also triggers the guard.
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    const impP = store.getState().updateImposition({ sheet_margin_mm: 5 });
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    store.getState().requestCloseProject();
+    expect(store.getState().pendingReplace?.kind).toBe('close');
+    store.getState().cancelPendingReplace();
+
+    releaseImp();
+    await impP;
+    handle.dispose();
+  });
 });

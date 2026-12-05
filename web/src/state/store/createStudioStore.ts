@@ -39,6 +39,7 @@ export interface StudioStoreHandle {
   store: StoreApi<StudioStore>;
   setI18n: (i18n: I18nBridge) => void;
   setThemeBridge: (theme: ThemeBridge) => void;
+  hasPendingPatches: () => boolean;
   activate: () => void;
   dispose: () => void;
 }
@@ -105,9 +106,11 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     spotlightTimer: null,
     typoPendingByVol: new Map(),
     typoInFlight: false,
+    typoInFlightGen: null,
     typoWaiters: [],
     impPendingByVol: new Map(),
     impInFlight: false,
+    impInFlightGen: null,
     impWaiters: [],
     compiledByVol: new Map(),
     historyChain: Promise.resolve(),
@@ -144,11 +147,13 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
   let clearTimersFn: () => void = () => {};
   let clearPendingPatchesFn: () => void = () => {};
+  let hasPendingPatchesFn: () => boolean = () => false;
 
   const store = createStore<StudioStore>()((set, get) => {
     const h = createRuntimeHelpers(set, get, rt, deps);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
+    hasPendingPatchesFn = h.hasPendingPatches;
 
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
@@ -292,6 +297,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     setThemeBridge: (theme: ThemeBridge) => {
       deps.theme = theme;
     },
+    hasPendingPatches: () => hasPendingPatchesFn(),
     activate: () => {
       rt.disposed = false;
     },

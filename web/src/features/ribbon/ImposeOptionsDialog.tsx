@@ -367,7 +367,7 @@ function ImposeOptionsBody({
             </div>
             <div {...linkProps('gathering', hasCustom)}>
               <CustomSigsField
-                key={`custom-sigs:${imp.custom_signatures?.join(',') ?? ''}:${draftResetNonce}:${resetNonce}`}
+                key={`custom-sigs:${draftResetNonce}:${resetNonce}`}
                 savedValue={imp.custom_signatures}
                 onDirtyChange={onCustomSigsDirtyChange}
                 onPatch={(patch) => {
@@ -377,7 +377,7 @@ function ImposeOptionsBody({
               />
             </div>
             <PageRangeField
-              key={`page-range:${imp.page_range ?? ''}:${draftResetNonce}:${resetNonce}`}
+              key={`page-range:${draftResetNonce}:${resetNonce}`}
               savedValue={imp.page_range}
               compiledTotalPages={compiledTotalPages}
               onDirtyChange={onPageRangeDirtyChange}
@@ -994,12 +994,12 @@ export function ImposeOptionsDialog() {
             testId="impose-options-reset"
             onClick={() => {
               requestGuard(() => {
-                void updateImposition(IMPOSE_DIALOG_DEFAULTS).then((ok) => {
-                  if (!ok) return;
-                  setCustomSigsDirty(false);
-                  setPageRangeDirty(false);
-                  setResetNonce((n) => n + 1);
-                });
+                // The user already confirmed discarding any local drafts; clear them even if the
+                // reset RPC fails so a discarded draft never remains visible while reported clean.
+                setCustomSigsDirty(false);
+                setPageRangeDirty(false);
+                setResetNonce((n) => n + 1);
+                void updateImposition(IMPOSE_DIALOG_DEFAULTS);
               });
             }}
           >

@@ -617,7 +617,13 @@ export function GuidedTour() {
 
   return (
     <>
-      {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurstId} />}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div data-testid="tour-layer-host">
+            {tourActive && <GuidedTourOverlay onFinishBurst={setFinishBurstId} />}
+          </div>,
+          document.body,
+        )}
       {finishBurstId !== null && (
         <TourFinishBurst burstId={finishBurstId} onComplete={clearFinishBurst} />
       )}
@@ -893,6 +899,10 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
       ) {
         return;
       }
+      const target = e.target instanceof Element ? e.target : document.activeElement;
+      if (target?.closest('[data-q-active-block-editor="true"]')) {
+        return;
+      }
       const openListbox = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]')).some(
         (el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0,
       );
@@ -903,11 +913,11 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     return () => window.removeEventListener('keydown', onKey, true);
   }, [active, exitTour]);
 
-  if (!active || tourStep === null || typeof document === 'undefined') return null;
+  if (!active || tourStep === null) return null;
   const ring = celebrating ? null : (layout?.ring ?? null);
   const infoRing = celebrating ? null : rawInfoRing;
 
-  return createPortal(
+  return (
     <div ref={layerRef} className={styles.tourLayer}>
       {infoRing && (
         <div
@@ -1036,8 +1046,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
           </QButton>
         </div>
       </section>
-    </div>,
-    document.body,
+    </div>
   );
 }
 

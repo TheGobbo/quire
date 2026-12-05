@@ -89,6 +89,7 @@ fn should_skip_native_embed(rel_slash: &str) -> bool {
         || rel_slash.ends_with("/index.html")
         || rel_slash == "landing-locale.js"
         || rel_slash == "404.html"
+        || rel_slash == "404-locale.js"
         || rel_slash == "og-image.png"
         || rel_slash == "robots.txt"
         || rel_slash == "sitemap.xml"

@@ -134,9 +134,9 @@ export function useFitZoom() {
 
 export type FitZoomState = ReturnType<typeof useFitZoom>;
 
-/** Targets where arrow keys actively edit text or adjust a numeric/range value. */
+/** Targets where arrow keys edit text, adjust a numeric/range value, or navigate the book tree. */
 const ARROW_OWNERS =
-  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"], [role="spinbutton"]';
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="slider"], [role="spinbutton"], [role="treeitem"], [data-testid^="tree-vol-divider-"]';
 
 /** Open overlays whose own arrow navigation should win while visible. */
 const OPEN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]';

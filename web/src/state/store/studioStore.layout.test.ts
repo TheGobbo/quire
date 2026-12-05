@@ -98,8 +98,11 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     const stalePromise = store.getState().updateTypography({ font_size_pt: 13 }, false);
     expect(typoCalls).toBe(1);
 
-    // Load a new book (bumps projectGen to B) while Book A's setTypography RPC is still in flight.
+    // Load a new book while Book A's setTypography RPC is still in flight: the unsaved guard
+    // pauses for confirmation, and confirming proceeds to load Book B (bumping projectGen to B).
     await store.getState().importEpub(makeFile('book-b.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().pendingReplace?.kind).toBe('replace');
+    await store.getState().confirmPendingReplace();
 
     // Queue a patch belonging to Book B before Book A's in-flight RPC settles.
     const freshPromise = store.getState().updateTypography({ font_size_pt: 14 }, false);

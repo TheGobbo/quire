@@ -410,13 +410,18 @@ export function createProjectSlice(
     return next;
   };
 
+  const hasUnsavedWork = () => {
+    const s = get();
+    return s.hasUnsavedChanges || Object.keys(s.textDrafts).length > 0 || h.hasPendingPatches();
+  };
+
   const guardReplaceOrRun = (
     incomingName: string,
     action: () => Promise<boolean>,
     bypassConfirm = false,
   ): Promise<boolean> => {
     const s = get();
-    if (!bypassConfirm && s.structure && s.hasUnsavedChanges) {
+    if (!bypassConfirm && s.structure && hasUnsavedWork()) {
       rt.pendingReplace = async () => {
         await action();
       };
@@ -608,7 +613,7 @@ export function createProjectSlice(
     requestCloseProject: () => {
       const s = get();
       if (!s.structure) return;
-      if (s.hasUnsavedChanges || Object.keys(s.textDrafts).length > 0) {
+      if (hasUnsavedWork()) {
         rt.pendingReplace = async () => {
           await get().closeProject();
           // Discard & Close: the browser draft holds exactly the edits the user chose to drop.

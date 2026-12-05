@@ -147,8 +147,8 @@ When your diff touches an area below, verify every listed lens before reporting 
   An async write scoped to a selection checks a captured sequence or generation. A guarded dialog
   uses the `useDirtyState` sync ref and the standard footer exit styling. Window-level `keydown`
   listeners return early while a `[role="dialog"], [role="alertdialog"]` is open, and window file
-  drops return early over confirmation alerts or asset-upload dialogs. Prefer `useStudioSelector`
-  or `useStudioShallow` over a bare `useStudio()`.
+  drops return early over confirmation alerts or asset-upload dialogs. Subscribe to studio state
+  via `useStudioSelector` or `useStudioShallow`.
 - **Dead-code, CSS, i18n, and E2E floor (L2, L6, L8).** Zero `#[allow(dead_code)]` in production
   code, zero unused locale keys, zero unresolved CSS module keys, zero em-dashes in UI or CLI
   copy, a unique numeric prefix for each E2E spec, and deterministic waits (no new

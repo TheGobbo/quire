@@ -9,6 +9,8 @@ export interface QInputProps {
   label?: string;
   value: string;
   onChange: (value: string) => void;
+  /** Called when the input loses focus. */
+  onBlur?: () => void;
   /** Called when Enter is pressed in the field, outside IME composition. */
   onEnter?: () => void;
   placeholder?: string;
@@ -25,6 +27,7 @@ export function QInput({
   label,
   value,
   onChange,
+  onBlur,
   onEnter,
   placeholder,
   disabled = false,
@@ -58,6 +61,7 @@ export function QInput({
         data-testid={testId}
         className={styles.input}
         onValueChange={(next) => onChange(next)}
+        onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={
           onEnter
             ? (e) => {

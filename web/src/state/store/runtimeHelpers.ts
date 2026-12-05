@@ -66,6 +66,7 @@ export interface RuntimeHelpers {
     nextChapter?: ChapterView,
   ) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
+  hasPendingPatches: () => boolean;
   waitForPendingPatches: () => Promise<void>;
   clearPendingPatches: () => void;
   withQueuedOptimistic: (volId: number, base: VolumeSettingsView) => VolumeSettingsView;
@@ -381,6 +382,18 @@ export function createRuntimeHelpers(
     }, delayMs);
   };
 
+  const hasPendingPatches = () => {
+    const gen = get().projectGen;
+    if (rt.typoInFlightGen === gen || rt.impInFlightGen === gen) return true;
+    for (const entry of rt.typoPendingByVol.values()) {
+      if (entry.gen === gen) return true;
+    }
+    for (const entry of rt.impPendingByVol.values()) {
+      if (entry.gen === gen) return true;
+    }
+    return false;
+  };
+
   const waitForPendingPatches = async () => {
     while (
       rt.typoInFlight ||
@@ -461,6 +474,7 @@ export function createRuntimeHelpers(
     clearTextDrafts,
     remapChapterTextDrafts,
     scheduleDraftSnapshot,
+    hasPendingPatches,
     waitForPendingPatches,
     clearPendingPatches,
     withQueuedOptimistic,

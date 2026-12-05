@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decimalsOfStep, displayMaxFractionDigits, parseTypedNumber } from './QNumberInput';
+import {
+  decimalsOfStep,
+  displayMaxFractionDigits,
+  isMaxOnStepGrid,
+  parseTypedNumber,
+} from './QNumberInput';
 
 describe('parseTypedNumber', () => {
   it('preserves exact in-range values without step snapping', () => {
@@ -111,5 +116,18 @@ describe('parseTypedNumber', () => {
     ]) {
       expect(parseTypedNumber(bad, { min: -100, max: 1000 }), `input: ${JSON.stringify(bad)}`).toBeNull();
     }
+  });
+});
+
+describe('isMaxOnStepGrid', () => {
+  it('detects when max lands on the min + k*step grid vs off-grid', () => {
+    expect(isMaxOnStepGrid(0, 80, 2)).toBe(true);
+    expect(isMaxOnStepGrid(4, 60, 0.5)).toBe(true);
+    expect(isMaxOnStepGrid(0.04, 0.4, 0.005)).toBe(true);
+    expect(isMaxOnStepGrid(-25, 25, 0.25)).toBe(true);
+    expect(isMaxOnStepGrid(undefined, 100, 5)).toBe(true);
+    // SplitDialogs target pages: min=24, max=1200, step=16 -> maxOnGrid is 1192 !== 1200.
+    expect(isMaxOnStepGrid(24, 1200, 16)).toBe(false);
+    expect(isMaxOnStepGrid(0, 15, 2)).toBe(false);
   });
 });

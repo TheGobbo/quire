@@ -58,7 +58,6 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const route = useStore(store, (s) => s.route);
   const ready = useStore(store, (s) => s.ready);
   const hasStructure = useStore(store, (s) => s.structure !== null);
-  const hasUnsavedChanges = useStore(store, (s) => s.hasUnsavedChanges);
   const canvasView = useStore(store, (s) => s.canvasView);
   const hasDiagnostics = useStore(store, (s) => s.diagnostics !== null);
   const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
@@ -102,16 +101,25 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     };
   }, [handle, store]);
 
-  // Warn before leaving the page when there are unsaved changes or text drafts.
+  // Warn before leaving the page when there are unsaved changes, uncommitted text drafts, or
+  // queued/in-flight setting patches.
   useEffect(() => {
-    if (!hasUnsavedChanges) return;
+    if (!hasStructure) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const s = store.getState();
+      if (
+        !s.hasUnsavedChanges &&
+        Object.keys(s.textDrafts).length === 0 &&
+        !handle.hasPendingPatches()
+      ) {
+        return;
+      }
       e.preventDefault();
       e.returnValue = '';
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedChanges]);
+  }, [hasStructure, handle, store]);
 
   // Launch the Guided Tour automatically when visiting with ?tutorial=1.
   useEffect(() => {
@@ -188,13 +196,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
 export function useStudioStoreApi(): StoreApi<StudioStore> {
   const store = useContext(StudioStoreContext);
-  if (!store) throw new Error('useStudio must be used inside StudioProvider');
+  if (!store) throw new Error('useStudioStoreApi must be used inside StudioProvider');
   return store;
-}
-
-export function useStudio(): StudioStore {
-  const store = useStudioStoreApi();
-  return useStore(store);
 }
 
 /** Subscribes to a single derived slice of StudioStore without re-rendering on unrelated updates. */

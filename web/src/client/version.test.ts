@@ -10,7 +10,6 @@ import {
   fetchReleaseManifest,
   GITHUB_DIAGNOSTICS_TRUNCATED_NOTE,
   type GithubIssueRuntime,
-  githubIssuesUrl,
   MAX_GITHUB_ISSUE_URL_LEN,
   parseCalVer,
 } from './version';
@@ -87,10 +86,16 @@ describe('compareCalVer', () => {
   });
 });
 
-describe('githubIssuesUrl / buildGithubIssueUrl', () => {
+describe('buildGithubIssueUrl', () => {
   it('links the repository issue chooser when called without prefill', () => {
-    expect(githubIssuesUrl('https://github.com/o/r')).toBe('https://github.com/o/r/issues/new/choose');
-    expect(githubIssuesUrl('https://github.com/o/r/')).toBe('https://github.com/o/r/issues/new/choose');
+    expect(buildGithubIssueUrl('https://github.com/o/r')).toEqual({
+      url: 'https://github.com/o/r/issues/new/choose',
+      truncated: false,
+    });
+    expect(buildGithubIssueUrl('https://github.com/o/r/')).toEqual({
+      url: 'https://github.com/o/r/issues/new/choose',
+      truncated: false,
+    });
   });
 
   it('prefills the bug report form with field IDs and runtime options matching bug_report.yml', () => {
@@ -121,9 +126,6 @@ describe('githubIssuesUrl / buildGithubIssueUrl', () => {
     expect(parsed.searchParams.get('runtime')).toBe('Browser (WASM)');
     expect(parsed.searchParams.get('environment')).toBe('Mozilla/5.0 Test');
     expect(parsed.searchParams.get('diagnostics')).toContain('Problems this session: 0');
-    expect(githubIssuesUrl('https://github.com/o/r', { version: '2026.12.01' })).toBe(
-      buildGithubIssueUrl('https://github.com/o/r', { version: '2026.12.01' }).url,
-    );
   });
 
   it('caps oversized diagnostics safely within the URL limit without splitting surrogate pairs', () => {

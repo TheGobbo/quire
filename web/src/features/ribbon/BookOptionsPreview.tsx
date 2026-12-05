@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from '@/ui/icons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type {
   LayoutSpec,
   NodeSummary,
@@ -11,7 +11,14 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { type MessageKey, useI18n } from '@/i18n';
-import { matchesMedia, QBadge, QButton, QSegmentedControl, useMediaQuery } from '@/ui';
+import {
+  matchesMedia,
+  QBadge,
+  QButton,
+  QSegmentedControl,
+  useHorizontalScrollEdges,
+  useMediaQuery,
+} from '@/ui';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
 
@@ -72,6 +79,11 @@ export function BookOptionsPreview({
   onModeChange: (next: BookPreviewTab) => void;
 }) {
   const { t } = useI18n();
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  const chipEdges = useHorizontalScrollEdges(
+    chipsRef,
+    `${layout.page_direction}:${layout.text_direction}:${layout.running_headers}:${layout.include_title_page}:${layout.include_end_page}:${toc.enabled}:${toc.style}:${toc.depth}:${layout.drop_cap.mode}`,
+  );
   const ornamentUrl = useAssetObjectUrl(layout.scene_break_asset, 'ornaments');
   const titleArtUrl = useAssetObjectUrl(layout.title_page_asset, 'pages');
 
@@ -768,7 +780,13 @@ export function BookOptionsPreview({
         </svg>
       </div>
 
-      <div className={studioStyles.bookOptChips} data-q-preview-chips="">
+      <div
+        ref={chipsRef}
+        className={studioStyles.bookOptChips}
+        data-q-preview-chips=""
+        data-scroll-start={chipEdges.canScrollStart ? '' : undefined}
+        data-scroll-end={chipEdges.canScrollEnd ? '' : undefined}
+      >
         <QBadge tone="neutral">
           {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
           {layout.text_direction !== layout.page_direction

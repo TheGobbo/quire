@@ -149,13 +149,6 @@ export function buildGithubIssueUrl(
   };
 }
 
-export function githubIssuesUrl(
-  repoUrl = QUIRE_GITHUB_REPO_URL,
-  prefill?: GithubIssuePrefill,
-): string {
-  return buildGithubIssueUrl(repoUrl, prefill).url;
-}
-
 export async function fetchReleaseManifest(
   url = DEFAULT_RELEASE_MANIFEST_URL,
 ): Promise<ReleaseManifest> {

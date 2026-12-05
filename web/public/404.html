@@ -78,13 +78,14 @@
   <body>
     <main>
       <p class="code">404</p>
-      <h1>This page isn&rsquo;t in the binding.</h1>
-      <p>The link you followed doesn&rsquo;t exist on this site.</p>
-      <nav aria-label="Recovery">
-        <a href="/studio" class="btn">Open Studio &rarr;</a>
-        <a href="/">Overview</a>
-        <a href="/download">Download App</a>
+      <h1 id="err-heading">This page isn&rsquo;t in the binding.</h1>
+      <p id="err-body">The link you followed doesn&rsquo;t exist on this site.</p>
+      <nav id="err-nav" aria-label="Recovery">
+        <a id="err-studio" href="/studio" class="btn">Open Studio &rarr;</a>
+        <a id="err-overview" href="/">Overview</a>
+        <a id="err-download" href="/download">Download App</a>
       </nav>
     </main>
+    <script src="/404-locale.js"></script>
   </body>
 </html>

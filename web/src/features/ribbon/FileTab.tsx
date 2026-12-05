@@ -15,10 +15,11 @@ import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 
 export function FileTab() {
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const {
     hasProject,
     canTypeset,
+    textDraftCount,
     importDroppedFile,
     loadArchive,
     exportArchive,
@@ -31,6 +32,7 @@ export function FileTab() {
   } = useStudioShallow((s) => ({
     hasProject: s.structure !== null,
     canTypeset: s.capabilities.can_typeset,
+    textDraftCount: Object.keys(s.textDrafts).length,
     importDroppedFile: s.importDroppedFile,
     loadArchive: s.loadArchive,
     exportArchive: s.exportArchive,
@@ -141,7 +143,11 @@ export function FileTab() {
         <QButton
           variant="ribbon"
           icon={<Save size={17} />}
-          title={t('tip.exportArchive')}
+          title={
+            textDraftCount > 0
+              ? `${t('tip.exportArchive')} (${tp('edit.unsavedDraftsExcluded', textDraftCount)})`
+              : t('tip.exportArchive')
+          }
           disabled={!hasProject}
           testId="ribbon-export-archive"
           onClick={exportArchive}

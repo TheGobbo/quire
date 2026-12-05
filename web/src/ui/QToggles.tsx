@@ -11,6 +11,7 @@ import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
 import { Check } from './icons';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { scrollElementIntoContainer } from './scroll';
+import { useMediaQuery } from './useMediaQuery';
 import styles from './ui.module.css';
 
 export interface QSwitchProps {
@@ -169,8 +170,9 @@ export interface QSegmentedOption<T extends string = string> {
  * - `fit`: text while the whole control fits its row; otherwise unselected options with an icon
  *   show the icon only and the control scrolls if it still does not fit.
  * - `hide`: icon only.
- * In every mode but `show` the label stays the accessible name. It is also the tip, except in
- * `fit` while the option's text is visible, where a tip would only repeat it.
+ * In every mode but `show` the label stays the accessible name. Hover tips show only while an
+ * option's label is hidden (`hide`, `collapse` below 1366px, or unselected icons in `fit` when
+ * compact), so a tip does not repeat a visible label.
  */
 export type QSegmentedLabels = 'show' | 'collapse' | 'fit' | 'hide';
 
@@ -194,6 +196,8 @@ export function QSegmentedControl<T extends string = string>({
   labels = 'show',
 }: QSegmentedControlProps<T>) {
   const fit = labels === 'fit';
+  const collapse = labels === 'collapse';
+  const collapsed = useMediaQuery('(max-width: 1365px)');
   const nameFromLabel = labels !== 'show';
   const wrapperRef = useRef<HTMLSpanElement | null>(null);
   // Both are tied to the labels they were measured with, so new labels (a locale change) start
@@ -261,7 +265,16 @@ export function QSegmentedControl<T extends string = string>({
       }}
     >
       {options.map((opt) => {
-        const textHidden = fit ? compact && Boolean(opt.icon) && opt.value !== value : nameFromLabel;
+        const textHidden = fit
+          ? compact && Boolean(opt.icon) && opt.value !== value
+          : collapse
+            ? collapsed
+            : nameFromLabel;
+        const tip = collapse
+          ? textHidden
+            ? (opt.title ?? opt.label)
+            : undefined
+          : (opt.title ?? (textHidden ? opt.label : undefined));
         return (
           <SegmentedControlItem
             key={opt.value}
@@ -271,7 +284,7 @@ export function QSegmentedControl<T extends string = string>({
             data-q-slot="segmented-item"
             data-has-icon={opt.icon ? '' : undefined}
             aria-label={nameFromLabel ? opt.label : undefined}
-            data-q-tip={opt.title ?? (textHidden ? opt.label : undefined)}
+            data-q-tip={tip}
             className={styles.segItem}
           >
             {opt.icon && (

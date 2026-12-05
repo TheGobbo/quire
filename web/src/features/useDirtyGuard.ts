@@ -57,9 +57,14 @@ export function useDirtyForm<T>(start: T, differs: (values: T, initial: T) => bo
   );
   /** Starts over on `next`: the dialog reopened, or the user discarded the draft. */
   const reset = useCallback((next: T) => commit({ initial: next, values: next }), [commit]);
+  /** Updates the saved baseline after a partial commit while preserving remaining draft fields. */
+  const rebase = useCallback(
+    (nextInitial: T) => commit({ initial: nextInitial, values: formRef.current.values }),
+    [commit],
+  );
   /** The values as of the last `update`, for a handler that edits and submits in one turn. */
   const read = useCallback(() => formRef.current.values, []);
-  return { values: form.values, initial: form.initial, update, reset, read, dirty, isDirty };
+  return { values: form.values, initial: form.initial, update, reset, rebase, read, dirty, isDirty };
 }
 
 /** The `QDialog` unsaved-changes guard with Quire's shared copy. */

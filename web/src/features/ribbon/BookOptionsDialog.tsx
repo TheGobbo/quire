@@ -1,5 +1,5 @@
 import { BookOpen, DropCap, PageFrame, Palette, RotateCcw } from '@/ui/icons';
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ChapterHeadingStyle,
   ChapterStart,
@@ -14,7 +14,7 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './OptionsDialog.module.css';
 import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QDialog, QInput, QNumberInput, QScrollCue, QSectionHeading, QSelect, QSwitch, useRevealScroll, useVerticalScrollEdges } from '@/ui';
 import {
   BookOptionsPreview,
@@ -46,6 +46,57 @@ export const BOOK_OPTIONS_DEFAULTS = {
   },
 } satisfies TypographyPatch & { toc: TocConfig };
 
+const TEXT_PATCH_DEBOUNCE_MS = 250;
+
+function useDebouncedTypographyField(commit: (value: string, volumeId: number) => void) {
+  const storeApi = useStudioStoreApi();
+  const [draft, setDraft] = useState<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ value: string; gen: number; volId: number } | null>(null);
+  const commitRef = useRef(commit);
+  useEffect(() => {
+    commitRef.current = commit;
+  }, [commit]);
+
+  const cancel = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingRef.current = null;
+    setDraft(null);
+  }, []);
+
+  const flush = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const pending = pendingRef.current;
+    if (pending === null) return;
+    pendingRef.current = null;
+    setDraft((cur) => (cur === pending.value ? null : cur));
+    const curState = storeApi.getState();
+    if (curState.projectGen !== pending.gen || curState.activeVolumeId !== pending.volId) return;
+    commitRef.current(pending.value, pending.volId);
+  }, [storeApi]);
+
+  const schedule = useCallback(
+    (value: string) => {
+      setDraft(value);
+      const cur = storeApi.getState();
+      pendingRef.current = { value, gen: cur.projectGen, volId: cur.activeVolumeId };
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(flush, TEXT_PATCH_DEBOUNCE_MS);
+    },
+    [flush, storeApi],
+  );
+
+  useEffect(() => () => flush(), [flush]);
+
+  return { draft, schedule, flush, cancel };
+}
+
 /** Book Options: spacious 2-column studio with large live Spread + TOC preview. */
 export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) {
   const { t, tp } = useI18n();
@@ -76,6 +127,36 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const layout = volumeSettings?.layout;
   const toc = volumeSettings?.toc;
   const tocFieldsRef = useRevealScroll<HTMLDivElement>(Boolean(toc?.enabled));
+
+  // Debounce text inputs so rapid typing updates the live preview immediately without flooding
+  // the engine with per-keystroke set_typography patches. Pending drafts flush with autoPreview=true:
+  // while the dialog is open layoutSlice defers the refresh into pendingPreviewRefresh, and if the
+  // flush lands after close it still schedules the quick preview so the canvas never stays stale.
+  const sceneBreakField = useDebouncedTypographyField((scene_break_glyph, volumeId) => {
+    void updateTypography({ scene_break_glyph }, true, { volumeId });
+  });
+  const tocTitleField = useDebouncedTypographyField((title, volumeId) => {
+    void updateTypography({ toc: { title } }, true, { volumeId });
+  });
+
+  const cancelPendingTextDrafts = useCallback(() => {
+    sceneBreakField.cancel();
+    tocTitleField.cancel();
+  }, [sceneBreakField, tocTitleField]);
+
+  const flushAllTextDrafts = useCallback(() => {
+    sceneBreakField.flush();
+    tocTitleField.flush();
+  }, [sceneBreakField, tocTitleField]);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next) flushAllTextDrafts();
+      setBookOptionsOpen(next);
+    },
+    [flushAllTextDrafts, setBookOptionsOpen],
+  );
+
   const customPageCount = layout
     ? [
         layout.title_page_asset,
@@ -83,11 +164,13 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
         ...Object.values(layout.divider_page_assets ?? {}),
       ].filter(Boolean).length
     : 0;
+  const shownSceneBreak = sceneBreakField.draft ?? layout?.scene_break_glyph ?? '';
+  const shownTocTitle = tocTitleField.draft ?? toc?.title ?? '';
 
   return (
     <QDialog
       open={bookOptionsOpen}
-      onOpenChange={setBookOptionsOpen}
+      onOpenChange={handleOpenChange}
       title={t('typeset.bookOptionsTitle')}
       size="xl"
       testId="typeset-craft-dialog"
@@ -98,15 +181,16 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
             size="sm"
             icon={<RotateCcw size={13} />}
             testId="book-options-reset"
-            onClick={() =>
+            onClick={() => {
+              cancelPendingTextDrafts();
               void updateTypography({
                 ...BOOK_OPTIONS_DEFAULTS,
                 toc: {
                   ...BOOK_OPTIONS_DEFAULTS.toc,
                   depth: bookHasGroups ? 2 : BOOK_OPTIONS_DEFAULTS.toc.depth,
                 },
-              })
-            }
+              });
+            }}
           >
             {t('bookOpt.resetDefaults')}
           </QButton>
@@ -400,11 +484,14 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   <QInput
                     label={t('typeset.sceneBreak')}
                     title={t('bookOpt.sceneBreakHint')}
-                    value={layout.scene_break_glyph}
+                    value={shownSceneBreak}
+                    testId="input-scene-break-glyph"
                     onChange={(scene_break_glyph) => {
                       setPreviewMode('body');
-                      void updateTypography({ scene_break_glyph }, false);
+                      sceneBreakField.schedule(scene_break_glyph);
                     }}
+                    onBlur={sceneBreakField.flush}
+                    onEnter={sceneBreakField.flush}
                   />
                 )}
               </div>
@@ -417,6 +504,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   icon={<Palette size={12} />}
                   testId="book-options-open-assets"
                   onClick={() => {
+                    flushAllTextDrafts();
                     setBookOptionsOpen(false);
                     setAssetsOpen(true, { returnToBookOptions: true });
                   }}
@@ -481,12 +569,14 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   <QInput
                     label={t('typeset.tocTitle')}
                     title={t('bookOpt.tocTitleHint')}
-                    value={toc.title}
+                    value={shownTocTitle}
                     testId="input-toc-title"
                     onChange={(title) => {
                       setPreviewMode('toc');
-                      void updateTypography({ toc: { title } }, false);
+                      tocTitleField.schedule(title);
                     }}
+                    onBlur={tocTitleField.flush}
+                    onEnter={tocTitleField.flush}
                   />
                   <QSelect<TocStyle>
                     label={t('typeset.tocStyle')}
@@ -541,6 +631,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
                   title={t('bookOpt.customPagesHint')}
                   testId="book-options-customize-pages"
                   onClick={() => {
+                    flushAllTextDrafts();
                     setBookOptionsOpen(false);
                     setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
                   }}
@@ -554,8 +645,12 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
           </div>
 
           <BookOptionsPreview
-            layout={layout}
-            toc={toc}
+            layout={
+              sceneBreakField.draft !== null
+                ? { ...layout, scene_break_glyph: sceneBreakField.draft }
+                : layout
+            }
+            toc={tocTitleField.draft !== null ? { ...toc, title: tocTitleField.draft } : toc}
             tocPreview={volumeSettings?.toc_preview ?? []}
             structure={structure}
             mode={previewMode}

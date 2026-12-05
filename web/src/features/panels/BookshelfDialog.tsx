@@ -96,10 +96,11 @@ export function formatCheckpointLabels(
 }
 
 export function BookshelfDialog() {
-  const { t, locale, formatDate, formatNumber } = useI18n();
+  const { t, tp, locale, formatDate, formatNumber } = useI18n();
   const {
     runtime,
     structure,
+    textDraftCount,
     bookshelfOpen,
     setBookshelfOpen,
     bookshelf,
@@ -112,6 +113,7 @@ export function BookshelfDialog() {
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     structure: s.structure,
+    textDraftCount: Object.keys(s.textDrafts).length,
     bookshelfOpen: s.bookshelfOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     bookshelf: s.bookshelf,
@@ -192,41 +194,61 @@ export function BookshelfDialog() {
               {t('file.downloadNative')}
             </QButton>
           </div>
+          {structure && textDraftCount > 0 && (
+            <p
+              role="note"
+              data-testid="bookshelf-unsaved-drafts-note"
+              className={`${styles.optHint} ${styles.optHintWarn}`}
+            >
+              {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+            </p>
+          )}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {structure && (
-            <div className={styles.banner}>
-              <div style={{ flex: 1 }}>
-                <QInput
-                  label={t('bookshelf.saveLabel')}
-                  value={label}
-                  onChange={setLabel}
-                  placeholder={t('bookshelf.savePlaceholder')}
-                  testId="bookshelf-label-input"
-                />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className={styles.banner}>
+                <div style={{ flex: 1 }}>
+                  <QInput
+                    label={t('bookshelf.saveLabel')}
+                    value={label}
+                    onChange={setLabel}
+                    placeholder={t('bookshelf.savePlaceholder')}
+                    testId="bookshelf-label-input"
+                  />
+                </div>
+                <QButton
+                  variant="primary"
+                  size="sm"
+                  icon={<Save size={14} />}
+                  testId="bookshelf-save-btn"
+                  disabled={saving}
+                  onClick={async () => {
+                    if (savingRef.current) return;
+                    savingRef.current = true;
+                    setSaving(true);
+                    try {
+                      const ok = await saveToBookshelf(undefined, label.trim() || undefined);
+                      if (ok) setLabel('');
+                    } finally {
+                      savingRef.current = false;
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  {t('bookshelf.saveButton')}
+                </QButton>
               </div>
-              <QButton
-                variant="primary"
-                size="sm"
-                icon={<Save size={14} />}
-                testId="bookshelf-save-btn"
-                disabled={saving}
-                onClick={async () => {
-                  if (savingRef.current) return;
-                  savingRef.current = true;
-                  setSaving(true);
-                  try {
-                    const ok = await saveToBookshelf(undefined, label.trim() || undefined);
-                    if (ok) setLabel('');
-                  } finally {
-                    savingRef.current = false;
-                    setSaving(false);
-                  }
-                }}
-              >
-                {t('bookshelf.saveButton')}
-              </QButton>
+              {textDraftCount > 0 && (
+                <p
+                  role="note"
+                  data-testid="bookshelf-unsaved-drafts-note"
+                  className={`${styles.optHint} ${styles.optHintWarn}`}
+                >
+                  {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+                </p>
+              )}
             </div>
           )}
 

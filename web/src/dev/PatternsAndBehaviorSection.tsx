@@ -455,7 +455,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
           {/* Media-query specimen kept honestly OUTSIDE the container simulator */}
           <div className={styles.mediaQueryRow}>
             <span className={styles.kickerNote}>
-              Real viewport media query (labels=&quot;collapse&quot; hides labels below 900px window width):
+              Real viewport media query (labels=&quot;collapse&quot; hides labels below 1366px window width):
             </span>
             <QSegmentedControl<ViewDemoMode>
               ariaLabel={t('topbar.canvasViewAria')}

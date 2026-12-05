@@ -1253,3 +1253,142 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
         "ordinary prose starting with 'Plate ' must never be deleted when preceding image is hidden"
     );
 }
+
+#[test]
+fn inspect_images_preserves_other_volume_source_captions_while_preferring_active_volume() {
+    let mut assets = AssetStore::default();
+    let fig_v1 = assets.insert("v1.png", "image/png", common::make_png(600, 400));
+    let fig_v2 = assets.insert("v2.png", "image/png", common::make_png(600, 400));
+    let fig_shared = assets.insert("shared.png", "image/png", common::make_png(600, 400));
+    let fig_uncaptioned_v1 = assets.insert("plain_v1.png", "image/png", common::make_png(600, 400));
+
+    let work = Work {
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Vol 1 Ch 1".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: fig_v1.clone(),
+                        alt: String::new(),
+                        caption: Some("Volume 1 plate".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_shared.clone(),
+                        alt: String::new(),
+                        caption: Some("Shared caption in Vol 1".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_uncaptioned_v1.clone(),
+                        alt: String::new(),
+                        caption: None,
+                    },
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Vol 2 Ch 1".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: fig_v2.clone(),
+                        alt: String::new(),
+                        caption: Some("Volume 2 plate".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_shared.clone(),
+                        alt: String::new(),
+                        caption: Some("Shared caption in Vol 2".into()),
+                    },
+                    Block::Image {
+                        asset_id: fig_uncaptioned_v1.clone(),
+                        alt: String::new(),
+                        caption: Some("Only captioned in Vol 2".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, false).unwrap();
+    session
+        .set_physical_splits(vec![
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Volume I".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Volume II".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+
+    let v1_imgs = session.inspect_images(1).unwrap();
+    let cap_of = |id: &AssetId| {
+        v1_imgs
+            .iter()
+            .find(|d| &d.asset_id == id)
+            .and_then(|d| d.source_caption.as_deref())
+    };
+    assert_eq!(cap_of(&fig_v1), Some("Volume 1 plate"));
+    assert_eq!(
+        cap_of(&fig_v2),
+        Some("Volume 2 plate"),
+        "Volume 2 illustration must keep its source caption when inspecting Volume 1"
+    );
+    assert_eq!(
+        cap_of(&fig_shared),
+        Some("Shared caption in Vol 1"),
+        "active volume caption must take precedence for shared assets"
+    );
+    assert_eq!(
+        cap_of(&fig_uncaptioned_v1),
+        None,
+        "an image used uncaptioned in the active volume must not borrow another volume's caption"
+    );
+
+    // `replace_book_asset_for_volume` (via `inspect_single_book_asset`) must obey the same rule.
+    let replaced_v2 = session
+        .replace_book_asset_for_volume(&fig_v2, "image/png", common::make_png(600, 400), Some(1))
+        .unwrap();
+    assert_eq!(
+        replaced_v2.source_caption.as_deref(),
+        Some("Volume 2 plate"),
+        "single-asset inspection from Volume 1 must still keep Volume 2's source caption"
+    );
+    let replaced_uncaptioned = session
+        .replace_book_asset_for_volume(
+            &fig_uncaptioned_v1,
+            "image/png",
+            common::make_png(600, 400),
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(replaced_uncaptioned.source_caption, None);
+    let replaced_v2_shared = session
+        .replace_book_asset_for_volume(
+            &fig_shared,
+            "image/png",
+            common::make_png(600, 400),
+            Some(2),
+        )
+        .unwrap();
+    assert_eq!(
+        replaced_v2_shared.source_caption.as_deref(),
+        Some("Shared caption in Vol 2")
+    );
+}

@@ -65,6 +65,9 @@ export function PageDesignTextForm({
   // A field without an entry shows its saved text; typing gives it one.
   const [edits, setEdits] = useState<Partial<PageDesignTextDrafts>>({});
   const [syncedSaved, setSyncedSaved] = useState(saved);
+  // While a save is in flight, optimistic updates may change `saved` to match `edits` and then
+  // roll back on failure; suspend external sync until the call settles so drafts survive rollback.
+  const [saving, setSaving] = useState(false);
 
   // Only the text fields on screen count: hidden ones cannot hold edits the user expects to keep.
   const differs = (draft: string, savedText: string) => draft.trim() !== savedText.trim();
@@ -83,7 +86,7 @@ export function PageDesignTextForm({
 
   // Saved text changed outside the form (undo, an agent, another dialog). A form without unsaved
   // edits follows it; a form with unsaved edits keeps every draft.
-  if (FIELDS.some((field) => syncedSaved[field] !== saved[field])) {
+  if (!saving && FIELDS.some((field) => syncedSaved[field] !== saved[field])) {
     if (!dirtyAgainst({ ...syncedSaved, ...edits }, syncedSaved)) setEdits({});
     setSyncedSaved(saved);
   }
@@ -103,10 +106,15 @@ export function PageDesignTextForm({
   const defaultEndSub = volumeSettings.subtitle?.trim() ? volumeSettings.title : '';
 
   const submit = async () => {
-    const ok = await onSaveText(values);
-    if (!ok) return;
-    setEdits({});
-    onDirtyChange(false);
+    setSaving(true);
+    try {
+      const ok = await onSaveText(values);
+      if (!ok) return;
+      setEdits({});
+      onDirtyChange(false);
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (activeTarget.kind === 'title_page') {

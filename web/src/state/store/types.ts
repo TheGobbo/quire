@@ -514,9 +514,11 @@ export interface StudioRuntime {
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography>;
   typoInFlight: boolean;
+  typoInFlightGen: number | null;
   typoWaiters: Array<() => void>;
   impPendingByVol: Map<number, PendingImposition>;
   impInFlight: boolean;
+  impInFlightGen: number | null;
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
   historyChain: Promise<void>;

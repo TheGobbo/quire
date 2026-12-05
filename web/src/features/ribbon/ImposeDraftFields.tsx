@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ImpositionPatch } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { useReportDirty } from '@/features/useDirtyGuard';
@@ -21,6 +21,7 @@ function parseCustomSigDraft(
       return { list: null, error: t('impose.customSigsError.invalid', { value: p }) };
     }
     const n = Number(p);
+    // mirrors crates/quire-core/src/model/imposition.rs (MAX_SHEETS_PER_SIGNATURE)
     if (n < 1 || n > 64) {
       return { list: null, error: t('impose.customSigsError.outOfRange', { n }) };
     }
@@ -112,8 +113,22 @@ export function CustomSigsField({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
-  const savedText = (savedValue?.join(', ') ?? '').trim();
-  const [draft, setDraft] = useState(savedValue?.join(', ') ?? '');
+  const savedDisplay = savedValue?.join(', ') ?? '';
+  const savedText = savedDisplay.trim();
+  const [draft, setDraft] = useState(savedDisplay);
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  const [syncedSaved, setSyncedSaved] = useState(savedText);
+  const [saving, setSaving] = useState(false);
+
+  // Follow external changes (undo, presets, agent) when clean; preserve drafts across failed save rollback.
+  if (!saving && savedText !== syncedSaved) {
+    if (draft.trim() === syncedSaved) setDraft(savedDisplay);
+    setSyncedSaved(savedText);
+  }
+
   const parsed = parseCustomSigDraft(draft, t);
   const isDirtyFor = (next: string) => next.trim() !== savedText;
   useReportDirty(isDirtyFor(draft), onDirtyChange);
@@ -133,6 +148,7 @@ export function CustomSigsField({
           ariaLabel={t('impose.customSigs')}
           testId="input-custom-signatures"
           onChange={(next) => {
+            draftRef.current = next;
             setDraft(next);
             onDirtyChange(isDirtyFor(next));
           }}
@@ -140,11 +156,26 @@ export function CustomSigsField({
         <QButton
           variant="secondary"
           size="xs"
-          disabled={Boolean(parsed.error)}
+          disabled={saving || Boolean(parsed.error)}
           testId="btn-apply-custom-sigs"
           onClick={async () => {
-            const ok = await onPatch({ custom_signatures: parsed.list });
-            if (ok) onDirtyChange(false);
+            const submitted = draft;
+            setSaving(true);
+            try {
+              const ok = await onPatch({ custom_signatures: parsed.list });
+              if (!ok) return;
+              const canonical = parsed.list?.join(', ') ?? '';
+              setSyncedSaved(canonical.trim());
+              if (draftRef.current === submitted) {
+                draftRef.current = canonical;
+                setDraft(canonical);
+                onDirtyChange(false);
+              } else {
+                onDirtyChange(draftRef.current.trim() !== canonical.trim());
+              }
+            } finally {
+              setSaving(false);
+            }
           }}
         >
           {t('common.apply')}
@@ -153,12 +184,25 @@ export function CustomSigsField({
           <QButton
             variant="ghost"
             size="xs"
+            disabled={saving}
             testId="btn-clear-custom-sigs"
             onClick={async () => {
-              const ok = await onPatch({ custom_signatures: null });
-              if (!ok) return;
-              setDraft('');
-              onDirtyChange(false);
+              const submitted = draft;
+              setSaving(true);
+              try {
+                const ok = await onPatch({ custom_signatures: null });
+                if (!ok) return;
+                setSyncedSaved('');
+                if (draftRef.current === submitted) {
+                  draftRef.current = '';
+                  setDraft('');
+                  onDirtyChange(false);
+                } else {
+                  onDirtyChange(draftRef.current.trim() !== '');
+                }
+              } finally {
+                setSaving(false);
+              }
             }}
           >
             {t('common.reset')}
@@ -191,8 +235,22 @@ export function PageRangeField({
   onDirtyChange: (dirty: boolean) => void;
 }) {
   const { t } = useI18n();
-  const savedText = (savedValue ?? '').trim();
-  const [draft, setDraft] = useState(savedValue ?? '');
+  const savedDisplay = savedValue ?? '';
+  const savedText = savedDisplay.trim();
+  const [draft, setDraft] = useState(savedDisplay);
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+  const [syncedSaved, setSyncedSaved] = useState(savedText);
+  const [saving, setSaving] = useState(false);
+
+  // Follow external changes (undo, agent) when clean; preserve drafts across failed save rollback.
+  if (!saving && savedText !== syncedSaved) {
+    if (draft.trim() === syncedSaved) setDraft(savedDisplay);
+    setSyncedSaved(savedText);
+  }
+
   const parsed = validatePageRangeDraft(draft, compiledTotalPages, t);
   const isDirtyFor = (next: string) => next.trim() !== savedText;
   useReportDirty(isDirtyFor(draft), onDirtyChange);
@@ -212,6 +270,7 @@ export function PageRangeField({
           ariaLabel={t('impose.pageRange')}
           testId="input-page-range"
           onChange={(next) => {
+            draftRef.current = next;
             setDraft(next);
             onDirtyChange(isDirtyFor(next));
           }}
@@ -219,11 +278,26 @@ export function PageRangeField({
         <QButton
           variant="secondary"
           size="xs"
-          disabled={Boolean(parsed.error)}
+          disabled={saving || Boolean(parsed.error)}
           testId="btn-apply-page-range"
           onClick={async () => {
-            const ok = await onPatch({ page_range: parsed.normalized });
-            if (ok) onDirtyChange(false);
+            const submitted = draft;
+            setSaving(true);
+            try {
+              const ok = await onPatch({ page_range: parsed.normalized });
+              if (!ok) return;
+              const canonical = parsed.normalized ?? '';
+              setSyncedSaved(canonical.trim());
+              if (draftRef.current === submitted) {
+                draftRef.current = canonical;
+                setDraft(canonical);
+                onDirtyChange(false);
+              } else {
+                onDirtyChange(draftRef.current.trim() !== canonical.trim());
+              }
+            } finally {
+              setSaving(false);
+            }
           }}
         >
           {t('common.apply')}
@@ -232,12 +306,25 @@ export function PageRangeField({
           <QButton
             variant="ghost"
             size="xs"
+            disabled={saving}
             testId="btn-clear-page-range"
             onClick={async () => {
-              const ok = await onPatch({ page_range: null });
-              if (!ok) return;
-              setDraft('');
-              onDirtyChange(false);
+              const submitted = draft;
+              setSaving(true);
+              try {
+                const ok = await onPatch({ page_range: null });
+                if (!ok) return;
+                setSyncedSaved('');
+                if (draftRef.current === submitted) {
+                  draftRef.current = '';
+                  setDraft('');
+                  onDirtyChange(false);
+                } else {
+                  onDirtyChange(draftRef.current.trim() !== '');
+                }
+              } finally {
+                setSaving(false);
+              }
             }}
           >
             {t('common.reset')}

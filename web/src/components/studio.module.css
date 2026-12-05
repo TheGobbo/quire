@@ -614,6 +614,11 @@
   background: var(--q-accent-subtle);
 }
 
+.bannerOk {
+  border-color: var(--q-ok);
+  background: var(--q-ok-subtle);
+}
+
 /* Shared Stage Chrome (Spread & Imposed Sheet views) */
 .spreadStage {
   position: relative;
@@ -938,6 +943,11 @@
 
 .optHintError {
   color: var(--q-danger);
+}
+
+.optHintWarn {
+  margin: 0;
+  color: var(--q-warn);
 }
 
 /* Compact header (e.g. 1024px, Native pt-BR with Quit): the Ctrl+K hint and the Settings label

@@ -95,10 +95,11 @@ function MissingGlyphBanner() {
 }
 
 function ReplaceBookConfirmDialog() {
-  const { t } = useI18n();
-  const { pendingReplace, confirmPendingReplace, cancelPendingReplace, exportArchive } =
+  const { t, tp } = useI18n();
+  const { pendingReplace, textDraftCount, confirmPendingReplace, cancelPendingReplace, exportArchive } =
     useStudioShallow((s) => ({
       pendingReplace: s.pendingReplace,
+      textDraftCount: Object.keys(s.textDrafts).length,
       confirmPendingReplace: s.confirmPendingReplace,
       cancelPendingReplace: s.cancelPendingReplace,
       exportArchive: s.exportArchive,
@@ -149,14 +150,25 @@ function ReplaceBookConfirmDialog() {
       }
     >
       {pendingReplace && (
-        <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
-          {pendingReplace.kind === 'close'
-            ? t('close.confirmBody', { title: pendingReplace.title })
-            : t('replace.confirmBody', {
-                title: pendingReplace.title,
-                incoming: pendingReplace.incomingName ?? '',
-              })}
-        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
+            {pendingReplace.kind === 'close'
+              ? t('close.confirmBody', { title: pendingReplace.title })
+              : t('replace.confirmBody', {
+                  title: pendingReplace.title,
+                  incoming: pendingReplace.incomingName ?? '',
+                })}
+          </p>
+          {textDraftCount > 0 && (
+            <p
+              role="note"
+              data-testid="replace-unsaved-drafts-note"
+              className={`${styles.optHint} ${styles.optHintWarn}`}
+            >
+              {tp('edit.unsavedDraftsExcluded', textDraftCount)}
+            </p>
+          )}
+        </div>
       )}
     </QDialog>
   );
@@ -435,7 +447,7 @@ function StudioShell() {
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (modalDialogOpen(e)) return;
       e.preventDefault();
       setLeftPaneOpen(false);
@@ -444,7 +456,9 @@ function StudioShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isMobileDrawer, leftPaneOpen, hasStructure, setLeftPaneOpen]);
 
-  // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window
+  // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window.
+  // A clean Book Options dialog intentionally allows book drops (verified by 07-pdf-import.spec.ts),
+  // whereas dirty dialogs, confirmation alerts, and all other modals block background book replacement.
   useEffect(() => {
     const windowDropBlocked = (): boolean =>
       route !== 'studio' ||

@@ -177,6 +177,7 @@ export function slugFile(title: string, suffix: string): string {
   return `${slug || 'quire'}-${suffix}`;
 }
 
+// mirrors crates/quire-core/src/impose/plan.rs (sheet_size_slug)
 export function sheetSizeSlug(imp?: { sheet_width_mm: number; sheet_height_mm: number }): string {
   if (!imp) return 'a4';
   const w = imp.sheet_width_mm;

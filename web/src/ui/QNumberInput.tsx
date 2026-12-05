@@ -31,6 +31,16 @@ export function decimalsOfStep(step: number): number {
   return Math.max(0, decimals - Number(exponent ?? 0));
 }
 
+/** True when `max` lands on `@ui-sdk/core`'s `min + k * step` grid (so native `End` reaches exact `max`). */
+export function isMaxOnStepGrid(min: number | undefined, max: number, step: number): boolean {
+  if (!(step > 0) || !Number.isFinite(max)) return true;
+  const base = min !== undefined && Number.isFinite(min) ? min : 0;
+  const steps = Number(((max - base) / step).toPrecision(15));
+  const precision = Math.max(decimalsOfStep(step), decimalsOfStep(base));
+  const snapped = Number((base + Math.floor(steps) * step).toFixed(Math.min(precision, 100)));
+  return Object.is(snapped, max) || snapped === max;
+}
+
 /** Display precision shared by `@ui-sdk/core` formatting and typed-number parsing. */
 export function displayMaxFractionDigits(step: number, integer: boolean): number {
   return integer ? 0 : Math.max(3, decimalsOfStep(step));
@@ -337,31 +347,42 @@ export function QNumberInput({
           }}
           onKeyDownCapture={(e) => {
             if (
-              e.key === 'End' &&
+              (e.key === 'Home' || e.key === 'End') &&
               !e.ctrlKey &&
               !e.metaKey &&
               !e.altKey &&
-              max !== undefined &&
-              !disabled &&
-              !readOnly &&
               !e.nativeEvent.isComposing
             ) {
-              // Reach exact `max` on ARIA spinbutton End instead of snapping down to the step grid.
-              e.preventDefault();
-              e.stopPropagation();
-              isTypingRef.current = false;
-              rawTextRef.current = null;
-              handledTypedCommitRef.current = true;
-              queueMicrotask(() => {
-                handledTypedCommitRef.current = false;
-              });
-              onPendingChange?.(false);
-              // Always sync the visible input text back to formatted `max` even when `value === max`
-              // so uncommitted typed text cannot survive until blur and overwrite `max`.
-              e.currentTarget.value = new Intl.NumberFormat(currentLocale(), numberFormat).format(
-                max,
-              );
-              if (max !== value) onChange(max);
+              if (isTypingRef.current) {
+                // Mid-edit Home/End moves the text caret instead of letting spinbutton wipe the draft.
+                e.stopPropagation();
+                return;
+              }
+              if (
+                e.key === 'End' &&
+                max !== undefined &&
+                !disabled &&
+                !readOnly &&
+                !isMaxOnStepGrid(min, max, step)
+              ) {
+                // Reach exact `max` when it falls off `@ui-sdk`'s step grid (when on-grid, native
+                // spinbutton End reaches exact `max` and reports through `subscribe()`).
+                e.preventDefault();
+                e.stopPropagation();
+                isTypingRef.current = false;
+                rawTextRef.current = null;
+                handledTypedCommitRef.current = true;
+                queueMicrotask(() => {
+                  handledTypedCommitRef.current = false;
+                });
+                onPendingChange?.(false);
+                // Always sync the visible input text back to formatted `max` even when `value === max`
+                // so uncommitted typed text cannot survive until blur and overwrite `max`.
+                e.currentTarget.value = new Intl.NumberFormat(currentLocale(), numberFormat).format(
+                  max,
+                );
+                if (max !== value) onChange(max);
+              }
             }
           }}
           onKeyDown={(e) => {

@@ -1936,6 +1936,10 @@
     font-size: max(16px, var(--q-text-sm));
   }
 
+  .toolbar .numStepBtn {
+    width: 24px;
+  }
+
   .toolbar .selectTriggerSm {
     min-height: 32px;
   }

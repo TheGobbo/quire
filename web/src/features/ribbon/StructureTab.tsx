@@ -244,6 +244,11 @@ export function StructureTab() {
           kindChanged ? renameKind : undefined,
         );
         if (!ok) return;
+        rename.rebase({
+          ...was,
+          title: titleChanged ? title : was.title,
+          kind: kindChanged ? renameKind : was.kind,
+        });
       }
       if (!was.container && renameIncluded !== was.included) {
         const ok = await toggleNodeExcluded(selectedNodeId);
