@@ -114,9 +114,6 @@ export class WasmWorkerQuireClient implements QuireClient {
       customThemeCss: false,
       canShutdown: false,
       draftRecovery: true,
-      canOverrideCompileLimit: true,
-      canWriteHostLibrary: true,
-      lanEnabled: false,
     },
   };
 

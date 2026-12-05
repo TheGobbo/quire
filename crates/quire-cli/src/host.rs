@@ -139,57 +139,6 @@ impl std::fmt::Display for HostOpError {
     }
 }
 
-/// LAN policy a host-persistent write declares when it asks [`HostPeer::allows`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostWritePolicy {
-    /// Under `--lan`, only the machine running the server may write (bookshelf, local asset
-    /// library, compile limit).
-    HostMachineUnderLan,
-    /// Under `--lan`, no HTTP peer may write (custom theme CSS, HTTP shutdown).
-    DisabledUnderLan,
-}
-
-/// Origin of an HTTP request as far as host-persistent state is concerned. The one gate for
-/// writes that outlive a session: every such write passes its policy to [`Self::allows`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostPeer {
-    /// The server listens on a non-loopback address (`quire serve --lan`).
-    pub lan_enabled: bool,
-    /// The TCP peer is this machine. Taken from the socket address, never from a header.
-    pub is_loopback: bool,
-}
-
-impl HostPeer {
-    pub const fn allows(self, policy: HostWritePolicy) -> bool {
-        if !self.is_loopback {
-            return false;
-        }
-        if !self.lan_enabled {
-            return true;
-        }
-        match policy {
-            HostWritePolicy::HostMachineUnderLan => true,
-            HostWritePolicy::DisabledUnderLan => false,
-        }
-    }
-
-    /// Checks `policy` and names `action` in the refusal the client reads.
-    pub fn require(self, policy: HostWritePolicy, action: &str) -> Result<(), String> {
-        if self.allows(policy) {
-            return Ok(());
-        }
-        if !self.lan_enabled {
-            return Err(format!("{action} is restricted to the host machine."));
-        }
-        Err(match policy {
-            HostWritePolicy::HostMachineUnderLan => {
-                format!("{action} is restricted to the host machine in --lan mode.")
-            }
-            HostWritePolicy::DisabledUnderLan => format!("{action} is disabled in --lan mode"),
-        })
-    }
-}
-
 /// Returns `true` when `segment`'s base stem (before the first `.`) is a Windows DOS reserved
 /// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, `COM¹`..`COM³`,
 /// `LPT¹`..`LPT³`, `CONIN$`, `CONOUT$`). Windows treats these as device handles regardless of

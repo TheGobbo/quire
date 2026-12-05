@@ -85,7 +85,7 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     let cancelled = false;
     handle.activate();
     void Promise.resolve().then(() => {
-      if (!cancelled) void store.getState().connectClient(undefined, () => cancelled);
+      if (!cancelled) void store.getState().connectClient(() => cancelled);
     });
 
     const onPageHide = (e: PageTransitionEvent) => {

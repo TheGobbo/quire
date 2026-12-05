@@ -6,12 +6,11 @@ import {
   removesLastFontFace,
   summarizeRegisteredFamilies,
 } from '@/client/fontSummary';
-import {
-  canWriteHostLibrary,
-  type ImageDiagnostic,
-  type ImageRole,
-  type LayoutSpec,
-  type VolumeSettingsView,
+import type {
+  ImageDiagnostic,
+  ImageRole,
+  LayoutSpec,
+  VolumeSettingsView,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -297,9 +296,7 @@ export function AssetsDialog() {
   }, [assetsOpen, refreshAssets]);
 
   const isNative = runtime?.mode === 'local_native';
-  const canWriteAssets = canWriteHostLibrary(runtime);
   const canRemove = Boolean(client?.removeLocalAsset);
-  const lanReadOnlyTip = !canWriteAssets ? t('assets.lanReadOnlyHint') : undefined;
   const canTypeset = Boolean(structure?.capabilities.can_typeset);
   const activeOrnament = volumeSettings?.layout.scene_break_asset ?? null;
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
@@ -415,7 +412,7 @@ export function AssetsDialog() {
     assetIds: string[],
     name: string,
   ) => {
-    if (!canWriteAssets || removeRequestRef.current) return;
+    if (removeRequestRef.current) return;
     removeRequestRef.current = true;
     const gen = projectGenRef.current;
     try {
@@ -641,7 +638,6 @@ export function AssetsDialog() {
   };
 
   const handleFontFiles = async (fileList: FileList) => {
-    if (!canWriteAssets) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
@@ -710,7 +706,6 @@ export function AssetsDialog() {
   };
 
   const handleOrnamentFile = (file: File) => {
-    if (!canWriteAssets) return;
     const cleanId =
       ornamentId.trim() ||
       file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-');
@@ -726,7 +721,6 @@ export function AssetsDialog() {
   };
 
   const handleSingleInitialFile = (file: File) => {
-    if (!canWriteAssets) return;
     const assetId = `init-${initialLetter.toLowerCase()}`;
     const item: InitialUploadItem = { assetId, letter: initialLetter, file };
     if (initials.includes(assetId)) {
@@ -737,7 +731,6 @@ export function AssetsDialog() {
   };
 
   const handleBulkInitialFiles = (fileList: FileList) => {
-    if (!canWriteAssets) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
@@ -808,14 +801,6 @@ export function AssetsDialog() {
           <div className={styles.assetNote}>
             {isNative ? t('assets.nativeNote') : t('assets.browserNote')}
           </div>
-          {isNative && !canWriteAssets && (
-            <div
-              className={`${styles.banner} ${styles.bannerWarn}`}
-              data-testid="assets-lan-readonly-notice"
-            >
-              <span>{t('assets.lanReadOnlyNotice')}</span>
-            </div>
-          )}
 
           {/* 1. Book Fonts */}
           <section className={styles.assetSection}>
@@ -843,7 +828,6 @@ export function AssetsDialog() {
                   type="file"
                   accept=".ttf,.otf,.ttc,.zip"
                   multiple
-                  disabled={!canWriteAssets}
                   data-testid="assets-font-file"
                   style={{ display: 'none' }}
                   onChange={(e) => {
@@ -857,8 +841,6 @@ export function AssetsDialog() {
                   variant="secondary"
                   size="xs"
                   icon={<Upload size={13} />}
-                  disabled={!canWriteAssets}
-                  title={lanReadOnlyTip}
                   testId="assets-upload-font"
                   onClick={() => fontInputRef.current?.click()}
                 >
@@ -888,8 +870,6 @@ export function AssetsDialog() {
                           variant="ghost"
                           size="xs"
                           icon={<Trash2 size={12} />}
-                          disabled={!canWriteAssets}
-                          title={lanReadOnlyTip}
                           ariaLabel={t('assets.removeFontAria', { name: family })}
                           ariaDescribedBy={filesId}
                           testId={`remove-font-${family}`}
@@ -924,15 +904,12 @@ export function AssetsDialog() {
                 value={ornamentId}
                 onChange={setOrnamentId}
                 placeholder={t('assets.ornamentNamePlaceholder')}
-                disabled={!canWriteAssets}
-                title={lanReadOnlyTip}
                 testId="assets-craft-id"
               />
               <input
                 ref={ornamentInputRef}
                 type="file"
                 accept=".png,.svg,.jpg,.jpeg,.webp"
-                disabled={!canWriteAssets}
                 data-testid="assets-ornament-file"
                 style={{ display: 'none' }}
                 onChange={(e) => {
@@ -945,8 +922,6 @@ export function AssetsDialog() {
                 variant="secondary"
                 size="sm"
                 icon={<Upload size={13} />}
-                disabled={!canWriteAssets}
-                title={lanReadOnlyTip}
                 testId="assets-upload-craft"
                 onClick={() => ornamentInputRef.current?.click()}
               >
@@ -1003,8 +978,6 @@ export function AssetsDialog() {
                           <QButton
                             variant="ghost"
                             size="xs"
-                            disabled={!canWriteAssets}
-                            title={lanReadOnlyTip}
                             ariaLabel={t('assets.removeOrnamentAria', { id })}
                             icon={<Trash2 size={12} />}
                             onClick={() => void requestRemoveAsset('ornaments', [id], id)}
@@ -1046,8 +1019,6 @@ export function AssetsDialog() {
                 label={t('assets.initialLetter')}
                 value={initialLetter}
                 minWidth={76}
-                disabled={!canWriteAssets}
-                title={lanReadOnlyTip}
                 options={INITIAL_LETTERS.map((ch) => ({ value: ch, label: ch }))}
                 onChange={setInitialLetter}
               />
@@ -1055,7 +1026,6 @@ export function AssetsDialog() {
                 ref={initialInputRef}
                 type="file"
                 accept=".png,.svg,.jpg,.jpeg,.webp"
-                disabled={!canWriteAssets}
                 data-testid="assets-initial-file"
                 style={{ display: 'none' }}
                 onChange={(e) => {
@@ -1068,8 +1038,6 @@ export function AssetsDialog() {
                 variant="secondary"
                 size="sm"
                 icon={<Upload size={13} />}
-                disabled={!canWriteAssets}
-                title={lanReadOnlyTip}
                 testId="assets-upload-initial"
                 onClick={() => initialInputRef.current?.click()}
               >
@@ -1081,7 +1049,6 @@ export function AssetsDialog() {
                 type="file"
                 multiple
                 accept=".png,.svg,.jpg,.jpeg,.webp"
-                disabled={!canWriteAssets}
                 data-testid="assets-initials-bulk-file"
                 style={{ display: 'none' }}
                 onChange={(e) => {
@@ -1095,8 +1062,6 @@ export function AssetsDialog() {
                 variant="secondary"
                 size="sm"
                 icon={<Upload size={13} />}
-                disabled={!canWriteAssets}
-                title={lanReadOnlyTip}
                 testId="assets-bulk-upload-initials"
                 onClick={() => bulkInitialsInputRef.current?.click()}
               >
@@ -1120,8 +1085,6 @@ export function AssetsDialog() {
                         <QButton
                           variant="ghost"
                           size="xs"
-                          disabled={!canWriteAssets}
-                          title={lanReadOnlyTip}
                           ariaLabel={t('assets.removeInitialAria', { id })}
                           icon={<Trash2 size={12} />}
                           onClick={() => void requestRemoveAsset('initials', [id], id)}

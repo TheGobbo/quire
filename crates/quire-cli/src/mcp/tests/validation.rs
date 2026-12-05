@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::files::FileStore;
-use crate::host::HostPeer;
 use crate::mcp::io::slug_download_name;
 use crate::mcp::validate::sanitize_serde_error;
 use crate::mcp::{HttpContext, McpServer, McpToolError};
@@ -73,10 +72,6 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files,
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
     let import_path = srv
         .handle_message(
@@ -281,7 +276,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
             .contains("category must be 'fonts'")
     );
 
-    // Unified `set_memory_profile` and `set_compile_limit` enforce host-only guard in LAN mode.
+    // Unified `set_memory_profile` and `set_compile_limit` work over both stdio and loopback HTTP.
     let mem = srv
         .dispatch_tool(
             "set_memory_profile",
@@ -299,24 +294,6 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         )
         .expect("host set_compile_limit");
     assert_eq!(lim["max_pages"], 1200);
-
-    let lan_ctx = HttpContext {
-        base_url: "http://192.168.1.10:7420".into(),
-        session_id: http_ctx.session_id.clone(),
-        files: Arc::clone(&http_ctx.files),
-        peer: HostPeer {
-            lan_enabled: true,
-            is_loopback: false,
-        },
-    };
-    let lan_err = srv
-        .dispatch_tool(
-            "set_compile_limit",
-            &json!({ "max_pages": 0 }),
-            Some(&lan_ctx),
-        )
-        .expect_err("remote LAN set_compile_limit must be refused");
-    assert!(lan_err.contains("restricted to the host machine"));
     let _ = fs::remove_dir_all(&tmp);
 }
 

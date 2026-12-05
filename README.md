@@ -17,7 +17,7 @@ Quire was inspired by how cumbersome and varied existing EPUB-to-imposition work
 It all runs from a single pure-Rust core:
 
 - **Browser Mode (`quire-wasm` + `web/`)**: client-side `wasm32-unknown-unknown` offline-capable PWA Studio with zero file uploads.
-- **Desktop App / CLI (`quire-cli`)**: single-file native executable embedding the Studio Web UI (double-click `quire` or run `quire serve --open`), plus stdio MCP (`quire mcp`), Streamable HTTP LAN MCP (`quire serve --lan`), Local Bookshelf, and persistent craft assets.
+- **Desktop App / CLI (`quire-cli`)**: single-file native executable embedding the Studio Web UI (double-click `quire` or run `quire serve --open`), plus stdio MCP (`quire mcp`), loopback Streamable HTTP MCP (`quire serve`), Local Bookshelf, and persistent craft assets.
 
 See [FOUNDATION.md](FOUNDATION.md) for the architecture, CalVer versioning (`YYYY.MM.DD`), and engineering principles.
 To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA agents follow [AGENTS.md](AGENTS.md).
@@ -29,7 +29,7 @@ To contribute, read [CONTRIBUTING.md](.github/CONTRIBUTING.md). Coding and QA ag
 | `crates/quire-core` | Pure-Rust domain model, literary/physical structure, text cleanup, Typst 0.15 typesetting, diagnostics, pure-Rust vector Folio/Quarto/Octavo/Sextodecimo imposition, calibration sheets, portable `.quire` archives, and privacy-safe trace ring buffer (`wasm32`-clean). |
 | `crates/quire-import-epub` | Format-specific EPUB 2/3 adapter implementing `quire_core::importer::Importer`. |
 | `crates/quire-wasm` | Thin `wasm-bindgen` adapter wrapping `QuireSession` for browser workers. |
-| `crates/quire-cli` | Native binary (`quire`) embedding the Studio UI, hosting CLI commands, stdio MCP, Streamable HTTP LAN MCP, Local Bookshelf, and the local craft asset library. |
+| `crates/quire-cli` | Native binary (`quire`) embedding the Studio UI, hosting CLI commands, stdio MCP, loopback Streamable HTTP MCP, Local Bookshelf, and the local craft asset library. |
 | `web/` | Static landing page (`/`), Thin Ribbon & Canvas Studio Web UI (`/studio`), and Download page (`/download`) built with React + Vite + `@ui-sdk/react` and dual WASM/Native `QuireClient`. |
 
 ## Prerequisites (Building from Source)
@@ -52,8 +52,8 @@ make front       # Rebuild Studio Web UI only (web/dist)
 make wasm        # Rebuild release quire-wasm (web/src/wasm-pkg); fails above the 24.50 MiB size budget
 make back        # Rebuild native executable only (add DEV=1 for fast debug build)
 make native      # Rebuild Studio UI + native executable (skips WASM)
-make dev         # Fast debug native build + serve on loopback (or make dev-lan for --lan)
-make serve       # Run ./target/release/quire serve (or make serve-lan for --lan)
+make dev         # Fast debug native build + serve on loopback
+make serve       # Run ./target/release/quire serve on loopback
 make check       # Run make check-rust and make check-web
 make e2e         # Rebuild WASM + UI + debug binary, then run the dual-runtime Playwright E2E suite (or make e2e-record for videos)
 make report      # Open the Playwright HTML report & recordings
@@ -104,14 +104,11 @@ If you have [`blaze`](https://github.com/alecmocatta/blaze) installed locally, y
 # Double-click `quire` (or run with no arguments) to start local Studio and open your browser:
 quire
 
-# Run embedded Studio UI + Streamable HTTP MCP server (loopback-only without --lan)
+# Run embedded Studio UI + loopback Streamable HTTP MCP server
 quire serve --open --port 7420
-# --lan binds 0.0.0.0; --token (or QUIRE_TOKEN) requires a bearer token on /mcp and /api/*
-quire serve --lan --port 7420 --token <secret> --verbose
 
 # Print ready-to-paste Claude Code (--scope user) and JSON MCP setup snippets
-quire mcp-config
-quire mcp-config --lan --port 7420 --token <secret>
+quire mcp-config --port 7420
 
 # Run local stdio MCP server (no background daemon)
 quire mcp [--verbose]
@@ -123,12 +120,17 @@ quire calibrate --out calibration-a4.pdf --flip short
 quire stress path/to/book.epub --chapters 1..20 --out-dir ./out
 ```
 
-`--lan` serves plain HTTP (no TLS) and does not require a token. Use `--lan` only on trusted local networks, and pass `--token` (or `QUIRE_TOKEN`) on shared networks; without `--token`, every device on your network can use the server with no authentication, and Quire prints a warning at startup. In `--lan` mode, the server enforces two layers of host write protection:
+`quire serve` binds loopback only (`127.0.0.1` by default; non-loopback `--host` values are refused) and validates loopback `Host` and `Origin` headers to block cross-site requests and DNS rebinding. To reach a running server from another machine or phone, forward the same port over an SSH tunnel (encrypted over the network) or `adb reverse` (over USB):
 
-- **Disabled for every client (including `127.0.0.1`):** custom `theme.css` writes (`POST` and `DELETE /api/theme.css`) and server shutdown (`POST /api/shutdown`).
-- **Restricted to the host machine (loopback TCP peer only):** compile page limit overrides (`set_compile_limit`, `POST /api/compile-limit`), Bookshelf writes (`bookshelf` `save` and `delete`), and Local Assets writes (`local_assets` `register_font`, `register_asset`, and `remove`).
+```bash
+# From another computer:
+ssh -L 7420:127.0.0.1:7420 user@host
 
-Host file paths are never accepted over HTTP.
+# From an Android device over USB:
+adb reverse tcp:7420 tcp:7420
+```
+
+Then open `http://127.0.0.1:7420` (or `http://localhost:7420`) on the remote device (the local forwarded port must match the server's port so the `Host` check passes): the browser runs in a secure localhost context with the full Studio. Host file paths are never accepted over HTTP.
 
 Set `QUIRE_LOG=debug` (or pass `--verbose`) to mirror privacy-safe structured trace events to `stderr`, or call the `get_traces` MCP tool for a zero-book-text diagnostic bundle.
 
@@ -144,7 +146,7 @@ Release binaries are currently community-built without paid code-signing certifi
 
 Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 
-- **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `--lan` is opt-in access from your own network, with a bearer token when you pass `--token`.
+- **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `quire serve` listens on loopback only (use an SSH tunnel or `adb reverse` when reaching it from another device).
 - **Not InDesign, Scribus, or a full HTML/CSS-to-PDF engine.** EPUBs are normalized into a canonical book AST for consistent book typography: no CSS floats, fixed-layout comics, MathML, or raw Typst injection.
 - **Not a prepress CMYK RIP or printer driver.** No PDF/X-4 or spot-color separations and no CUPS/IPP integration; grayscale and levels are opt-in for raster images.
 - **Not a cover/case designer or non-folded specialty binding tool.** Focuses on sewn folded signatures: Folio, Quarto, Octavo, and Sextodecimo.

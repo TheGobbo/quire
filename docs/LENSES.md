@@ -104,14 +104,14 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 
 - **Minimizes:** Response-header or markup injection (CRLF, MIME, Typst/HTML), path escapes on
   both POSIX and Windows (`:`, `\`, `..`, NTFS ADS, control characters), panic-induced session
-  leaks, LAN vs loopback privilege escalation, cross-session data leakage, and zip/EPUB/HTTP
-  resource exhaustion.
-- **Opposing tensions:** Ergonomics on LAN/HTTP workflows and permissive file imports.
-- **Automated ratchets:** Single panic-isolated HTTP/MCP session wrapper, single `HostPeer` LAN
-  policy gate, shared path-segment validators with POSIX + Windows unit tests
-  (`crates/quire-cli/src/assets/tests.rs`, `bookshelf.rs`), HTTP/1.1 parser and session isolation
-  tests, EPUB/archive budget tests.
-- **Judgment surface:** Charter 2 adversarial MCP/HTTP/LAN/malformed-input probing in
+  leaks, DNS-rebinding or cross-origin loopback requests, accidental non-loopback binds,
+  cross-session data leakage, and zip/EPUB/HTTP resource exhaustion.
+- **Opposing tensions:** Ergonomics on local HTTP/MCP workflows and permissive file imports.
+- **Automated ratchets:** Single panic-isolated HTTP/MCP session wrapper, loopback-only bind
+  validation and `Host`/`Origin` guard tests, shared path-segment validators with POSIX + Windows
+  unit tests (`crates/quire-cli/src/assets/tests.rs`, `bookshelf.rs`), HTTP/1.1 parser and session
+  isolation tests, EPUB/archive budget tests.
+- **Judgment surface:** Charter 2 adversarial MCP/HTTP/malformed-input probing in
   [docs/QA_PLAYBOOK.md](QA_PLAYBOOK.md) and cross-OS path/process reasoning.
 
 ### L6. UI Physics, Visual Grammar & Surface Matrix

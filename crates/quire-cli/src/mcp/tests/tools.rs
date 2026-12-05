@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::files::FileStore;
-use crate::host::HostPeer;
 use crate::mcp::{HttpContext, McpServer};
 
 use super::temp_mcp_host;
@@ -88,10 +87,6 @@ fn mcp_unified_toggle_exclude_and_export_test_print() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
     let tp = srv
         .dispatch_tool(
@@ -228,10 +223,6 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
     let (upload_id, _) = files
         .put(

@@ -7,7 +7,7 @@ use quire_core::command::{
 use crate::mcp::args::{LocalAssetsAction, LocalAssetsCategory, LocalAssetsMcpArgs};
 use crate::mcp::io::resolve_input_bytes;
 use crate::mcp::validate::parse_args;
-use crate::mcp::{HttpContext, McpServer, McpToolError, require_host_write_allowed, to_json};
+use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
 impl McpServer {
     pub(super) fn tool_set_memory_profile(&mut self, args: &Value) -> Result<Value, McpToolError> {
@@ -21,12 +21,7 @@ impl McpServer {
         }
     }
 
-    pub(super) fn tool_set_compile_limit(
-        &mut self,
-        args: &Value,
-        http_ctx: Option<&HttpContext>,
-    ) -> Result<Value, McpToolError> {
-        require_host_write_allowed(http_ctx, "Compile-limit override")?;
+    pub(super) fn tool_set_compile_limit(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: SetCompileLimitArgs = parse_args(args)?;
         match self.session.execute(CoreCommand::SetCompileLimit(parsed))? {
             CoreOutput::CompileLimitSet(report) => to_json(report),
@@ -84,7 +79,6 @@ impl McpServer {
                         "category must be 'fonts' for action 'register_font'",
                     ));
                 }
-                require_host_write_allowed(http_ctx, "local_assets register_font")?;
                 let overwrite = parsed.overwrite.unwrap_or(false);
                 let (filename, bytes) = resolve_input_bytes(
                     parsed.path.as_deref(),
@@ -127,7 +121,6 @@ impl McpServer {
                 let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
                     McpToolError::invalid_input("missing required string field 'asset_id'")
                 })?;
-                require_host_write_allowed(http_ctx, "local_assets register_asset")?;
                 let overwrite = parsed.overwrite.unwrap_or(false);
                 let (filename, bytes) = resolve_input_bytes(
                     parsed.path.as_deref(),
@@ -175,7 +168,6 @@ impl McpServer {
                 let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
                     McpToolError::invalid_input("missing required string field 'asset_id'")
                 })?;
-                require_host_write_allowed(http_ctx, "local_assets remove")?;
                 let (removed, rev) = assets.remove_asset(
                     &mut self.session,
                     &mut self.library_craft_ids,

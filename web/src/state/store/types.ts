@@ -102,7 +102,6 @@ export interface StudioState {
   ready: boolean;
   bootProgress: BootProgress | null;
   initError: string | null;
-  authRequired: { invalid: boolean } | null;
   serverStopped: boolean;
   /** Resolved as soon as the `/api/info` probe completes, before WASM finishes booting. */
   detectedRuntimeMode: RuntimeInfo['mode'] | null;
@@ -446,10 +445,9 @@ export interface StudioActions {
 
   getTraces: (clear?: boolean) => Promise<unknown>;
   shutdownLocalServer: () => Promise<void>;
-  submitAuthToken: (token: string) => Promise<void>;
   retryConnect: () => void;
   /** Connects the active client (called by StudioProvider on mount or tests). */
-  connectClient: (explicitToken?: string, isCancelled?: () => boolean) => Promise<void>;
+  connectClient: (isCancelled?: () => boolean) => Promise<void>;
 }
 
 export type StudioStore = StudioState & StudioActions;
@@ -458,7 +456,7 @@ export type I18nBridge = Pick<I18nContextValue, 't' | 'tp'> &
   Partial<Pick<I18nContextValue, 'formatNumber'>>;
 
 export interface ThemeBridge {
-  attachNativeThemeCss: (supported: boolean, authToken?: string) => void;
+  attachNativeThemeCss: (supported: boolean) => void;
   reloadNativeThemeCss: () => void;
 }
 
@@ -477,7 +475,6 @@ export interface StorageLike {
 
 export interface StudioDeps {
   createClient: (
-    explicitToken?: string,
     onBootProgress?: (progress: BootProgress) => void,
     onModeDetected?: (mode: RuntimeInfo['mode']) => void,
   ) => Promise<QuireClient>;

@@ -21,7 +21,7 @@ use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
 
 use crate::files::FileStore;
-use crate::host::{HostOpError, HostPeer, HostServices, HostWritePolicy};
+use crate::host::{HostOpError, HostServices};
 
 use self::schema::tool_definitions;
 
@@ -38,7 +38,7 @@ Recommended workflow:
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and inspect, configure, export, or replace book illustrations (`inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `page_number_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, `creep_mm` or `creep_mode` = auto to derive creep from `paper_caliper_mm`, flip_edge, marks, calibration offsets).
 6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (1-page trim-size reading PDF or 1-sheet physical sample) before compiling the full volume.
-7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and host-only `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
+7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
 8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
 9. Persist work across restarts on the local `bookshelf` (`save`/`open`/`list`/`delete` with rolling checkpoints), export a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces via `get_traces`.
 
@@ -57,7 +57,7 @@ pub fn env_verbose_enabled() -> bool {
 
 /// Structured MCP error payload serialized into `_meta.quire_error`.
 /// Mirrors `quire_core::error::StructuredError` (including optional `oversize` details) while
-/// adding CLI-layer error codes (`"forbidden"`, `"asset_exists"`, `"io_error"`, and `"internal"`)
+/// adding CLI-layer error codes (`"asset_exists"`, `"io_error"`, and `"internal"`)
 /// that do not belong in the core.
 #[derive(Debug, Serialize)]
 pub(crate) struct McpStructuredError {
@@ -93,17 +93,6 @@ impl McpToolError {
         Self {
             structured: McpStructuredError {
                 code: ErrorCode::InvalidInput.as_str(),
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
-    }
-
-    fn forbidden(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: "forbidden",
                 message: msg.into(),
                 causes: Vec::new(),
                 oversize: None,
@@ -166,28 +155,13 @@ impl From<HostOpError> for McpToolError {
     }
 }
 
-/// Optional HTTP transport context allowing LAN upload/download without server filesystem paths.
+/// Optional HTTP transport context allowing upload/download via opaque tokens without exposing
+/// host filesystem paths over HTTP.
 #[derive(Clone)]
 pub struct HttpContext {
     pub base_url: String,
     pub session_id: String,
     pub files: Arc<FileStore>,
-    /// Where the request came from, for tools that write host-persistent state.
-    pub peer: HostPeer,
-}
-
-/// Refuses a host-persistent write from a peer the LAN policy excludes. Stdio has no network
-/// peer: the caller is the host machine.
-fn require_host_write_allowed(
-    http_ctx: Option<&HttpContext>,
-    action: &str,
-) -> Result<(), McpToolError> {
-    if let Some(ctx) = http_ctx {
-        ctx.peer
-            .require(HostWritePolicy::HostMachineUnderLan, action)
-            .map_err(McpToolError::forbidden)?;
-    }
-    Ok(())
 }
 
 /// Headless MCP Server wrapping a single `QuireSession` command bus.

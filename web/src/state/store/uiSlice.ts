@@ -98,10 +98,6 @@ export function createUiSlice(
 
     setMaxCompilePagesOverride: async (maxPages: number | null) => {
       const client = get().client;
-      if (client && !client.info.capabilities.canOverrideCompileLimit) {
-        h.pushToast('warn', deps.i18n.t('settings.compileLimitLanRestricted'));
-        return;
-      }
       if (client?.setMaxCompilePagesOverride) {
         try {
           await client.setMaxCompilePagesOverride(maxPages);

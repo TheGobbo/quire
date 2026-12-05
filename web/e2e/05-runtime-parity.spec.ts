@@ -114,52 +114,6 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('settings-dialog')).toContainText('corrupt.epub');
   });
 
-  test('prompts for access token on token-protected Local Native server instead of falling back to WASM', async ({
-    page,
-    runtimeErrors,
-  }, testInfo) => {
-    // The mocked token gate answers 401 until the right token is sent.
-    runtimeErrors.allow(/status of 401 \(Unauthorized\) \(\S+\/api\/info\)$/);
-    // Run the auth-gate interception check once (behavior is independent of backend).
-    test.skip(testInfo.project.name !== 'local-native', 'Native token-gate check');
-
-    const expectedToken = 'secret-bindery-key';
-    await page.route('**/api/info', async (route) => {
-      const auth = route.request().headers()['authorization'];
-      if (auth === `Bearer ${expectedToken}`) {
-        await route.continue();
-        return;
-      }
-      await route.fulfill({
-        status: 401,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          name: 'quire',
-          mode: 'local_native',
-          auth_required: true,
-          error: 'missing or invalid Authorization: Bearer token',
-        }),
-      });
-    });
-
-    await page.goto('/studio');
-    await expect(page.getByTestId('auth-token-gate')).toBeVisible();
-
-    // Wrong token stays on the unlock screen with an error notice.
-    await page.getByTestId('auth-token-input').fill('wrong-token');
-    await page.getByTestId('auth-token-submit').click();
-    await expect(page.getByTestId('auth-token-error')).toBeVisible();
-
-    // Correct token unlocks Local Native Mode cleanly.
-    await page.getByTestId('auth-token-input').fill(expectedToken);
-    await page.getByTestId('auth-token-submit').click();
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
-      'data-quire-runtime',
-      'local_native',
-    );
-    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-  });
-
   test('recovers automatically with a fresh MCP initialize after Native session expiry', async ({
     page,
     runtimeErrors,

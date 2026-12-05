@@ -40,9 +40,9 @@ impl McpServer {
             "export_test_print" => self.tool_export_test_print(args, http_ctx),
             "generate_calibration_sheet" => self.tool_generate_calibration_sheet(args, http_ctx),
             "set_memory_profile" => self.tool_set_memory_profile(args),
-            "set_compile_limit" => self.tool_set_compile_limit(args, http_ctx),
+            "set_compile_limit" => self.tool_set_compile_limit(args),
             "project_archive" => self.tool_project_archive(args, http_ctx),
-            "bookshelf" => self.tool_bookshelf(args, http_ctx),
+            "bookshelf" => self.tool_bookshelf(args),
             "local_assets" => self.tool_local_assets(args, http_ctx),
             "get_traces" => self.tool_get_traces(args),
             #[cfg(test)]

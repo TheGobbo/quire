@@ -24,16 +24,8 @@ import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-const AUTH_TOKEN_PLACEHOLDER = '<YOUR_TOKEN>';
-
-export function isLoopbackHostname(hostname: string): boolean {
-  return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
-}
-
 export interface McpConnectionConfig {
   mcpUrl: string;
-  authRequired: boolean;
   codexCmd: string;
   codexToml: string;
   antigravityJson: string;
@@ -42,53 +34,30 @@ export interface McpConnectionConfig {
 }
 
 export function buildMcpConnectionConfig(
-  runtime: Pick<RuntimeInfo, 'localMcpUrl' | 'lanMcpUrl' | 'authRequired'> | null | undefined,
-  hostname: string,
+  runtime: Pick<RuntimeInfo, 'localMcpUrl'> | null | undefined,
 ): McpConnectionConfig {
-  const useLanUrl = Boolean(runtime?.lanMcpUrl) && !isLoopbackHostname(hostname);
-  const mcpUrl =
-    (useLanUrl ? runtime?.lanMcpUrl : runtime?.localMcpUrl) ?? 'http://127.0.0.1:7420/mcp';
-  const authRequired = Boolean(runtime?.authRequired);
-  const authHeaderValue = `Bearer ${AUTH_TOKEN_PLACEHOLDER}`;
+  const mcpUrl = runtime?.localMcpUrl ?? 'http://127.0.0.1:7420/mcp';
 
   const codexCmd = `codex mcp add quire --url ${mcpUrl}`;
-  const codexToml = authRequired
-    ? `[mcp_servers.quire]\nurl = "${mcpUrl}"\nhttp_headers = { Authorization = "${authHeaderValue}" }`
-    : `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
+  const codexToml = `[mcp_servers.quire]\nurl = "${mcpUrl}"`;
   const antigravityJson = JSON.stringify(
     {
       mcpServers: {
-        quire: authRequired
-          ? {
-              serverUrl: mcpUrl,
-              headers: {
-                Authorization: authHeaderValue,
-              },
-            }
-          : {
-              serverUrl: mcpUrl,
-            },
+        quire: {
+          serverUrl: mcpUrl,
+        },
       },
     },
     null,
     2,
   );
-  const claudeCmd = authRequired
-    ? `claude mcp add --transport http --header "Authorization: ${authHeaderValue}" quire ${mcpUrl}`
-    : `claude mcp add --transport http quire ${mcpUrl}`;
+  const claudeCmd = `claude mcp add --transport http quire ${mcpUrl}`;
   const mcpJsonSnippet = JSON.stringify(
     {
       mcpServers: {
-        quire: authRequired
-          ? {
-              url: mcpUrl,
-              headers: {
-                Authorization: authHeaderValue,
-              },
-            }
-          : {
-              url: mcpUrl,
-            },
+        quire: {
+          url: mcpUrl,
+        },
       },
     },
     null,
@@ -97,7 +66,6 @@ export function buildMcpConnectionConfig(
 
   return {
     mcpUrl,
-    authRequired,
     codexCmd,
     codexToml,
     antigravityJson,
@@ -215,25 +183,10 @@ export function SettingsDialog() {
   );
 
   const isNative = runtime?.mode === 'local_native';
-  const canEditThemeCss = Boolean(isNative && runtime?.capabilities.canShutdown);
-  // Served over --lan, only the host machine may raise the compile limit; the select then
-  // shows the server default, which is the limit in force.
-  const compileLimitLocked = isNative && !runtime?.capabilities.canOverrideCompileLimit;
-  const effectiveCompileLimit = compileLimitLocked ? null : maxCompilePagesOverride;
   const currentVersion = runtime?.version ?? APP_VERSION;
   const customHex = customAccentHex(accent);
-  const {
-    mcpUrl,
-    authRequired: mcpAuthRequired,
-    codexCmd,
-    codexToml,
-    antigravityJson,
-    claudeCmd,
-    mcpJsonSnippet,
-  } = buildMcpConnectionConfig(
-    runtime,
-    typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
-  );
+  const { mcpUrl, codexCmd, codexToml, antigravityJson, claudeCmd, mcpJsonSnippet } =
+    buildMcpConnectionConfig(runtime);
 
   const handleDownloadThemeTemplate = () => {
     const url = URL.createObjectURL(new Blob([STARTER_THEME_CSS], { type: 'text/css' }));
@@ -568,9 +521,7 @@ export function SettingsDialog() {
             <QSelect<string>
               label={t('settings.compileLimitTitle')}
               ariaLabel={t('settings.compileLimitTitle')}
-              value={effectiveCompileLimit === null ? 'default' : String(effectiveCompileLimit)}
-              disabled={compileLimitLocked}
-              title={compileLimitLocked ? t('settings.compileLimitLanRestricted') : undefined}
+              value={maxCompilePagesOverride === null ? 'default' : String(maxCompilePagesOverride)}
               testId="settings-compile-limit"
               options={[
                 {
@@ -589,7 +540,7 @@ export function SettingsDialog() {
                 else void setMaxCompilePagesOverride(Number(val));
               }}
             />
-            {effectiveCompileLimit !== null && (
+            {maxCompilePagesOverride !== null && (
               <div
                 className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}
                 data-testid="settings-compile-limit-warning"
@@ -616,67 +567,63 @@ export function SettingsDialog() {
                     {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
                   </QBadge>
                 </div>
-                {canEditThemeCss && (
-                  <div className={studioStyles.ribbonRow}>
-                    <input
-                      ref={themeFileInputRef}
-                      type="file"
-                      accept=".css,text/css"
-                      className={styles.hiddenInput}
-                      data-testid="settings-theme-file-input"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void handleUploadThemeCss(f);
-                        e.currentTarget.value = '';
-                      }}
-                    />
-                    <QButton
-                      variant="secondary"
-                      size="xs"
-                      icon={<Upload size={12} />}
-                      busy={themeBusy}
-                      title={t('settings.themeUploadTip')}
-                      testId="settings-upload-theme-css"
-                      onClick={() => themeFileInputRef.current?.click()}
-                    >
-                      {t('settings.themeUpload')}
-                    </QButton>
+                <div className={studioStyles.ribbonRow}>
+                  <input
+                    ref={themeFileInputRef}
+                    type="file"
+                    accept=".css,text/css"
+                    className={styles.hiddenInput}
+                    data-testid="settings-theme-file-input"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadThemeCss(f);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    icon={<Upload size={12} />}
+                    busy={themeBusy}
+                    title={t('settings.themeUploadTip')}
+                    testId="settings-upload-theme-css"
+                    onClick={() => themeFileInputRef.current?.click()}
+                  >
+                    {t('settings.themeUpload')}
+                  </QButton>
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    icon={<Download size={12} />}
+                    title={t('settings.themeTemplateTip')}
+                    testId="settings-download-theme-template"
+                    onClick={handleDownloadThemeTemplate}
+                  >
+                    {t('settings.themeTemplate')}
+                  </QButton>
+                  {runtime.customThemeCssPresent && (
                     <QButton
                       variant="ghost"
                       size="xs"
-                      icon={<Download size={12} />}
-                      title={t('settings.themeTemplateTip')}
-                      testId="settings-download-theme-template"
-                      onClick={handleDownloadThemeTemplate}
+                      icon={<Trash2 size={12} />}
+                      disabled={themeBusy}
+                      title={t('settings.themeResetTip')}
+                      testId="settings-reset-theme-css"
+                      onClick={() => void handleResetThemeCss()}
                     >
-                      {t('settings.themeTemplate')}
+                      {t('settings.themeReset')}
                     </QButton>
-                    {runtime.customThemeCssPresent && (
-                      <QButton
-                        variant="ghost"
-                        size="xs"
-                        icon={<Trash2 size={12} />}
-                        disabled={themeBusy}
-                        title={t('settings.themeResetTip')}
-                        testId="settings-reset-theme-css"
-                        onClick={() => void handleResetThemeCss()}
-                      >
-                        {t('settings.themeReset')}
-                      </QButton>
-                    )}
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
               <span className={studioStyles.optHint}>
-                {canEditThemeCss
-                  ? runtime.customThemeCssPresent
-                    ? t('settings.customThemePresent', {
-                        path: runtime.customThemeCssPath ?? 'theme.css',
-                      })
-                    : t('settings.customThemeHint', {
-                        path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
-                      })
-                  : t('settings.customThemeLanRestricted')}
+                {runtime.customThemeCssPresent
+                  ? t('settings.customThemePresent', {
+                      path: runtime.customThemeCssPath ?? 'theme.css',
+                    })
+                  : t('settings.customThemeHint', {
+                      path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
+                    })}
               </span>
             </section>
           </>
@@ -707,9 +654,7 @@ export function SettingsDialog() {
                     onClick={() => {
                       const snippet =
                         mcpProvider === 'codex'
-                          ? mcpAuthRequired
-                            ? codexToml
-                            : codexCmd
+                          ? codexCmd
                           : mcpProvider === 'antigravity'
                             ? antigravityJson
                             : mcpProvider === 'claude'
@@ -719,9 +664,7 @@ export function SettingsDialog() {
                     }}
                   >
                     {mcpProvider === 'codex'
-                      ? mcpAuthRequired
-                        ? t('settings.copyConfig')
-                        : t('settings.copyCodexCli')
+                      ? t('settings.copyCodexCli')
                       : mcpProvider === 'claude'
                         ? t('settings.copyClaudeCmd')
                         : t('settings.copyConfig')}
@@ -779,12 +722,6 @@ export function SettingsDialog() {
                 <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
                   {mcpJsonSnippet}
                 </pre>
-              )}
-
-              {mcpAuthRequired && (
-                <span className={studioStyles.optHint} data-testid="settings-mcp-auth-hint">
-                  {t('settings.mcpAuthTokenHint')}
-                </span>
               )}
             </section>
           </>

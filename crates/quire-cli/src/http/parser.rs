@@ -8,25 +8,20 @@ use std::time::{Duration, Instant};
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
 
-/// Aggregate raw-wire byte cap for concurrent buffered HTTP request bodies from loopback peers
-/// (e.g. `POST /mcp` JSON-RPC payloads; `POST /api/upload` streams straight to disk with a 64 KiB
-/// chunk buffer). Parsed JSON trees are not separately metered here.
+/// Aggregate raw-wire byte cap for concurrent buffered HTTP request bodies (e.g. `POST /mcp`
+/// JSON-RPC payloads; `POST /api/upload` streams straight to disk with a 64 KiB chunk buffer).
+/// Parsed JSON trees are not separately metered here.
 pub(super) const MAX_INFLIGHT_BODY_BYTES: usize = 64 * 1024 * 1024;
-/// Independent raw-wire byte cap for non-loopback `--lan` peers so LAN traffic can never exhaust
-/// the host operator's loopback body budget.
-pub(super) const MAX_LAN_INFLIGHT_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum `POST /mcp` body accepted without a live `Mcp-Session-Id` (sufficient for `initialize`
 /// and small JSON-RPC calls while blocking sessionless 16 MiB body floods).
 pub(super) const MAX_SESSIONLESS_MCP_BODY_BYTES: usize = 64 * 1024;
 
-/// Overall deadline for receiving the complete HTTP request line + headers from loopback peers.
+/// Overall deadline for receiving the complete HTTP request line + headers.
 pub(super) const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
-/// Tighter header deadline for non-loopback LAN peers so half-open slowloris sockets recycle faster.
-pub(super) const LAN_HEADER_READ_DEADLINE: Duration = Duration::from_secs(5);
 /// Per-read inactivity timeout while streaming an HTTP request body.
 const BODY_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Base aggregate wall-clock budget for reading a request body; scales up with `Content-Length`
-/// (~256 KiB/s floor) so large `--lan` uploads succeed while slow-drip connections still time out.
+/// (~256 KiB/s floor) so large uploads succeed while stalled connections still time out.
 pub(super) const BODY_READ_BASE_DEADLINE: Duration = Duration::from_secs(30);
 pub(super) const BODY_READ_MIN_BYTES_PER_SEC: usize = 256 * 1024;
 /// Incremental chunk size for streaming HTTP request bodies without upfront `Content-Length` allocation.
@@ -114,7 +109,6 @@ pub(super) struct ParsedRequestHead {
     pub host: Option<String>,
     pub origin: Option<String>,
     pub accept: Option<String>,
-    pub authorization: Option<String>,
     pub session_id: Option<String>,
     pub x_filename: Option<String>,
 }
@@ -215,7 +209,6 @@ pub(super) fn read_request_head(
         host: None,
         origin: None,
         accept: None,
-        authorization: None,
         session_id: None,
         x_filename: None,
     };
@@ -223,7 +216,6 @@ pub(super) fn read_request_head(
     let mut header_count = 0usize;
     let mut seen_host = false;
     let mut seen_origin = false;
-    let mut seen_authorization = false;
     let mut seen_session_id = false;
     loop {
         let line = match read_bounded_line(reader, &mut total_header_bytes, header_deadline) {
@@ -295,14 +287,6 @@ pub(super) fn read_request_head(
             }
         } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
             head.accept = Some(val.to_string());
-        } else if key.eq_ignore_ascii_case("authorization") {
-            if seen_authorization {
-                return Err(HeadParseError::BadRequest("Duplicate Authorization header"));
-            }
-            seen_authorization = true;
-            if !val.is_empty() {
-                head.authorization = Some(val.to_string());
-            }
         } else if key.eq_ignore_ascii_case("mcp-session-id") {
             if seen_session_id {
                 return Err(HeadParseError::BadRequest(
@@ -362,8 +346,8 @@ fn read_bounded_line(
 }
 
 /// Streams exactly `len` request-body bytes in bounded chunks while enforcing an aggregate
-/// wall-clock deadline (`body_deadline`) and the peer pool's [`BodyMemoryBudget`] so spoofed
-/// `Content-Length` values never allocate upfront and raw buffered wire bytes stay bounded per pool.
+/// wall-clock deadline (`body_deadline`) and the server's [`BodyMemoryBudget`] so spoofed
+/// `Content-Length` values never allocate upfront and raw buffered wire bytes stay bounded.
 pub(super) fn read_bounded_body(
     reader: &mut BufReader<TcpStream>,
     len: usize,

@@ -7,7 +7,7 @@ mod session_table;
 mod tests;
 
 use std::io::Read;
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,6 @@ pub struct HttpServerOptions {
     pub host: String,
     pub port: u16,
     pub verbose: bool,
-    pub auth_token: Option<String>,
     pub open_browser: bool,
     pub fallback_port_on_busy: bool,
 }
@@ -35,15 +34,45 @@ pub struct HttpServerOptions {
 pub(super) struct ServerEndpoints {
     pub bind_addr: String,
     pub port: u16,
-    pub lan_enabled: bool,
-    pub lan_host: Option<String>,
-    pub auth_token: Option<String>,
     pub local_mcp_url: String,
-    pub lan_mcp_url: Option<String>,
 }
 
-fn dispatch_accepted_connection(mut stream: TcpStream, peer_ip: IpAddr, state: &Arc<HttpAppState>) {
-    let Some(guard) = state.try_acquire_conn(peer_ip) else {
+/// Validates that `host` resolves strictly to canonical loopback (`127.0.0.1` or `::1`) without
+/// DNS lookups, matching the `Host` / `Origin` request guards so `quire serve` never binds an
+/// address that requests cannot reach.
+pub(super) fn validate_loopback_bind_host(host: &str, port: u16) -> Result<IpAddr, String> {
+    let trimmed = host.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        let canonical = ip.to_canonical();
+        if matches!(
+            canonical,
+            IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
+        ) {
+            return Ok(canonical);
+        }
+    }
+    let hint_port = if port == 0 { 7420 } else { port };
+    Err(format!(
+        "refusing to bind non-loopback address '{host}'; Quire only binds loopback (127.0.0.1 or ::1). For remote access, forward the port with `ssh -L {hint_port}:127.0.0.1:{hint_port} user@host` or `adb reverse tcp:{hint_port} tcp:{hint_port}`."
+    ))
+}
+
+pub(super) fn format_loopback_base_url(addr: SocketAddr) -> String {
+    match addr.ip() {
+        IpAddr::V4(v4) => format!("http://{v4}:{}", addr.port()),
+        IpAddr::V6(v6) => format!("http://[{v6}]:{}", addr.port()),
+    }
+}
+
+fn dispatch_accepted_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) {
+    let Some(guard) = state.try_acquire_conn() else {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
         let _ = write_plain(
             &mut stream,
@@ -60,98 +89,61 @@ fn dispatch_accepted_connection(mut stream: TcpStream, peer_ip: IpAddr, state: &
     let st = Arc::clone(state);
     let _ = std::thread::Builder::new().spawn(move || {
         let _guard = guard;
-        let _ = handle_connection(stream, peer_ip, &st);
+        let _ = handle_connection(stream, &st);
     });
 }
 
-/// Runs Quire's zero-bloat sync local HTTP + Streamable HTTP MCP + embedded Studio UI server
+/// Runs Quire's sync loopback-only HTTP + Streamable HTTP MCP + embedded Studio UI server
 /// (`GET /`, `POST /mcp`, `POST /api/upload`, `GET /api/files/<token>`, `GET /api/asset`,
 /// `GET /api/theme.css`, `POST /api/shutdown`), with strict per-client isolated MCP sessions,
-/// shared host services, bounded request/storage limits, and loopback Origin validation.
+/// shared host services, bounded request/storage limits, and loopback Host/Origin validation.
 pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
-    let addr = format!("{}:{}", opts.host, opts.port);
-    let listener = match TcpListener::bind(&addr) {
+    let bind_ip = validate_loopback_bind_host(&opts.host, opts.port)?;
+    let bind_addr = SocketAddr::new(bind_ip, opts.port);
+    let listener = match TcpListener::bind(bind_addr) {
         Ok(l) => l,
         Err(e)
             if e.kind() == std::io::ErrorKind::AddrInUse
                 && opts.fallback_port_on_busy
                 && opts.port != 0 =>
         {
-            let fallback_addr = format!("{}:0", opts.host);
+            let fallback_addr = SocketAddr::new(bind_ip, 0);
             eprintln!(
                 "Port {} is already in use; selecting an available local port...",
                 opts.port
             );
-            TcpListener::bind(&fallback_addr).map_err(|fe| format!("bind {fallback_addr}: {fe}"))?
+            TcpListener::bind(fallback_addr).map_err(|fe| format!("bind {fallback_addr}: {fe}"))?
         }
-        Err(e) => return Err(format!("bind {addr}: {e}")),
+        Err(e) => return Err(format!("bind {bind_addr}: {e}")),
     };
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
     let actual_port = local_addr.port();
-    let lan_enabled = !local_addr.ip().is_loopback();
 
-    let local_ui_url = format!("http://127.0.0.1:{actual_port}");
+    let local_ui_url = format_loopback_base_url(local_addr);
     let local_mcp_url = format!("{local_ui_url}/mcp");
-    let lan_host = if lan_enabled {
-        let lan_ip = if local_addr.ip().is_unspecified() {
-            detect_lan_ipv4()
-        } else {
-            Some(local_addr.ip())
-        };
-        lan_ip.map(format_ip_host)
-    } else {
-        None
+    let ssh_target = match local_addr.ip() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
     };
-    let lan_ui_url = lan_host
-        .as_deref()
-        .map(|h| format!("http://{h}:{actual_port}"));
-    let lan_mcp_url = lan_ui_url.as_deref().map(|u| format!("{u}/mcp"));
 
-    let display_url = lan_mcp_url.as_deref().unwrap_or(&local_mcp_url);
-    eprintln!("Quire v{QUIRE_VERSION} HTTP + MCP server listening on http://{local_addr}");
+    eprintln!("Quire v{QUIRE_VERSION} HTTP + MCP server listening on {local_ui_url}");
     if embedded_ui::has_ui() {
         eprintln!("  Studio UI:  {local_ui_url}");
-        if let Some(ref lan_ui) = lan_ui_url {
-            eprintln!("  LAN UI:     {lan_ui}");
-        }
     }
     eprintln!("  Local MCP:  {local_mcp_url}");
-    if lan_enabled {
-        if let Some(ref lan_url) = lan_mcp_url {
-            eprintln!("  LAN MCP:    {lan_url}");
-        }
-        if opts.auth_token.is_some() {
-            eprintln!("  Auth:       Bearer token required (Authorization: Bearer <token>)");
-        } else {
-            eprintln!(
-                "  Warning:    LAN access enabled without --token. Host filesystem paths are disabled over HTTP; pass --token <secret> (or QUIRE_TOKEN) to require auth."
-            );
-        }
-    } else {
-        if opts.auth_token.is_some() {
-            eprintln!("  Auth:       Bearer token required (Authorization: Bearer <token>)");
-        }
-        eprintln!(
-            "  (Loopback only; pass --lan to allow connections from other devices on your LAN.)"
-        );
-    }
-    eprintln!("  Add to Codex:       codex mcp add quire --url {display_url}");
     eprintln!(
-        "  Full client snippets: quire mcp-config{} --port {actual_port}",
-        if lan_enabled { " --lan" } else { "" }
+        "  (Loopback only. Remote device: ssh -L {actual_port}:{ssh_target}:{actual_port} user@host or adb reverse tcp:{actual_port} tcp:{actual_port})"
     );
+    eprintln!("  Add to Codex:       codex mcp add quire --url {local_mcp_url}");
+    eprintln!("  Full client snippets: quire mcp-config --port {actual_port}");
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let endpoints = ServerEndpoints {
         bind_addr: local_addr.to_string(),
         port: actual_port,
-        lan_enabled,
-        lan_host,
-        auth_token: opts.auth_token,
         local_mcp_url,
-        lan_mcp_url,
     };
     let host = Arc::new(HostServices::from_env());
     let state = Arc::new(HttpAppState::new(
@@ -190,8 +182,11 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
                 continue;
             }
         };
+        if !peer.ip().to_canonical().is_loopback() {
+            continue;
+        }
         let _ = stream.set_nonblocking(false);
-        dispatch_accepted_connection(stream, peer.ip(), &state);
+        dispatch_accepted_connection(stream, &state);
     }
 
     // Drain in-flight HTTP requests briefly and remove temporary files cleanly before exiting.
@@ -201,22 +196,6 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
     }
     state.files.cleanup();
     Ok(())
-}
-
-/// Queries the OS routing table via an unconnected UDP socket to find the primary LAN IPv4
-/// without sending any network packets.
-pub fn detect_lan_ipv4() -> Option<IpAddr> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("192.0.2.1:80").ok()?;
-    let ip = sock.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-}
-
-fn format_ip_host(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => format!("[{v6}]"),
-    }
 }
 
 fn open_browser_url(url: &str) {

@@ -334,35 +334,6 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(excluded).toHaveCount(0, { timeout: 15_000 });
   });
 
-  test('compile-limit select is disabled for a remote --lan client that cannot override it', async ({
-    page,
-  }, testInfo) => {
-    test.skip(
-      testInfo.project.name !== 'local-native',
-      'Compile-limit override is a native-server capability; the browser runtime always allows it.',
-    );
-    // A remote LAN peer gets can_override_compile_limit: false from /api/info (see the http.rs
-    // tests for the server side); the e2e server is loopback-only, so stand in for that answer.
-    await page.route('**/api/info', async (route) => {
-      const response = await route.fetch();
-      const info = await response.json();
-      await route.fulfill({
-        response,
-        json: { ...info, lan_enabled: true, can_override_compile_limit: false },
-      });
-    });
-    await openStudio(page, { width: 1366, height: 860 });
-    await page.getByTestId('btn-settings').click();
-    await expect(page.getByTestId('settings-dialog')).toBeVisible();
-    await expect(page.getByTestId('settings-compile-limit')).toBeDisabled();
-    // The disabled select explains itself on hover; no inline note.
-    await expect(
-      page.getByTestId('settings-compile-limit').locator('xpath=ancestor-or-self::*[@data-q-tip][1]'),
-    ).toHaveAttribute('data-q-tip', /host machine/);
-    await expect(page.getByTestId('settings-compile-limit-warning')).toHaveCount(0);
-    await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
-  });
-
   test('tour footer is Back / Next only, and the Save .quire step completes on a real export', async ({
     page,
   }) => {

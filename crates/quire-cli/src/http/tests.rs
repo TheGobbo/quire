@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,16 +14,16 @@ use quire_core::typeset::FontRegistry;
 use crate::files::FileStore;
 use crate::host::HostServices;
 
-use super::parser::{
-    HEADER_READ_DEADLINE, LAN_HEADER_READ_DEADLINE, percent_decode, prefers_json_over_html,
-};
-use super::router::{handle_connection, header_read_deadline_for_peer, with_session};
-use super::security::is_loopback_peer;
+use super::parser::{percent_decode, prefers_json_over_html};
+use super::router::{handle_connection, with_session};
 use super::session_table::{
-    CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS,
-    MAX_LAN_SESSIONS, MAX_LOOPBACK_CONNS, MAX_LOOPBACK_SESSIONS, SessionPool, SharedSession,
+    CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_CONNS, MAX_SESSIONS,
+    SharedSession,
 };
-use super::{ServerEndpoints, dispatch_accepted_connection};
+use super::{
+    HttpServerOptions, ServerEndpoints, dispatch_accepted_connection, format_loopback_base_url,
+    run_http_server, validate_loopback_bind_host,
+};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -38,47 +38,21 @@ fn temp_host(tag: &str) -> (PathBuf, Arc<HostServices>) {
     (root, host)
 }
 
-fn test_endpoints(lan_enabled: bool) -> ServerEndpoints {
-    if lan_enabled {
-        ServerEndpoints {
-            bind_addr: "0.0.0.0:7420".into(),
-            port: 7420,
-            lan_enabled: true,
-            lan_host: Some("192.168.1.10".into()),
-            auth_token: None,
-            local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
-            lan_mcp_url: Some("http://192.168.1.10:7420/mcp".into()),
-        }
-    } else {
-        ServerEndpoints {
-            bind_addr: "127.0.0.1:7420".into(),
-            port: 7420,
-            lan_enabled: false,
-            lan_host: None,
-            auth_token: None,
-            local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
-            lan_mcp_url: None,
-        }
+fn test_endpoints() -> ServerEndpoints {
+    ServerEndpoints {
+        bind_addr: "127.0.0.1:7420".into(),
+        port: 7420,
+        local_mcp_url: "http://127.0.0.1:7420/mcp".into(),
     }
 }
 
 fn send_raw_http(state: &Arc<HttpAppState>, raw_req: &str) -> String {
-    send_raw_http_from(state, None, raw_req)
-}
-
-/// Sends `raw_req` over a real loopback socket. `peer_override` substitutes the peer IP the
-/// handler sees, so tests can exercise how the server treats remote LAN clients.
-fn send_raw_http_from(
-    state: &Arc<HttpAppState>,
-    peer_override: Option<IpAddr>,
-    raw_req: &str,
-) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let st = Arc::clone(state);
     let srv_handle = std::thread::spawn(move || {
-        let (stream, peer) = listener.accept().unwrap();
-        handle_connection(stream, peer_override.unwrap_or(peer.ip()), &st).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
     });
     let mut client = TcpStream::connect(addr).unwrap();
     client.write_all(raw_req.as_bytes()).unwrap();
@@ -120,11 +94,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
         ServerEndpoints {
             bind_addr: "127.0.0.1:0".into(),
             port: 0,
-            lan_enabled: false,
-            lan_host: None,
-            auth_token: None,
             local_mcp_url: "http://127.0.0.1:0/mcp".into(),
-            lan_mcp_url: None,
         },
         false,
         Arc::new(AtomicBool::new(false)),
@@ -134,7 +104,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
 
     // Fill all 32 slots with EMPTY sessions -> 33rd session evicts oldest empty session (no DoS lockout!).
     let mut empty_ids = Vec::new();
-    for _ in 0..MAX_LOOPBACK_SESSIONS {
+    for _ in 0..MAX_SESSIONS {
         let (sid, _) = state.create_session().expect("empty session");
         assert!(
             sid.strip_prefix("quire-").is_some_and(|hex| hex.len() == 32
@@ -157,11 +127,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
         ServerEndpoints {
             bind_addr: "127.0.0.1:0".into(),
             port: 0,
-            lan_enabled: false,
-            lan_host: None,
-            auth_token: None,
             local_mcp_url: "http://127.0.0.1:0/mcp".into(),
-            lan_mcp_url: None,
         },
         false,
         Arc::new(AtomicBool::new(false)),
@@ -169,7 +135,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
     )
     .unwrap();
     let mut loaded_ids = Vec::new();
-    for _ in 0..MAX_LOOPBACK_SESSIONS {
+    for _ in 0..MAX_SESSIONS {
         let (sid, srv) = state2.create_session().expect("loaded session");
         srv.lock()
             .unwrap()
@@ -234,14 +200,14 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
 }
 
 #[test]
-fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
+fn phase2_http_endpoints_serve_assets_theme_css_and_shutdown() {
     let (tmp_root, host) = temp_host("phase2");
     let tmp_theme = host.theme_css().path().to_path_buf();
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::clone(&shutdown_flag),
             Arc::clone(&host),
@@ -278,7 +244,30 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
         &state,
         "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
     );
-    assert!(initial_info.contains("\"custom_theme_css_present\":false"));
+    assert!(
+        initial_info.starts_with("HTTP/1.1 200 OK"),
+        "{initial_info}"
+    );
+    let info_json: serde_json::Value =
+        serde_json::from_str(initial_info.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(info_json["name"], "quire");
+    assert_eq!(info_json["mode"], "local_native");
+    assert_eq!(info_json["can_shutdown"], true);
+    assert_eq!(info_json["custom_theme_css_present"], false);
+    assert!(info_json["custom_theme_css_path"].is_string());
+    assert_eq!(info_json["local_mcp_url"], "http://127.0.0.1:7420/mcp");
+    for removed in [
+        "lan_enabled",
+        "lan_mcp_url",
+        "auth_required",
+        "can_write_host_library",
+        "can_override_compile_limit",
+    ] {
+        assert!(
+            info_json.get(removed).is_none(),
+            "/api/info must not expose removed field {removed}: {info_json}"
+        );
+    }
 
     // 2. Present theme.css -> 200 OK with text/css body.
     fs::create_dir_all(&tmp_root).unwrap();
@@ -391,18 +380,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     );
     assert!(custom_ok.starts_with("HTTP/1.1 200 OK"));
 
-    // 4. Non-loopback peer is denied shutdown even on a loopback server; loopback triggers shutdown.
-    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
-    let remote_shut = send_raw_http_from(
-        &state,
-        Some(remote_peer),
-        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
-    );
-    assert!(
-        remote_shut.starts_with("HTTP/1.1 403 Forbidden"),
-        "{remote_shut}"
-    );
-    assert!(!shutdown_flag.load(Ordering::SeqCst));
+    // 4. Loopback shutdown triggers the shutdown flag cleanly.
     let shut_ok = send_raw_http(
         &state,
         "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\n\r\n",
@@ -410,70 +388,7 @@ fn phase2_http_endpoints_serve_assets_theme_css_and_loopback_only_shutdown() {
     assert!(shut_ok.starts_with("HTTP/1.1 200 OK"));
     assert!(shutdown_flag.load(Ordering::SeqCst));
 
-    // 5. LAN mode refuses POST /api/shutdown with 403 and hides host theme path in /api/info.
-    let lan_shutdown = Arc::new(AtomicBool::new(false));
-    let lan_state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(true),
-            false,
-            Arc::clone(&lan_shutdown),
-            Arc::clone(&host),
-        )
-        .unwrap(),
-    );
-    let lan_deny = send_raw_http(
-        &lan_state,
-        "POST /api/shutdown HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Length: 0\r\n\r\n",
-    );
-    assert!(lan_deny.starts_with("HTTP/1.1 403 Forbidden"));
-    assert!(!lan_shutdown.load(Ordering::SeqCst));
-
-    let lan_info = send_raw_http(
-        &lan_state,
-        "GET /api/info HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
-    );
-    assert!(lan_info.contains("\"can_shutdown\":false"));
-    assert!(lan_info.contains("\"custom_theme_css_path\":null"));
-    let lan_theme_post = send_raw_http(
-        &lan_state,
-        "POST /api/theme.css HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Length: 4\r\n\r\nbody",
-    );
-    assert!(lan_theme_post.starts_with("HTTP/1.1 403 Forbidden"));
-    let lan_theme_del = send_raw_http(
-        &lan_state,
-        "DELETE /api/theme.css HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
-    );
-    assert!(lan_theme_del.starts_with("HTTP/1.1 403 Forbidden"));
-
-    // 5b. Token-protected /api/info returns 401 with auth_required marker so the UI prompts
-    //     for the Bearer token instead of silently falling back to Browser WASM mode.
-    let mut auth_ep = test_endpoints(false);
-    auth_ep.auth_token = Some("bindery-secret".into());
-    let auth_state = Arc::new(
-        HttpAppState::new(
-            auth_ep,
-            false,
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&host),
-        )
-        .unwrap(),
-    );
-    let unauth_info = send_raw_http(
-        &auth_state,
-        "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
-    );
-    assert!(unauth_info.starts_with("HTTP/1.1 401 Unauthorized"));
-    assert!(unauth_info.contains("\"auth_required\":true"));
-    assert!(unauth_info.contains("\"mode\":\"local_native\""));
-
-    let authed_info = send_raw_http(
-        &auth_state,
-        "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nAuthorization: Bearer bindery-secret\r\n\r\n",
-    );
-    assert!(authed_info.starts_with("HTTP/1.1 200 OK"));
-    assert!(authed_info.contains("\"auth_required\":true"));
-
-    // 6. Accept header negotiation helper for GET /.
+    // 5. Accept header negotiation helper for GET /.
     assert!(prefers_json_over_html(Some("application/json")));
     assert!(!prefers_json_over_html(Some("text/html,application/json")));
     assert!(!prefers_json_over_html(None));
@@ -486,7 +401,7 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     let (tmp_root, host) = temp_host("cross-session-http");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -610,100 +525,64 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
 }
 
 #[test]
-fn compile_limit_override_is_host_only_in_lan_mode() {
-    let (tmp_root, host) = temp_host("compile-limit");
-    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
-    let mapped_loopback: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
-    assert!(is_loopback_peer(mapped_loopback));
-    assert!(!is_loopback_peer(remote_peer));
-
-    let post_limit = |state: &Arc<HttpAppState>, peer: Option<IpAddr>, host_hdr: &str| {
-        let (sid, _) = state.create_session().ok().unwrap();
-        let body = r#"{"max_pages":1200}"#;
-        send_raw_http_from(
-            state,
-            peer,
-            &format!(
-                "POST /api/compile-limit HTTP/1.1\r\nHost: {host_hdr}\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-        )
-    };
-    let get_info = |state: &Arc<HttpAppState>, peer: Option<IpAddr>, host_hdr: &str| {
-        send_raw_http_from(
-            state,
-            peer,
-            &format!("GET /api/info HTTP/1.1\r\nHost: {host_hdr}\r\n\r\n"),
-        )
-    };
-
-    // (a) Loopback-only server: override allowed.
-    let loop_state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(false),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&host),
-        )
-        .unwrap(),
+fn server_refuses_to_bind_non_loopback_addresses() {
+    for (valid, expected) in [
+        ("127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ("localhost", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ("::ffff:127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ("[::ffff:127.0.0.1]", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        ("::1", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        ("[::1]", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+    ] {
+        let ip = validate_loopback_bind_host(valid, 7420)
+            .unwrap_or_else(|e| panic!("expected loopback host {valid} to be accepted: {e}"));
+        assert_eq!(ip, expected, "{valid} -> {ip}");
+    }
+    assert_eq!(
+        format_loopback_base_url(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080)),
+        "http://127.0.0.1:8080"
     );
-    let loop_ok = post_limit(&loop_state, None, "127.0.0.1:7420");
-    assert!(loop_ok.starts_with("HTTP/1.1 200 OK"), "{loop_ok}");
-    assert!(loop_ok.contains("\"max_pages\":1200"));
-    let loop_info = get_info(&loop_state, None, "127.0.0.1:7420");
-    assert!(loop_info.contains("\"can_override_compile_limit\":true"));
-
-    let lan_state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(true),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            host,
-        )
-        .unwrap(),
+    assert_eq!(
+        format_loopback_base_url(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 8080)),
+        "http://[::1]:8080"
     );
 
-    // (b) --lan server, request from the host machine itself: override allowed.
-    let lan_local_ok = post_limit(&lan_state, None, "127.0.0.1:7420");
-    assert!(
-        lan_local_ok.starts_with("HTTP/1.1 200 OK"),
-        "{lan_local_ok}"
-    );
-    let lan_local_info = get_info(&lan_state, None, "127.0.0.1:7420");
-    assert!(lan_local_info.contains("\"lan_enabled\":true"));
-    assert!(lan_local_info.contains("\"can_override_compile_limit\":true"));
-
-    // (c) --lan server, request from another LAN device: 403, and /api/info says so.
-    let lan_remote = post_limit(&lan_state, Some(remote_peer), "192.168.1.10:7420");
-    assert!(
-        lan_remote.starts_with("HTTP/1.1 403 Forbidden"),
-        "{lan_remote}"
-    );
-    assert!(
-        lan_remote
-            .contains("Compile-limit override is restricted to the host machine in --lan mode.")
-    );
-    let lan_remote_info = get_info(&lan_state, Some(remote_peer), "192.168.1.10:7420");
-    assert!(lan_remote_info.contains("\"can_override_compile_limit\":false"));
-
-    let _ = fs::remove_dir_all(&tmp_root);
+    for rejected in [
+        "0.0.0.0",
+        "::",
+        "[::]",
+        "127.0.0.2",
+        "192.168.1.10",
+        "10.0.0.1",
+        "example.com",
+    ] {
+        let err = run_http_server(HttpServerOptions {
+            host: rejected.into(),
+            port: 8123,
+            verbose: false,
+            open_browser: false,
+            fallback_port_on_busy: false,
+        })
+        .expect_err(&format!(
+            "non-loopback bind host {rejected} must be refused"
+        ));
+        assert!(
+            err.contains("refusing to bind non-loopback address"),
+            "unexpected error for {rejected}: {err}"
+        );
+        assert!(
+            err.contains("8123:127.0.0.1:8123"),
+            "bind refusal should echo requested port: {err}"
+        );
+    }
 }
 
 #[test]
-fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() {
+fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_caps() {
     let (tmp_root, host) = temp_host("security");
-    let lan_state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(true),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&host),
-        )
-        .unwrap(),
-    );
     let loop_state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -711,10 +590,11 @@ fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() 
         .unwrap(),
     );
 
-    // P1-2: Cross-origin website requests in --lan mode must be rejected with 403 and NO ACAO header.
+    // Cross-origin and non-loopback Origin requests must be rejected with 403 and NO ACAO header.
     for bad_origin in [
         "https://evil.example",
         "http://evil.example:7420",
+        "http://192.168.1.10:7420",
         "null",
         "file://",
         "chrome-extension://abcdef",
@@ -722,9 +602,9 @@ fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() 
         "http://[::1].evil.example:7420",
     ] {
         let resp = send_raw_http(
-            &lan_state,
+            &loop_state,
             &format!(
-                "OPTIONS /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nOrigin: {bad_origin}\r\n\r\n"
+                "OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: {bad_origin}\r\n\r\n"
             ),
         );
         assert!(
@@ -734,13 +614,40 @@ fn http_security_hardening_lan_origin_host_rebinding_session_id_and_body_caps() 
         assert!(!resp.contains("Access-Control-Allow-Origin"));
     }
 
-    // Legitimate same-origin LAN & loopback-same-port origins pass with exact ACAO echo.
-    let lan_ok = send_raw_http(
-        &lan_state,
-        "OPTIONS /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nOrigin: http://192.168.1.10:7420\r\n\r\n",
+    // Bad Origin is also rejected on POST /api/shutdown, GET /api/theme.css, and POST /mcp.
+    for req in [
+        "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: https://evil.example\r\nContent-Length: 0\r\n\r\n",
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: https://evil.example\r\n\r\n",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+    ] {
+        let resp = send_raw_http(&loop_state, req);
+        assert!(
+            resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for cross-origin request, got: {resp}"
+        );
+        assert!(!resp.contains("Access-Control-Allow-Origin"));
+    }
+
+    // Legitimate same-port loopback Origin passes with exact ACAO echo.
+    let ok_origin = send_raw_http(
+        &loop_state,
+        "OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: http://localhost:7420\r\n\r\n",
     );
-    assert!(lan_ok.starts_with("HTTP/1.1 204 No Content"));
-    assert!(lan_ok.contains("Access-Control-Allow-Origin: http://192.168.1.10:7420"));
+    assert!(ok_origin.starts_with("HTTP/1.1 204 No Content"));
+    assert!(ok_origin.contains("Access-Control-Allow-Origin: http://localhost:7420"));
+
+    // Compile-limit override works on loopback HTTP.
+    let (lim_sid, _) = loop_state.create_session().unwrap();
+    let lim_body = r#"{"max_pages":1200}"#;
+    let lim_ok = send_raw_http(
+        &loop_state,
+        &format!(
+            "POST /api/compile-limit HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {lim_sid}\r\nContent-Length: {}\r\n\r\n{lim_body}",
+            lim_body.len()
+        ),
+    );
+    assert!(lim_ok.starts_with("HTTP/1.1 200 OK"), "{lim_ok}");
+    assert!(lim_ok.contains("\"max_pages\":1200"));
 
     // Requests without Origin must NEVER receive Access-Control-Allow-Origin: * and must include security headers.
     let health = send_raw_http(
@@ -844,7 +751,7 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     let (tmp_root, host) = temp_host("impose-preview");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -977,17 +884,13 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     let _ = fs::remove_dir_all(&tmp_root);
 }
 
-fn send_dispatched_http_from(
-    state: &Arc<HttpAppState>,
-    peer_ip: IpAddr,
-    raw_req: Option<&str>,
-) -> String {
+fn send_dispatched_http(state: &Arc<HttpAppState>, raw_req: Option<&str>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let st = Arc::clone(state);
     let srv_handle = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        dispatch_accepted_connection(stream, peer_ip, &st);
+        dispatch_accepted_connection(stream, &st);
     });
     let mut client = TcpStream::connect(addr).unwrap();
     if let Some(req) = raw_req {
@@ -1001,11 +904,11 @@ fn send_dispatched_http_from(
 }
 
 #[test]
-fn lan_connection_pool_isolates_loopback_and_enforces_per_ip_caps() {
+fn connection_pool_caps_concurrent_connections_and_recovers() {
     let (tmp_root, host) = temp_host("conn-pool");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(true),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -1013,165 +916,37 @@ fn lan_connection_pool_isolates_loopback_and_enforces_per_ip_caps() {
         .unwrap(),
     );
 
-    let lo4: IpAddr = "127.0.0.1".parse().unwrap();
-    let lo6: IpAddr = "::1".parse().unwrap();
-    let lo_mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
-    let lan_a: IpAddr = "192.168.1.42".parse().unwrap();
-    let lan_a_mapped: IpAddr = "::ffff:192.168.1.42".parse().unwrap();
-    let lan_b: IpAddr = "192.168.1.43".parse().unwrap();
-    let lan_c: IpAddr = "192.168.1.44".parse().unwrap();
-    let lan_d: IpAddr = "192.168.1.45".parse().unwrap();
-
-    // Non-loopback LAN peers receive the tighter slowloris header deadline.
-    assert_eq!(header_read_deadline_for_peer(lo4), HEADER_READ_DEADLINE);
-    assert_eq!(header_read_deadline_for_peer(lo6), HEADER_READ_DEADLINE);
-    assert_eq!(
-        header_read_deadline_for_peer(lo_mapped),
-        HEADER_READ_DEADLINE
-    );
-    assert_eq!(
-        header_read_deadline_for_peer(lan_a),
-        LAN_HEADER_READ_DEADLINE
-    );
-    assert_eq!(
-        header_read_deadline_for_peer(lan_a_mapped),
-        LAN_HEADER_READ_DEADLINE
-    );
-
-    // 1. Filling all per-IP LAN slots rejects the 9th connection from that IP (including its
-    //    IPv4-mapped IPv6 form) while another LAN IP and loopback still succeed.
-    let mut lan_guards = Vec::new();
-    for _ in 0..MAX_CONNS_PER_LAN_IP {
-        lan_guards.push(
+    let mut guards = Vec::new();
+    for _ in 0..MAX_CONNS {
+        guards.push(
             state
-                .try_acquire_conn(lan_a)
-                .expect("LAN peer within per-IP limit"),
+                .try_acquire_conn()
+                .expect("connection slot within MAX_CONNS"),
         );
     }
-    assert!(state.try_acquire_conn(lan_a).is_none());
+    assert_eq!(state.total_active_conns(), MAX_CONNS);
+    assert!(state.try_acquire_conn().is_none());
+
+    let rejected = send_dispatched_http(&state, None);
     assert!(
-        state.try_acquire_conn(lan_a_mapped).is_none(),
-        "IPv4-mapped IPv6 peer must share the canonical per-IP bucket"
-    );
-    // IPv6 peers sharing a /64 prefix share one per-peer bucket (privacy-address isolation),
-    // while a distinct /64 prefix gets its own bucket.
-    {
-        let mut v6_guards = Vec::new();
-        for host_part in 1..=MAX_CONNS_PER_LAN_IP {
-            let ip: IpAddr = format!("fd00:1:2:3::{host_part:x}").parse().unwrap();
-            v6_guards.push(
-                state
-                    .try_acquire_conn(ip)
-                    .expect("IPv6 /64 within per-peer limit"),
-            );
-        }
-        let same_prefix: IpAddr = "fd00:1:2:3::ffff".parse().unwrap();
-        assert!(
-            state.try_acquire_conn(same_prefix).is_none(),
-            "distinct interface ID in same IPv6 /64 must share per-peer cap"
-        );
-        let other_prefix: IpAddr = "fd00:1:2:4::1".parse().unwrap();
-        let other = state
-            .try_acquire_conn(other_prefix)
-            .expect("distinct IPv6 /64 prefix should have its own bucket");
-        drop(other);
-        drop(v6_guards);
-    }
-    {
-        let other_lan = state
-            .try_acquire_conn(lan_b)
-            .expect("distinct LAN IP should still acquire");
-        let lo = state
-            .try_acquire_conn(lo4)
-            .expect("loopback should still acquire");
-        assert_eq!(state.total_active_conns(), MAX_CONNS_PER_LAN_IP + 2);
-        drop(other_lan);
-        drop(lo);
-    }
-    assert_eq!(state.total_active_conns(), MAX_CONNS_PER_LAN_IP);
-
-    // 2. Filling all MAX_LAN_CONNS slots across multiple LAN IPs rejects additional LAN peers
-    //    with None / 503 while loopback peers (127.0.0.1, ::1, ::ffff:127.0.0.1) still acquire
-    //    slots and serve 200 OK.
-    for ip in [lan_b, lan_c] {
-        for _ in 0..MAX_CONNS_PER_LAN_IP {
-            lan_guards.push(state.try_acquire_conn(ip).expect("LAN slot"));
-        }
-    }
-    assert_eq!(lan_guards.len(), MAX_LAN_CONNS);
-    assert_eq!(state.total_active_conns(), MAX_LAN_CONNS);
-    assert!(
-        state.try_acquire_conn(lan_d).is_none(),
-        "LAN pool should reject once MAX_LAN_CONNS slots are held"
+        rejected.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "over-capacity connection must get 503: {rejected}"
     );
 
-    let lan_rejected = send_dispatched_http_from(&state, lan_d, None);
-    assert!(
-        lan_rejected.starts_with("HTTP/1.1 503 Service Unavailable"),
-        "over-capacity LAN peer must get 503: {lan_rejected}"
-    );
-
-    for loopback_peer in [lo4, lo6, lo_mapped] {
-        let resp = send_dispatched_http_from(
-            &state,
-            loopback_peer,
-            Some("GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
-        );
-        assert!(
-            resp.starts_with("HTTP/1.1 200 OK"),
-            "loopback peer {loopback_peer} must stay served while LAN pool is full: {resp}"
-        );
-    }
-
-    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-    let lo_mcp = send_dispatched_http_from(
-        &state,
-        lo4,
-        Some(&format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
-            init_body.len()
-        )),
-    );
-    assert!(
-        lo_mcp.starts_with("HTTP/1.1 200 OK"),
-        "loopback POST /mcp must stay served while LAN pool is full: {lo_mcp}"
-    );
-    assert!(lo_mcp.contains("Mcp-Session-Id: quire-"));
-
-    // Wait briefly for the spawned loopback worker threads to drop their ConnGuards.
-    let settle_deadline = Instant::now() + Duration::from_secs(2);
-    while state.total_active_conns() > MAX_LAN_CONNS && Instant::now() < settle_deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(state.total_active_conns(), MAX_LAN_CONNS);
-
-    // Loopback pool enforces its own dedicated MAX_LOOPBACK_CONNS cap independently of LAN slots.
-    let mut lo_guards = Vec::new();
-    for _ in 0..MAX_LOOPBACK_CONNS {
-        lo_guards.push(
-            state
-                .try_acquire_conn(lo4)
-                .expect("loopback slot within MAX_LOOPBACK_CONNS"),
-        );
-    }
-    assert!(state.try_acquire_conn(lo4).is_none());
-    assert!(state.try_acquire_conn(lo6).is_none());
-    assert!(state.try_acquire_conn(lo_mapped).is_none());
-    assert_eq!(
-        state.total_active_conns(),
-        MAX_LAN_CONNS + MAX_LOOPBACK_CONNS
-    );
-
-    // 3. Dropping guards releases all slots cleanly back to zero and frees per-IP buckets.
-    drop(lo_guards);
-    drop(lan_guards);
+    drop(guards);
     assert_eq!(state.total_active_conns(), 0);
-    {
-        let recovered = state
-            .try_acquire_conn(lan_a)
-            .expect("LAN IP should acquire again after guards drop");
-        assert_eq!(state.total_active_conns(), 1);
-        drop(recovered);
+
+    let ok = send_dispatched_http(
+        &state,
+        Some("GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n"),
+    );
+    assert!(
+        ok.starts_with("HTTP/1.1 200 OK"),
+        "pool must recover cleanly once connections drop: {ok}"
+    );
+    let settle_deadline = Instant::now() + Duration::from_secs(2);
+    while state.total_active_conns() > 0 && Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(state.total_active_conns(), 0);
 
@@ -1183,13 +958,7 @@ fn http_raw_socket_parser_strictness_and_length_required() {
     let (tmp_root, host) = temp_host("parser-strict");
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(false),
-            false,
-            Arc::clone(&shutdown_flag),
-            host,
-        )
-        .unwrap(),
+        HttpAppState::new(test_endpoints(), false, Arc::clone(&shutdown_flag), host).unwrap(),
     );
 
     // 1. POST /mcp with a body and no Content-Length -> 411 Length Required (not 200!).
@@ -1272,16 +1041,7 @@ fn http_raw_socket_parser_strictness_and_length_required() {
         );
     }
 
-    // Sibling duplicate security headers: Authorization, Origin, and empty+value Host -> 400.
-    let dup_auth = send_raw_http(
-        &state,
-        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n",
-    );
-    assert!(
-        dup_auth.starts_with("HTTP/1.1 400 Bad Request"),
-        "duplicate Authorization must return 400: {dup_auth}"
-    );
-
+    // Sibling duplicate security headers: Origin and empty+value Host -> 400.
     let dup_origin = send_raw_http(
         &state,
         "GET /health HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: http://127.0.0.1:7420\r\nOrigin: http://127.0.0.1:7420\r\n\r\n",
@@ -1361,7 +1121,7 @@ fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
     let (tmp_root, host) = temp_host("session-scoped-files");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -1589,7 +1349,7 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
     let (tmp_root, host) = temp_host("with-session");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -1703,104 +1463,11 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
 }
 
 #[test]
-fn lan_devices_cannot_write_host_state_through_mcp_but_the_host_machine_can() {
-    let (tmp_root, host) = temp_host("lan-host-writes");
-    let lan_state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(true),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            Arc::clone(&host),
-        )
-        .unwrap(),
-    );
-    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
-    let (sid, srv) = lan_state.create_session().unwrap();
-    srv.lock()
-        .unwrap()
-        .session
-        .load_project_archive(&one_chapter_archive())
-        .unwrap();
-
-    let call = |remote: bool, name: &str, args: serde_json::Value| -> serde_json::Value {
-        let body = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": { "name": name, "arguments": args }
-        })
-        .to_string();
-        let (peer, host_hdr) = if remote {
-            (Some(remote_peer), "192.168.1.10:7420")
-        } else {
-            (None, "127.0.0.1:7420")
-        };
-        let resp = send_raw_http_from(
-            &lan_state,
-            peer,
-            &format!(
-                "POST /mcp HTTP/1.1\r\nHost: {host_hdr}\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-        );
-        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
-        let rpc: serde_json::Value =
-            serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        rpc["result"].clone()
-    };
-    let assert_refused = |result: &serde_json::Value, action: &str| {
-        assert_eq!(result["isError"], true, "{action}: {result}");
-        let structured = &result["_meta"]["quire_error"];
-        assert_eq!(structured["code"], "forbidden", "{action}: {result}");
-        assert_eq!(
-            structured["message"],
-            format!("{action} is restricted to the host machine in --lan mode."),
-            "{action}: {result}"
-        );
-    };
-    let save = serde_json::json!({ "action": "save", "project_id": "lan-book" });
-    let delete = serde_json::json!({ "action": "delete", "project_id": "lan-book" });
-    let limit = serde_json::json!({ "max_pages": 900 });
-
-    // Another device on the LAN: writes are refused and nothing reaches the host disk.
-    assert_refused(&call(true, "bookshelf", save.clone()), "bookshelf save");
-    assert_refused(
-        &call(true, "set_compile_limit", limit.clone()),
-        "Compile-limit override",
-    );
-    assert!(host.bookshelf().list().is_empty());
-    let listed = call(true, "bookshelf", serde_json::json!({ "action": "list" }));
-    assert_eq!(listed["isError"], false, "reads stay allowed: {listed}");
-
-    // The host machine on the same `--lan` server: the same writes succeed.
-    let saved = call(false, "bookshelf", save);
-    assert_eq!(saved["isError"], false, "{saved}");
-    let limited = call(false, "set_compile_limit", limit);
-    assert_eq!(limited["isError"], false, "{limited}");
-    assert_eq!(host.bookshelf().list().len(), 1);
-
-    // The LAN device can open what the host saved, but cannot delete it.
-    let opened = call(
-        true,
-        "bookshelf",
-        serde_json::json!({ "action": "open", "project_id": "lan-book" }),
-    );
-    assert_eq!(opened["isError"], false, "{opened}");
-    assert_refused(&call(true, "bookshelf", delete.clone()), "bookshelf delete");
-    assert_eq!(host.bookshelf().list().len(), 1);
-    let deleted = call(false, "bookshelf", delete);
-    assert_eq!(deleted["isError"], false, "{deleted}");
-    assert!(host.bookshelf().list().is_empty());
-
-    let _ = fs::remove_dir_all(&tmp_root);
-}
-
-#[test]
 fn upload_rejects_a_missing_or_unknown_session_before_reading_the_body() {
     let (tmp_root, host) = temp_host("upload-precheck");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -1854,7 +1521,7 @@ fn get_session_expires_idle_sessions_past_their_ttl() {
     let (tmp_root, host) = temp_host("session-ttl");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -1931,8 +1598,8 @@ fn send_raw_http_bytes(state: &Arc<HttpAppState>, raw_req: &[u8]) -> Vec<u8> {
     let addr = listener.local_addr().unwrap();
     let st = Arc::clone(state);
     let srv_handle = std::thread::spawn(move || {
-        let (stream, peer) = listener.accept().unwrap();
-        handle_connection(stream, peer.ip(), &st).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        handle_connection(stream, &st).unwrap();
     });
     let mut client = TcpStream::connect(addr).unwrap();
     client.write_all(raw_req).unwrap();
@@ -1974,7 +1641,7 @@ fn epub_crlf_mime_injection_is_sanitized_end_to_end_over_http() {
     let (tmp_root, host) = temp_host("crlf-epub");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -2083,7 +1750,7 @@ fn http_mcp_tool_panic_evicts_session_revokes_tokens_and_returns_structured_erro
     let (tmp_root, host) = temp_host("mcp-panic-evict");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -2177,13 +1844,11 @@ fn http_mcp_tool_panic_evicts_session_revokes_tokens_and_returns_structured_erro
 }
 
 #[test]
-fn lan_host_header_validation_rejects_public_domains_and_wrong_ports() {
-    let (tmp_root, host) = temp_host("lan-host-header");
-    let mut custom_lan_ep = test_endpoints(true);
-    custom_lan_ep.lan_host = Some("bindery.corp.example".into());
-    let lan_state = Arc::new(
+fn loopback_host_header_validation_rejects_non_loopback_and_wrong_ports() {
+    let (tmp_root, host) = temp_host("host-header");
+    let state = Arc::new(
         HttpAppState::new(
-            custom_lan_ep,
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             Arc::clone(&host),
@@ -2191,22 +1856,22 @@ fn lan_host_header_validation_rejects_public_domains_and_wrong_ports() {
         .unwrap(),
     );
 
-    // Reject arbitrary public domains, missing ports on non-80 servers, wrong ports, and public IPs.
+    // Reject public domains, LAN IPs, missing ports on non-80 servers, and wrong ports.
     for bad_host in [
         "attacker.example:7420",
         "evil.com:7420",
-        "attacker.example",
-        "192.168.1.10",
+        "192.168.1.10:7420",
+        "10.0.0.5:7420",
+        "studio.local:7420",
         "127.0.0.1",
-        "192.168.1.10:8080",
         "127.0.0.1:8080",
-        "8.8.8.8:7420",
+        "localhost:8080",
+        "[::1]:8080",
         "[2001:db8::1]:7420",
         "[evil]:7420",
-        ".local:7420",
     ] {
         let resp = send_raw_http(
-            &lan_state,
+            &state,
             &format!("GET /health HTTP/1.1\r\nHost: {bad_host}\r\n\r\n"),
         );
         assert!(
@@ -2215,27 +1880,15 @@ fn lan_host_header_validation_rejects_public_domains_and_wrong_ports() {
         );
     }
 
-    // Accept loopback, RFC 1918, link-local, CGNAT, IPv6 ULA/link-local, local DNS suffixes,
-    // single-label LAN hostnames, and the configured `endpoints.lan_host` on the matching port.
+    // Accept loopback hosts on the exact listening port.
     for good_host in [
         "127.0.0.1:7420",
         "localhost:7420",
         "[::1]:7420",
-        "10.0.0.5:7420",
-        "172.16.0.9:7420",
-        "192.168.1.10:7420",
-        "169.254.10.5:7420",
-        "100.64.0.1:7420",
-        "[fd00::1]:7420",
-        "[fe80::1]:7420",
-        "studio.local:7420",
-        "press.lan:7420",
-        "shelf.home.arpa:7420",
-        "bindery:7420",
-        "bindery.corp.example:7420",
+        "[::ffff:127.0.0.1]:7420",
     ] {
         let resp = send_raw_http(
-            &lan_state,
+            &state,
             &format!("GET /health HTTP/1.1\r\nHost: {good_host}\r\n\r\n"),
         );
         assert!(
@@ -2244,20 +1897,20 @@ fn lan_host_header_validation_rejects_public_domains_and_wrong_ports() {
         );
     }
 
-    // When listening on port 80, portless local hosts are accepted while public domains stay 403.
-    let mut port80_ep = test_endpoints(true);
+    // When listening on port 80, portless loopback hosts are accepted while non-loopback stays 403.
+    let mut port80_ep = test_endpoints();
     port80_ep.port = 80;
     let port80_state = Arc::new(
         HttpAppState::new(port80_ep, false, Arc::new(AtomicBool::new(false)), host).unwrap(),
     );
     let ok_p80 = send_raw_http(
         &port80_state,
-        "GET /health HTTP/1.1\r\nHost: 192.168.1.10\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     );
     assert!(ok_p80.starts_with("HTTP/1.1 200 OK"), "{ok_p80}");
     let bad_p80 = send_raw_http(
         &port80_state,
-        "GET /health HTTP/1.1\r\nHost: attacker.example\r\n\r\n",
+        "GET /health HTTP/1.1\r\nHost: 192.168.1.10\r\n\r\n",
     );
     assert!(bad_p80.starts_with("HTTP/1.1 403 Forbidden"), "{bad_p80}");
 
@@ -2269,7 +1922,7 @@ fn api_close_closes_project_revokes_tokens_and_resets_session_to_idle_ttl() {
     let (tmp_root, host) = temp_host("api-close");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -2426,7 +2079,7 @@ fn http10_requires_host_header_on_api_and_mcp_routes() {
     let (tmp_root, host) = temp_host("http10-host");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -2472,7 +2125,7 @@ fn theme_css_read_distinguishes_oversize_413_from_io_error_500() {
     let (tmp_root, host) = temp_host("theme-css-io");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(false),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             Arc::clone(&host),
@@ -2530,91 +2183,11 @@ fn theme_css_read_distinguishes_oversize_413_from_io_error_500() {
 }
 
 #[test]
-fn lan_session_pool_cannot_starve_loopback_clients() {
-    let (tmp_root, host) = temp_host("lan-session-pool");
-    let state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(true),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            host,
-        )
-        .unwrap(),
-    );
-    let archive = one_chapter_archive();
-
-    // Fill every LAN session slot with loaded projects.
-    for _ in 0..MAX_LAN_SESSIONS {
-        let (_sid, srv) = state
-            .create_session_for_pool_at(SessionPool::Lan, Instant::now())
-            .expect("LAN session");
-        srv.lock()
-            .unwrap()
-            .session
-            .load_project_archive(&archive)
-            .unwrap();
-    }
-    assert!(matches!(
-        state.create_session_for_pool_at(SessionPool::Lan, Instant::now()),
-        Err(CreateSessionError::AtCapacity)
-    ));
-
-    // Loopback clients still get their own dedicated session pool cleanly through the router.
-    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-    let lan_overflow = send_raw_http_from(
-        &state,
-        Some("192.168.1.42".parse().unwrap()),
-        &format!(
-            "POST /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
-            init_body.len()
-        ),
-    );
-    assert!(
-        lan_overflow.starts_with("HTTP/1.1 503 Service Unavailable"),
-        "remote LAN initialize past cap must fail with 503: {lan_overflow}"
-    );
-    let local_init = send_raw_http(
-        &state,
-        &format!(
-            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
-            init_body.len()
-        ),
-    );
-    assert!(
-        local_init.starts_with("HTTP/1.1 200 OK"),
-        "loopback initialize must not be starved by full LAN pool: {local_init}"
-    );
-    assert!(local_init.contains("Mcp-Session-Id:"), "{local_init}");
-
-    // Remote /api/info reports `can_write_host_library: false`; loopback reports `true`.
-    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
-    let remote_info = send_raw_http_from(
-        &state,
-        Some(remote_peer),
-        "GET /api/info HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
-    );
-    assert!(
-        remote_info.contains("\"can_write_host_library\":false"),
-        "{remote_info}"
-    );
-    let local_info = send_raw_http(
-        &state,
-        "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
-    );
-    assert!(
-        local_info.contains("\"can_write_host_library\":true"),
-        "{local_info}"
-    );
-
-    let _ = fs::remove_dir_all(&tmp_root);
-}
-
-#[test]
 fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structured_codes() {
     let (tmp_root, host) = temp_host("body-budget-and-upload");
     let state = Arc::new(
         HttpAppState::new(
-            test_endpoints(true),
+            test_endpoints(),
             false,
             Arc::new(AtomicBool::new(false)),
             host,
@@ -2634,7 +2207,7 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         ),
     );
     assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
-    assert_eq!(state.loopback_body_budget.in_use_bytes(), 0);
+    assert_eq!(state.body_budget.in_use_bytes(), 0);
     let ok_json: serde_json::Value =
         serde_json::from_str(ok.split_once("\r\n\r\n").unwrap().1).unwrap();
     let upload_id = ok_json["upload_id"].as_str().unwrap();
@@ -2708,24 +2281,14 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         "{sessionless_too_big}"
     );
 
-    // Exhausting the LAN body budget blocks LAN peers with 503 `server_busy` while leaving
-    // loopback requests completely unaffected (H1 pool isolation).
-    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+    // Exhausting the body memory budget returns 503 `server_busy` and recovers cleanly on release.
     assert!(
         state
-            .lan_body_budget
-            .try_reserve(super::parser::MAX_LAN_INFLIGHT_BODY_BYTES)
+            .body_budget
+            .try_reserve(super::parser::MAX_INFLIGHT_BODY_BYTES)
     );
     let mcp_body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-    let lan_busy = send_raw_http_from(
-        &state,
-        Some(remote_peer),
-        &format!(
-            "POST /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{mcp_body}",
-            mcp_body.len()
-        ),
-    );
-    let local_ok_during_lan_full = send_raw_http(
+    let busy = send_raw_http(
         &state,
         &format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{mcp_body}",
@@ -2733,19 +2296,22 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         ),
     );
     state
-        .lan_body_budget
-        .release(super::parser::MAX_LAN_INFLIGHT_BODY_BYTES);
+        .body_budget
+        .release(super::parser::MAX_INFLIGHT_BODY_BYTES);
     assert!(
-        lan_busy.starts_with("HTTP/1.1 503 Service Unavailable"),
-        "{lan_busy}"
+        busy.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "{busy}"
     );
-    assert!(lan_busy.contains("\"code\":\"server_busy\""), "{lan_busy}");
-    assert!(
-        local_ok_during_lan_full.starts_with("HTTP/1.1 200 OK"),
-        "exhausted LAN body budget must never block loopback: {local_ok_during_lan_full}"
+    assert!(busy.contains("\"code\":\"server_busy\""), "{busy}");
+    let recovered = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
     );
-    assert_eq!(state.lan_body_budget.in_use_bytes(), 0);
-    assert_eq!(state.loopback_body_budget.in_use_bytes(), 0);
+    assert!(recovered.starts_with("HTTP/1.1 200 OK"), "{recovered}");
+    assert_eq!(state.body_budget.in_use_bytes(), 0);
 
     // If a session is evicted mid-upload, handle_upload returns 404 session_expired and cleans
     // up the temporary file on disk instead of leaving an orphan.
@@ -2755,8 +2321,8 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
     let addr = listener.local_addr().unwrap();
     let state_bg = Arc::clone(&state);
     let server_thread = std::thread::spawn(move || {
-        let (stream, peer) = listener.accept().unwrap();
-        let _ = handle_connection(stream, peer.ip(), &state_bg);
+        let (stream, _) = listener.accept().unwrap();
+        let _ = handle_connection(stream, &state_bg);
     });
     let mut client_sock = TcpStream::connect(addr).unwrap();
     client_sock
@@ -2831,6 +2397,50 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         "{bad_preview}"
     );
     assert!(bad_preview.contains("spec.creep_mode"), "{bad_preview}");
+
+    // Router returns 503 server_busy when all MAX_SESSIONS slots hold loaded projects.
+    let cap_state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&state.host),
+        )
+        .unwrap(),
+    );
+    let tiny_archive = export_project_archive(&Project::from_work(Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    }))
+    .unwrap();
+    for _ in 0..MAX_SESSIONS {
+        let (_sid, srv) = cap_state.create_session().unwrap();
+        srv.lock()
+            .unwrap()
+            .session
+            .load_project_archive(&tiny_archive)
+            .unwrap();
+    }
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let at_cap = send_raw_http(
+        &cap_state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    );
+    assert!(
+        at_cap.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "router must return 503 at session cap: {at_cap}"
+    );
+    assert!(at_cap.contains("\"code\":\"server_busy\""), "{at_cap}");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

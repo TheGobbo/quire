@@ -405,31 +405,23 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    `Content-Length`, a wrong `Content-Length`, `Transfer-Encoding: chunked`, duplicate headers,
    a huge header, CR or LF inside `Mcp-Session-Id`, a lowercase method, `HTTP/1.0`, two
    pipelined requests, and a request that stops halfway. The server must answer or close
-   cleanly and stay up for the next client. Send `Host: 127.0.0.1:<port>`, matching the bound
-   address: any other Host gets `403` from the DNS-rebinding guard before the parser runs.
-   Also open half-finished requests up to the loopback connection cap (32) and one past it: the
-   extra one must be refused, and the server must recover once they close. With `--lan`, verify
-   the separate LAN pool cap (24 total, 8 per IPv4 address or IPv6 `/64`) refuses excess LAN
-   peers without starving loopback clients.
-5. **Auth and LAN.** Restart with `--token <random>` and check `/mcp`, `/api/*`, and the
-   Studio without a token, with a wrong one, and with the right one. Over HTTP, host file paths
-   (`path`, `write_raw_pdf_path`) must be refused. `--lan` serves plain HTTP (no TLS) and adds
-   two kinds of guard. Mode gates depend on `lan_enabled` alone: `POST` and `DELETE
-   /api/theme.css` and `POST /api/shutdown` are refused for every client, `127.0.0.1` included.
-   Peer-IP gates depend on the TCP peer (refused for LAN peers, allowed from loopback): the
-   compile page limit override (`set_compile_limit`, `POST /api/compile-limit`, reported in
-   `GET /api/info` as `can_override_compile_limit`), Bookshelf writes (`bookshelf` `save` and
-   `delete`), and Local Assets writes (`local_assets` `register_font`, `register_asset`, and
-   `remove`). Test the peer-IP gates through the machine's LAN IP, not `127.0.0.1`, on a server
-   started with `--lan --token <random>`. Stop a `--lan` server as soon as the probe ends.
+   cleanly and stay up for the next client. Send `Host: 127.0.0.1:<port>` (or `localhost:<port>` /
+   `[::1]:<port>`): any non-loopback Host or mismatched port gets `403` from the DNS-rebinding
+   guard before dispatch.
+   Also open half-finished requests up to the connection cap (32) and one past it: the extra one
+   must be refused, and the server must recover once they close.
+5. **Loopback bind & HTTP path guards.** Verify `quire serve --host 0.0.0.0`, `--host ::`, and a
+   LAN IP exit immediately with an error before binding. Over HTTP, host file paths (`path`,
+   `write_raw_pdf_path`) must be refused, and requests with non-loopback `Host` or `Origin`
+   headers must return `403`.
 6. **Undo/redo walks.** From a fresh import, apply 20 to 50 random mutating calls, saving
    `inspect_structure` and `get_volume_settings` after each. Undo all of them and compare with
    the start, then redo all and compare with the end. Interleave failed calls: a call that
    errors must not add an undo step.
 7. **Session isolation.** Open two sessions, import different books, and mutate both at once.
-   Neither may see the other's book, undo stack, uploads, or traces. Then open more sessions
-   than the loopback pool limit (32; LAN peers use an independent 24-session pool) and check the
-   error names the limit.
+   Neither may see the other's book, undo stack, uploads, or traces. Then open more sessions with
+   loaded projects than the session pool limit (32) and check the 503 error names the limit (empty
+   sessions with no loaded project are evicted silently).
 
 During fuzzing (step 1) and isolation probes, close each probe session with `DELETE /mcp` and
 its `Mcp-Session-Id` so you do not hit the session cap by accident.

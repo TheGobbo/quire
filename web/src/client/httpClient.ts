@@ -61,15 +61,10 @@ interface JsonRpcResponse {
 interface RawApiInfo {
   mode: string;
   version: string;
-  auth_required?: boolean;
   can_shutdown?: boolean;
-  can_override_compile_limit?: boolean;
-  can_write_host_library?: boolean;
-  lan_enabled?: boolean;
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
   local_mcp_url?: string;
-  lan_mcp_url?: string | null;
 }
 
 const SESSION_EXPIRED_MESSAGE = 'Local Quire session expired or server restarted';
@@ -137,13 +132,11 @@ export class LocalHttpQuireClient implements QuireClient {
   private lastNotifiedExpiredSid: string | null | undefined = undefined;
   private rpcSeq = 1;
   private readonly baseUrl: string;
-  private readonly authToken?: string;
   private readonly hasInitialInfo: boolean;
   public info: RuntimeInfo;
 
-  constructor(baseUrl = '', initialInfo?: RawApiInfo, authToken?: string) {
+  constructor(baseUrl = '', initialInfo?: RawApiInfo) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
-    this.authToken = authToken;
     this.hasInitialInfo = initialInfo !== undefined;
     this.info = this.mapRuntimeInfo(initialInfo);
   }
@@ -169,14 +162,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  getAuthToken(): string | undefined {
-    return this.authToken;
-  }
-
   private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
-    const lanEnabled = Boolean(raw?.lan_enabled);
-    const canOverrideCompileLimit = raw?.can_override_compile_limit ?? !lanEnabled;
-    const canWriteHostLibrary = raw?.can_write_host_library ?? canOverrideCompileLimit;
     return {
       mode: 'local_native',
       version: raw?.version ?? APP_VERSION,
@@ -185,15 +171,10 @@ export class LocalHttpQuireClient implements QuireClient {
         localAssets: true,
         localMcp: true,
         customThemeCss: true,
-        canShutdown: Boolean(raw?.can_shutdown),
+        canShutdown: raw?.can_shutdown ?? true,
         draftRecovery: true,
-        canOverrideCompileLimit,
-        canWriteHostLibrary,
-        lanEnabled,
       },
-      authRequired: Boolean(raw?.auth_required),
       localMcpUrl: raw?.local_mcp_url ?? `${window.location.origin}/mcp`,
-      lanMcpUrl: raw?.lan_mcp_url ?? null,
       customThemeCssPresent: Boolean(raw?.custom_theme_css_present),
       customThemeCssPath: raw?.custom_theme_css_path ?? null,
     };
@@ -203,9 +184,6 @@ export class LocalHttpQuireClient implements QuireClient {
     const out: Record<string, string> = { ...extra };
     if (this.sessionId) {
       out['Mcp-Session-Id'] = this.sessionId;
-    }
-    if (this.authToken) {
-      out.Authorization = `Bearer ${this.authToken}`;
     }
     return out;
   }
@@ -233,7 +211,7 @@ export class LocalHttpQuireClient implements QuireClient {
       }
       if (this.maxCompilePagesOverride !== null) {
         await this.applyCompileLimit(this.maxCompilePagesOverride, false).catch(() => {
-          // The server refused the override (e.g. --lan from a remote peer): fall back to its default.
+          // The server refused the override: fall back to its default.
           this.maxCompilePagesOverride = null;
         });
       }

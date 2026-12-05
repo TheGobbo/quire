@@ -220,18 +220,6 @@ function extractVolumeIdFromText(raw: string): string {
   return m ? m[1] : '?';
 }
 
-function humanizeForbiddenError(raw: string, t: Translate): string {
-  if (/register_font/i.test(raw)) return t('errors.lanHostOnlyFont');
-  if (/register_asset/i.test(raw)) return t('errors.lanHostOnlyAsset');
-  if (/local_assets\s+remove/i.test(raw)) return t('errors.lanHostOnlyAssetRemove');
-  if (/bookshelf\s+save/i.test(raw)) return t('errors.lanHostOnlyBookshelfSave');
-  if (/bookshelf\s+delete/i.test(raw)) return t('errors.lanHostOnlyBookshelfDelete');
-  if (/compile[- ]limit|set_compile_limit/i.test(raw)) return t('errors.lanHostOnlyCompileLimit');
-  if (/theme\s+css|theme\.css/i.test(raw)) return t('errors.lanDisabledThemeCss');
-  if (/shutdown/i.test(raw)) return t('errors.lanDisabledShutdown');
-  return t('errors.lanHostOnlyGeneric');
-}
-
 function classifyByQuireCode(
   err: QuireError,
   raw: string,
@@ -239,13 +227,13 @@ function classifyByQuireCode(
   generic: (message: string, localized?: boolean) => HumanError,
 ): HumanError | null {
   switch (err.code) {
-    case 'forbidden':
-      return generic(humanizeForbiddenError(raw, t));
     case 'payload_too_large': {
       const m = /request body exceeds (\d+) byte limit/i.exec(raw);
       if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
       return generic(t('errors.payloadTooLarge'));
     }
+    case 'forbidden':
+      return generic(t('errors.requestBlocked'));
     case 'session_expired':
       return generic(t('errors.sessionExpired'));
     case 'server_busy':
@@ -390,9 +378,6 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
   }
   if (/HTTP 503/i.test(raw)) {
     return generic(t('errors.tooManyConnections'));
-  }
-  if (/restricted to the host machine|disabled in --lan mode/i.test(raw)) {
-    return generic(humanizeForbiddenError(raw, t));
   }
   if (/request timed out/i.test(raw)) {
     return generic(t('errors.requestTimeout'));

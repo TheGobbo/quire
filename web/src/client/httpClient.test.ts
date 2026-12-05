@@ -458,10 +458,8 @@ describe('LocalHttpQuireClient', () => {
       const client = new LocalHttpQuireClient('http://127.0.0.1:7420', {
         mode: 'local_native',
         version: '2026.11.25',
-        auth_required: true,
         local_mcp_url: 'http://127.0.0.1:7420/mcp',
       });
-      expect(client.info.authRequired).toBe(true);
       await client.init();
 
       await client.inspectStructure();
@@ -534,7 +532,7 @@ describe('LocalHttpQuireClient', () => {
         return jsonResponse({ error: 'invalid sheet dims', code: 'invalid_input' }, 400);
       }
       if (url.endsWith('/api/compile-limit')) {
-        return jsonResponse({ error: 'host only in --lan mode', code: 'invalid_input' }, 403);
+        return jsonResponse({ error: 'invalid compile limit', code: 'invalid_input' }, 400);
       }
       if (url.endsWith('/api/memory-profile')) {
         return jsonResponse({ error: 'bad profile', code: 'invalid_input' }, 400);
@@ -584,28 +582,7 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('propagates structured QuireError codes from /api/upload, /api/close, /mcp HTTP errors and maps can_write_host_library', async () => {
-    const lanClient = new LocalHttpQuireClient('http://192.168.1.42:7420', {
-      mode: 'local_native',
-      version: '2026.12.01',
-      lan_enabled: true,
-      can_override_compile_limit: false,
-      can_write_host_library: false,
-      local_mcp_url: 'http://127.0.0.1:7420/mcp',
-    });
-    expect(lanClient.info.capabilities.canWriteHostLibrary).toBe(false);
-    expect(lanClient.info.capabilities.canOverrideCompileLimit).toBe(false);
-
-    const hostLanClient = new LocalHttpQuireClient('http://127.0.0.1:7420', {
-      mode: 'local_native',
-      version: '2026.12.01',
-      lan_enabled: true,
-      can_override_compile_limit: true,
-      can_write_host_library: true,
-      local_mcp_url: 'http://127.0.0.1:7420/mcp',
-    });
-    expect(hostLanClient.info.capabilities.canWriteHostLibrary).toBe(true);
-
+  it('propagates structured QuireError codes from /api/upload, /api/close, and /mcp HTTP errors', async () => {
     let uploadAttempt = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

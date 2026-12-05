@@ -26,7 +26,7 @@ interface ThemeContextValue {
   toggle: () => void;
   accent: AccentPreference;
   setAccent: (accent: AccentPreference) => void;
-  attachNativeThemeCss: (enabled: boolean, authToken?: string) => void;
+  attachNativeThemeCss: (enabled: boolean) => void;
   reloadNativeThemeCss: () => void;
 }
 
@@ -68,7 +68,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [accent, setAccentState] = useState<AccentPreference>(readInitialAccent);
   const [nativeCssConfig, setNativeCssConfig] = useState<{
     enabled: boolean;
-    authToken?: string;
     rev: number;
   }>({ enabled: false, rev: 0 });
 
@@ -111,30 +110,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       existing?.remove();
       return;
     }
-    if (nativeCssConfig.authToken) {
-      let cancelled = false;
-      fetch(`/api/theme.css?v=${nativeCssConfig.rev}`, {
-        headers: { Authorization: `Bearer ${nativeCssConfig.authToken}` },
-        cache: 'no-store',
-      })
-        .then(async (resp) => {
-          if (cancelled) return;
-          document.getElementById(NATIVE_THEME_LINK_ID)?.remove();
-          if (resp.status !== 200) return;
-          const css = await resp.text();
-          if (cancelled || !css.trim()) return;
-          const style = document.createElement('style');
-          style.id = NATIVE_THEME_LINK_ID;
-          style.textContent = css;
-          document.head.appendChild(style);
-        })
-        .catch(() => {
-          // Optional theme file unavailable.
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
     existing?.remove();
     const link = document.createElement('link');
     link.id = NATIVE_THEME_LINK_ID;
@@ -166,8 +141,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const attachNativeThemeCss = useCallback((enabled: boolean, authToken?: string) => {
-    setNativeCssConfig((prev) => ({ enabled, authToken, rev: prev.rev + 1 }));
+  const attachNativeThemeCss = useCallback((enabled: boolean) => {
+    setNativeCssConfig((prev) => ({ enabled, rev: prev.rev + 1 }));
   }, []);
 
   const reloadNativeThemeCss = useCallback(() => {

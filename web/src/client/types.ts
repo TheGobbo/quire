@@ -232,14 +232,6 @@ export interface RuntimeCapabilities {
   customThemeCss: boolean;
   canShutdown: boolean;
   draftRecovery: boolean;
-  canOverrideCompileLimit: boolean;
-  canWriteHostLibrary: boolean;
-  lanEnabled?: boolean;
-}
-
-/** True when the active runtime may write to the host machine's Bookshelf or asset library. */
-export function canWriteHostLibrary(runtime: RuntimeInfo | null | undefined): boolean {
-  return runtime?.mode !== 'local_native' || runtime.capabilities.canWriteHostLibrary;
 }
 
 export class QuireError extends Error {
@@ -285,9 +277,7 @@ export interface RuntimeInfo {
   mode: RuntimeMode;
   version: string;
   capabilities: RuntimeCapabilities;
-  authRequired?: boolean;
   localMcpUrl?: string;
-  lanMcpUrl?: string | null;
   customThemeCssPresent?: boolean;
   customThemeCssPath?: string | null;
 }

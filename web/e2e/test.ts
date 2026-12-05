@@ -15,7 +15,7 @@ const BASELINE_RUNTIME_ERRORS = [
  * Playwright `test` with two guards that run on every test.
  *
  * `runtimeErrors` fails a test that logs `console.error` or throws an uncaught page error. A
- * test that provokes one on purpose declares it first: `runtimeErrors.allow(/status of 401/)`.
+ * test that provokes one on purpose declares it first: `runtimeErrors.allow(/status of 403/)`.
  *
  * `releaseNativeSession` ends each Local Native test the way a closing tab does. The native
  * server keeps at most 32 sessions with a loaded book and frees one only when the tab's

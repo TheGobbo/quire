@@ -77,7 +77,7 @@ coupled one.
 | **L2. Architecture & Anti-Slop** | No AI Slop Manifesto, subtraction over addition, cohesion-first modularity, zero dead code or filler prose. |
 | **L3. Contracts & Single Truth** | `ts-rs`/`schemars` parity, Mirror Rule, `QuireError.code`, `@ui-sdk/*` boundary, honest docs/CI/Makefile. |
 | **L4. Runtime & Capability Parity** | Browser WASM == Local Native; EPUB (`can_typeset: true`) vs PDF (`can_typeset: false`) gated everywhere. |
-| **L5. Security & Cross-OS Safety** | CRLF/MIME/Typst safety, POSIX + Windows path checks, panic session wrapper, `HostPeer` LAN gates, isolation. |
+| **L5. Security & Cross-OS Safety** | CRLF/MIME/Typst safety, POSIX + Windows path checks, panic session wrapper, loopback-only bind + Host/Origin guards, isolation. |
 | **L6. UI Physics, Visual Grammar & Matrix** | `auditLayout()`, AA contrast, focus rings, tokens, consistent figure/dialog grammar, flicker-free interactions, 5 locales, desktop/compact/phone, 3 browsers. |
 | **L7. State & Sibling Symmetry** | Sibling Sweep, checked mutating returns, `projectGen`/seq race guards, `useDirtyState`, modal keyboard/drop guards. |
 | **L8. Budgets & Performance** | `quire_wasm_bg.wasm <= 24.50 MiB`, 3,000-chapter linear scaling, bounded undo/files memory, deterministic E2E. |
@@ -89,7 +89,7 @@ When your diff touches an area below, verify every listed lens before reporting 
 | Area touched | Coupled lenses & required checks |
 |---|---|
 | `crates/quire-core/`, `crates/quire-import-epub/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make wasm` if deps or serde changed. |
-| `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, `HostPeer`, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
+| `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, loopback bind + Host/Origin guards, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
 | `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
 | `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
 | Dialogs, panels, previews, `web/src/state/store/` | **L4, L6, L7**: Sibling Sweep, visual grammar & setting-to-preview causality (mock first on visual redesigns), `can_typeset` PDF gating, checked return values before toast/clear, `useDirtyState`, `projectGen`, `useStudioSelector`/`useStudioShallow`. |
@@ -139,9 +139,9 @@ When your diff touches an area below, verify every listed lens before reporting 
   the field to the core contract. A mirror kept for performance carries `// mirrors <rust path>`
   and a parity test.
 - **Backend HTTP & MCP contracts (L3, L5).** Every MCP error populates `_meta.quire_error`. Every
-  HTTP route that touches a session goes through one shared panic-isolated session wrapper. A
-  write that persists on the host declares its LAN policy through one shared gate. Core
-  diagnostics never name a UI menu path or an adapter.
+  HTTP route that touches a session goes through one shared panic-isolated session wrapper. `quire
+  serve` binds loopback only, validates loopback `Host`/`Origin` headers, and refuses host
+  filesystem paths over HTTP. Core diagnostics never name a UI menu path or an adapter.
 - **Frontend store & modal contracts (L7).** A mutating action called by a dialog or toast
   returns a boolean or result, and the caller reads it before clearing a draft or showing success.
   An async write scoped to a selection checks a captured sequence or generation. A guarded dialog

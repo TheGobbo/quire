@@ -71,16 +71,6 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn validate_auth_token(raw: &str) -> Result<String, String> {
-    if raw.is_empty() || raw.trim() != raw || raw.chars().any(|c| c.is_control()) {
-        return Err(
-            "--token / QUIRE_TOKEN must be non-empty without leading/trailing whitespace or control characters"
-                .into(),
-        );
-    }
-    Ok(raw.to_string())
-}
-
 fn run_mcp(args: &[String]) -> Result<(), String> {
     let mut verbose = mcp::env_verbose_enabled();
     for arg in args {
@@ -99,13 +89,10 @@ fn run_mcp(args: &[String]) -> Result<(), String> {
 }
 
 fn run_mcp_config(args: &[String]) -> Result<(), String> {
-    let mut lan = false;
     let mut port: u16 = 7420;
-    let mut token: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--lan" => lan = true,
             "--port" | "-p" => {
                 i += 1;
                 port = args
@@ -114,14 +101,9 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid port")?;
             }
-            "--token" => {
-                i += 1;
-                let raw = args.get(i).ok_or("--token requires value")?;
-                token = Some(validate_auth_token(raw)?);
-            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire mcp-config [--lan] [--port PORT] [--token SECRET]\n\nOptions:\n  --lan            Use detected LAN IP instead of 127.0.0.1\n  --port PORT      Server port for generated snippets (default: 7420)\n  --token SECRET   Include Authorization: Bearer header in HTTP snippets"
+                    "Usage: quire mcp-config [--port PORT]\n\nOptions:\n  --port PORT      Server port for generated snippets (default: 7420)"
                 );
                 return Ok(());
             }
@@ -133,55 +115,25 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
     let exe = env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "quire".to_string());
-    let host = if lan {
-        http::detect_lan_ipv4()
-            .map(|ip| match ip {
-                std::net::IpAddr::V4(v4) => v4.to_string(),
-                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
-            })
-            .unwrap_or_else(|| "127.0.0.1".to_string())
-    } else {
-        "127.0.0.1".to_string()
-    };
-    let output = render_mcp_config(&exe, &host, port, lan, token.as_deref())?;
+    let output = render_mcp_config(&exe, port)?;
     print!("{output}");
     Ok(())
 }
 
-fn render_mcp_config(
-    exe: &str,
-    host: &str,
-    port: u16,
-    lan: bool,
-    token: Option<&str>,
-) -> Result<String, String> {
+fn render_mcp_config(exe: &str, port: u16) -> Result<String, String> {
     use std::fmt::Write as _;
 
-    let http_url = format!("http://{host}:{port}/mcp");
-    let upload_url = format!("http://{host}:{port}/api/upload?filename=book.epub");
-    let http_json_obj = if let Some(tok) = token {
-        serde_json::json!({
-            "mcpServers": {
-                "quire": {
-                    "type": "http",
-                    "url": http_url,
-                    "headers": {
-                        "Authorization": format!("Bearer {tok}")
-                    }
-                }
+    let http_url = format!("http://127.0.0.1:{port}/mcp");
+    let upload_url = format!("http://127.0.0.1:{port}/api/upload?filename=book.epub");
+    let http_json = serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "quire": {
+                "type": "http",
+                "url": http_url
             }
-        })
-    } else {
-        serde_json::json!({
-            "mcpServers": {
-                "quire": {
-                    "type": "http",
-                    "url": http_url
-                }
-            }
-        })
-    };
-    let http_json = serde_json::to_string_pretty(&http_json_obj).map_err(|e| e.to_string())?;
+        }
+    }))
+    .map_err(|e| e.to_string())?;
     let stdio_json = serde_json::to_string_pretty(&serde_json::json!({
         "mcpServers": {
             "quire": {
@@ -198,56 +150,26 @@ fn render_mcp_config(
             .join("\n")
     };
 
-    let escaped_url = toml_escape_basic_string(&http_url);
-    let codex_toml = if let Some(tok) = token {
-        let escaped_auth = toml_escape_basic_string(&format!("Bearer {tok}"));
-        format!(
-            "[mcp_servers.quire]\nurl = \"{escaped_url}\"\nhttp_headers = {{ Authorization = \"{escaped_auth}\" }}"
-        )
-    } else {
-        format!("[mcp_servers.quire]\nurl = \"{escaped_url}\"")
-    };
-    let antigravity_json = serde_json::to_string_pretty(&if let Some(tok) = token {
-        serde_json::json!({
-            "mcpServers": {
-                "quire": {
-                    "serverUrl": http_url,
-                    "headers": {
-                        "Authorization": format!("Bearer {tok}")
-                    }
-                }
+    let codex_toml = format!("[mcp_servers.quire]\nurl = \"{http_url}\"");
+    let antigravity_json = serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "quire": {
+                "serverUrl": http_url
             }
-        })
-    } else {
-        serde_json::json!({
-            "mcpServers": {
-                "quire": {
-                    "serverUrl": http_url
-                }
-            }
-        })
-    })
+        }
+    }))
     .map_err(|e| e.to_string())?;
 
     let mut out = String::new();
     let _ = writeln!(out, "=== Quire v{QUIRE_VERSION} MCP Client Setup ===\n");
-    let token_flag = token
-        .map(|t| format!(" --token {}", shell_quote_hint(t)))
-        .unwrap_or_default();
     let _ = writeln!(
         out,
-        "1) Streamable HTTP (run `quire serve{} --port {port}{token_flag}` first):",
-        if lan { " --lan" } else { "" }
+        "1) Streamable HTTP (run `quire serve --port {port}` first; for another machine, forward port {port} over SSH with `ssh -L {port}:127.0.0.1:{port} user@host`):"
     );
     let _ = writeln!(out, "   Codex CLI (recommended):");
-    if token.is_some() {
-        let _ = writeln!(out, "     # Add to ~/.codex/config.toml:");
-        let _ = writeln!(out, "{}", indent_json(&codex_toml));
-    } else {
-        let _ = writeln!(out, "     codex mcp add quire --url {http_url}");
-        let _ = writeln!(out, "     # Or add to ~/.codex/config.toml:");
-        let _ = writeln!(out, "{}", indent_json(&codex_toml));
-    }
+    let _ = writeln!(out, "     codex mcp add quire --url {http_url}");
+    let _ = writeln!(out, "     # Or add to ~/.codex/config.toml:");
+    let _ = writeln!(out, "{}", indent_json(&codex_toml));
     let _ = writeln!(
         out,
         "\n   Antigravity (~/.gemini/antigravity/mcp_config.json):"
@@ -257,18 +179,10 @@ fn render_mcp_config(
         out,
         "\n   Claude Code CLI (available in all projects via --scope user):"
     );
-    if let Some(tok) = token {
-        let auth_hdr = shell_quote_hint(&format!("Authorization: Bearer {tok}"));
-        let _ = writeln!(
-            out,
-            "     claude mcp add --scope user --transport http --header {auth_hdr} quire {http_url}"
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "     claude mcp add --scope user --transport http quire {http_url}"
-        );
-    }
+    let _ = writeln!(
+        out,
+        "     claude mcp add --scope user --transport http quire {http_url}"
+    );
     let _ = writeln!(
         out,
         "     # Remove later: claude mcp remove --scope user quire\n"
@@ -280,20 +194,12 @@ fn render_mcp_config(
     let _ = writeln!(out, "{}", indent_json(&http_json));
     let _ = writeln!(
         out,
-        "\n   LAN file upload helper (pass your Mcp-Session-Id; returns `upload_id` for `import_source`):"
+        "\n   HTTP file upload helper (pass your Mcp-Session-Id; returns `upload_id` for `import_source`):"
     );
-    if let Some(tok) = token {
-        let auth_hdr = shell_quote_hint(&format!("Authorization: Bearer {tok}"));
-        let _ = writeln!(
-            out,
-            "     curl -X POST -H {auth_hdr} -H 'Mcp-Session-Id: <session-id>' --data-binary @book.epub \"{upload_url}\"\n"
-        );
-    } else {
-        let _ = writeln!(
-            out,
-            "     curl -X POST -H 'Mcp-Session-Id: <session-id>' --data-binary @book.epub \"{upload_url}\"\n"
-        );
-    }
+    let _ = writeln!(
+        out,
+        "     curl -X POST -H 'Mcp-Session-Id: <session-id>' --data-binary @book.epub \"{upload_url}\"\n"
+    );
 
     let _ = writeln!(out, "2) Local stdio (no background server needed):");
     let _ = writeln!(out, "   Codex CLI:");
@@ -315,70 +221,29 @@ fn render_mcp_config(
     Ok(out)
 }
 
-fn toml_escape_basic_string(s: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{0008}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 || c == '\x7f' => {
-                let _ = write!(&mut out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn shell_quote_hint(s: &str) -> String {
-    if !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 fn run_serve_interactive() -> Result<(), String> {
-    let auth_token = match env::var("QUIRE_TOKEN") {
-        Ok(raw) if !raw.is_empty() => Some(validate_auth_token(&raw)?),
-        _ => None,
-    };
+    if env::var_os("QUIRE_TOKEN").is_some() {
+        eprintln!(
+            "Note: QUIRE_TOKEN is no longer used; `quire serve` is loopback-only. Use an SSH tunnel or `adb reverse` for remote access."
+        );
+    }
     http::run_http_server(http::HttpServerOptions {
         host: String::from("127.0.0.1"),
         port: 7420,
         verbose: mcp::env_verbose_enabled(),
-        auth_token,
         open_browser: true,
         fallback_port_on_busy: true,
     })
 }
 
 fn run_serve(args: &[String]) -> Result<(), String> {
-    let mut host: Option<String> = None;
-    let mut lan = false;
+    let mut host = String::from("127.0.0.1");
     let mut open_browser = false;
     let mut verbose = mcp::env_verbose_enabled();
-    let mut auth_token = match env::var("QUIRE_TOKEN") {
-        Ok(raw) if !raw.is_empty() => Some(validate_auth_token(&raw)?),
-        _ => None,
-    };
     let mut port: u16 = 7420;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--lan" => {
-                lan = true;
-            }
             "--open" => {
                 open_browser = true;
             }
@@ -388,14 +253,9 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             "--verbose" | "-v" => {
                 verbose = true;
             }
-            "--token" => {
-                i += 1;
-                let raw = args.get(i).ok_or("--token requires value")?;
-                auth_token = Some(validate_auth_token(raw)?);
-            }
             "--host" => {
                 i += 1;
-                host = Some(args.get(i).ok_or("--host requires value")?.clone());
+                host = args.get(i).ok_or("--host requires value")?.clone();
             }
             "--port" | "-p" => {
                 i += 1;
@@ -407,7 +267,7 @@ fn run_serve(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]\n\nOptions:\n  --open           Open the Quire Studio UI in your default web browser\n  --lan            Bind 0.0.0.0 so devices on your local network can connect\n  --host ADDR      Explicit bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)\n  --port PORT      TCP port to listen on (default: 7420)\n  --token SECRET   Require Authorization: Bearer <SECRET> (or set QUIRE_TOKEN)\n  --verbose, -v    Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
+                    "Usage: quire serve [--open] [--host ADDR] [--port PORT] [--verbose]\n\nOptions:\n  --open           Open the Quire Studio UI in your default web browser\n  --host ADDR      Loopback bind address (default: 127.0.0.1; non-loopback addresses are rejected)\n  --port PORT      TCP port to listen on (default: 7420)\n  --verbose, -v    Mirror structured trace logs to stderr (or set QUIRE_LOG=debug)"
                 );
                 return Ok(());
             }
@@ -415,18 +275,15 @@ fn run_serve(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let bind_host = host.unwrap_or_else(|| {
-        if lan {
-            String::from("0.0.0.0")
-        } else {
-            String::from("127.0.0.1")
-        }
-    });
+    if env::var_os("QUIRE_TOKEN").is_some() {
+        eprintln!(
+            "Note: QUIRE_TOKEN is no longer used; `quire serve` is loopback-only. Use an SSH tunnel or `adb reverse` for remote access."
+        );
+    }
     http::run_http_server(http::HttpServerOptions {
-        host: bind_host,
+        host,
         port,
         verbose,
-        auth_token,
         open_browser,
         fallback_port_on_busy: false,
     })
@@ -794,10 +651,10 @@ fn print_usage() {
 
 Usage:
   quire                                            Launch local Studio UI + MCP server and open browser
-  quire serve [--open] [--lan] [--host ADDR] [--port PORT] [--token SECRET] [--verbose]
-                                                   Start local HTTP + Studio UI + Streamable HTTP MCP server (default 127.0.0.1:7420; --lan binds 0.0.0.0)
+  quire serve [--open] [--host ADDR] [--port PORT] [--verbose]
+                                                   Start loopback-only HTTP + Studio UI + Streamable HTTP MCP server (default 127.0.0.1:7420)
   quire mcp [--verbose]                            Start local MCP server over stdio
-  quire mcp-config [--lan] [--port PORT] [--token SECRET]
+  quire mcp-config [--port PORT]
                                                    Print ready-to-paste MCP client setup snippets
   quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]
                                                    Generate 1-sheet A4 duplex alignment calibration PDF
@@ -815,59 +672,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_config_escapes_special_token_characters_for_toml_json_and_posix_shell() {
-        let token = r#"tok"with'quote\and$HOME$(id)"#;
-        let rendered = render_mcp_config(
-            "/usr/local/bin/quire",
-            "127.0.0.1",
-            7420,
-            false,
-            Some(token),
-        )
-        .expect("render mcp-config");
+    fn mcp_config_renders_loopback_snippets_and_serve_rejects_lan_or_token_flags() {
+        let rendered = render_mcp_config("/usr/local/bin/quire", 7420).expect("render mcp-config");
+        assert!(rendered.contains("http://127.0.0.1:7420/mcp"));
+        assert!(rendered.contains("codex mcp add quire --url http://127.0.0.1:7420/mcp"));
+        assert!(rendered.contains("ssh -L 7420:127.0.0.1:7420"));
+        assert!(!rendered.contains("--lan"));
+        assert!(!rendered.contains("Authorization"));
 
-        // 1. Codex TOML basic string escapes backslashes and double quotes cleanly.
-        let expected_toml_auth =
-            r#"http_headers = { Authorization = "Bearer tok\"with'quote\\and$HOME$(id)" }"#;
-        assert!(
-            rendered.contains(expected_toml_auth),
-            "expected escaped TOML header {expected_toml_auth}, got:\n{rendered}"
-        );
-
-        // 2. Shell snippets (quire serve --token, claude mcp add, curl) use POSIX single-quoting
-        //    so `"`, `\`, and `$` are never interpolated by the shell and `'` is escaped as `'\''`.
-        let expected_shell_hdr = r#"'Authorization: Bearer tok"with'\''quote\and$HOME$(id)'"#;
-        let expected_token_arg = r#"'tok"with'\''quote\and$HOME$(id)'"#;
-        assert!(
-            rendered.contains(&format!("--token {expected_token_arg}")),
-            "expected single-quoted --token flag, got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains(&format!(
-                "claude mcp add --scope user --transport http --header {expected_shell_hdr} quire http://127.0.0.1:7420/mcp"
-            )),
-            "expected single-quoted claude mcp add header, got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains(&format!("curl -X POST -H {expected_shell_hdr} -H")),
-            "expected single-quoted curl header, got:\n{rendered}"
-        );
-        // Must never emit a double-quoted Authorization header carrying an unescaped `$` or `"`.
-        assert!(
-            !rendered.contains("--header \"Authorization: Bearer "),
-            "claude snippet must not use double quotes for bearer token:\n{rendered}"
-        );
-        assert!(
-            !rendered.contains("-H \"Authorization: Bearer "),
-            "curl snippet must not use double quotes for bearer token:\n{rendered}"
-        );
-
-        // 3. JSON snippets also serialize the exact raw token with standard JSON escaping.
-        let expected_json_auth = serde_json::to_string(&format!("Bearer {token}")).unwrap();
-        assert!(
-            rendered.contains(&format!("\"Authorization\": {expected_json_auth}")),
-            "expected JSON-escaped Authorization header:\n{rendered}"
-        );
+        assert!(run_serve(&["--lan".into()]).is_err());
+        assert!(run_serve(&["--token".into(), "secret".into()]).is_err());
+        assert!(run_mcp_config(&["--lan".into()]).is_err());
+        assert!(run_mcp_config(&["--token".into(), "secret".into()]).is_err());
     }
 
     #[test]

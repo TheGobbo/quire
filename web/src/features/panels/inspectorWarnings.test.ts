@@ -60,17 +60,6 @@ describe('inspectorWarnings', () => {
         expect(parsed.actions.some((a) => a.openAssets)).toBe(true);
       }
     }
-
-    // Remote LAN clients cannot upload fonts to the host, so missing_glyphs routes to Font picker instead.
-    const lanMissing = warningActionsFor(
-      { code: 'missing_glyphs', message: 'missing glyphs' },
-      enI18n,
-      { canWriteHostLibrary: false },
-    );
-    expect(lanMissing.actions).toHaveLength(1);
-    expect(lanMissing.actions[0].tab).toBe('typeset');
-    expect(lanMissing.actions[0].selector).toBe('[data-testid="select-font-family"]');
-    expect(lanMissing.actions[0].openAssets).toBeUndefined();
   });
 
   it('prefers structured warnings over raw string fallbacks', () => {

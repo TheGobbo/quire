@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use crate::files::FileStore;
-use crate::host::HostPeer;
 use crate::mcp::schema::tool_definitions;
 use crate::mcp::{HttpContext, McpServer};
 
@@ -62,10 +61,6 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: files.clone(),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
 
     for tool in tools {

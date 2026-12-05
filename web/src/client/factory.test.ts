@@ -11,12 +11,11 @@ vi.mock('./wasmClient', () => ({
       mode: 'browser_wasm' as const,
       version: '2026.11.25',
       capabilities: {
-        canExportEpub: false,
+        bookshelf: false,
+        localAssets: false,
+        localMcp: false,
+        customThemeCss: false,
         canShutdown: false,
-        canOverrideCompileLimit: true,
-        canWriteHostLibrary: true,
-        localAssetsPersisted: true,
-        localBookshelf: false,
         draftRecovery: true,
       },
     };
@@ -27,7 +26,7 @@ vi.mock('./wasmClient', () => ({
   },
 }));
 
-import { createQuireClient, NativeAuthRequiredError } from './factory';
+import { createQuireClient } from './factory';
 
 function jsonResponse(
   body: unknown,
@@ -41,20 +40,10 @@ function jsonResponse(
 }
 
 function stubBrowserWindow() {
-  const storage = new Map<string, string>();
   vi.stubGlobal('window', {
     location: { search: '' },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    sessionStorage: {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        storage.set(k, v);
-      },
-      removeItem: (k: string) => {
-        storage.delete(k);
-      },
-    },
   });
 }
 
@@ -64,7 +53,7 @@ describe('createQuireClient runtime probe', () => {
     wasmClientMocks.constructed.mockReset();
   });
 
-  it('retries once on a transient network error or 5xx before falling back, and propagates authRequired', async () => {
+  it('retries once on a transient network error or 5xx before connecting to Local Native', async () => {
     stubBrowserWindow();
     let infoCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -78,12 +67,8 @@ describe('createQuireClient runtime probe', () => {
           name: 'quire',
           mode: 'local_native',
           version: '2026.12.01',
-          auth_required: true,
           can_shutdown: true,
-          can_override_compile_limit: true,
-          can_write_host_library: false,
           local_mcp_url: 'http://127.0.0.1:7420/mcp',
-          lan_mcp_url: 'http://192.168.1.42:7420/mcp',
         });
       }
       if (url === '/mcp' && init?.method === 'POST') {
@@ -97,13 +82,12 @@ describe('createQuireClient runtime probe', () => {
     vi.stubGlobal('fetch', fetchMock);
     try {
       const onModeDetected = vi.fn();
-      const client = await createQuireClient('secret-tok', undefined, onModeDetected);
+      const client = await createQuireClient(undefined, onModeDetected);
       expect(infoCalls).toBe(2);
       expect(onModeDetected).toHaveBeenCalledWith('local_native');
       expect(client.info.mode).toBe('local_native');
-      expect(client.info.authRequired).toBe(true);
-      expect(client.info.capabilities.canWriteHostLibrary).toBe(false);
-      expect(client.info.lanMcpUrl).toBe('http://192.168.1.42:7420/mcp');
+      expect(client.info.capabilities.canShutdown).toBe(true);
+      expect(client.info.localMcpUrl).toBe('http://127.0.0.1:7420/mcp');
       expect(wasmClientMocks.constructed).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -152,23 +136,27 @@ describe('createQuireClient runtime probe', () => {
     }
   });
 
-  it('throws NativeAuthRequiredError immediately on HTTP 401 without retrying', async () => {
+  it('never silently falls back to Browser WASM once /api/info confirms Local Native', async () => {
     stubBrowserWindow();
-    let infoCalls = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input) === '/api/info') {
-        infoCalls += 1;
-        return jsonResponse(
-          { name: 'quire', mode: 'local_native', auth_required: true },
-          401,
-        );
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/info') {
+        return jsonResponse({
+          name: 'quire',
+          mode: 'local_native',
+          version: '2026.12.01',
+          can_shutdown: true,
+          local_mcp_url: 'http://127.0.0.1:7420/mcp',
+        });
       }
-      throw new Error(`Unexpected request: ${String(input)}`);
+      if (url === '/mcp' && init?.method === 'POST') {
+        return jsonResponse({ error: 'server busy', code: 'server_busy' }, 503);
+      }
+      throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
     try {
-      await expect(createQuireClient()).rejects.toThrow(NativeAuthRequiredError);
-      expect(infoCalls).toBe(1);
+      await expect(createQuireClient()).rejects.toThrow(/server busy|503/i);
       expect(wasmClientMocks.constructed).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();

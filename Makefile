@@ -6,7 +6,7 @@ BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 VERSION ?=
 
-.PHONY: help list install wasm front back native build all dev dev-lan serve serve-lan serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report release
+.PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web e2e e2e-record report release
 
 help: ## Show available build, serve, and test targets
 	@awk 'BEGIN {FS = ":.*##"; printf "\n\033[1mQuire Makefile\033[0m\n\n"} \
@@ -45,15 +45,8 @@ dev: front ## Fast debug native build + serve on loopback (skips WASM and --rele
 	cargo build -p quire-cli
 	./target/debug/quire serve $(ARGS)
 
-dev-lan: front ## Fast debug native build + serve on LAN (skips WASM and --release)
-	cargo build -p quire-cli
-	./target/debug/quire serve --lan $(ARGS)
-
 serve: ## Launch native quire server on loopback (DEV=1 for debug, ARGS="..." for flags)
 	./$(BIN) serve $(ARGS)
-
-serve-lan: ## Launch native quire server on LAN (ARGS="--token ..." supported)
-	./$(BIN) serve --lan $(ARGS)
 
 serve-web: front ## Serve the Browser WASM web bundle (landing page, /studio, /download) on port 4173
 	cd web && pnpm preview --host 0.0.0.0 --port 4173

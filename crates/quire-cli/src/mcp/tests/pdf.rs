@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::files::FileStore;
-use crate::host::{HostPeer, HostServices};
+use crate::host::HostServices;
 use crate::mcp::{HttpContext, McpServer};
 
 use super::encode_base64;
@@ -175,10 +175,6 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         base_url: "http://127.0.0.1:9999".into(),
         session_id: "quire-test".into(),
         files: store.clone(),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
     let c1 = srv3
         .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))

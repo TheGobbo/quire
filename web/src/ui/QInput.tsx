@@ -13,7 +13,7 @@ export interface QInputProps {
   onEnter?: () => void;
   placeholder?: string;
   disabled?: boolean;
-  type?: 'text' | 'search' | 'url' | 'password';
+  type?: 'text' | 'search' | 'url';
   ariaLabel?: string;
   title?: string;
   testId?: string;

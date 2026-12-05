@@ -169,7 +169,7 @@ pub(super) fn build_response_headers(
             "Access-Control-Allow-Origin: {orig}\r\n\
              Vary: Origin\r\n\
              Access-Control-Allow-Methods: GET, HEAD, POST, DELETE, OPTIONS\r\n\
-             Access-Control-Allow-Headers: Content-Type, Accept, Authorization, Mcp-Session-Id, X-Filename\r\n\
+             Access-Control-Allow-Headers: Content-Type, Accept, Mcp-Session-Id, X-Filename\r\n\
              Access-Control-Expose-Headers: Mcp-Session-Id\r\n"
         ));
     }

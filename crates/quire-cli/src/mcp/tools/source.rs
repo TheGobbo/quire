@@ -12,7 +12,7 @@ use crate::mcp::args::{
 };
 use crate::mcp::io::{ensure_parent_dir, resolve_input_bytes, resolve_input_bytes_opt};
 use crate::mcp::validate::parse_args;
-use crate::mcp::{HttpContext, McpServer, McpToolError, require_host_write_allowed, to_json};
+use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
 impl McpServer {
     pub(super) fn tool_import_source(
@@ -116,11 +116,7 @@ impl McpServer {
         }
     }
 
-    pub(super) fn tool_bookshelf(
-        &mut self,
-        args: &Value,
-        http_ctx: Option<&HttpContext>,
-    ) -> Result<Value, McpToolError> {
+    pub(super) fn tool_bookshelf(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: BookshelfMcpArgs = parse_args(args)?;
         let shelf = self.host.bookshelf();
         match parsed.action {
@@ -141,7 +137,6 @@ impl McpServer {
                     "action 'save'",
                     &[("checkpoint", parsed.checkpoint.is_some())],
                 )?;
-                require_host_write_allowed(http_ctx, "bookshelf save")?;
                 // The store reports failures as strings: checking here keeps the `no_project` code.
                 self.session.project()?;
                 let effective_id = parsed
@@ -179,7 +174,6 @@ impl McpServer {
                 let project_id = parsed.project_id.as_deref().ok_or_else(|| {
                     McpToolError::invalid_input("missing required string field 'project_id'")
                 })?;
-                require_host_write_allowed(http_ctx, "bookshelf delete")?;
                 let deleted = shelf.delete(project_id)?;
                 if deleted && self.active_bookshelf_id.as_deref() == Some(project_id) {
                     self.active_bookshelf_id = None;

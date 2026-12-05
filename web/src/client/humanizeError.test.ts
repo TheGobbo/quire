@@ -509,69 +509,13 @@ describe('humanizeError', () => {
     }
   });
 
-  it('humanizes all host-only LAN refusals in plain language without raw tool names across all 5 locales', () => {
-    const lanCases = [
-      {
-        raw: 'local_assets register_font is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyFont',
-      },
-      {
-        raw: 'local_assets register_asset is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyAsset',
-      },
-      {
-        raw: 'local_assets remove is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyAssetRemove',
-      },
-      {
-        raw: 'bookshelf save is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyBookshelfSave',
-      },
-      {
-        raw: 'bookshelf delete is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyBookshelfDelete',
-      },
-      {
-        raw: 'Compile-limit override is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyCompileLimit',
-      },
-      {
-        raw: 'custom theme CSS editing is disabled in --lan mode',
-        key: 'errors.lanDisabledThemeCss',
-      },
-      {
-        raw: 'HTTP shutdown is disabled in --lan mode',
-        key: 'errors.lanDisabledShutdown',
-      },
-      {
-        raw: 'unknown host action is restricted to the host machine in --lan mode',
-        key: 'errors.lanHostOnlyGeneric',
-      },
-    ] as const;
-
-    for (const tc of lanCases) {
-      for (const input of [new QuireError(tc.raw, 'forbidden'), tc.raw]) {
-        const resEn = humanizeError(input, en.t);
-        expect(resEn.localized, tc.key).toBe(true);
-        expect(resEn.message, tc.key).toBe(en.t(tc.key));
-        expect(resEn.message, tc.key).not.toMatch(/local_assets|register_font|register_asset|set_compile_limit|bookshelf save|bookshelf delete/i);
-
-        for (const { code, tr } of NON_ENGLISH) {
-          const res = humanizeError(input, tr.t);
-          expect(res.localized, `${code}:${tc.key}`).toBe(true);
-          expect(res.message, `${code}:${tc.key}`).toBe(tr.t(tc.key));
-          expect(res.message, `${code}:${tc.key}`).not.toBe(resEn.message);
-          expect(res.message, `${code}:${tc.key}`).not.toMatch(
-            /local_assets|register_font|register_asset|set_compile_limit|bookshelf save|bookshelf delete/i,
-          );
-          expectCleanTranslated(code, res.message);
-        }
-      }
-    }
-
+  it('humanizes HTTP lifecycle and validation error codes across all 5 locales', () => {
     for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
       expect(humanizeError(new QuireError('body too large', 'payload_too_large'), tr.t).message, code).toBe(
         tr.t('errors.payloadTooLarge'),
+      );
+      expect(humanizeError(new QuireError('Host header rejected', 'forbidden'), tr.t).message, code).toBe(
+        tr.t('errors.requestBlocked'),
       );
       expect(humanizeError(new QuireError('session gone', 'session_expired'), tr.t).message, code).toBe(
         tr.t('errors.sessionExpired'),

@@ -12,7 +12,7 @@ pub(super) struct ImportSourceMcpArgs {
     /// Local file path (stdio mode only; disabled over HTTP).
     #[serde(default)]
     pub(super) path: Option<String>,
-    /// Token returned by `POST /api/upload` (recommended over HTTP/LAN).
+    /// Token returned by `POST /api/upload` (recommended over HTTP).
     #[serde(default)]
     pub(super) upload_id: Option<String>,
     /// Base64-encoded file contents for remote import without HTTP upload.
@@ -34,7 +34,7 @@ pub(super) struct ReplaceBookAssetMcpArgs {
     /// Local image file path (stdio mode only; disabled over HTTP).
     #[serde(default)]
     pub(super) path: Option<String>,
-    /// Token returned by `POST /api/upload` (recommended over HTTP/LAN).
+    /// Token returned by `POST /api/upload` (recommended over HTTP).
     #[serde(default)]
     pub(super) upload_id: Option<String>,
     /// Base64-encoded image bytes for remote replacement without HTTP upload.

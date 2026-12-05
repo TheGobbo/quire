@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::BufReader;
-use std::net::{IpAddr, TcpStream};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -18,45 +18,34 @@ use quire_core::typeset::MemoryProfile;
 use crate::assets::ThemeCssError;
 use crate::embedded_ui;
 use crate::files::StreamStoreError;
-use crate::host::{HostOpError, HostPeer, HostWritePolicy};
+use crate::host::HostOpError;
 use crate::mcp::{HttpContext, McpServer, json_rpc_error, panic_payload_message};
 
 use super::parser::{
     BODY_READ_BASE_DEADLINE, BODY_READ_MIN_BYTES_PER_SEC, BoundedBody, HEADER_READ_DEADLINE,
-    HeadParseError, LAN_HEADER_READ_DEADLINE, MAX_SESSIONLESS_MCP_BODY_BYTES, ReadBodyError,
-    prefers_json_over_html, query_param, read_bounded_body, read_request_head, stream_bounded_body,
+    HeadParseError, MAX_SESSIONLESS_MCP_BODY_BYTES, ReadBodyError, prefers_json_over_html,
+    query_param, read_bounded_body, read_request_head, stream_bounded_body,
 };
 use super::responses::{
     ResponseOptions, write_embedded_asset, write_head_response, write_json, write_plain,
     write_response, write_session_error,
 };
 use super::security::{
-    HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, check_bearer_auth,
-    is_allowed_origin, is_loopback_peer, is_safe_host_header, is_valid_session_id,
-    validate_host_header,
+    HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, is_allowed_origin,
+    is_safe_host_header, is_valid_session_id, validate_host_header,
 };
-use super::session_table::{CreateSessionError, HttpAppState, SessionPool, SharedSession};
+use super::session_table::{CreateSessionError, HttpAppState, MAX_SESSIONS, SharedSession};
 
 fn is_api_or_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/api/")
 }
 
-pub(super) fn header_read_deadline_for_peer(peer_ip: IpAddr) -> Duration {
-    if is_loopback_peer(peer_ip) {
-        HEADER_READ_DEADLINE
-    } else {
-        LAN_HEADER_READ_DEADLINE
-    }
-}
-
 pub(super) fn handle_connection(
     mut stream: TcpStream,
-    peer_ip: IpAddr,
     state: &Arc<HttpAppState>,
 ) -> Result<(), String> {
-    let header_timeout = header_read_deadline_for_peer(peer_ip);
-    let header_deadline = Instant::now() + header_timeout;
-    let _ = stream.set_read_timeout(Some(header_timeout));
+    let header_deadline = Instant::now() + HEADER_READ_DEADLINE;
+    let _ = stream.set_read_timeout(Some(HEADER_READ_DEADLINE));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
@@ -103,18 +92,12 @@ pub(super) fn handle_connection(
         eprintln!("[quire http] {} {}", head.method, head.path);
     }
 
-    // Restore generous read timeout for authorized body transfers now that headers are complete.
+    // Restore generous read timeout for request body transfers now that headers are complete.
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(30)));
 
     let endpoints = &state.endpoints;
-    // Host-persistent writes are gated on the socket peer, not on the bind mode alone: under
-    // `--lan` the machine running the server keeps them and other LAN devices do not.
-    let peer = HostPeer {
-        lan_enabled: endpoints.lan_enabled,
-        is_loopback: is_loopback_peer(peer_ip),
-    };
 
     // Validate Host header to prevent DNS rebinding against loopback servers and malformed Host values.
     // RFC 9112 §3.2 requires Host on every HTTP/1.1 request; also require Host on HTTP/1.0 `/api/*`
@@ -165,10 +148,10 @@ pub(super) fn handle_connection(
         );
     }
 
-    // Strictly validate Origin header in BOTH loopback and --lan modes so arbitrary websites
-    // visited in the user's browser can never drive the local/LAN API cross-origin.
+    // Strictly validate Origin header so arbitrary websites visited in the user's browser can
+    // never drive the local API cross-origin.
     let cors_origin = match head.origin.as_deref() {
-        Some(orig) if !is_allowed_origin(orig, head.host.as_deref(), endpoints) => {
+        Some(orig) if !is_allowed_origin(orig, endpoints) => {
             return write_json(
                 &mut stream,
                 "403 Forbidden",
@@ -195,25 +178,6 @@ pub(super) fn handle_connection(
                 ..Default::default()
             },
         );
-    }
-
-    // Optional Bearer token authentication (protects `/mcp` and `/api/*`, keeps `/health` and static UI reachable).
-    let requires_auth = is_api_or_mcp_path(path);
-    if let Some(ref expected) = endpoints.auth_token
-        && requires_auth
-        && !check_bearer_auth(head.authorization.as_deref(), expected)
-    {
-        let body = if path == "/api/info" {
-            json!({
-                "name": "quire",
-                "mode": "local_native",
-                "auth_required": true,
-                "error": "missing or invalid Authorization: Bearer token"
-            })
-        } else {
-            json!({ "error": "missing or invalid Authorization: Bearer token" })
-        };
-        return write_json(&mut stream, "401 Unauthorized", &body, None, cors_origin);
     }
 
     // Enforce route-specific body allowance BEFORE allocating or reading any request bytes.
@@ -243,7 +207,7 @@ pub(super) fn handle_connection(
     };
     let len = head.content_length.unwrap_or(0);
     let is_streaming_upload = (method, path) == ("POST", "/api/upload");
-    let body_budget = state.body_budget_for_peer(peer.is_loopback);
+    let body_budget = &state.body_budget;
     let mut body = BoundedBody::empty();
     if max_body_bytes > 0 {
         if len > max_body_bytes {
@@ -315,12 +279,6 @@ pub(super) fn handle_connection(
         .as_deref()
         .filter(|h| is_safe_host_header(h))
         .map(|h| format!("http://{h}"))
-        .or_else(|| {
-            endpoints
-                .lan_mcp_url
-                .as_deref()
-                .map(|u| u.trim_end_matches("/mcp").to_string())
-        })
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", endpoints.port));
     let request_mcp_url = format!("{base_url}/mcp");
     let req_session_id = head.session_id.as_deref();
@@ -340,16 +298,11 @@ pub(super) fn handle_connection(
             None,
             cors_origin,
         ),
-        ("GET", "/api/info") => handle_info(
-            &mut stream,
-            state,
-            &base_url,
-            &request_mcp_url,
-            peer,
-            cors_origin,
-        ),
+        ("GET", "/api/info") => {
+            handle_info(&mut stream, state, &base_url, &request_mcp_url, cors_origin)
+        }
         ("GET" | "HEAD" | "POST" | "DELETE", "/api/theme.css") => {
-            handle_theme_css(&mut stream, method, state, &body, peer, cors_origin)
+            handle_theme_css(&mut stream, method, state, &body, cors_origin)
         }
         ("GET" | "HEAD", "/api/asset") => handle_asset(
             &mut stream,
@@ -363,7 +316,7 @@ pub(super) fn handle_connection(
             handle_memory_profile(&mut stream, req_session_id, state, &body, cors_origin)
         }
         ("POST", "/api/compile-limit") => {
-            handle_compile_limit(&mut stream, req_session_id, state, &body, peer, cors_origin)
+            handle_compile_limit(&mut stream, req_session_id, state, &body, cors_origin)
         }
         ("POST", "/api/structure/toggle-exclude") => {
             handle_toggle_exclude(&mut stream, req_session_id, state, &body, cors_origin)
@@ -373,7 +326,7 @@ pub(super) fn handle_connection(
         }
         ("POST", "/api/impose/preview") => handle_impose_preview(&mut stream, &body, cors_origin),
         ("POST", "/api/close") => handle_close(&mut stream, req_session_id, state, cors_origin),
-        ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, peer, cors_origin),
+        ("POST", "/api/shutdown") => handle_shutdown(&mut stream, state, cors_origin),
         ("POST", "/api/upload") => {
             let filename = query_param(query, "filename")
                 .or(head.x_filename)
@@ -386,7 +339,6 @@ pub(super) fn handle_connection(
                     filename: &filename,
                     req_session_id,
                     base_url: &base_url,
-                    peer,
                     cors_origin,
                 },
                 state,
@@ -416,7 +368,6 @@ pub(super) fn handle_connection(
             &mut stream,
             req_session_id,
             base_url,
-            peer,
             state,
             body,
             cors_origin,
@@ -640,7 +591,6 @@ fn handle_info(
     state: &HttpAppState,
     base_url: &str,
     request_mcp_url: &str,
-    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let endpoints = &state.endpoints;
@@ -650,20 +600,15 @@ fn handle_info(
         "mode": "local_native",
         "version": QUIRE_VERSION,
         "ui_embedded": embedded_ui::has_ui(),
-        "can_shutdown": peer.allows(HostWritePolicy::DisabledUnderLan),
-        "can_override_compile_limit": peer.allows(HostWritePolicy::HostMachineUnderLan),
-        "can_write_host_library": peer.allows(HostWritePolicy::HostMachineUnderLan),
+        "can_shutdown": true,
         "custom_theme_css_present": theme_store.is_present(),
-        "custom_theme_css_path": (!endpoints.lan_enabled).then(|| theme_store.path().display().to_string()),
+        "custom_theme_css_path": theme_store.path().display().to_string(),
         "bind_addr": endpoints.bind_addr,
         "port": endpoints.port,
-        "lan_enabled": endpoints.lan_enabled,
-        "auth_required": endpoints.auth_token.is_some(),
         "active_mcp_sessions": state.session_count(),
         "mcp_url": request_mcp_url,
         "upload_url": format!("{base_url}/api/upload"),
-        "local_mcp_url": endpoints.local_mcp_url,
-        "lan_mcp_url": endpoints.lan_mcp_url
+        "local_mcp_url": endpoints.local_mcp_url
     });
     write_json(stream, "200 OK", &payload, None, cors_origin)
 }
@@ -703,24 +648,9 @@ fn handle_theme_css(
     method: &str,
     state: &HttpAppState,
     body: &[u8],
-    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let theme_store = state.host.theme_css();
-    if matches!(method, "POST" | "DELETE")
-        && let Err(msg) = peer.require(
-            HostWritePolicy::DisabledUnderLan,
-            "custom theme CSS editing",
-        )
-    {
-        return write_json(
-            stream,
-            "403 Forbidden",
-            &json!({ "error": msg, "code": "forbidden" }),
-            None,
-            cors_origin,
-        );
-    }
     match method {
         "GET" | "HEAD" => match theme_store.read() {
             Ok(opt_bytes) => {
@@ -904,21 +834,8 @@ fn handle_compile_limit(
     req_session_id: Option<&str>,
     state: &HttpAppState,
     body: &[u8],
-    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    if let Err(msg) = peer.require(
-        HostWritePolicy::HostMachineUnderLan,
-        "Compile-limit override",
-    ) {
-        return write_json(
-            stream,
-            "403 Forbidden",
-            &json!({ "error": msg, "code": "forbidden" }),
-            None,
-            cors_origin,
-        );
-    }
     let Some((sid, srv)) = require_session(stream, req_session_id, state, cors_origin)? else {
         return Ok(());
     };
@@ -1116,18 +1033,8 @@ fn handle_close(
 fn handle_shutdown(
     stream: &mut TcpStream,
     state: &HttpAppState,
-    peer: HostPeer,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    if let Err(msg) = peer.require(HostWritePolicy::DisabledUnderLan, "HTTP shutdown") {
-        return write_json(
-            stream,
-            "403 Forbidden",
-            &json!({ "error": msg, "code": "forbidden" }),
-            None,
-            cors_origin,
-        );
-    }
     state.shutdown.store(true, Ordering::SeqCst);
     write_json(
         stream,
@@ -1143,7 +1050,6 @@ struct UploadParams<'a> {
     filename: &'a str,
     req_session_id: Option<&'a str>,
     base_url: &'a str,
-    peer: HostPeer,
     cors_origin: Option<&'a str>,
 }
 
@@ -1153,7 +1059,7 @@ fn handle_upload(
     params: UploadParams<'_>,
     state: &HttpAppState,
 ) -> Result<(), String> {
-    // Session validation runs before streaming any upload bytes so unauthenticated/expired peers
+    // Session validation runs before streaming any upload bytes so invalid/expired sessions
     // cannot pin a thread or touch disk.
     let Some((sid, _srv)) =
         require_session(stream, params.req_session_id, state, params.cors_origin)?
@@ -1169,7 +1075,7 @@ fn handle_upload(
             params.cors_origin,
         );
     }
-    let body_budget = state.body_budget_for_peer(params.peer.is_loopback);
+    let body_budget = &state.body_budget;
     let extra_secs = (params.len / BODY_READ_MIN_BYTES_PER_SEC) as u64;
     let body_deadline = Instant::now() + BODY_READ_BASE_DEADLINE + Duration::from_secs(extra_secs);
     match state.files.put_from_writer(
@@ -1177,7 +1083,6 @@ fn handle_upload(
         params.filename,
         "application/octet-stream",
         params.len,
-        params.peer.is_loopback,
         |file| stream_bounded_body(reader, params.len, body_deadline, body_budget, file),
     ) {
         Ok((token, stored)) => {
@@ -1314,7 +1219,6 @@ fn handle_mcp_post(
     stream: &mut TcpStream,
     req_session_id: Option<&str>,
     base_url: String,
-    peer: HostPeer,
     state: &HttpAppState,
     body: BoundedBody,
     cors_origin: Option<&str>,
@@ -1365,15 +1269,14 @@ fn handle_mcp_post(
         {
             (existing_sid.to_string(), existing_srv)
         } else {
-            match state.create_session_for_peer(peer.is_loopback) {
+            match state.create_session() {
                 Ok((sid, srv)) => (sid, srv),
                 Err(CreateSessionError::AtCapacity) => {
-                    let cap = SessionPool::from_loopback(peer.is_loopback).capacity();
                     return write_json(
                         stream,
                         "503 Service Unavailable",
                         &json!({
-                            "error": format!("maximum active MCP sessions with loaded projects reached ({cap}); close an unused session with DELETE /mcp or retry later"),
+                            "error": format!("maximum active MCP sessions with loaded projects reached ({MAX_SESSIONS}); close an unused session with DELETE /mcp or retry later"),
                             "code": "server_busy"
                         }),
                         None,
@@ -1434,7 +1337,6 @@ fn handle_mcp_post(
         base_url,
         session_id: active_sid.clone(),
         files: Arc::clone(&state.files),
-        peer,
     };
     let reply = match lock_session_isolated(state, &active_sid, &srv, |server| {
         server.handle_parsed_value(req_value, Some(&http_ctx))

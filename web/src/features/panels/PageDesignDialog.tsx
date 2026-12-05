@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { canWriteHostLibrary } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -21,7 +20,6 @@ import { type PageDesignTextDrafts, PageDesignTextForm } from './PageDesignTextF
 export function PageDesignDialog() {
   const { t } = useI18n();
   const {
-    runtime,
     structure,
     volumeSettings,
     images,
@@ -34,7 +32,6 @@ export function PageDesignDialog() {
     refreshAssets,
     pushToast,
   } = useStudioShallow((s) => ({
-    runtime: s.runtime,
     structure: s.structure,
     volumeSettings: s.volumeSettings,
     images: s.images,
@@ -133,7 +130,6 @@ export function PageDesignDialog() {
   };
 
   const handleUploadArtwork = async (file: File) => {
-    if (!canWriteHostLibrary(runtime)) return;
     const assetId = uploadedArtworkAssetId(file.name, activeTarget);
     if (localAssets?.pages.includes(assetId)) {
       setPendingOverwrite({ assetId, file });
@@ -262,7 +258,6 @@ export function PageDesignDialog() {
               images={images}
               savedPageAssets={localAssets?.pages ?? []}
               uploading={uploading}
-              canUploadArtwork={canWriteHostLibrary(runtime)}
               updateTypography={updateTypography}
               controllerRef={framingControllerRef}
               requestGuard={requestGuard}

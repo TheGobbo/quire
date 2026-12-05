@@ -1,6 +1,4 @@
-import { NativeAuthRequiredError } from '@/client/factory';
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
-import { LocalHttpQuireClient } from '@/client/httpClient';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import { type FontRegisterResult, type QuireClient, QuireError, type StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
@@ -30,7 +28,6 @@ const FONT_CONFLICT_RE = /already exists? in local library/i;
 export type ProjectSliceActions = Pick<
   StudioActions,
   | 'connectClient'
-  | 'submitAuthToken'
   | 'retryConnect'
   | 'closeProject'
   | 'requestCloseProject'
@@ -507,10 +504,9 @@ export function createProjectSlice(
     });
 
   const actions: ProjectSliceActions = {
-    connectClient: async (explicitToken?: string, isCancelled?: () => boolean) => {
+    connectClient: async (isCancelled?: () => boolean) => {
       try {
         const client = await deps.createClient(
-          explicitToken,
           (progress) => {
             if (!isCancelled?.() && !rt.disposed) {
               set({ bootProgress: progress });
@@ -535,20 +531,16 @@ export function createProjectSlice(
           client,
           detectedRuntimeMode: client.info.mode,
           runtime: client.info,
-          authRequired: null,
         });
-        const authToken =
-          client instanceof LocalHttpQuireClient ? client.getAuthToken() : undefined;
-        deps.theme.attachNativeThemeCss(client.info.capabilities.customThemeCss, authToken);
+        deps.theme.attachNativeThemeCss(client.info.capabilities.customThemeCss);
         await client.setMemoryProfile?.(get().memoryProfile).catch(() => {
           // Best-effort sync of persisted memory preference.
         });
         const override = get().maxCompilePagesOverride;
         if (override !== null) {
-          // The effective limit is whatever the engine accepted: a remembered override the
-          // server cannot honour (e.g. --lan from a remote peer) must not show as active.
+          // The effective limit is whatever the engine accepted.
           let accepted = false;
-          if (client.info.capabilities.canOverrideCompileLimit && client.setMaxCompilePagesOverride) {
+          if (client.setMaxCompilePagesOverride) {
             try {
               await client.setMaxCompilePagesOverride(override);
               accepted = true;
@@ -584,22 +576,8 @@ export function createProjectSlice(
         if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
       } catch (err) {
         if (isCancelled?.() || rt.disposed) return;
-        if (err instanceof NativeAuthRequiredError) {
-          set({
-            initError: null,
-            bootProgress: null,
-            authRequired: { invalid: err.invalidToken },
-            ready: false,
-          });
-          return;
-        }
         set({ bootProgress: null, initError: err instanceof Error ? err.message : String(err) });
       }
-    },
-
-    submitAuthToken: async (token: string) => {
-      set({ initError: null });
-      await get().connectClient(token);
     },
 
     retryConnect: () => {

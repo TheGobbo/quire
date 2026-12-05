@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::files::FileStore;
-use crate::host::{HostPeer, HostServices};
+use crate::host::HostServices;
 use crate::mcp::{HttpContext, McpServer};
 
 use super::{encode_base64, temp_mcp_host};
@@ -612,10 +612,6 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test".into(),
         files: Arc::clone(&files),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
 
     let regular = std::fs::read(
@@ -746,10 +742,6 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
         base_url: "http://127.0.0.1:7420".into(),
         session_id: "quire-test-font-families".into(),
         files: Arc::clone(&files),
-        peer: HostPeer {
-            lan_enabled: false,
-            is_loopback: true,
-        },
     };
 
     let regular = std::fs::read(

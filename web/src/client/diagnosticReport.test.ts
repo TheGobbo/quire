@@ -16,8 +16,6 @@ const sampleRuntime: RuntimeInfo = {
     customThemeCss: true,
     canShutdown: true,
     draftRecovery: false,
-    canOverrideCompileLimit: true,
-    canWriteHostLibrary: true,
   },
 };
 

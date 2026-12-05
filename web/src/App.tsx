@@ -1,6 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
-import { canWriteHostLibrary } from '@/client/types';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -35,7 +34,6 @@ import {
   modalDialogOpen,
   QButton,
   QDialog,
-  QInput,
   QSplitHandle,
   QSplitPane,
   QSplitPanel,
@@ -48,22 +46,11 @@ import { BookOpen, X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
-  const {
-    diagnostics,
-    chapterPreview,
-    canTypeset,
-    runtime,
-    setAssetsOpen,
-    setRibbonTab,
-    pulseSpotlight,
-  } = useStudioShallow((s) => ({
+  const { diagnostics, chapterPreview, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
     diagnostics: s.diagnostics,
     chapterPreview: s.chapterPreview,
     canTypeset: s.capabilities.can_typeset,
-    runtime: s.runtime,
     setAssetsOpen: s.setAssetsOpen,
-    setRibbonTab: s.setRibbonTab,
-    pulseSpotlight: s.pulseSpotlight,
   }));
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   if (!canTypeset) return null;
@@ -77,7 +64,6 @@ function MissingGlyphBanner() {
   if (glyphWarnings.length === 0) return null;
   const key = glyphWarnings.join('|');
   if (dismissedKey === key) return null;
-  const canUploadFont = canWriteHostLibrary(runtime);
   return (
     <div
       className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
@@ -92,19 +78,9 @@ function MissingGlyphBanner() {
           variant="primary"
           size="xs"
           testId="btn-missing-glyph-add-font"
-          onClick={() => {
-            if (canUploadFont) {
-              setAssetsOpen(true);
-            } else {
-              setRibbonTab('typeset');
-              window.setTimeout(
-                () => pulseSpotlight('[data-testid="select-font-family"]', t('palette.cmd.font.beacon')),
-                60,
-              );
-            }
-          }}
+          onClick={() => setAssetsOpen(true)}
         >
-          {canUploadFont ? t('glyphBanner.addFont') : t('palette.cmd.font.beacon')}
+          {t('glyphBanner.addFont')}
         </QButton>
         <QButton
           variant="ghost"
@@ -401,7 +377,6 @@ function StudioShell() {
     ready,
     bootProgress,
     initError,
-    authRequired,
     serverStopped,
     runtimeMode,
     route,
@@ -423,13 +398,11 @@ function StudioShell() {
     busyLabel,
     tourStep,
     importDroppedFile,
-    submitAuthToken,
     retryConnect,
   } = useStudioShallow((s) => ({
     ready: s.ready,
     bootProgress: s.bootProgress,
     initError: s.initError,
-    authRequired: s.authRequired,
     serverStopped: s.serverStopped,
     runtimeMode: s.runtime?.mode ?? 'initializing',
     route: s.route,
@@ -451,7 +424,6 @@ function StudioShell() {
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
     importDroppedFile: s.importDroppedFile,
-    submitAuthToken: s.submitAuthToken,
     retryConnect: s.retryConnect,
   }));
 
@@ -459,8 +431,6 @@ function StudioShell() {
   const isShortViewport = useMediaQuery('(max-height: 500px)');
   const inspectorSplitActive = inspectorOpen && !isMobileDrawer && !isShortViewport;
   const [windowDragOver, setWindowDragOver] = useState(false);
-  const [tokenInput, setTokenInput] = useState('');
-  const [tokenBusy, setTokenBusy] = useState(false);
 
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
@@ -519,59 +489,6 @@ function StudioShell() {
         <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
           <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
           <p className={styles.welcomeBody}>{t('topbar.quitDone')}</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (authRequired) {
-    return (
-      <div className={styles.studioShell} data-testid="auth-token-gate">
-        <BareTopBar />
-        <div className={styles.canvasStage}>
-          <form
-            className={styles.welcomeWrap}
-            style={{ maxWidth: 460 }}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!tokenInput.trim() || tokenBusy) return;
-              setTokenBusy(true);
-              try {
-                await submitAuthToken(tokenInput);
-              } finally {
-                setTokenBusy(false);
-              }
-            }}
-          >
-            <div className={styles.dropzone} style={{ alignItems: 'stretch', textAlign: 'start' }}>
-              <h1 className={styles.welcomeTitle}>{t('auth.title')}</h1>
-              <p className={styles.welcomeBody}>{t('auth.body')}</p>
-              {authRequired.invalid && (
-                <div className={`${styles.banner} ${styles.bannerWarn}`} data-testid="auth-token-error">
-                  <span>{t('auth.invalidToken')}</span>
-                </div>
-              )}
-              <QInput
-                type="password"
-                label={t('auth.tokenLabel')}
-                value={tokenInput}
-                onChange={setTokenInput}
-                placeholder={t('auth.tokenPlaceholder')}
-                testId="auth-token-input"
-              />
-              <div>
-                <QButton
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={!tokenInput.trim() || tokenBusy}
-                  testId="auth-token-submit"
-                >
-                  {t('auth.connect')}
-                </QButton>
-              </div>
-            </div>
-          </form>
         </div>
       </div>
     );

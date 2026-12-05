@@ -128,3 +128,9 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   open-source book font set and zero curated ornament or extra font packs so
   `quire_wasm_bg.wasm` stays safely below the `24.50 MiB` budget (`25 MiB` Cloudflare Pages
   limit). *Revisit when:* WASM asset loading moves to optional on-demand fetches.
+- **`DA-08` Loopback-only local server (`L2`, `L5`):** `quire serve` binds only canonical loopback
+  addresses (`127.0.0.1` / `::1`) with no built-in LAN listener or bearer-token auth layer. Remote
+  access goes through an encrypted SSH tunnel (`ssh -L 7420:127.0.0.1:7420 user@host`) or a USB
+  `adb reverse tcp:7420 tcp:7420` forward using the same port, giving the remote browser a secure
+  `http://localhost` context with the full app instead of a read-only LAN subset. *Revisit when:*
+  Quire introduces an explicit multi-device TLS and pairing architecture.

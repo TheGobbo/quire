@@ -350,7 +350,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<SetCompileLimitArgs>(
             "set_compile_limit",
-            "Override the single-volume estimated page compile ceiling (`null` resets to profile default, `0` disables the ceiling, positive integer raises the cap). Restricted to the host machine in `--lan` mode.",
+            "Override the single-volume estimated page compile ceiling (`null` resets to profile default, `0` disables the ceiling, positive integer raises the cap).",
         ),
         tool_def::<ProjectArchiveMcpArgs>(
             "project_archive",
@@ -358,11 +358,11 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<BookshelfMcpArgs>(
             "bookshelf",
-            "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits. Opening a project or checkpoint replaces the active session project and clears the in-memory undo/redo stack. `save` and `delete` are restricted to the host machine in `--lan` mode.",
+            "Persist, list, resume, roll back checkpoints, or delete book projects in the local `.quire`-backed Bookshelf so work survives restarts without losing edits. Opening a project or checkpoint replaces the active session project and clears the in-memory undo/redo stack.",
         ),
         tool_def::<LocalAssetsMcpArgs>(
             "local_assets",
-            "List, install, or remove persistent local fonts (`register_font` accepts `.ttf`, `.otf`, `.ttc`, or `.zip` font archives), woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Pass exactly one input: over stdio `path` or `base64_data` (+ `filename`), over HTTP `upload_id` or `base64_data` (+ `filename`). `register_font`, `register_asset`, and `remove` are restricted to the host machine in `--lan` mode.",
+            "List, install, or remove persistent local fonts (`register_font` accepts `.ttf`, `.otf`, `.ttc`, or `.zip` font archives), woodcut initials, ornaments, and custom full-page artwork in the local Quire asset library. Saved initials, ornaments, and pages load automatically into new projects by `asset_id`. Pass exactly one input: over stdio `path` or `base64_data` (+ `filename`), over HTTP `upload_id` or `base64_data` (+ `filename`).",
         ),
         tool_def::<GetTracesArgs>(
             "get_traces",

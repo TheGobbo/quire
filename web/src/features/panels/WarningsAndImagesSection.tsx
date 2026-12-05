@@ -1,5 +1,5 @@
 import { Image as ImageIcon } from '@/ui/icons';
-import { canWriteHostLibrary, type ImageDiagnostic } from '@/client/types';
+import type { ImageDiagnostic } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
@@ -131,7 +131,6 @@ export function WarningsSection({
   const i18n = useI18n();
   const { t, tp } = i18n;
   const {
-    runtime,
     selectedNodeId,
     creepAuto,
     setInspectorTab,
@@ -142,7 +141,6 @@ export function WarningsSection({
     openAutoSplit,
     toggleNodeExcluded,
   } = useStudioShallow((s) => ({
-    runtime: s.runtime,
     selectedNodeId: s.selectedNodeId,
     creepAuto: s.volumeSettings?.imposition.creep_mode === 'auto',
     setInspectorTab: s.setInspectorTab,
@@ -153,7 +151,6 @@ export function WarningsSection({
     openAutoSplit: s.openAutoSplit,
     toggleNodeExcluded: s.toggleNodeExcluded,
   }));
-  const canWriteLibrary = canWriteHostLibrary(runtime);
 
   return (
     <>
@@ -179,10 +176,7 @@ export function WarningsSection({
         )
       ) : (
         warnings.map((warn, idx) => {
-          const parsed = warningActionsFor(warn, i18n, {
-            creepAuto,
-            canWriteHostLibrary: canWriteLibrary,
-          });
+          const parsed = warningActionsFor(warn, i18n, { creepAuto });
           const isOversizeWarn = warn.uiKind === 'oversize';
           const isExcludedWarn = warn.uiKind === 'excluded' && selectedNodeId !== null;
           const visibleActions = canTypeset

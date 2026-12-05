@@ -412,7 +412,6 @@ export function PageArtworkControls({
   images,
   savedPageAssets,
   uploading,
-  canUploadArtwork = true,
   updateTypography,
   controllerRef,
   requestGuard,
@@ -430,7 +429,6 @@ export function PageArtworkControls({
   images: ImageDiagnostic[];
   savedPageAssets: string[];
   uploading: boolean;
-  canUploadArtwork?: boolean;
   updateTypography: (patch: TypographyPatch, autoPreview?: boolean) => Promise<boolean>;
   controllerRef: React.Ref<FramingController>;
   requestGuard: (action: () => void) => void;
@@ -464,11 +462,9 @@ export function PageArtworkControls({
           ref={fileInputRef}
           type="file"
           accept="image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg"
-          disabled={!canUploadArtwork}
           style={{ display: 'none' }}
           data-testid="page-design-file-input"
           onChange={(e) => {
-            if (!canUploadArtwork) return;
             const f = e.target.files?.[0];
             if (f) void onUpload(f);
             e.currentTarget.value = '';
@@ -480,10 +476,7 @@ export function PageArtworkControls({
             size="xs"
             icon={<Upload size={12} />}
             busy={uploading}
-            disabled={!canUploadArtwork}
-            title={
-              canUploadArtwork ? t('pageDesign.importArtworkTip') : t('pageDesign.lanReadOnlyHint')
-            }
+            title={t('pageDesign.importArtworkTip')}
             testId="page-design-upload-artwork"
             onClick={() => requestGuard(() => fileInputRef.current?.click())}
           >

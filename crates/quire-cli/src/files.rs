@@ -15,9 +15,6 @@ pub const MAX_FILE_BYTES: usize = 272 * 1024 * 1024;
 pub const MAX_STORED_FILES: usize = 256;
 /// Maximum aggregate bytes kept on disk in the temporary store (768 MiB).
 pub const MAX_STORE_TOTAL_BYTES: usize = 768 * 1024 * 1024;
-/// Maximum aggregate temporary store bytes (committed + in-flight) usable by non-loopback LAN
-/// peers (320 MiB), reserving at least 448 MiB of guaranteed headroom for the host machine.
-pub const LAN_MAX_STORE_TOTAL_BYTES: usize = 320 * 1024 * 1024;
 /// Maximum lifetime of an uploaded or downloadable temp artifact before eviction (1 hour).
 pub const MAX_FILE_AGE: Duration = Duration::from_secs(60 * 60);
 const MAX_SAFE_FILENAME_LEN: usize = 80;
@@ -26,20 +23,17 @@ struct StoreInner {
     entries: HashMap<String, StoredFile>,
     order: VecDeque<String>,
     total_bytes: usize,
-    lan_total_bytes: usize,
     inflight_bytes: usize,
-    lan_inflight_bytes: usize,
 }
 
 /// Disk-backed temporary file store for HTTP uploads (`POST /api/upload`)
 /// and downloadable artifacts (`GET /api/files/<token>`).
 /// Uses OS CSPRNG 128-bit hex capability tokens, `0700` temp directories,
-/// and bounded disk/TTL budgets with isolated LAN share limits.
+/// and bounded disk/TTL budgets.
 pub struct FileStore {
     root: PathBuf,
     max_files: usize,
     max_total_bytes: usize,
-    lan_max_total_bytes: usize,
     inner: Mutex<StoreInner>,
 }
 
@@ -50,7 +44,6 @@ pub struct StoredFile {
     pub content_type: String,
     pub path: PathBuf,
     pub size: usize,
-    is_loopback: bool,
     created_at: Instant,
 }
 
@@ -63,23 +56,10 @@ pub enum StreamStoreError<E> {
 
 impl FileStore {
     pub fn new() -> Result<Self, String> {
-        Self::with_peer_limits(
-            MAX_STORED_FILES,
-            MAX_STORE_TOTAL_BYTES,
-            LAN_MAX_STORE_TOTAL_BYTES,
-        )
+        Self::with_limits(MAX_STORED_FILES, MAX_STORE_TOTAL_BYTES)
     }
 
-    #[cfg(test)]
     fn with_limits(max_files: usize, max_total_bytes: usize) -> Result<Self, String> {
-        Self::with_peer_limits(max_files, max_total_bytes, max_total_bytes / 2)
-    }
-
-    fn with_peer_limits(
-        max_files: usize,
-        max_total_bytes: usize,
-        lan_max_total_bytes: usize,
-    ) -> Result<Self, String> {
         prune_stale_temp_dirs();
         let nonce = generate_opaque_token()?;
         let root = std::env::temp_dir().join(format!("quire-srv-{}-{nonce}", std::process::id()));
@@ -88,14 +68,11 @@ impl FileStore {
             root,
             max_files,
             max_total_bytes,
-            lan_max_total_bytes: lan_max_total_bytes.min(max_total_bytes),
             inner: Mutex::new(StoreInner {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 total_bytes: 0,
-                lan_total_bytes: 0,
                 inflight_bytes: 0,
-                lan_inflight_bytes: 0,
             }),
         })
     }
@@ -130,17 +107,14 @@ impl FileStore {
 
     /// Streams an upload directly into a private temporary file on disk without buffering the
     /// full payload in memory, reserving `declared_len` against the store's disk budget upfront.
-    /// Checks admission before evicting any live artifact, isolates non-loopback streamed upload
-    /// reservations to `lan_max_total_bytes` so LAN uploads cannot starve loopback uploads or
-    /// evict host artifacts during reservation, and removes the partial file on error, unexpected
-    /// byte count, or panic.
+    /// Checks admission before evicting any live artifact and removes the partial file on error,
+    /// unexpected byte count, or panic.
     pub fn put_from_writer<E>(
         &self,
         session_id: &str,
         filename: &str,
         content_type: &str,
         declared_len: usize,
-        is_loopback: bool,
         write_fn: impl FnOnce(&mut fs::File) -> Result<usize, E>,
     ) -> Result<(String, StoredFile), StreamStoreError<E>> {
         if declared_len > MAX_FILE_BYTES {
@@ -151,8 +125,7 @@ impl FileStore {
         }
 
         // Check admission BEFORE evicting any live artifact so a refused upload never wipes
-        // committed tokens, and isolate LAN peers to `lan_max_total_bytes` without touching
-        // loopback entries.
+        // committed tokens.
         let mut evicted_paths = Vec::new();
         {
             let mut inner = self
@@ -162,17 +135,7 @@ impl FileStore {
             let now = Instant::now();
             evict_expired(&mut inner, now, &mut evicted_paths);
 
-            let can_admit = if is_loopback {
-                inner.inflight_bytes.saturating_add(declared_len) <= self.max_total_bytes
-            } else {
-                let loopback_committed = inner.total_bytes.saturating_sub(inner.lan_total_bytes);
-                inner.lan_inflight_bytes.saturating_add(declared_len) <= self.lan_max_total_bytes
-                    && loopback_committed
-                        .saturating_add(inner.inflight_bytes)
-                        .saturating_add(declared_len)
-                        <= self.max_total_bytes
-            };
-            if !can_admit {
+            if inner.inflight_bytes.saturating_add(declared_len) > self.max_total_bytes {
                 drop(inner);
                 for path in &evicted_paths {
                     let _ = fs::remove_file(path);
@@ -182,50 +145,23 @@ impl FileStore {
                 ));
             }
 
-            if is_loopback {
-                while inner
-                    .total_bytes
-                    .saturating_add(inner.inflight_bytes)
-                    .saturating_add(declared_len)
-                    > self.max_total_bytes
+            while inner
+                .total_bytes
+                .saturating_add(inner.inflight_bytes)
+                .saturating_add(declared_len)
+                > self.max_total_bytes
+            {
+                let Some(victim_idx) = select_eviction_victim(&inner, session_id) else {
+                    break;
+                };
+                if let Some(victim_tok) = inner.order.remove(victim_idx)
+                    && let Some(removed) = inner.entries.remove(&victim_tok)
                 {
-                    let Some(victim_idx) = select_eviction_victim(&inner, session_id, true) else {
-                        break;
-                    };
-                    if let Some(victim_tok) = inner.order.remove(victim_idx)
-                        && let Some(removed) = inner.entries.remove(&victim_tok)
-                    {
-                        subtract_entry_bytes(&mut inner, &removed);
-                        evicted_paths.push(removed.path);
-                    }
-                }
-            } else {
-                while inner
-                    .lan_total_bytes
-                    .saturating_add(inner.lan_inflight_bytes)
-                    .saturating_add(declared_len)
-                    > self.lan_max_total_bytes
-                    || inner
-                        .total_bytes
-                        .saturating_add(inner.inflight_bytes)
-                        .saturating_add(declared_len)
-                        > self.max_total_bytes
-                {
-                    let Some(victim_idx) = select_eviction_victim(&inner, session_id, false) else {
-                        break;
-                    };
-                    if let Some(victim_tok) = inner.order.remove(victim_idx)
-                        && let Some(removed) = inner.entries.remove(&victim_tok)
-                    {
-                        subtract_entry_bytes(&mut inner, &removed);
-                        evicted_paths.push(removed.path);
-                    }
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
+                    evicted_paths.push(removed.path);
                 }
             }
             inner.inflight_bytes = inner.inflight_bytes.saturating_add(declared_len);
-            if !is_loopback {
-                inner.lan_inflight_bytes = inner.lan_inflight_bytes.saturating_add(declared_len);
-            }
         }
         for path in &evicted_paths {
             let _ = fs::remove_file(path);
@@ -234,7 +170,6 @@ impl FileStore {
         struct InflightGuard<'a> {
             store: &'a FileStore,
             bytes: usize,
-            is_loopback: bool,
         }
         impl Drop for InflightGuard<'_> {
             fn drop(&mut self) {
@@ -242,17 +177,12 @@ impl FileStore {
                     && let Ok(mut inner) = self.store.inner.lock()
                 {
                     inner.inflight_bytes = inner.inflight_bytes.saturating_sub(self.bytes);
-                    if !self.is_loopback {
-                        inner.lan_inflight_bytes =
-                            inner.lan_inflight_bytes.saturating_sub(self.bytes);
-                    }
                 }
             }
         }
         let mut inflight_guard = InflightGuard {
             store: self,
             bytes: declared_len,
-            is_loopback,
         };
 
         struct TempFileGuard {
@@ -307,7 +237,6 @@ impl FileStore {
                     content_type: content_type.to_string(),
                     path: disk_path,
                     size: written,
-                    is_loopback,
                     created_at: Instant::now(),
                 },
                 reserved,
@@ -323,7 +252,7 @@ impl FileStore {
     pub fn remove_token(&self, token: &str) {
         let removed_path = if let Ok(mut inner) = self.inner.lock() {
             if let Some(removed) = inner.entries.remove(token) {
-                subtract_entry_bytes(&mut inner, &removed);
+                inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
                 inner.order.retain(|tok| tok != token);
                 Some(removed.path)
             } else {
@@ -374,7 +303,6 @@ impl FileStore {
                 content_type: content_type.to_string(),
                 path: disk_path,
                 size: bytes.len(),
-                is_loopback: true,
                 created_at: now,
             },
         )
@@ -396,7 +324,6 @@ impl FileStore {
     ) -> Result<(String, StoredFile), HostOpError> {
         let now = entry.created_at;
         let session_id = entry.session_id.as_str();
-        let is_loopback = entry.is_loopback;
         let mut removed_paths = Vec::new();
         {
             let mut inner = match self.inner.lock() {
@@ -407,10 +334,6 @@ impl FileStore {
                 }
             };
             inner.inflight_bytes = inner.inflight_bytes.saturating_sub(inflight_reserved);
-            if !is_loopback {
-                inner.lan_inflight_bytes =
-                    inner.lan_inflight_bytes.saturating_sub(inflight_reserved);
-            }
             evict_expired(&mut inner, now, &mut removed_paths);
             while inner.entries.len() >= self.max_files
                 || inner
@@ -418,28 +341,18 @@ impl FileStore {
                     .saturating_add(inner.inflight_bytes)
                     .saturating_add(entry.size)
                     > self.max_total_bytes
-                || (!is_loopback
-                    && inner
-                        .lan_total_bytes
-                        .saturating_add(inner.lan_inflight_bytes)
-                        .saturating_add(entry.size)
-                        > self.lan_max_total_bytes)
             {
-                let Some(victim_idx) = select_eviction_victim(&inner, session_id, is_loopback)
-                else {
+                let Some(victim_idx) = select_eviction_victim(&inner, session_id) else {
                     break;
                 };
                 if let Some(victim_tok) = inner.order.remove(victim_idx)
                     && let Some(removed) = inner.entries.remove(&victim_tok)
                 {
-                    subtract_entry_bytes(&mut inner, &removed);
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
                     removed_paths.push(removed.path);
                 }
             }
             inner.total_bytes = inner.total_bytes.saturating_add(entry.size);
-            if !is_loopback {
-                inner.lan_total_bytes = inner.lan_total_bytes.saturating_add(entry.size);
-            }
             inner.order.push_back(token.clone());
             inner.entries.insert(token.clone(), entry.clone());
         }
@@ -488,7 +401,7 @@ impl FileStore {
                         false
                     } else if !entry.path.is_file() {
                         if let Some(removed) = inner.entries.remove(token) {
-                            subtract_entry_bytes(&mut inner, &removed);
+                            inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
                         }
                         inner.order.retain(|t| t != token);
                         false
@@ -534,17 +447,12 @@ impl FileStore {
                 entries,
                 order,
                 total_bytes,
-                lan_total_bytes,
                 inflight_bytes: _,
-                lan_inflight_bytes: _,
             } = &mut *guard;
             let mut removed_paths = Vec::new();
             entries.retain(|_, entry| {
                 if entry.session_id == session_id {
                     *total_bytes = total_bytes.saturating_sub(entry.size);
-                    if !entry.is_loopback {
-                        *lan_total_bytes = lan_total_bytes.saturating_sub(entry.size);
-                    }
                     removed_paths.push(entry.path.clone());
                     false
                 } else {
@@ -569,37 +477,8 @@ impl Drop for FileStore {
     }
 }
 
-fn subtract_entry_bytes(inner: &mut StoreInner, removed: &StoredFile) {
-    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
-    if !removed.is_loopback {
-        inner.lan_total_bytes = inner.lan_total_bytes.saturating_sub(removed.size);
-    }
-}
-
-fn select_eviction_victim(
-    inner: &StoreInner,
-    session_id: &str,
-    allow_loopback: bool,
-) -> Option<usize> {
-    if !allow_loopback {
-        return inner
-            .order
-            .iter()
-            .position(|tok| {
-                inner
-                    .entries
-                    .get(tok)
-                    .is_some_and(|e| !e.is_loopback && e.session_id == session_id)
-            })
-            .or_else(|| {
-                inner
-                    .order
-                    .iter()
-                    .position(|tok| inner.entries.get(tok).is_some_and(|e| !e.is_loopback))
-            });
-    }
-    // Loopback prefers evicting same-session entries, then LAN entries, before touching other
-    // host sessions' active download tokens.
+fn select_eviction_victim(inner: &StoreInner, session_id: &str) -> Option<usize> {
+    // Prefer evicting same-session entries before touching another session's active download tokens.
     inner
         .order
         .iter()
@@ -608,12 +487,6 @@ fn select_eviction_victim(
                 .entries
                 .get(tok)
                 .is_some_and(|e| e.session_id == session_id)
-        })
-        .or_else(|| {
-            inner
-                .order
-                .iter()
-                .position(|tok| inner.entries.get(tok).is_some_and(|e| !e.is_loopback))
         })
         .or_else(|| (!inner.order.is_empty()).then_some(0))
 }
@@ -631,7 +504,7 @@ fn evict_expired(inner: &mut StoreInner, now: Instant, removed_paths: &mut Vec<P
         if let Some(tok) = inner.order.pop_front()
             && let Some(removed) = inner.entries.remove(&tok)
         {
-            subtract_entry_bytes(inner, &removed);
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
             removed_paths.push(removed.path);
         }
     }
@@ -974,108 +847,98 @@ mod tests {
     }
 
     #[test]
-    fn put_from_writer_checks_admission_before_eviction_isolates_lan_and_cleans_up_on_error() {
+    fn put_from_writer_checks_admission_before_eviction_and_cleans_up_on_error() {
         use std::sync::{Arc, Barrier};
 
-        // Total budget 100 bytes; LAN share 40 bytes (60 bytes guaranteed for loopback).
-        let store = Arc::new(FileStore::with_peer_limits(16, 100, 40).expect("store"));
-        let (host_tok, host_entry) = store
+        let store = Arc::new(FileStore::with_limits(16, 100).expect("store"));
+        let (tok_a, entry_a) = store
             .put(
-                "host-sid",
+                "sid-a",
                 "host.epub",
                 "application/octet-stream",
                 &[b'H'; 30],
             )
-            .expect("host put");
+            .expect("put");
 
-        // 1. A LAN upload larger than the LAN cap is refused with Busy WITHOUT evicting host_tok.
+        // 1. An upload larger than total budget is refused with Busy WITHOUT evicting tok_a.
         let refused = store.put_from_writer(
-            "lan-sid",
+            "sid-b",
             "huge.epub",
             "application/octet-stream",
-            50,
-            false,
-            |_| Ok::<usize, &'static str>(50),
+            101,
+            |_| Ok::<usize, &'static str>(101),
         );
         assert!(matches!(refused, Err(StreamStoreError::Busy(_))));
         assert!(
-            store.get_for_session(&host_tok, "host-sid").is_some(),
-            "refused upload must not evict committed host artifacts"
+            store.get_for_session(&tok_a, "sid-a").is_some(),
+            "refused upload must not evict committed artifacts"
         );
-        assert!(host_entry.path.exists());
+        assert!(entry_a.path.exists());
         assert_eq!(store.inflight_bytes(), 0);
 
-        // 2. While a LAN upload pins the entire 40-byte LAN share in-flight, another LAN upload
-        //    gets Busy without evicting anything, while a 60-byte loopback upload still succeeds!
+        // 2. While a 70-byte upload is in flight (30 committed + 70 in flight = 100 cap),
+        //    a 40-byte upload fails admission with Busy (70 + 40 > 100) without evicting tok_a.
+        //    A 20-byte upload passes admission (70 + 20 <= 100), evicts tok_a to make room,
+        //    and commits cleanly alongside the 70-byte upload (90 bytes committed, 10 free).
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
-        let store_lan = Arc::clone(&store);
-        let entered_lan = Arc::clone(&entered);
-        let release_lan = Arc::clone(&release);
-        let lan_thread = std::thread::spawn(move || {
-            store_lan.put_from_writer(
-                "lan-sid",
+        let store_bg = Arc::clone(&store);
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+        let bg = std::thread::spawn(move || {
+            store_bg.put_from_writer(
+                "sid-b",
                 "drip.epub",
                 "application/octet-stream",
-                40,
-                false,
+                70,
                 |file| {
-                    entered_lan.wait();
-                    release_lan.wait();
-                    file.write_all(&[b'L'; 40]).map_err(|e| e.to_string())?;
-                    Ok::<usize, String>(40)
+                    entered_bg.wait();
+                    release_bg.wait();
+                    file.write_all(&[b'L'; 70]).map_err(|e| e.to_string())?;
+                    Ok::<usize, String>(70)
                 },
             )
         });
         entered.wait();
-        assert_eq!(store.inflight_bytes(), 40);
+        assert_eq!(store.inflight_bytes(), 70);
 
-        let second_lan = store.put_from_writer(
-            "lan-sid-2",
-            "more.epub",
-            "application/octet-stream",
-            10,
-            false,
-            |_| Ok::<usize, &'static str>(10),
-        );
-        assert!(matches!(second_lan, Err(StreamStoreError::Busy(_))));
-        assert!(
-            store.get_for_session(&host_tok, "host-sid").is_some(),
-            "second refused LAN upload must keep host artifact intact"
-        );
+        let too_big_concurrent =
+            store.put_from_writer("sid-c", "more.epub", "application/octet-stream", 40, |_| {
+                Ok::<usize, &'static str>(40)
+            });
+        assert!(matches!(too_big_concurrent, Err(StreamStoreError::Busy(_))));
+        assert!(store.get_for_session(&tok_a, "sid-a").is_some());
 
-        let (host_stream_tok, _) = store
+        let (tok_c, _) = store
             .put_from_writer(
-                "host-sid-2",
-                "local.epub",
+                "sid-c",
+                "fits.epub",
                 "application/octet-stream",
-                50,
-                true,
+                20,
                 |file| {
-                    file.write_all(&[b'B'; 50]).map_err(|e| e.to_string())?;
-                    Ok::<usize, String>(50)
+                    file.write_all(&[b'B'; 20]).map_err(|e| e.to_string())?;
+                    Ok::<usize, String>(20)
                 },
             )
-            .expect("loopback upload must succeed even while LAN share is full");
+            .expect("20-byte upload passes admission (70 + 20 <= 100) after evicting tok_a");
         assert!(
-            store
-                .get_for_session(&host_stream_tok, "host-sid-2")
-                .is_some()
+            store.get_for_session(&tok_a, "sid-a").is_none(),
+            "evicted tok_a is no longer retrievable"
         );
+        assert!(store.get_for_session(&tok_c, "sid-c").is_some());
         release.wait();
-        let (lan_tok, _) = lan_thread.join().unwrap().expect("lan upload finishes");
-        assert!(store.get_for_session(&lan_tok, "lan-sid").is_some());
+        let (tok_b, _) = bg.join().unwrap().expect("in-flight upload finishes");
+        assert!(store.get_for_session(&tok_b, "sid-b").is_some());
         assert_eq!(store.inflight_bytes(), 0);
 
         // 3. Writer error and declared-vs-written mismatch both clean up temp files and release
         //    in-flight reservations (10 bytes fits in the 10 bytes of free space without evicting).
         let files_before = fs::read_dir(store.root_dir()).unwrap().count();
         let source_err = store.put_from_writer(
-            "host-sid",
+            "sid-a",
             "broken.epub",
             "application/octet-stream",
             10,
-            true,
             |file| {
                 let _ = file.write_all(b"partial");
                 Err("disconnected")
@@ -1093,11 +956,10 @@ mod tests {
         );
 
         let mismatch_err = store.put_from_writer(
-            "host-sid",
+            "sid-a",
             "short.epub",
             "application/octet-stream",
             10,
-            true,
             |file| {
                 file.write_all(b"short").map_err(|e| e.to_string())?;
                 Ok::<usize, String>(5)

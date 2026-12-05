@@ -39,7 +39,7 @@ export interface InspectorWarning {
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
-  opts: { creepAuto?: boolean; canWriteHostLibrary?: boolean } = {},
+  opts: { creepAuto?: boolean } = {},
 ): ParsedWarning {
   const { t } = i18n;
   switch (warn.code) {
@@ -101,25 +101,15 @@ export function warningActionsFor(
     case 'missing_glyphs':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions:
-          opts.canWriteHostLibrary === false
-            ? [
-                {
-                  label: t('palette.cmd.font.beacon'),
-                  tab: 'typeset',
-                  selector: '[data-testid="select-font-family"]',
-                  beaconLabel: t('palette.cmd.font.beacon'),
-                },
-              ]
-            : [
-                {
-                  label: t('inspector.actFontsOrnaments'),
-                  tab: 'file',
-                  selector: '[data-testid="assets-upload-font"]',
-                  beaconLabel: t('inspector.beaconAddFont'),
-                  openAssets: true,
-                },
-              ],
+        actions: [
+          {
+            label: t('inspector.actFontsOrnaments'),
+            tab: 'file',
+            selector: '[data-testid="assets-upload-font"]',
+            beaconLabel: t('inspector.beaconAddFont'),
+            openAssets: true,
+          },
+        ],
       };
     case 'creep_excessive':
       return {

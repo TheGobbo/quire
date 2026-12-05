@@ -28,7 +28,7 @@ Between Level 1 and Level 2, you can invoke a single cluster after touching its 
   WASM/memory/performance budgets, `Makefile`/CI/doc accuracy.
 - **Cluster B (`L4, L5`): Security, Runtime & Capability Parity.** `crates/quire-cli/` (HTTP,
   MCP, bookshelf, files, assets), `crates/quire-wasm/`, `web/src/client/` (`quire.worker.ts`,
-  `httpClient.ts`, `wasmClient.ts`), cross-OS paths, LAN/isolation, EPUB vs PDF gating, and live
+  `httpClient.ts`, `wasmClient.ts`), cross-OS paths, loopback/isolation, EPUB vs PDF gating, and live
   Charter 2 probes.
 - **Cluster C (`L6, L7`): UI Physics, Matrix & State Symmetry.** `web/src/features/`,
   `web/src/state/store/`, `web/src/styles/`, `web/src/i18n/`, live Charter 1A/1B Playwright +
