@@ -161,18 +161,18 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
 
 export function StudioProvider({ children }: { children: React.ReactNode }) {
   const { attachNativeThemeCss, reloadNativeThemeCss } = useTheme();
-  const { t, tp } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const [handle] = useState<StudioStoreHandle>(() =>
     createStudioStore({
-      i18n: { t, tp },
+      i18n: { t, tp, formatNumber },
       theme: { attachNativeThemeCss, reloadNativeThemeCss },
     }),
   );
 
   // Keep live i18n and theme bridges synced without recreating the store.
   useEffect(() => {
-    handle.setI18n({ t, tp });
-  }, [handle, t, tp]);
+    handle.setI18n({ t, tp, formatNumber });
+  }, [handle, t, tp, formatNumber]);
 
   useEffect(() => {
     handle.setThemeBridge({ attachNativeThemeCss, reloadNativeThemeCss });

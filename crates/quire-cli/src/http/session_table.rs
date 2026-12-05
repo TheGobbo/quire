@@ -9,20 +9,48 @@ use crate::host::HostServices;
 use crate::mcp::McpServer;
 
 use super::ServerEndpoints;
+use super::parser::{BodyMemoryBudget, MAX_INFLIGHT_BODY_BYTES, MAX_LAN_INFLIGHT_BODY_BYTES};
 use super::security::is_loopback_peer;
 
 pub(super) const MAX_LOOPBACK_CONNS: usize = 32;
 pub(super) const MAX_LAN_CONNS: usize = 24;
 pub(super) const MAX_CONNS_PER_LAN_IP: usize = 8;
 
-pub(super) const MAX_ACTIVE_SESSIONS: usize = 32;
+/// Maximum concurrent sessions reserved for loopback (host machine) clients.
+pub(super) const MAX_LOOPBACK_SESSIONS: usize = 32;
+/// Separate session pool cap for non-loopback LAN clients so LAN peers can never starve loopback.
+pub(super) const MAX_LAN_SESSIONS: usize = 24;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SessionPool {
+    Loopback,
+    Lan,
+}
+
+impl SessionPool {
+    pub(super) const fn from_loopback(is_loopback: bool) -> Self {
+        if is_loopback {
+            Self::Loopback
+        } else {
+            Self::Lan
+        }
+    }
+
+    pub(super) const fn capacity(self) -> usize {
+        match self {
+            Self::Loopback => MAX_LOOPBACK_SESSIONS,
+            Self::Lan => MAX_LAN_SESSIONS,
+        }
+    }
+}
 /// TTL for empty sessions that never loaded a book (generous enough for users browsing the
 /// Welcome/Tutorial screen, while oldest empty sessions are still evicted first under capacity).
 const EMPTY_SESSION_TTL: Duration = Duration::from_secs(15 * 60);
 /// Generous TTL for sessions holding a loaded book project so a binder pausing work doesn't lose edits.
 const PROJECT_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
-/// When all 32 slots hold loaded projects, evict the oldest session idle for at least 30 minutes
-/// before returning 503 so abandoned sessions never lock out active users for 8 hours.
+/// When all slots in a session pool hold loaded projects, evict the oldest session in that pool
+/// idle for at least 30 minutes before returning 503 so abandoned sessions never lock out active
+/// users for 8 hours.
 pub(super) const IDLE_LOADED_EVICT_AFTER: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +95,7 @@ pub(super) type SharedSession = Arc<Mutex<McpServer>>;
 pub(super) struct SessionEntry {
     pub server: SharedSession,
     pub last_active: Instant,
+    pub pool: SessionPool,
 }
 
 #[derive(Debug)]
@@ -98,14 +127,20 @@ impl SessionTable {
         });
     }
 
-    /// Picks the best eviction candidate when at capacity: oldest idle `Empty` session first so
-    /// bare `initialize` floods cannot lock out active books; otherwise oldest idle `Loaded`
-    /// session idle for at least `IDLE_LOADED_EVICT_AFTER`. Returns `(sid, is_empty)`.
-    fn find_eviction_candidate(&self, now: Instant) -> Option<(String, bool)> {
+    fn pool_count(&self, pool: SessionPool) -> usize {
+        self.map.values().filter(|entry| entry.pool == pool).count()
+    }
+
+    /// Picks the best eviction candidate within `pool` when that pool is at capacity: oldest idle
+    /// `Empty` session first so bare `initialize` floods cannot lock out active books; otherwise
+    /// oldest idle `Loaded` session idle for at least `IDLE_LOADED_EVICT_AFTER`. Returns `(sid, is_empty)`.
+    fn find_eviction_candidate(&self, pool: SessionPool, now: Instant) -> Option<(String, bool)> {
         if let Some(id) = self
             .map
             .iter()
-            .filter(|(_, entry)| session_occupancy(entry) == SessionOccupancy::Empty)
+            .filter(|(_, entry)| {
+                entry.pool == pool && session_occupancy(entry) == SessionOccupancy::Empty
+            })
             .min_by_key(|(_, entry)| entry.last_active)
             .map(|(k, _)| k.clone())
         {
@@ -114,7 +149,8 @@ impl SessionTable {
         self.map
             .iter()
             .filter(|(_, entry)| {
-                session_occupancy(entry) == SessionOccupancy::Loaded
+                entry.pool == pool
+                    && session_occupancy(entry) == SessionOccupancy::Loaded
                     && now.saturating_duration_since(entry.last_active) >= IDLE_LOADED_EVICT_AFTER
             })
             .min_by_key(|(_, entry)| entry.last_active)
@@ -172,6 +208,8 @@ pub(super) struct HttpAppState {
     pub(super) sessions: Mutex<SessionTable>,
     active_loopback_conns: AtomicUsize,
     lan_conns: Mutex<LanConnState>,
+    pub loopback_body_budget: Arc<BodyMemoryBudget>,
+    pub lan_body_budget: Arc<BodyMemoryBudget>,
     pub files: Arc<FileStore>,
     pub shutdown: Arc<AtomicBool>,
 }
@@ -204,9 +242,21 @@ impl HttpAppState {
             }),
             active_loopback_conns: AtomicUsize::new(0),
             lan_conns: Mutex::new(LanConnState::default()),
+            loopback_body_budget: Arc::new(BodyMemoryBudget::new(MAX_INFLIGHT_BODY_BYTES)),
+            lan_body_budget: Arc::new(BodyMemoryBudget::new(MAX_LAN_INFLIGHT_BODY_BYTES)),
             files: Arc::new(FileStore::new()?),
             shutdown,
         })
+    }
+
+    /// Selects the independent raw-body memory budget for loopback vs. LAN peers so remote peers
+    /// can never block the host machine's own requests.
+    pub(super) fn body_budget_for_peer(&self, is_loopback: bool) -> &Arc<BodyMemoryBudget> {
+        if is_loopback {
+            &self.loopback_body_budget
+        } else {
+            &self.lan_body_budget
+        }
     }
 
     /// Acquires a connection slot isolated by loopback vs. LAN pool (with a per-LAN-IP cap)
@@ -255,17 +305,35 @@ impl HttpAppState {
         loopback + lan
     }
 
+    #[cfg(test)]
     pub(super) fn create_session(&self) -> Result<(String, SharedSession), CreateSessionError> {
-        self.create_session_at(Instant::now())
+        self.create_session_for_pool_at(SessionPool::Loopback, Instant::now())
     }
 
+    pub(super) fn create_session_for_peer(
+        &self,
+        is_loopback: bool,
+    ) -> Result<(String, SharedSession), CreateSessionError> {
+        self.create_session_for_pool_at(SessionPool::from_loopback(is_loopback), Instant::now())
+    }
+
+    #[cfg(test)]
     pub(super) fn create_session_at(
         &self,
         now: Instant,
     ) -> Result<(String, SharedSession), CreateSessionError> {
-        let verbose = self.verbose;
+        self.create_session_for_pool_at(SessionPool::Loopback, now)
+    }
 
-        // Phase 1: reap expired sessions and verify capacity BEFORE constructing a new
+    pub(super) fn create_session_for_pool_at(
+        &self,
+        pool: SessionPool,
+        now: Instant,
+    ) -> Result<(String, SharedSession), CreateSessionError> {
+        let verbose = self.verbose;
+        let capacity = pool.capacity();
+
+        // Phase 1: reap expired sessions and verify pool capacity BEFORE constructing a new
         // `QuireSession` + loading fonts so rejected requests do not waste CPU or memory on a
         // throwaway session, while still keeping font disk I/O outside `self.sessions`.
         let mut pre_revoked = Vec::new();
@@ -274,7 +342,7 @@ impl HttpAppState {
                 CreateSessionError::Internal("session table lock poisoned".to_string())
             })?;
             table.reap_expired(now, verbose, &mut pre_revoked);
-            table.map.len() < MAX_ACTIVE_SESSIONS || table.find_eviction_candidate(now).is_some()
+            table.pool_count(pool) < capacity || table.find_eviction_candidate(pool, now).is_some()
         };
         for evicted in &pre_revoked {
             self.files.revoke_session(evicted);
@@ -289,7 +357,7 @@ impl HttpAppState {
             verbose,
         )));
 
-        // Phase 2: re-check capacity and evict if needed under the lock to stay race-free.
+        // Phase 2: re-check pool capacity and evict within the same pool if needed to stay race-free.
         let mut revoked_sids = Vec::new();
         let sid = format!("quire-{token}");
         {
@@ -297,8 +365,8 @@ impl HttpAppState {
                 CreateSessionError::Internal("session table lock poisoned".to_string())
             })?;
             table.reap_expired(now, verbose, &mut revoked_sids);
-            if table.map.len() >= MAX_ACTIVE_SESSIONS {
-                if let Some((evict_id, is_empty)) = table.find_eviction_candidate(now) {
+            if table.pool_count(pool) >= capacity {
+                if let Some((evict_id, is_empty)) = table.find_eviction_candidate(pool, now) {
                     if verbose {
                         if is_empty {
                             eprintln!("[quire session] evicted empty sid={evict_id} (capacity)");
@@ -323,6 +391,7 @@ impl HttpAppState {
                 SessionEntry {
                     server: Arc::clone(&srv),
                     last_active: now,
+                    pool,
                 },
             );
         }

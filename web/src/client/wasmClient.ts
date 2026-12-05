@@ -115,6 +115,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       canShutdown: false,
       draftRecovery: true,
       canOverrideCompileLimit: true,
+      canWriteHostLibrary: true,
       lanEnabled: false,
     },
   };
@@ -570,13 +571,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     };
   }
 
-  private async rebuildWorkerFonts(excludeLower?: string): Promise<string[] | null> {
+  private async rebuildWorkerFonts(excludeNorm?: string): Promise<string[] | null> {
     const merged = new Map<string, Uint8Array>();
     try {
       for (const a of await loadBrowserAssets()) {
         if (
           a.category === 'fonts' &&
-          (!excludeLower || a.id.toLowerCase() !== excludeLower)
+          (!excludeNorm || a.id.normalize('NFC').toLowerCase().normalize('NFC') !== excludeNorm)
         ) {
           merged.set(a.id, a.bytes);
         }
@@ -609,12 +610,21 @@ export class WasmWorkerQuireClient implements QuireClient {
   ): Promise<void> {
     const mime = guessImageMime(filename);
     const copy = new Uint8Array(bytes);
-    await this.call(
+    const replacedId = await this.call<string | null>(
       'registerCraftAsset',
       [category, assetId, mime, copy, overwrite],
       [copy.buffer],
     );
+    // Save the replacement before deleting any superseded case/NFC variant so a failed write
+    // never drops the previously stored asset.
     await saveBrowserAsset(category, assetId, mime, bytes);
+    if (replacedId) {
+      try {
+        await deleteBrowserAsset(category, replacedId);
+      } catch {
+        // Best-effort IndexedDB cleanup for superseded case/NFC variant.
+      }
+    }
   }
 
   listLocalAssets(): Promise<LocalAssetListing> {
@@ -626,29 +636,36 @@ export class WasmWorkerQuireClient implements QuireClient {
     assetId: string,
   ): Promise<boolean> {
     if (category === 'fonts') {
-      const lowerTarget = assetId.toLowerCase();
+      const normTarget = assetId.normalize('NFC').toLowerCase().normalize('NFC');
       let removed = false;
+      const removedKeys: string[] = [];
       for (const existingKey of Array.from(this.loadedUserFonts.keys())) {
-        if (existingKey === assetId || existingKey.toLowerCase() === lowerTarget) {
+        if (
+          existingKey === assetId ||
+          existingKey.normalize('NFC').toLowerCase().normalize('NFC') === normTarget
+        ) {
           this.loadedUserFonts.delete(existingKey);
+          removedKeys.push(existingKey);
           removed = true;
         }
       }
-      try {
-        await deleteBrowserAsset(category, assetId);
-      } catch {
-        // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
+      for (const key of removedKeys.length > 0 ? removedKeys : [assetId]) {
+        try {
+          await deleteBrowserAsset(category, key);
+        } catch {
+          // Best-effort IndexedDB cleanup; in-memory font tracking stays authoritative.
+        }
       }
-      await this.rebuildWorkerFonts(lowerTarget);
+      await this.rebuildWorkerFonts(normTarget);
       return removed;
     }
-    const removed = await this.call<boolean>('removeLocalAsset', [category, assetId]);
+    const removedId = await this.call<string | null>('removeLocalAsset', [category, assetId]);
     try {
-      await deleteBrowserAsset(category, assetId);
+      await deleteBrowserAsset(category, removedId ?? assetId);
     } catch {
       // Best-effort IndexedDB cleanup; worker asset tracking stays authoritative.
     }
-    return removed;
+    return removedId !== null;
   }
 
   getTraces(clear = false): Promise<unknown> {

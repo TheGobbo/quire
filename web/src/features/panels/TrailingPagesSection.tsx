@@ -1,7 +1,8 @@
 import { Eraser, FoldVertical, Play, SlidersHorizontal } from '@/ui/icons';
 import { useRef } from 'react';
-import { humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import type { NudgeReport, ShortTrailingPage } from '@/client/types';
+import { toStructuredList } from './inspectorWarnings';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -54,7 +55,8 @@ export function TrailingPagesSection({
   /** Opens the chapter in the Overrides tab, seeded with a proposed nudge when given. */
   onTuneChapter: (nodeId: number, seed?: OverrideSeed) => void;
 }) {
-  const { t, tp, formatNumber } = useI18n();
+  const i18n = useI18n();
+  const { t, tp, formatNumber } = i18n;
   const { compileActiveVolume, selectNode, setActiveSpreadPage, switchCanvasView } =
     useStudioShallow((s) => ({
       compileActiveVolume: s.compileActiveVolume,
@@ -74,7 +76,10 @@ export function TrailingPagesSection({
   const nudgeResolvedCount = nudgePreview
     ? nudgePreview.actions.filter((a) => a.resolved).length
     : 0;
-  const nudgeWarnings = nudgePreview?.warnings ?? [];
+  const nudgeWarnings = toStructuredList(
+    nudgePreview?.structured_warnings,
+    nudgePreview?.warnings,
+  );
   const showDirectPreviewApply = Boolean(nudgePreview?.dry_run && nudgeResolvedCount > 0);
   const dryRunZeroResolved = Boolean(nudgePreview?.dry_run && nudgeResolvedCount === 0);
 
@@ -182,7 +187,7 @@ export function TrailingPagesSection({
           {nudgeWarnings.length > 0 && (
             <div className={styles.nudgeWarnings} data-testid="nudge-preview-warnings">
               {nudgeWarnings.map((warn, idx) => (
-                <div key={idx}>{humanizeWarningText(warn, t)}</div>
+                <div key={idx}>{formatStructuredWarning(warn, i18n)}</div>
               ))}
             </div>
           )}

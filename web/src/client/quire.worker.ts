@@ -124,10 +124,28 @@ let cachedDefaultFonts: Uint8Array[] = [];
  */
 const registeredUserFonts = new Map<string, string[] | null>();
 
+// mirrors crates/quire-cli/src/assets/mod.rs::normalized_fs_key (NFC -> lowercase -> NFC)
+function normalizedAssetKey(name: string): string {
+  return name.normalize('NFC').toLowerCase().normalize('NFC');
+}
+
 function findRegisteredFontName(filename: string): string | undefined {
-  const lower = filename.toLowerCase();
+  if (registeredUserFonts.has(filename)) return filename;
+  const key = normalizedAssetKey(filename);
   for (const existing of registeredUserFonts.keys()) {
-    if (existing.toLowerCase() === lower) return existing;
+    if (normalizedAssetKey(existing) === key) return existing;
+  }
+  return undefined;
+}
+
+function findRegisteredCraftAsset(
+  category: 'initials' | 'ornaments' | 'pages',
+  assetId: string,
+): string | undefined {
+  if (registeredCustomAssets[category].has(assetId)) return assetId;
+  const key = normalizedAssetKey(assetId);
+  for (const existing of registeredCustomAssets[category].keys()) {
+    if (normalizedAssetKey(existing) === key) return existing;
   }
   return undefined;
 }
@@ -699,7 +717,7 @@ async function handleCall(
       if (!overwrite && existing) {
         // mirrors crates/quire-cli/src/assets/mod.rs
         throw new QuireError(
-          `font '${filename}' already exists in local library; pass overwrite: true or remove it first`,
+          `font '${existing}' already exists in local library; pass overwrite: true or remove it first`,
           'invalid_input',
         );
       }
@@ -739,18 +757,22 @@ async function handleCall(
       ];
       validateBrowserAssetId(assetId);
       for (const otherCat of CRAFT_CATEGORIES) {
-        if (otherCat !== category && registeredCustomAssets[otherCat].has(assetId)) {
-          // mirrors crates/quire-cli/src/assets/mod.rs
-          throw new QuireError(
-            `asset '${assetId}' already exists in ${otherCat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from ${otherCat} first`,
-            'invalid_input',
-          );
+        if (otherCat !== category) {
+          const otherExisting = findRegisteredCraftAsset(otherCat, assetId);
+          if (otherExisting) {
+            // mirrors crates/quire-cli/src/assets/mod.rs
+            throw new QuireError(
+              `asset '${otherExisting}' already exists in ${otherCat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from ${otherCat} first`,
+              'invalid_input',
+            );
+          }
         }
       }
-      if (!overwrite && registeredCustomAssets[category].has(assetId)) {
+      const existingInCat = findRegisteredCraftAsset(category, assetId);
+      if (!overwrite && existingInCat) {
         // mirrors crates/quire-cli/src/assets/mod.rs
         throw new QuireError(
-          `asset '${assetId}' already exists in ${category}; pass overwrite: true or remove it first`,
+          `asset '${existingInCat}' already exists in ${category}; pass overwrite: true or remove it first`,
           'asset_exists',
         );
       }
@@ -763,20 +785,28 @@ async function handleCall(
       }
       // Validate image upfront even before a book is open (matches Native local_assets).
       s.validate_image_asset(mime, bytes);
+      const replacedId = existingInCat && existingInCat !== assetId ? existingInCat : null;
+      if (replacedId) {
+        registeredCustomAssets[category].delete(replacedId);
+        if (s.has_project() && !s.is_pdf() && libraryCraftIds.delete(replacedId)) {
+          s.remove_custom_asset(replacedId);
+        }
+      }
       if (s.has_project() && !s.is_pdf()) {
         s.add_custom_asset(assetId, mime, bytes);
         libraryCraftIds.add(assetId);
       }
       registeredCustomAssets[category].set(assetId, { mime, bytes });
-      return { value: undefined };
+      return { value: replacedId };
     }
     case 'removeLocalAsset': {
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
-      const removedLocal = registeredCustomAssets[category].delete(assetId);
-      if (removedLocal && s.has_project() && !s.is_pdf() && libraryCraftIds.delete(assetId)) {
-        s.remove_custom_asset(assetId);
+      const existing = findRegisteredCraftAsset(category, assetId);
+      const removedLocal = existing !== undefined && registeredCustomAssets[category].delete(existing);
+      if (removedLocal && existing && s.has_project() && !s.is_pdf() && libraryCraftIds.delete(existing)) {
+        s.remove_custom_asset(existing);
       }
-      return { value: removedLocal };
+      return { value: removedLocal ? existing : null };
     }
     case 'listLocalAssets': {
       // The library only, as native lists its asset folders: an asset embedded in the open book

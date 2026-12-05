@@ -186,7 +186,7 @@ export function pluralCategory(locale: string, count: number): Intl.LDMLPluralRu
 export function createTranslator(
   locale: string,
   localeMessages: LocaleMessages | null,
-): { t: Translate; tp: (baseKey: string, count: number, params?: TemplateParams) => string } {
+): Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'> {
   const lookup = (key: string): string | undefined =>
     localeMessages?.[key as MessageKey] ?? enMessages[key as MessageKey];
 
@@ -212,7 +212,13 @@ export function createTranslator(
     return interpolate(template, allParams);
   };
 
-  return { t, tp };
+  const formatNumber = (
+    value: number,
+    maxFractionDigits = 1,
+    minFractionDigits?: number,
+  ): string => numberFormat(locale, maxFractionDigits, minFractionDigits).format(value);
+
+  return { t, tp, formatNumber };
 }
 
 // Building Intl formatters costs far more than formatting with one, and long chapter lists
@@ -262,10 +268,8 @@ export interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 /** Standalone English translator for non-React store defaults and unit tests. */
-export const defaultTranslator: Pick<I18nContextValue, 't' | 'tp'> = createTranslator(
-  DEFAULT_LOCALE,
-  null,
-);
+export const defaultTranslator: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'> =
+  createTranslator(DEFAULT_LOCALE, null);
 
 interface CatalogState {
   locale: string;

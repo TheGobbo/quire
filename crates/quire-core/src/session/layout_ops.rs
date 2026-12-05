@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{
-    BookDiagnostics, WarningCode, analyze_pdf_document, refresh_imposition_diagnostics,
+    BookDiagnostics, analyze_pdf_document, classify_warnings, refresh_imposition_diagnostics,
 };
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
@@ -816,6 +816,7 @@ impl QuireSession {
                     after_sheets: before.signature_plan.total_sheets,
                     actions: Vec::new(),
                     warnings: Vec::new(),
+                    structured_warnings: Vec::new(),
                 };
                 if dry_run {
                     self.nudge_cache = Some(CachedNudgePreview {
@@ -911,6 +912,7 @@ impl QuireSession {
                 .collect();
             let had_unresolved = resolved_overrides.len() < actions.len();
 
+            let structured_warnings = classify_warnings(&warnings);
             if dry_run {
                 let final_after = if same_page_no_net_gain || resolved_overrides.is_empty() {
                     before.clone()
@@ -928,6 +930,7 @@ impl QuireSession {
                     after_sheets: final_after.signature_plan.total_sheets,
                     actions,
                     warnings,
+                    structured_warnings,
                 };
                 let compiled_final = if !had_unresolved
                     && !resolved_overrides.is_empty()
@@ -987,6 +990,7 @@ impl QuireSession {
                 after_sheets: final_after.signature_plan.total_sheets,
                 actions,
                 warnings,
+                structured_warnings,
             })
         })();
         if res.is_ok() {
@@ -1261,13 +1265,10 @@ fn append_unassigned_chapter_warning(project: &Project, diagnostics: &mut BookDi
     let unassigned = unassigned_non_boilerplate_nodes(project);
     if !unassigned.is_empty() {
         let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
-        diagnostics.push_warning(
-            WarningCode::General,
-            format!(
-                "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
-                unassigned.len(),
-                sample.join(", ")
-            ),
-        );
+        diagnostics.push_warning(format!(
+            "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+            unassigned.len(),
+            sample.join(", ")
+        ));
     }
 }

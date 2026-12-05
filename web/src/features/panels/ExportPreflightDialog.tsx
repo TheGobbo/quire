@@ -1,5 +1,5 @@
 import { TriangleAlert } from '@/ui/icons';
-import { humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
@@ -16,7 +16,8 @@ import {
  * whenever Craft Inspector has open layout, image DPI, or (for Imposed PDF) binding warnings.
  */
 export function ExportPreflightDialog() {
-  const { t, tp } = useI18n();
+  const i18n = useI18n();
+  const { t, tp } = i18n;
   const {
     exportPreflight,
     structure,
@@ -65,7 +66,7 @@ export function ExportPreflightDialog() {
       volumeSettings: isImposed ? volumeSettings : null,
       imposedOutput: isImposed ? imposedOutput : null,
     },
-    t,
+    i18n,
   );
 
   const shortCount = shortItems.length;
@@ -74,7 +75,7 @@ export function ExportPreflightDialog() {
   const warnCount = engineWarnings.length;
 
   const summaryItems: string[] = [];
-  for (const w of engineWarnings) summaryItems.push(humanizeWarningText(w.message, t));
+  for (const w of engineWarnings) summaryItems.push(formatStructuredWarning(w, i18n));
   for (const img of imageItems) {
     const severity = dpiSeverityLabel(img.severity, t);
     const dpi =

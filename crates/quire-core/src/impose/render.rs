@@ -17,6 +17,7 @@ use super::MM_TO_PT;
 use super::fold::{SheetSide, build_sheet_sides, cell_creep, order_sides_for_output};
 use super::geometry::{
     MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm, effective_creep_mm,
+    sheet_orientation_mismatch_warning,
 };
 use super::plan::{imposition_plan_warnings, parse_page_range, plan_signatures_for_spec};
 
@@ -382,6 +383,13 @@ pub fn impose_loaded_pdf_with_options(
 
     let final_scale = reported_scale.unwrap_or(1.0);
     let mut warnings = imposition_plan_warnings(all_source_page_ids.len(), spec);
+    warnings.extend(sheet_orientation_mismatch_warning(
+        spec,
+        loaded
+            .dominant_page_size_pt
+            .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT)),
+        false,
+    ));
     warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));

@@ -342,7 +342,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     const warnBanner = page.getByTestId('imposed-warnings-banner');
     await expect(warnBanner).toBeVisible();
-    await expect(warnBanner).toContainText(/70\.71%/);
+    await expect(warnBanner).toContainText(/70\.7%/);
     await expect(warnBanner).toContainText('Turned 90°, pages print at 100%.');
     await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
 

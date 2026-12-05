@@ -147,12 +147,22 @@ export function SignaturesMapDialog() {
 
   const activeVolEst = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   // While the dialog is open the imposed PDF is deliberately not refreshed, so prefer the
-  // live estimate (synced into diagnostics on every imposition patch).
+  // live estimate (synced into diagnostics on every imposition patch). Read both the plan and
+  // its `leading_blanks_verso_start` diagnostic from the same resolved source object so a clean
+  // compile (whose empty `structured_warnings` is omitted on the wire) never falls through to a
+  // different source.
   const plan =
     diagnostics?.signature_plan ??
     activeVolEst?.estimated_signature_plan ??
     imposedOutput?.plan ??
     null;
+  const planWarnings = diagnostics
+    ? (diagnostics.structured_warnings ?? [])
+    : activeVolEst
+      ? (volumeSettings?.structured_warnings ?? [])
+      : imposedOutput?.plan
+        ? (imposedOutput.structured_warnings ?? [])
+        : [];
   // An uncompiled EPUB volume's plan comes from the core page estimate.
   const isEstimated = !isPdfProject && !diagnostics && !imposedOutput;
   const totalSourcePages =
@@ -199,7 +209,7 @@ export function SignaturesMapDialog() {
   const hasCustom = Boolean(imp?.custom_signatures?.length);
   const uniform = Boolean(imp?.uniform_signatures);
   const flyleafPages = (plan.front_flyleaf_pages ?? 0) + (plan.back_flyleaf_pages ?? 0);
-  const oddLeadingBlank = (plan.leading_blank_pages ?? 0) % 2 === 1;
+  const oddLeadingBlank = planWarnings.some((w) => w.code === 'leading_blanks_verso_start');
 
   // The highlighted row follows the sheet on the canvas once the book has been imposed.
   const activeSig =

@@ -21,6 +21,7 @@ interface ProbeInfo {
   auth_required?: boolean;
   can_shutdown?: boolean;
   can_override_compile_limit?: boolean;
+  can_write_host_library?: boolean;
   lan_enabled?: boolean;
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
@@ -105,6 +106,7 @@ export async function createQuireClient(
                 auth_required: data.auth_required,
                 can_shutdown: data.can_shutdown,
                 can_override_compile_limit: data.can_override_compile_limit,
+                can_write_host_library: data.can_write_host_library,
                 lan_enabled: data.lan_enabled,
                 custom_theme_css_present: data.custom_theme_css_present,
                 custom_theme_css_path: data.custom_theme_css_path,

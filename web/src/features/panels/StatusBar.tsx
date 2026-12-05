@@ -8,7 +8,8 @@ import { QBadge, QButton } from '@/ui';
 import { activeImageWarnings, collectEngineWarnings } from './inspectorWarnings';
 
 export function StatusBar() {
-  const { t, tp, formatNumber } = useI18n();
+  const i18n = useI18n();
+  const { t, tp, formatNumber } = i18n;
   const {
     structure,
     isPdfProject,
@@ -96,7 +97,7 @@ export function StatusBar() {
   ).length;
   const engineWarnCount = collectEngineWarnings(
     { structure, volumeSettings, diagnostics, imposedOutput },
-    t,
+    i18n,
   ).length;
   const warningCount = engineWarnCount + imageWarnCount;
   const warningTipParts: string[] = [];

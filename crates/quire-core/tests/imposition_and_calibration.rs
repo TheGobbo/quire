@@ -2340,3 +2340,144 @@ fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
         preview.structured_warnings
     );
 }
+
+#[test]
+fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
+    use quire_core::diagnostics::{WarningCode, WarningDetail, classify_warnings};
+
+    // 1. 10 logical pages on Folio (3 sheets = 12 padded -> 2 blanks -> Split = 1 leading blank, odd).
+    let odd_blank_spec = ImpositionSpec {
+        format: ImpositionFormat::Folio,
+        sheets_per_signature: 4,
+        blank_placement: BlankPlacement::Split,
+        ..Default::default()
+    };
+    let preview_odd = preview_imposition(
+        &odd_blank_spec,
+        &ImpositionPreviewQuery {
+            logical_pages: Some(10),
+            ..Default::default()
+        },
+    )
+    .expect("preview odd leading blanks");
+    assert_eq!(preview_odd.plan.leading_blank_pages, 1);
+    assert!(
+        preview_odd.structured_warnings.iter().any(|w| {
+            w.code == WarningCode::LeadingBlanksVersoStart
+                && matches!(
+                    w.detail,
+                    Some(WarningDetail::LeadingBlanksVersoStart {
+                        leading_blank_pages: 1
+                    })
+                )
+        }),
+        "expected LeadingBlanksVersoStart in preview: {:?}",
+        preview_odd.structured_warnings
+    );
+
+    // Same spec with AllAtBack has 0 leading blanks -> no LeadingBlanksVersoStart.
+    let even_blank_spec = ImpositionSpec {
+        blank_placement: BlankPlacement::AllAtBack,
+        ..odd_blank_spec.clone()
+    };
+    let preview_even = preview_imposition(
+        &even_blank_spec,
+        &ImpositionPreviewQuery {
+            logical_pages: Some(10),
+            ..Default::default()
+        },
+    )
+    .expect("preview even leading blanks");
+    assert!(
+        !preview_even
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        "{:?}",
+        preview_even.structured_warnings
+    );
+
+    // 2. Quarto & Sextodecimo on a landscape A4 sheet with portrait pages emit SheetOrientationMismatch;
+    //    portrait A4 sheet or Folio do not.
+    for format in [ImpositionFormat::Quarto, ImpositionFormat::Sextodecimo] {
+        let landscape_spec = ImpositionSpec {
+            format,
+            sheet_width_mm: 297.0,
+            sheet_height_mm: 210.0,
+            ..Default::default()
+        };
+        let preview_mis = preview_imposition(
+            &landscape_spec,
+            &ImpositionPreviewQuery {
+                logical_pages: Some(32),
+                source_page_w_mm: Some(105.0),
+                source_page_h_mm: Some(148.0),
+                upright_source: true,
+                ..Default::default()
+            },
+        )
+        .expect("preview landscape quarto/16-up");
+        assert!(
+            preview_mis.structured_warnings.iter().any(|w| {
+                w.code == WarningCode::SheetOrientationMismatch
+                    && matches!(
+                        w.detail,
+                        Some(WarningDetail::SheetOrientationMismatch { format: f, .. }) if f == format
+                    )
+            }),
+            "expected SheetOrientationMismatch for {format:?}: {:?}",
+            preview_mis.structured_warnings
+        );
+
+        let portrait_spec = ImpositionSpec {
+            sheet_width_mm: 210.0,
+            sheet_height_mm: 297.0,
+            ..landscape_spec.clone()
+        };
+        let preview_ok = preview_imposition(
+            &portrait_spec,
+            &ImpositionPreviewQuery {
+                logical_pages: Some(32),
+                source_page_w_mm: Some(105.0),
+                source_page_h_mm: Some(148.0),
+                upright_source: true,
+                ..Default::default()
+            },
+        )
+        .expect("preview portrait quarto/16-up");
+        assert!(
+            !preview_ok
+                .structured_warnings
+                .iter()
+                .any(|w| w.code == WarningCode::SheetOrientationMismatch),
+            "portrait sheet must not emit SheetOrientationMismatch: {:?}",
+            preview_ok.structured_warnings
+        );
+    }
+
+    // 3. Rendered PDF imposition also emits both warnings, and out-of-range signature_index maps
+    //    to `ErrorCode::InvalidInput`.
+    let pdf = synthetic_pdf(10, 148.0, 210.0);
+    let imp = impose_folio_pdf(&pdf, &odd_blank_spec).expect("impose odd leading blanks");
+    let structured = classify_warnings(&imp.warnings);
+    assert!(
+        structured
+            .iter()
+            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        "{structured:?}"
+    );
+
+    let mut session = quire_core::session::QuireSession::new();
+    session.import_pdf(Some("sample.pdf"), pdf).unwrap();
+    for bad_sig in [0usize, 99usize] {
+        let err = session
+            .impose_volume_signature(1, Some(bad_sig))
+            .err()
+            .expect("out-of-range signature_index must fail");
+        assert_eq!(
+            err.code(),
+            quire_core::error::ErrorCode::InvalidInput,
+            "signature_index={bad_sig} should carry invalid_input code: {err}"
+        );
+    }
+}

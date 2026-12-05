@@ -84,9 +84,11 @@ export type {
   NodeTypographyCount,
   NudgeAction,
   NudgeReport,
+  OverflowSide,
   OversizeErrorDetails,
   PageDirection,
   PagePositioning,
+  PageRangeErrorKind,
   PdfSourceInfo,
   PhysicalSplitSpec,
   PlacedCellGeometry,
@@ -130,6 +132,7 @@ export type {
   VolumeEstimate,
   VolumeSettingsView,
   WarningCode,
+  WarningDetail,
   WidowOrphanIssue,
 } from './generated/core';
 
@@ -230,7 +233,13 @@ export interface RuntimeCapabilities {
   canShutdown: boolean;
   draftRecovery: boolean;
   canOverrideCompileLimit: boolean;
+  canWriteHostLibrary: boolean;
   lanEnabled?: boolean;
+}
+
+/** True when the active runtime may write to the host machine's Bookshelf or asset library. */
+export function canWriteHostLibrary(runtime: RuntimeInfo | null | undefined): boolean {
+  return runtime?.mode !== 'local_native' || runtime.capabilities.canWriteHostLibrary;
 }
 
 export class QuireError extends Error {

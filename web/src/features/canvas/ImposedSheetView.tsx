@@ -1,6 +1,6 @@
 import { ChevronLeft, ChevronRight, Layers, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import { signatureOfSheet } from '@/features/panels/SignaturesMapDialog';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -29,7 +29,8 @@ const A4_LANDSCAPE_PT = { width: 841.89, height: 595.28 };
 let imposedProjectGen: number | null = null;
 
 export function ImposedSheetView() {
-  const { t, formatNumber } = useI18n();
+  const i18n = useI18n();
+  const { t, formatNumber } = i18n;
   const {
     structure,
     isPdfProject,
@@ -193,15 +194,13 @@ export function ImposedSheetView() {
     imposedOutput?.scaleFactor !== undefined &&
     imposedOutput.scaleFactor < 0.999;
   const scaleWarnings = isScaled
-    ? (imposedOutput?.structured_warnings ?? [])
-        .filter((w) => w.code === 'pages_scaled_down')
-        .map((w) => w.message)
+    ? (imposedOutput?.structured_warnings ?? []).filter((w) => w.code === 'pages_scaled_down')
     : [];
-  const scaleKey = [...scaleWarnings, turn?.key ?? ''].join('|');
+  const scaleKey = [...scaleWarnings.map((w) => w.message), turn?.key ?? ''].join('|');
   const showScaleBanner =
     (scaleWarnings.length > 0 || turn !== null) && dismissedScaleKey !== scaleKey;
   const scaleText = [
-    scaleWarnings.map((w) => humanizeWarningText(w, t)).join(' · '),
+    scaleWarnings.map((w) => formatStructuredWarning(w, i18n)).join(' · '),
     turn ? t('oversize.turnSummary', { pct: Math.round(Math.min(1, turn.turnedScale) * 100) }) : '',
   ]
     .filter(Boolean)

@@ -1,9 +1,23 @@
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::ops::Deref;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+
+/// Aggregate raw-wire byte cap for concurrent buffered HTTP request bodies from loopback peers
+/// (e.g. `POST /mcp` JSON-RPC payloads; `POST /api/upload` streams straight to disk with a 64 KiB
+/// chunk buffer). Parsed JSON trees are not separately metered here.
+pub(super) const MAX_INFLIGHT_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Independent raw-wire byte cap for non-loopback `--lan` peers so LAN traffic can never exhaust
+/// the host operator's loopback body budget.
+pub(super) const MAX_LAN_INFLIGHT_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum `POST /mcp` body accepted without a live `Mcp-Session-Id` (sufficient for `initialize`
+/// and small JSON-RPC calls while blocking sessionless 16 MiB body floods).
+pub(super) const MAX_SESSIONLESS_MCP_BODY_BYTES: usize = 64 * 1024;
 
 /// Overall deadline for receiving the complete HTTP request line + headers from loopback peers.
 pub(super) const HEADER_READ_DEADLINE: Duration = Duration::from_secs(10);
@@ -17,6 +31,79 @@ pub(super) const BODY_READ_BASE_DEADLINE: Duration = Duration::from_secs(30);
 pub(super) const BODY_READ_MIN_BYTES_PER_SEC: usize = 256 * 1024;
 /// Incremental chunk size for streaming HTTP request bodies without upfront `Content-Length` allocation.
 const BODY_READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Shared atomic RAM budget capping aggregate bytes buffered across concurrent HTTP requests.
+pub(super) struct BodyMemoryBudget {
+    max_bytes: usize,
+    in_use: AtomicUsize,
+}
+
+impl BodyMemoryBudget {
+    pub(super) fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            in_use: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn try_reserve(&self, bytes: usize) -> bool {
+        if bytes == 0 {
+            return true;
+        }
+        self.in_use
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let next = cur.checked_add(bytes)?;
+                (next <= self.max_bytes).then_some(next)
+            })
+            .is_ok()
+    }
+
+    pub(super) fn release(&self, bytes: usize) {
+        if bytes > 0 {
+            self.in_use.fetch_sub(bytes, Ordering::AcqRel);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn in_use_bytes(&self) -> usize {
+        self.in_use.load(Ordering::Acquire)
+    }
+}
+
+/// Request body buffer paired with an RAII [`BodyMemoryBudget`] reservation so aggregate buffered
+/// RAM is always reclaimed on normal drop, early error return, or panic unwind.
+pub(super) struct BoundedBody {
+    bytes: Vec<u8>,
+    reserved: usize,
+    budget: Option<Arc<BodyMemoryBudget>>,
+}
+
+impl BoundedBody {
+    pub(super) fn empty() -> Self {
+        Self {
+            bytes: Vec::new(),
+            reserved: 0,
+            budget: None,
+        }
+    }
+}
+
+impl Deref for BoundedBody {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for BoundedBody {
+    fn drop(&mut self) {
+        if let Some(ref budget) = self.budget {
+            budget.release(self.reserved);
+            self.reserved = 0;
+        }
+    }
+}
 
 pub(super) struct ParsedRequestHead {
     pub method: String,
@@ -49,6 +136,8 @@ enum ReadLineError {
 pub(super) enum ReadBodyError {
     Timeout,
     Truncated,
+    MemoryBudgetExceeded,
+    SinkIo(String),
     Io(String),
 }
 
@@ -273,16 +362,21 @@ fn read_bounded_line(
 }
 
 /// Streams exactly `len` request-body bytes in bounded chunks while enforcing an aggregate
-/// wall-clock deadline (`body_deadline`) so a spoofed large `Content-Length` never allocates
-/// upfront or pins a worker thread indefinitely.
+/// wall-clock deadline (`body_deadline`) and the peer pool's [`BodyMemoryBudget`] so spoofed
+/// `Content-Length` values never allocate upfront and raw buffered wire bytes stay bounded per pool.
 pub(super) fn read_bounded_body(
     reader: &mut BufReader<TcpStream>,
     len: usize,
     body_deadline: Instant,
-) -> Result<Vec<u8>, ReadBodyError> {
-    let mut body = Vec::with_capacity(len.min(BODY_READ_CHUNK_BYTES));
-    let mut chunk = vec![0u8; BODY_READ_CHUNK_BYTES];
-    while body.len() < len {
+    budget: &Arc<BodyMemoryBudget>,
+) -> Result<BoundedBody, ReadBodyError> {
+    let mut guarded = BoundedBody {
+        bytes: Vec::with_capacity(len.min(BODY_READ_CHUNK_BYTES)),
+        reserved: 0,
+        budget: Some(Arc::clone(budget)),
+    };
+    let mut chunk = vec![0u8; len.min(BODY_READ_CHUNK_BYTES)];
+    while guarded.bytes.len() < len {
         let remaining_time = body_deadline.saturating_duration_since(Instant::now());
         if remaining_time.is_zero() {
             return Err(ReadBodyError::Timeout);
@@ -290,10 +384,21 @@ pub(super) fn read_bounded_body(
         let _ = reader
             .get_ref()
             .set_read_timeout(Some(remaining_time.min(BODY_READ_IDLE_TIMEOUT)));
-        let want = (len - body.len()).min(chunk.len());
+        let want = (len - guarded.bytes.len()).min(chunk.len());
         match reader.read(&mut chunk[..want]) {
             Ok(0) => return Err(ReadBodyError::Truncated),
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if !budget.try_reserve(n) {
+                    return Err(ReadBodyError::MemoryBudgetExceeded);
+                }
+                guarded.reserved += n;
+                // Avoid exponential Vec doubling past the declared `Content-Length`.
+                if guarded.bytes.capacity() < guarded.bytes.len() + n {
+                    let needed = (len - guarded.bytes.len()).min(n.max(BODY_READ_CHUNK_BYTES * 4));
+                    guarded.bytes.reserve_exact(needed);
+                }
+                guarded.bytes.extend_from_slice(&chunk[..n]);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e)
                 if matches!(
@@ -306,7 +411,67 @@ pub(super) fn read_bounded_body(
             Err(e) => return Err(ReadBodyError::Io(e.to_string())),
         }
     }
-    Ok(body)
+    Ok(guarded)
+}
+
+/// Streams exactly `len` request-body bytes directly into `sink` using a fixed 64 KiB buffer
+/// (charged against `budget` while active), keeping large `POST /api/upload` transfers O(1) RAM.
+pub(super) fn stream_bounded_body(
+    reader: &mut BufReader<TcpStream>,
+    len: usize,
+    body_deadline: Instant,
+    budget: &Arc<BodyMemoryBudget>,
+    sink: &mut impl Write,
+) -> Result<usize, ReadBodyError> {
+    let chunk_size = len.clamp(1, BODY_READ_CHUNK_BYTES);
+    if !budget.try_reserve(chunk_size) {
+        return Err(ReadBodyError::MemoryBudgetExceeded);
+    }
+    struct ChunkGuard {
+        size: usize,
+        budget: Arc<BodyMemoryBudget>,
+    }
+    impl Drop for ChunkGuard {
+        fn drop(&mut self) {
+            self.budget.release(self.size);
+        }
+    }
+    let _guard = ChunkGuard {
+        size: chunk_size,
+        budget: Arc::clone(budget),
+    };
+
+    let mut chunk = vec![0u8; chunk_size];
+    let mut written = 0usize;
+    while written < len {
+        let remaining_time = body_deadline.saturating_duration_since(Instant::now());
+        if remaining_time.is_zero() {
+            return Err(ReadBodyError::Timeout);
+        }
+        let _ = reader
+            .get_ref()
+            .set_read_timeout(Some(remaining_time.min(BODY_READ_IDLE_TIMEOUT)));
+        let want = (len - written).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => return Err(ReadBodyError::Truncated),
+            Ok(n) => {
+                sink.write_all(&chunk[..n])
+                    .map_err(|e| ReadBodyError::SinkIo(format!("store file: {e}")))?;
+                written += n;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(ReadBodyError::Timeout);
+            }
+            Err(e) => return Err(ReadBodyError::Io(e.to_string())),
+        }
+    }
+    Ok(written)
 }
 
 pub(super) fn prefers_json_over_html(accept: Option<&str>) -> bool {

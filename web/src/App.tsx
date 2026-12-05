@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
+import { canWriteHostLibrary } from '@/client/types';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -47,11 +48,22 @@ import { BookOpen, X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
-  const { diagnostics, chapterPreview, canTypeset, setAssetsOpen } = useStudioShallow((s) => ({
+  const {
+    diagnostics,
+    chapterPreview,
+    canTypeset,
+    runtime,
+    setAssetsOpen,
+    setRibbonTab,
+    pulseSpotlight,
+  } = useStudioShallow((s) => ({
     diagnostics: s.diagnostics,
     chapterPreview: s.chapterPreview,
     canTypeset: s.capabilities.can_typeset,
+    runtime: s.runtime,
     setAssetsOpen: s.setAssetsOpen,
+    setRibbonTab: s.setRibbonTab,
+    pulseSpotlight: s.pulseSpotlight,
   }));
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   if (!canTypeset) return null;
@@ -65,6 +77,7 @@ function MissingGlyphBanner() {
   if (glyphWarnings.length === 0) return null;
   const key = glyphWarnings.join('|');
   if (dismissedKey === key) return null;
+  const canUploadFont = canWriteHostLibrary(runtime);
   return (
     <div
       className={`${styles.banner} ${styles.bannerWarn} ${styles.inlineBanner}`}
@@ -79,9 +92,19 @@ function MissingGlyphBanner() {
           variant="primary"
           size="xs"
           testId="btn-missing-glyph-add-font"
-          onClick={() => setAssetsOpen(true)}
+          onClick={() => {
+            if (canUploadFont) {
+              setAssetsOpen(true);
+            } else {
+              setRibbonTab('typeset');
+              window.setTimeout(
+                () => pulseSpotlight('[data-testid="select-font-family"]', t('palette.cmd.font.beacon')),
+                60,
+              );
+            }
+          }}
         >
-          {t('glyphBanner.addFont')}
+          {canUploadFont ? t('glyphBanner.addFont') : t('palette.cmd.font.beacon')}
         </QButton>
         <QButton
           variant="ghost"

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 use quire_core::error::format_error_chain;
 use quire_core::images::validate_image_bytes;
@@ -48,6 +49,15 @@ pub const MAX_CUSTOM_THEME_CSS_BYTES: usize = 256 * 1024;
 const MAX_CRAFT_HISTORY_ENTRIES: usize = 4096;
 const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
 
+/// Failure from [`ThemeCssStore`] distinguishing oversized files (HTTP 413), caller validation
+/// errors (HTTP 400), and host filesystem I/O failures (HTTP 500).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThemeCssError {
+    TooLarge(String),
+    InvalidInput(String),
+    Io(String),
+}
+
 /// Persistent user-supplied `theme.css` store bound to an injected file path.
 pub struct ThemeCssStore {
     path: PathBuf,
@@ -67,61 +77,69 @@ impl ThemeCssStore {
     }
 
     /// Reads the optional user-supplied `theme.css` override (capped at `MAX_CUSTOM_THEME_CSS_BYTES`).
-    pub fn read(&self) -> Result<Option<Vec<u8>>, String> {
+    pub fn read(&self) -> Result<Option<Vec<u8>>, ThemeCssError> {
         let meta = match fs::symlink_metadata(&self.path) {
             Ok(m) if m.file_type().is_file() => m,
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("stat custom theme CSS: {e}")),
+            Err(e) => return Err(ThemeCssError::Io(format!("stat custom theme CSS: {e}"))),
         };
         if meta.len() as usize > MAX_CUSTOM_THEME_CSS_BYTES {
-            return Err(format!(
+            return Err(ThemeCssError::TooLarge(format!(
                 "custom theme.css exceeds maximum size of {} bytes",
                 MAX_CUSTOM_THEME_CSS_BYTES
-            ));
+            )));
         }
-        let bytes = fs::read(&self.path).map_err(|e| format!("read custom theme CSS: {e}"))?;
+        let bytes = fs::read(&self.path)
+            .map_err(|e| ThemeCssError::Io(format!("read custom theme CSS: {e}")))?;
         if bytes.len() > MAX_CUSTOM_THEME_CSS_BYTES {
-            return Err(format!(
+            return Err(ThemeCssError::TooLarge(format!(
                 "custom theme.css exceeds maximum size of {} bytes",
                 MAX_CUSTOM_THEME_CSS_BYTES
-            ));
+            )));
         }
         Ok(Some(bytes))
     }
 
     /// Writes a user-supplied `theme.css` override (UTF-8, capped at `MAX_CUSTOM_THEME_CSS_BYTES`,
     /// refusing symlinks).
-    pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
+    pub fn write(&self, bytes: &[u8]) -> Result<(), ThemeCssError> {
         if bytes.len() > MAX_CUSTOM_THEME_CSS_BYTES {
-            return Err(format!(
+            return Err(ThemeCssError::TooLarge(format!(
                 "custom theme.css exceeds maximum size of {} bytes",
                 MAX_CUSTOM_THEME_CSS_BYTES
-            ));
+            )));
         }
-        std::str::from_utf8(bytes)
-            .map_err(|_| "custom theme.css must be valid UTF-8 text".to_string())?;
+        std::str::from_utf8(bytes).map_err(|_| {
+            ThemeCssError::InvalidInput("custom theme.css must be valid UTF-8 text".to_string())
+        })?;
         if let Ok(meta) = fs::symlink_metadata(&self.path)
             && !meta.file_type().is_file()
         {
-            return Err("refusing to overwrite non-regular file at theme.css path".into());
+            return Err(ThemeCssError::InvalidInput(
+                "refusing to overwrite non-regular file at theme.css path".into(),
+            ));
         }
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create theme directory: {e}"))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| ThemeCssError::Io(format!("create theme directory: {e}")))?;
         }
-        atomic_write(&self.path, bytes).map_err(|e| e.to_string())
+        atomic_write(&self.path, bytes).map_err(|e| ThemeCssError::Io(e.to_string()))
     }
 
-    /// Removes the custom `theme.css` override if present (refusing symlinks).
-    pub fn delete(&self) -> Result<bool, String> {
+    /// Removes the custom `theme.css` override if present (refusing symlinks or non-regular files).
+    pub fn delete(&self) -> Result<bool, ThemeCssError> {
         match fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => {
-                fs::remove_file(&self.path).map_err(|e| format!("remove custom theme CSS: {e}"))?;
+                fs::remove_file(&self.path)
+                    .map_err(|e| ThemeCssError::Io(format!("remove custom theme CSS: {e}")))?;
                 Ok(true)
             }
-            Ok(_) => Err("refusing to remove non-regular file at theme.css path".into()),
+            Ok(_) => Err(ThemeCssError::InvalidInput(
+                "refusing to remove non-regular file at theme.css path".into(),
+            )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(format!("stat custom theme CSS: {e}")),
+            Err(e) => Err(ThemeCssError::Io(format!("stat custom theme CSS: {e}"))),
         }
     }
 }
@@ -323,7 +341,7 @@ impl AssetLibrary {
             if rev <= since_rev {
                 continue;
             }
-            if let Some((mime, bytes)) = read_local_craft_asset_from(&self.root, None, asset_id) {
+            if let Some((mime, bytes)) = read_local_craft_asset_exact(&self.root, asset_id) {
                 apply_library_craft_upsert(session, library_craft_ids, asset_id, mime, bytes);
             } else if library_craft_ids.remove(asset_id) {
                 let _ = session.remove_custom_asset(&AssetId(asset_id.clone()));
@@ -349,7 +367,7 @@ impl AssetLibrary {
 
             for font in extracted.fonts {
                 let mut safe_name = normalize_font_filename(&font.filename, &font.bytes)?;
-                if !seen_lower.insert(safe_name.to_ascii_lowercase()) {
+                if !seen_lower.insert(normalized_fs_key(&safe_name)) {
                     let (stem, ext) = safe_name.rsplit_once('.').unwrap_or((&safe_name, "ttf"));
                     let mut n = 2usize;
                     loop {
@@ -359,7 +377,7 @@ impl AssetLibrary {
                         let trimmed = prefix.trim_end_matches(['.', '-']);
                         let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
                         let candidate = format!("{stem_part}{suffix}.{ext}");
-                        if seen_lower.insert(candidate.to_ascii_lowercase()) {
+                        if seen_lower.insert(normalized_fs_key(&candidate)) {
                             safe_name = candidate;
                             break;
                         }
@@ -381,23 +399,20 @@ impl AssetLibrary {
             let dst_dir = self.root.join("fonts");
             let mut existed_any = false;
             let mut conflicts = Vec::new();
+            let mut existing_paths: Vec<Option<PathBuf>> = Vec::with_capacity(prepared.len());
             for (safe_name, _) in &prepared {
-                let dst = dst_dir.join(safe_name);
-                match fs::symlink_metadata(&dst) {
-                    Ok(meta) => {
-                        if !meta.file_type().is_file() {
-                            return Err(HostOpError::invalid_input(
-                                "refusing to overwrite non-regular file in fonts library",
-                            ));
-                        }
-                        existed_any = true;
-                        if !overwrite {
-                            conflicts.push(safe_name.clone());
-                        }
+                let existing = find_colliding_font_file(&dst_dir, safe_name)?;
+                if let Some(ref existing_path) = existing {
+                    existed_any = true;
+                    if !overwrite {
+                        let existing_name = existing_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(safe_name.as_str());
+                        conflicts.push(existing_name.to_string());
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(HostOpError::io(format!("stat font destination: {e}"))),
                 }
+                existing_paths.push(existing);
             }
             if !conflicts.is_empty() {
                 if conflicts.len() == 1 {
@@ -417,7 +432,7 @@ impl AssetLibrary {
             let mut written_paths: Vec<PathBuf> = Vec::with_capacity(prepared.len());
             let mut filenames: Vec<String> = Vec::with_capacity(prepared.len());
             let mut saved_paths: Vec<String> = Vec::with_capacity(prepared.len());
-            for (safe_name, font_bytes) in &prepared {
+            for ((safe_name, font_bytes), old_opt) in prepared.iter().zip(existing_paths) {
                 let dst = dst_dir.join(safe_name);
                 if let Err(err) = atomic_write(&dst, font_bytes) {
                     if !existed_any {
@@ -426,6 +441,9 @@ impl AssetLibrary {
                         }
                     }
                     return Err(err);
+                }
+                if let Some(old_path) = old_opt {
+                    remove_superseded_file(&dst_dir, &old_path, safe_name);
                 }
                 written_paths.push(dst.clone());
                 filenames.push(safe_name.clone());
@@ -500,27 +518,24 @@ impl AssetLibrary {
         let mut st = self.write_state();
         let dst_dir = self.root.join("fonts");
         let dst = dst_dir.join(&safe_name);
-        let existed = match fs::symlink_metadata(&dst) {
-            Ok(meta) => {
-                if !meta.file_type().is_file() {
-                    return Err(HostOpError::invalid_input(
-                        "refusing to overwrite non-regular file in fonts library",
-                    ));
-                }
-                true
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(HostOpError::io(format!("stat font destination: {e}"))),
-        };
-        if !overwrite && existed {
+        let existing = find_colliding_font_file(&dst_dir, &safe_name)?;
+        let existed = existing.is_some();
+        if !overwrite && let Some(ref existing_path) = existing {
+            let existing_name = existing_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(safe_name.as_str());
             return Err(HostOpError::invalid_input(format!(
-                "font '{safe_name}' already exists in local library; pass overwrite: true or remove it first"
+                "font '{existing_name}' already exists in local library; pass overwrite: true or remove it first"
             )));
         }
 
         fs::create_dir_all(&dst_dir)
             .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
         atomic_write(&dst, &bytes)?;
+        if let Some(old_path) = existing {
+            remove_superseded_file(&dst_dir, &old_path, &safe_name);
+        }
 
         st.font_rev = st.font_rev.wrapping_add(1);
         if st.font_rev == 0 {
@@ -612,18 +627,30 @@ impl AssetLibrary {
             .map_err(|e| HostOpError::io(format!("create {category} dir: {e}")))?;
         let dst = dst_dir.join(&stored_name);
         atomic_write(&dst, &bytes)?;
-        if let Some(old_path) = existing
-            && old_path.file_name().and_then(|n| n.to_str()) != Some(stored_name.as_str())
-        {
-            let _ = fs::remove_file(old_path);
+        let replaced_stem = existing
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .filter(|&stem| stem != asset_id)
+            .map(String::from);
+        if let Some(old_path) = existing {
+            remove_superseded_file(&dst_dir, &old_path, &stored_name);
         }
 
+        if let Some(ref old_stem) = replaced_stem {
+            st.record_craft_change(old_stem);
+        }
         let new_rev = st.record_craft_change(asset_id);
         self.craft_rev_fast.store(new_rev, Ordering::Release);
 
         // Register in active EPUB project if one is loaded (still allow installing to the
         // persistent library when no book is loaded or while a pre-typeset PDF is open).
         if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
+            if let Some(old_stem) = replaced_stem
+                && library_craft_ids.remove(&old_stem)
+            {
+                let _ = session.remove_custom_asset(&AssetId(old_stem));
+            }
             session
                 .add_custom_asset(asset_id, mime, bytes)
                 .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
@@ -683,7 +710,7 @@ impl AssetLibrary {
             let new_rev = st.record_craft_change(&stem);
             self.craft_rev_fast.store(new_rev, Ordering::Release);
             if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
-                if let Some((mime, bytes)) = read_local_craft_asset_from(&self.root, None, &stem) {
+                if let Some((mime, bytes)) = read_local_craft_asset_exact(&self.root, &stem) {
                     if library_craft_ids.contains(&stem) {
                         let _ = session.add_custom_asset(&stem, &mime, bytes);
                     }
@@ -805,7 +832,8 @@ fn normalize_font_filename(raw_filename: &str, bytes: &[u8]) -> Result<String, H
         HostOpError::invalid_input("no valid TTF/OTF/TTC font faces found in file")
     })?;
 
-    let sanitized = sanitize_filename(raw_base);
+    let nfc_base: String = raw_base.nfc().collect();
+    let sanitized = sanitize_filename(&nfc_base);
     let raw_stem = Path::new(&sanitized)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -889,9 +917,31 @@ fn remove_local_asset_in(
         fs::remove_file(&exact).map_err(|e| HostOpError::io(format!("remove asset: {e}")))?;
         return Ok(Some(removed_key));
     }
-    if category != "fonts"
-        && let Some(found) = find_asset_file_by_id(&dir, name_or_id)
-    {
+    if category == "fonts" {
+        let found = match find_colliding_font_file(&dir, name_or_id)? {
+            Some(path) => Some(path),
+            None => {
+                let nfc_name: String = name_or_id.nfc().collect();
+                let sanitized = sanitize_filename(&nfc_name);
+                if sanitized != name_or_id {
+                    find_colliding_font_file(&dir, &sanitized)?
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(found) = found {
+            let stored_name = found
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(name_or_id)
+                .to_string();
+            fs::remove_file(&found).map_err(|e| HostOpError::io(format!("remove asset: {e}")))?;
+            return Ok(Some(stored_name));
+        }
+        return Ok(None);
+    }
+    if let Some(found) = find_asset_file_by_id(&dir, name_or_id) {
         let stem = found
             .file_stem()
             .and_then(|s| s.to_str())
@@ -903,15 +953,161 @@ fn remove_local_asset_in(
     Ok(None)
 }
 
+/// Canonical case-folded NFC key for detecting filename collisions across POSIX, NTFS, and APFS.
+fn normalized_fs_key(s: &str) -> String {
+    let lowered: String = s.nfc().flat_map(char::to_lowercase).collect();
+    lowered.nfc().collect()
+}
+
+/// Removes `old_path` after an overwrite only when `dir` holds both `old_path`'s entry and a
+/// distinct entry for `new_name`. Comparing `new_name` via `normalized_fs_key` also handles HFS+
+/// (which stores NFD names), while never deleting the freshly written file when an insensitive
+/// filesystem replaced the entry in place.
+fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
+    let Some(old_name) = old_path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    if old_name == new_name {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let new_key = normalized_fs_key(new_name);
+    let mut saw_old = false;
+    let mut saw_other_new = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(s) = name.to_str() {
+            if s == old_name {
+                saw_old = true;
+            } else if s == new_name || normalized_fs_key(s) == new_key {
+                saw_other_new = true;
+            }
+        }
+    }
+    if saw_old && saw_other_new {
+        let _ = fs::remove_file(old_path);
+    }
+}
+
+fn find_colliding_font_file(dir: &Path, safe_name: &str) -> Result<Option<PathBuf>, HostOpError> {
+    let target_key = normalized_fs_key(safe_name);
+    let mut normalized_match: Option<PathBuf> = None;
+    match fs::read_dir(dir) {
+        Ok(entries) => {
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if is_dotfile(&path) {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name == safe_name {
+                    let meta = fs::symlink_metadata(&path)
+                        .map_err(|e| HostOpError::io(format!("stat font destination: {e}")))?;
+                    if !meta.file_type().is_file() {
+                        return Err(HostOpError::invalid_input(
+                            "refusing to overwrite non-regular file in fonts library",
+                        ));
+                    }
+                    return Ok(Some(path));
+                }
+                if normalized_match.is_none() && normalized_fs_key(name) == target_key {
+                    let meta = fs::symlink_metadata(&path)
+                        .map_err(|e| HostOpError::io(format!("stat font destination: {e}")))?;
+                    if !meta.file_type().is_file() {
+                        return Err(HostOpError::invalid_input(
+                            "refusing to overwrite non-regular file in fonts library",
+                        ));
+                    }
+                    normalized_match = Some(path);
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(HostOpError::io(format!("read fonts directory: {e}"))),
+    }
+    if normalized_match.is_some() {
+        return Ok(normalized_match);
+    }
+    // Fallback OS stat catches full Unicode case-folding / symlink collisions on NTFS and APFS.
+    let exact = dir.join(safe_name);
+    match fs::symlink_metadata(&exact) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(HostOpError::invalid_input(
+                    "refusing to overwrite non-regular file in fonts library",
+                ));
+            }
+            Ok(Some(exact))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(HostOpError::io(format!("stat font destination: {e}"))),
+    }
+}
+
+fn read_local_craft_asset_exact(root: &Path, asset_id: &str) -> Option<(String, Vec<u8>)> {
+    if validate_asset_id(asset_id).is_err() {
+        return None;
+    }
+    for cat in CRAFT_CATEGORIES {
+        let dir = root.join(cat);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if is_dotfile(&path) || !is_regular_non_symlink_file(&path) {
+                continue;
+            }
+            if path.file_stem().and_then(|s| s.to_str()) == Some(asset_id) {
+                let bytes = fs::read(&path).ok()?;
+                let mime = guess_mime(&path);
+                if validate_image_bytes(mime, &bytes).is_ok() {
+                    return Some((mime.to_string(), bytes));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
-    paths.into_iter().find(|p| {
-        !is_dotfile(p)
-            && is_regular_non_symlink_file(p)
-            && p.file_stem().and_then(|s| s.to_str()) == Some(asset_id)
-    })
+    let mut normalized_match = None;
+    let target_key = normalized_fs_key(asset_id);
+    for path in paths {
+        if is_dotfile(&path) || !is_regular_non_symlink_file(&path) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem == asset_id {
+            return Some(path);
+        }
+        if normalized_match.is_none() && normalized_fs_key(stem) == target_key {
+            normalized_match = Some(path);
+        }
+    }
+    if normalized_match.is_some() {
+        return normalized_match;
+    }
+    // Fallback OS stat catches full Unicode case-folding collisions on NTFS and APFS
+    // (for example `straße` vs `STRASSE` or compatibility ligatures) before writing.
+    for ext in ["png", "jpg", "jpeg", "svg", "gif", "webp"] {
+        let probe = dir.join(format!("{asset_id}.{ext}"));
+        if !is_dotfile(&probe) && is_regular_non_symlink_file(&probe) {
+            return Some(probe);
+        }
+    }
+    None
 }
 
 fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {

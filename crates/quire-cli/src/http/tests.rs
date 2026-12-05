@@ -20,8 +20,8 @@ use super::parser::{
 use super::router::{handle_connection, header_read_deadline_for_peer, with_session};
 use super::security::is_loopback_peer;
 use super::session_table::{
-    CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_ACTIVE_SESSIONS,
-    MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS, MAX_LOOPBACK_CONNS, SharedSession,
+    CreateSessionError, HttpAppState, IDLE_LOADED_EVICT_AFTER, MAX_CONNS_PER_LAN_IP, MAX_LAN_CONNS,
+    MAX_LAN_SESSIONS, MAX_LOOPBACK_CONNS, MAX_LOOPBACK_SESSIONS, SessionPool, SharedSession,
 };
 use super::{ServerEndpoints, dispatch_accepted_connection};
 
@@ -134,7 +134,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
 
     // Fill all 32 slots with EMPTY sessions -> 33rd session evicts oldest empty session (no DoS lockout!).
     let mut empty_ids = Vec::new();
-    for _ in 0..MAX_ACTIVE_SESSIONS {
+    for _ in 0..MAX_LOOPBACK_SESSIONS {
         let (sid, _) = state.create_session().expect("empty session");
         assert!(
             sid.strip_prefix("quire-").is_some_and(|hex| hex.len() == 32
@@ -169,7 +169,7 @@ fn empty_sessions_evict_before_lockout_while_loaded_projects_stay_protected() {
     )
     .unwrap();
     let mut loaded_ids = Vec::new();
-    for _ in 0..MAX_ACTIVE_SESSIONS {
+    for _ in 0..MAX_LOOPBACK_SESSIONS {
         let (sid, srv) = state2.create_session().expect("loaded session");
         srv.lock()
             .unwrap()
@@ -1751,7 +1751,7 @@ fn lan_devices_cannot_write_host_state_through_mcp_but_the_host_machine_can() {
     let assert_refused = |result: &serde_json::Value, action: &str| {
         assert_eq!(result["isError"], true, "{action}: {result}");
         let structured = &result["_meta"]["quire_error"];
-        assert_eq!(structured["code"], "invalid_input", "{action}: {result}");
+        assert_eq!(structured["code"], "forbidden", "{action}: {result}");
         assert_eq!(
             structured["message"],
             format!("{action} is restricted to the host machine in --lan mode."),
@@ -2417,6 +2417,420 @@ fn api_close_closes_project_revokes_tokens_and_resets_session_to_idle_ttl() {
             .is_none(),
         "closed session must revert to empty 15-minute idle TTL"
     );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn http10_requires_host_header_on_api_and_mcp_routes() {
+    let (tmp_root, host) = temp_host("http10-host");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // Health probes over HTTP/1.0 without Host still work.
+    let health = send_raw_http(&state, "GET /health HTTP/1.0\r\n\r\n");
+    assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+
+    // HTTP/1.0 `/api/*` and `/mcp` without Host must be rejected with 400.
+    let api_info = send_raw_http(&state, "GET /api/info HTTP/1.0\r\n\r\n");
+    assert!(
+        api_info.starts_with("HTTP/1.1 400 Bad Request"),
+        "{api_info}"
+    );
+    assert!(api_info.contains("missing Host header"), "{api_info}");
+
+    let mcp_body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let mcp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.0\r\nContent-Length: {}\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
+    );
+    assert!(mcp.starts_with("HTTP/1.1 400 Bad Request"), "{mcp}");
+    assert!(mcp.contains("missing Host header"), "{mcp}");
+
+    // With a valid Host header, HTTP/1.0 `/api/info` succeeds.
+    let api_ok = send_raw_http(
+        &state,
+        "GET /api/info HTTP/1.0\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(api_ok.starts_with("HTTP/1.1 200 OK"), "{api_ok}");
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn theme_css_read_distinguishes_oversize_413_from_io_error_500() {
+    let (tmp_root, host) = temp_host("theme-css-io");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(false),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&host),
+        )
+        .unwrap(),
+    );
+    let theme_path = host.theme_css().path().to_path_buf();
+    fs::create_dir_all(theme_path.parent().unwrap()).unwrap();
+
+    // Oversized theme.css -> 413 Payload Too Large with structured code.
+    fs::write(
+        &theme_path,
+        vec![b' '; crate::assets::MAX_CUSTOM_THEME_CSS_BYTES + 1],
+    )
+    .unwrap();
+    let too_big = send_raw_http(
+        &state,
+        "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        too_big.starts_with("HTTP/1.1 413 Payload Too Large"),
+        "{too_big}"
+    );
+    assert!(
+        too_big.contains("\"code\":\"payload_too_large\""),
+        "{too_big}"
+    );
+
+    // Unreadable theme.css (I/O failure) -> 500 Internal Server Error, not 413.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(&theme_path, b":root { --q-accent: #123456; }").unwrap();
+        let prev = fs::metadata(&theme_path).unwrap().permissions();
+        let mut no_read = prev.clone();
+        no_read.set_mode(0o000);
+        if fs::set_permissions(&theme_path, no_read).is_ok() {
+            // Skip assertion only if running as root (CAP_DAC_OVERRIDE ignores 0o000).
+            if fs::read(&theme_path).is_err() {
+                let io_err = send_raw_http(
+                    &state,
+                    "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+                );
+                assert!(
+                    io_err.starts_with("HTTP/1.1 500 Internal Server Error"),
+                    "I/O failure must map to 500, not 413: {io_err}"
+                );
+                assert!(io_err.contains("\"code\":\"io_error\""), "{io_err}");
+            }
+            let _ = fs::set_permissions(&theme_path, prev);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn lan_session_pool_cannot_starve_loopback_clients() {
+    let (tmp_root, host) = temp_host("lan-session-pool");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(true),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let archive = one_chapter_archive();
+
+    // Fill every LAN session slot with loaded projects.
+    for _ in 0..MAX_LAN_SESSIONS {
+        let (_sid, srv) = state
+            .create_session_for_pool_at(SessionPool::Lan, Instant::now())
+            .expect("LAN session");
+        srv.lock()
+            .unwrap()
+            .session
+            .load_project_archive(&archive)
+            .unwrap();
+    }
+    assert!(matches!(
+        state.create_session_for_pool_at(SessionPool::Lan, Instant::now()),
+        Err(CreateSessionError::AtCapacity)
+    ));
+
+    // Loopback clients still get their own dedicated session pool cleanly through the router.
+    let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let lan_overflow = send_raw_http_from(
+        &state,
+        Some("192.168.1.42".parse().unwrap()),
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    );
+    assert!(
+        lan_overflow.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "remote LAN initialize past cap must fail with 503: {lan_overflow}"
+    );
+    let local_init = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    );
+    assert!(
+        local_init.starts_with("HTTP/1.1 200 OK"),
+        "loopback initialize must not be starved by full LAN pool: {local_init}"
+    );
+    assert!(local_init.contains("Mcp-Session-Id:"), "{local_init}");
+
+    // Remote /api/info reports `can_write_host_library: false`; loopback reports `true`.
+    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+    let remote_info = send_raw_http_from(
+        &state,
+        Some(remote_peer),
+        "GET /api/info HTTP/1.1\r\nHost: 192.168.1.10:7420\r\n\r\n",
+    );
+    assert!(
+        remote_info.contains("\"can_write_host_library\":false"),
+        "{remote_info}"
+    );
+    let local_info = send_raw_http(
+        &state,
+        "GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        local_info.contains("\"can_write_host_library\":true"),
+        "{local_info}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structured_codes() {
+    let (tmp_root, host) = temp_host("body-budget-and-upload");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(true),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, _) = state.create_session().unwrap();
+
+    // Streaming upload stores exact bytes on disk and leaves body memory budget at 0.
+    let payload = b"hello streamed upload bytes 0123456789";
+    let ok = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/upload?filename=note.bin HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{}",
+            payload.len(),
+            std::str::from_utf8(payload).unwrap()
+        ),
+    );
+    assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
+    assert_eq!(state.loopback_body_budget.in_use_bytes(), 0);
+    let ok_json: serde_json::Value =
+        serde_json::from_str(ok.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let upload_id = ok_json["upload_id"].as_str().unwrap();
+    let downloaded = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{upload_id} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(downloaded.starts_with("HTTP/1.1 200 OK"), "{downloaded}");
+    assert_eq!(
+        downloaded.split_once("\r\n\r\n").unwrap().1.as_bytes(),
+        payload
+    );
+
+    // Structured codes on upload errors: empty body, missing session, unknown session, oversized.
+    let empty = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/upload?filename=empty.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: 0\r\n\r\n"
+        ),
+    );
+    assert!(empty.starts_with("HTTP/1.1 400 Bad Request"), "{empty}");
+    assert!(empty.contains("\"code\":\"invalid_input\""), "{empty}");
+
+    let missing_sid = send_raw_http(
+        &state,
+        "POST /api/upload?filename=a.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 4\r\n\r\nabcd",
+    );
+    assert!(
+        missing_sid.contains("\"code\":\"invalid_input\""),
+        "{missing_sid}"
+    );
+
+    let bad_sid = send_raw_http(
+        &state,
+        "POST /api/upload?filename=a.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-nope\r\nContent-Length: 4\r\n\r\nabcd",
+    );
+    assert!(
+        bad_sid.contains("\"code\":\"session_expired\""),
+        "{bad_sid}"
+    );
+
+    let oversized = send_raw_http(
+        &state,
+        "POST /api/upload?filename=a.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 999999999\r\n\r\n",
+    );
+    assert!(
+        oversized.starts_with("HTTP/1.1 413 Payload Too Large"),
+        "{oversized}"
+    );
+    assert!(
+        oversized.contains("\"code\":\"payload_too_large\""),
+        "{oversized}"
+    );
+
+    // Sessionless POST /mcp is capped at 64 KiB before reading any body bytes.
+    let huge_sessionless_len = super::parser::MAX_SESSIONLESS_MCP_BODY_BYTES + 1;
+    let sessionless_too_big = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {huge_sessionless_len}\r\n\r\n"
+        ),
+    );
+    assert!(
+        sessionless_too_big.starts_with("HTTP/1.1 413 Payload Too Large"),
+        "sessionless /mcp > 64 KiB must be rejected: {sessionless_too_big}"
+    );
+    assert!(
+        sessionless_too_big.contains("\"code\":\"payload_too_large\""),
+        "{sessionless_too_big}"
+    );
+
+    // Exhausting the LAN body budget blocks LAN peers with 503 `server_busy` while leaving
+    // loopback requests completely unaffected (H1 pool isolation).
+    let remote_peer: IpAddr = "192.168.1.42".parse().unwrap();
+    assert!(
+        state
+            .lan_body_budget
+            .try_reserve(super::parser::MAX_LAN_INFLIGHT_BODY_BYTES)
+    );
+    let mcp_body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let lan_busy = send_raw_http_from(
+        &state,
+        Some(remote_peer),
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 192.168.1.10:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
+    );
+    let local_ok_during_lan_full = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{mcp_body}",
+            mcp_body.len()
+        ),
+    );
+    state
+        .lan_body_budget
+        .release(super::parser::MAX_LAN_INFLIGHT_BODY_BYTES);
+    assert!(
+        lan_busy.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "{lan_busy}"
+    );
+    assert!(lan_busy.contains("\"code\":\"server_busy\""), "{lan_busy}");
+    assert!(
+        local_ok_during_lan_full.starts_with("HTTP/1.1 200 OK"),
+        "exhausted LAN body budget must never block loopback: {local_ok_during_lan_full}"
+    );
+    assert_eq!(state.lan_body_budget.in_use_bytes(), 0);
+    assert_eq!(state.loopback_body_budget.in_use_bytes(), 0);
+
+    // If a session is evicted mid-upload, handle_upload returns 404 session_expired and cleans
+    // up the temporary file on disk instead of leaving an orphan.
+    let (evicted_sid, _) = state.create_session().unwrap();
+    let files_before: usize = fs::read_dir(state.files.root_dir()).unwrap().count();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state_bg = Arc::clone(&state);
+    let server_thread = std::thread::spawn(move || {
+        let (stream, peer) = listener.accept().unwrap();
+        let _ = handle_connection(stream, peer.ip(), &state_bg);
+    });
+    let mut client_sock = TcpStream::connect(addr).unwrap();
+    client_sock
+        .write_all(
+            format!(
+                "POST /api/upload?filename=race.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {evicted_sid}\r\nContent-Length: 10\r\n\r\n12345"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    // Wait deterministically until handle_upload passes require_session and reserves its
+    // 10-byte in-flight disk slot, proving eviction happens mid-stream rather than pre-stream.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.files.inflight_bytes() < 10 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for handle_upload to enter put_from_writer"
+        );
+        std::thread::yield_now();
+    }
+    assert!(state.delete_session(Some(&evicted_sid)));
+    client_sock.write_all(b"67890").unwrap();
+    client_sock.shutdown(std::net::Shutdown::Write).unwrap();
+    let mut evicted_resp = String::new();
+    client_sock.read_to_string(&mut evicted_resp).unwrap();
+    server_thread.join().unwrap();
+    assert!(
+        evicted_resp.starts_with("HTTP/1.1 404 Not Found"),
+        "mid-stream session eviction must return 404: {evicted_resp}"
+    );
+    assert!(
+        evicted_resp.contains("\"code\":\"session_expired\""),
+        "{evicted_resp}"
+    );
+    assert_eq!(state.files.inflight_bytes(), 0);
+    let files_after: usize = fs::read_dir(state.files.root_dir()).unwrap().count();
+    assert_eq!(
+        files_after, files_before,
+        "evicted mid-stream upload must leave zero orphaned temp files"
+    );
+
+    // An expired/unknown Mcp-Session-Id on a >64 KiB POST /mcp returns 404 session_expired
+    // (so Studio clients auto-recover) before reading any body bytes, whereas a sessionless
+    // >64 KiB POST /mcp returns 413 payload_too_large.
+    let expired_large_mcp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: expired-session-id\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            super::parser::MAX_SESSIONLESS_MCP_BODY_BYTES + 1024
+        ),
+    );
+    assert!(
+        expired_large_mcp.starts_with("HTTP/1.1 404 Not Found"),
+        "expired session >64 KiB POST /mcp must return 404 session_expired: {expired_large_mcp}"
+    );
+    assert!(
+        expired_large_mcp.contains("\"code\":\"session_expired\""),
+        "{expired_large_mcp}"
+    );
+
+    // `/api/impose/preview` names the offending field on JSON type errors.
+    let bad_preview_body = r#"{"spec":{"creep_mode":123},"query":{}}"#;
+    let bad_preview = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_preview_body}",
+            bad_preview_body.len()
+        ),
+    );
+    assert!(
+        bad_preview.starts_with("HTTP/1.1 400 Bad Request"),
+        "{bad_preview}"
+    );
+    assert!(bad_preview.contains("spec.creep_mode"), "{bad_preview}");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

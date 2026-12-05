@@ -1,6 +1,6 @@
 import { BookMarked, FolderOpen, History, RefreshCw, Save, Trash2 } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
-import type { BookshelfEntry } from '@/client/types';
+import { canWriteHostLibrary, type BookshelfEntry } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { type Translate, useI18n } from '@/i18n';
@@ -135,6 +135,7 @@ export function BookshelfDialog() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const canBookshelf = runtime?.capabilities.bookshelf ?? false;
+  const canWriteBookshelf = canWriteHostLibrary(runtime);
 
   useEffect(() => {
     if (bookshelfOpen && canBookshelf) {
@@ -195,6 +196,14 @@ export function BookshelfDialog() {
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {!canWriteBookshelf && (
+            <div
+              className={`${styles.banner} ${styles.bannerWarn}`}
+              data-testid="bookshelf-lan-readonly-notice"
+            >
+              <span>{t('bookshelf.lanReadOnlyNotice')}</span>
+            </div>
+          )}
           {structure && (
             <div className={styles.banner}>
               <div style={{ flex: 1 }}>
@@ -203,6 +212,8 @@ export function BookshelfDialog() {
                   value={label}
                   onChange={setLabel}
                   placeholder={t('bookshelf.savePlaceholder')}
+                  disabled={!canWriteBookshelf}
+                  title={!canWriteBookshelf ? t('bookshelf.lanReadOnlyHint') : undefined}
                   testId="bookshelf-label-input"
                 />
               </div>
@@ -211,9 +222,10 @@ export function BookshelfDialog() {
                 size="sm"
                 icon={<Save size={14} />}
                 testId="bookshelf-save-btn"
-                disabled={saving}
+                disabled={saving || !canWriteBookshelf}
+                title={!canWriteBookshelf ? t('bookshelf.lanReadOnlyHint') : undefined}
                 onClick={async () => {
-                  if (savingRef.current) return;
+                  if (savingRef.current || !canWriteBookshelf) return;
                   savingRef.current = true;
                   setSaving(true);
                   try {
@@ -268,6 +280,8 @@ export function BookshelfDialog() {
                         variant="danger"
                         size="xs"
                         icon={<Trash2 size={13} />}
+                        disabled={!canWriteBookshelf}
+                        title={!canWriteBookshelf ? t('bookshelf.lanReadOnlyHint') : undefined}
                         testId={`bookshelf-delete-${entry.project_id}`}
                         agentConfirm={t('bookshelf.deleteConfirmAgent', { title: entry.title })}
                         onClick={() => setPendingDelete(entry)}

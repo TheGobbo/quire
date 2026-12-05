@@ -583,4 +583,84 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('propagates structured QuireError codes from /api/upload, /api/close, /mcp HTTP errors and maps can_write_host_library', async () => {
+    const lanClient = new LocalHttpQuireClient('http://192.168.1.42:7420', {
+      mode: 'local_native',
+      version: '2026.12.01',
+      lan_enabled: true,
+      can_override_compile_limit: false,
+      can_write_host_library: false,
+      local_mcp_url: 'http://127.0.0.1:7420/mcp',
+    });
+    expect(lanClient.info.capabilities.canWriteHostLibrary).toBe(false);
+    expect(lanClient.info.capabilities.canOverrideCompileLimit).toBe(false);
+
+    const hostLanClient = new LocalHttpQuireClient('http://127.0.0.1:7420', {
+      mode: 'local_native',
+      version: '2026.12.01',
+      lan_enabled: true,
+      can_override_compile_limit: true,
+      can_write_host_library: true,
+      local_mcp_url: 'http://127.0.0.1:7420/mcp',
+    });
+    expect(hostLanClient.info.capabilities.canWriteHostLibrary).toBe(true);
+
+    let uploadAttempt = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string };
+        if (req.method === 'initialize') {
+          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+            'Mcp-Session-Id': 'sid-coded',
+          });
+        }
+        return jsonResponse({ error: 'Host header is forbidden', code: 'forbidden' }, 403);
+      }
+      if (url.includes('/api/upload')) {
+        uploadAttempt += 1;
+        if (uploadAttempt === 1) {
+          return jsonResponse(
+            { error: 'request body exceeds 134217728 byte limit', code: 'payload_too_large' },
+            413,
+          );
+        }
+        return jsonResponse({ error: 'empty upload body', code: 'invalid_input' }, 400);
+      }
+      if (url.endsWith('/api/close')) {
+        return jsonResponse({ error: 'server busy', code: 'server_busy' }, 503);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      await expect(client.importEpub('huge.epub', new Uint8Array([1]))).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'payload_too_large',
+      });
+      await expect(client.importPdf('empty.pdf', new Uint8Array())).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'invalid_input',
+      });
+      await expect(client.closeProject()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'server_busy',
+      });
+      await expect(client.inspectStructure()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'forbidden',
+      });
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

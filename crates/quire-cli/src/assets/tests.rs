@@ -736,3 +736,152 @@ fn install_craft_asset_rejects_embedded_session_collision_until_overwrite() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
+    let tmp = std::env::temp_dir().join(format!(
+        "quire-ntfs-apfs-collision-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+    let mut lib_ids = HashSet::new();
+
+    let svg_a = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#111"/></svg>"##;
+    let svg_b = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="#900"/></svg>"##;
+
+    // Install NFC "café" in ornaments.
+    lib.install_craft_asset_bytes(
+        &mut session,
+        &mut lib_ids,
+        "ornaments",
+        "caf\u{00E9}",
+        "cafe.svg",
+        svg_a.to_vec(),
+        false,
+    )
+    .expect("install NFC craft asset");
+
+    // NFD + uppercase "CAFE\u{0301}" in the SAME category must collide without overwrite.
+    let same_cat_err = lib
+        .install_craft_asset_bytes(
+            &mut session,
+            &mut lib_ids,
+            "ornaments",
+            "CAFE\u{0301}",
+            "cafe.svg",
+            svg_b.to_vec(),
+            false,
+        )
+        .expect_err("case/NFD variant in same category must conflict");
+    assert!(
+        matches!(same_cat_err, HostOpError::Conflict(_)),
+        "{same_cat_err:?}"
+    );
+
+    // Case/NFD variant in a DIFFERENT category must also collide across the shared craft namespace.
+    let cross_cat_err = lib
+        .install_craft_asset_bytes(
+            &mut session,
+            &mut lib_ids,
+            "pages",
+            "Cafe\u{0301}",
+            "cafe.svg",
+            svg_b.to_vec(),
+            false,
+        )
+        .expect_err("case/NFD variant across categories must fail");
+    assert!(
+        matches!(cross_cat_err, HostOpError::InvalidInput(_)),
+        "{cross_cat_err:?}"
+    );
+
+    // Overwriting with a new case variant replaces cleanly without leaving duplicate files or
+    // deleting the newly written file, AND sibling sessions drop the superseded case ID (M2).
+    let mut sibling = session_with_project();
+    let mut sibling_ids = HashSet::new();
+    let rev1 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, 0);
+    assert!(
+        sibling
+            .get_asset(&AssetId("caf\u{00E9}".to_string()))
+            .is_some()
+    );
+
+    lib.install_craft_asset_bytes(
+        &mut session,
+        &mut lib_ids,
+        "ornaments",
+        "Caf\u{00E9}",
+        "cafe.svg",
+        svg_b.to_vec(),
+        true,
+    )
+    .expect("overwrite case variant cleanly");
+    assert_eq!(lib.list().ornaments, vec!["Caf\u{00E9}"]);
+    let rev2 = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev1);
+    assert!(
+        sibling
+            .get_asset(&AssetId("caf\u{00E9}".to_string()))
+            .is_none(),
+        "sibling session must drop superseded case ID after overwrite"
+    );
+    assert_eq!(
+        sibling
+            .get_asset(&AssetId("Caf\u{00E9}".to_string()))
+            .map(|(_, b)| b),
+        Some(svg_b.as_slice()),
+        "sibling session must receive the new canonical ID"
+    );
+    assert!(
+        session
+            .get_asset(&AssetId("caf\u{00E9}".to_string()))
+            .is_none(),
+        "installing session must not retain superseded case ID"
+    );
+
+    // Removing the new ID cleans both sessions completely.
+    lib.remove_asset(&mut session, &mut lib_ids, "ornaments", "Caf\u{00E9}")
+        .expect("remove overwritten craft asset");
+    let _ = lib.sync_craft_assets_into(&mut sibling, &mut sibling_ids, rev2);
+    assert!(
+        sibling
+            .get_asset(&AssetId("Caf\u{00E9}".to_string()))
+            .is_none()
+    );
+    assert!(
+        sibling
+            .get_asset(&AssetId("caf\u{00E9}".to_string()))
+            .is_none()
+    );
+
+    // Fonts fold case + NFC collisions, name the stored file on conflict, and remove symmetrically (L5).
+    let regular = BUNDLED_LIBERATION_SERIF[0].to_vec();
+    lib.install_font_bytes(&mut session, "Caf\u{00E9}.TTF", regular.clone(), false)
+        .expect("install NFC font");
+    let font_err = lib
+        .install_font_bytes(&mut session, "cafe\u{0301}.ttf", regular.clone(), false)
+        .expect_err("NFD lowercase font must conflict");
+    assert!(font_err.contains("already exists"), "{font_err:?}");
+    let stored_font_name = lib.list().fonts[0].clone();
+    assert!(
+        font_err.contains(&stored_font_name),
+        "font collision error should name the existing file {stored_font_name:?}: {font_err:?}"
+    );
+    let (removed, _) = lib
+        .remove_asset(&mut session, &mut lib_ids, "fonts", "cafe\u{0301}.ttf")
+        .expect("case-folded font removal");
+    assert!(removed, "font removal must fold case + NFC symmetrically");
+    assert!(lib.list().fonts.is_empty());
+
+    // ThemeCssStore::delete maps non-regular files to InvalidInput, matching write (L6).
+    let dir_as_css = tmp.join("theme-dir");
+    fs::create_dir_all(&dir_as_css).unwrap();
+    let theme_store = ThemeCssStore::new(dir_as_css);
+    assert!(matches!(
+        theme_store.delete(),
+        Err(ThemeCssError::InvalidInput(_))
+    ));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

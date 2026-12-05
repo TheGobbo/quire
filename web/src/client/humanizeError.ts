@@ -1,5 +1,12 @@
-import { QuireError, type MemoryProfile } from '@/client/types';
-import { defaultTranslator, type Translate } from '@/i18n';
+import {
+  QuireError,
+  type ImageRole,
+  type ImpositionFormat,
+  type MemoryProfile,
+  type StructuredWarning,
+  type WarningDetail,
+} from '@/client/types';
+import { defaultTranslator, type I18nContextValue, type Translate } from '@/i18n';
 
 export { QuireError };
 
@@ -213,6 +220,18 @@ function extractVolumeIdFromText(raw: string): string {
   return m ? m[1] : '?';
 }
 
+function humanizeForbiddenError(raw: string, t: Translate): string {
+  if (/register_font/i.test(raw)) return t('errors.lanHostOnlyFont');
+  if (/register_asset/i.test(raw)) return t('errors.lanHostOnlyAsset');
+  if (/local_assets\s+remove/i.test(raw)) return t('errors.lanHostOnlyAssetRemove');
+  if (/bookshelf\s+save/i.test(raw)) return t('errors.lanHostOnlyBookshelfSave');
+  if (/bookshelf\s+delete/i.test(raw)) return t('errors.lanHostOnlyBookshelfDelete');
+  if (/compile[- ]limit|set_compile_limit/i.test(raw)) return t('errors.lanHostOnlyCompileLimit');
+  if (/theme\s+css|theme\.css/i.test(raw)) return t('errors.lanDisabledThemeCss');
+  if (/shutdown/i.test(raw)) return t('errors.lanDisabledShutdown');
+  return t('errors.lanHostOnlyGeneric');
+}
+
 function classifyByQuireCode(
   err: QuireError,
   raw: string,
@@ -220,6 +239,22 @@ function classifyByQuireCode(
   generic: (message: string, localized?: boolean) => HumanError,
 ): HumanError | null {
   switch (err.code) {
+    case 'forbidden':
+      return generic(humanizeForbiddenError(raw, t));
+    case 'payload_too_large': {
+      const m = /request body exceeds (\d+) byte limit/i.exec(raw);
+      if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
+      return generic(t('errors.payloadTooLarge'));
+    }
+    case 'session_expired':
+      return generic(t('errors.sessionExpired'));
+    case 'server_busy':
+      if (/concurrent|memory limit|storage budget|too many concurrent/i.test(raw)) {
+        return generic(t('errors.tooManyConnections'));
+      }
+      return generic(t('errors.serverBusy'));
+    case 'request_timeout':
+      return generic(t('errors.requestTimeout'));
     case 'volume_too_large': {
       const oversize: OversizeDetails | null = err.oversize
         ? {
@@ -299,13 +334,13 @@ function classifyByQuireCode(
     case 'impose_failed': {
       if (/empty|no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
       if (/encrypted/i.test(raw)) return generic(t('errors.pdfEncrypted'));
-      const cause =
-        /invalid imposition option|page_range|custom_signatures|sheet_width|sheet_height|sheets_per_signature|creep|signature_index/i.test(
-          raw,
-        )
-          ? t('errors.imposeCauseInvalidOption')
-          : t('errors.inspectDetails');
-      return generic(t('errors.imposeFailed', { cause }));
+      return generic(t('errors.imposeFailed', { cause: t('errors.inspectDetails') }));
+    }
+    case 'invalid_input': {
+      if (/signature_index\s+must\s+be\s*>=\s*1/i.test(raw)) {
+        return generic(t('errors.signatureIndexMin'));
+      }
+      return null;
     }
     default:
       return null;
@@ -355,6 +390,12 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
   }
   if (/HTTP 503/i.test(raw)) {
     return generic(t('errors.tooManyConnections'));
+  }
+  if (/restricted to the host machine|disabled in --lan mode/i.test(raw)) {
+    return generic(humanizeForbiddenError(raw, t));
+  }
+  if (/request timed out/i.test(raw)) {
+    return generic(t('errors.requestTimeout'));
   }
   if (/no project loaded/i.test(raw)) return generic(t('errors.noProject'));
   let m = /physical volume (\d+) not found/i.exec(raw);
@@ -508,13 +549,321 @@ export function humanizeWarningText(raw: string, t: Translate = defaultTranslato
       ? `${cleanCell.slice(0, -1)}, ${cellDim})`
       : `${cleanCell} (${cellDim})`;
     return pct
-      ? t('warn.pagesScaledTo', { page: pageDim, cell: cellLabel, pct })
+      ? t('warn.pagesScaledTo', { page: pageDim, cell: cellLabel, pct: pct.replace(/%$/, '') })
       : t('warn.pagesWillScale', { page: pageDim, cell: cellLabel });
   }
   const cleaned = stripToolHints(raw, t)
     .replace(/\bcollation_marks\b/g, t('impose.collationMarks'))
     .trim();
   return sentence(cleaned);
+}
+
+/** I18n capabilities needed to format structured core warnings with locale numbers and plurals. */
+export type WarningI18n = Pick<I18nContextValue, 't' | 'tp'> &
+  Partial<Pick<I18nContextValue, 'formatNumber'>>;
+
+function formatImpositionFormatName(format: ImpositionFormat, t: Translate): string {
+  switch (format) {
+    case 'folio':
+      return t('impose.formatFolioShort');
+    case 'quarto':
+      return t('impose.formatQuartoShort');
+    case 'octavo':
+      return t('impose.formatOctavoShort');
+    case 'sextodecimo':
+      return t('impose.formatSextodecimoShort');
+  }
+}
+
+function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
+  switch (role) {
+    case 'title_page':
+      return t('images.roleTitlePage');
+    case 'divider_page':
+      return t('images.roleDividerPage');
+    case 'end_page':
+      return t('images.roleEndPage');
+    case 'scene_break':
+      return t('images.roleSceneBreak');
+    case 'drop_cap':
+      return t('images.roleDropCap');
+    case 'illustration':
+      return t('images.actions');
+  }
+}
+
+function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
+  const { t, tp } = i18n;
+  const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
+  const f1 = (n: number) => (Number.isFinite(n) ? fmt(n, 1, 1) : String(n));
+  const fi = (n: number) => (Number.isFinite(n) ? fmt(n, 0) : String(n));
+
+  switch (detail.kind) {
+    case 'trim_marks_suppressed':
+      return t('warn.trimMarksOmitted');
+    case 'pages_scaled_down': {
+      const page = `${f1(detail.page_w_mm)}×${f1(detail.page_h_mm)} mm`;
+      const cellDim = `${f1(detail.cell_w_mm)}×${f1(detail.cell_h_mm)} mm`;
+      let cell = cellDim;
+      if (detail.format) {
+        const fmtLabel = formatImpositionFormatName(detail.format, t);
+        // Collapse double parentheticals like "Folio (2-up) (148.5×210.0 mm)" into one.
+        cell = /\([^)]+\)$/.test(fmtLabel)
+          ? `${fmtLabel.slice(0, -1)}, ${cellDim})`
+          : `${fmtLabel} (${cellDim})`;
+      }
+      return detail.scale_percent != null
+        ? t('warn.pagesScaledTo', { page, cell, pct: f1(detail.scale_percent) })
+        : t('warn.pagesWillScale', { page, cell });
+    }
+    case 'inner_gutter_narrow':
+      return t('warn.innerGutterNarrow', {
+        inner: f1(detail.inner_mm),
+        spine: f1(detail.spine_mm),
+        recommended: f1(detail.recommended_mm),
+      });
+    case 'outer_margins_narrow':
+      return t('warn.outerMarginsNarrow', {
+        outer: f1(detail.outer_mm),
+        top: f1(detail.top_mm),
+        bottom: f1(detail.bottom_mm),
+        min: f1(detail.min_mm),
+      });
+    case 'missing_glyphs':
+      return detail.samples
+        ? tp('warn.missingGlyphs', detail.distinct_count, {
+            count: fi(detail.distinct_count),
+            samples: detail.samples,
+          })
+        : tp('warn.missingGlyphsGeneric', detail.distinct_count, {
+            count: fi(detail.distinct_count),
+          });
+    case 'font_fallback':
+      return t('warn.fontFallback', {
+        font: detail.requested_font,
+        loaded: detail.loaded_fonts,
+      });
+    case 'drop_cap_font_fallback':
+      return t('warn.dropCapFontFallback', { font: detail.requested_font });
+    case 'drop_cap_cursive_skipped':
+      return t('warn.dropCapCursiveSkipped');
+    case 'font_missing_style_face':
+      return detail.italic
+        ? t('warn.fontMissingItalic', { font: detail.font_family })
+        : t('warn.fontMissingBold', { font: detail.font_family });
+    case 'unreadable_layout_asset':
+      if (detail.role === 'drop_cap' && detail.letter) {
+        return t('warn.unreadableWoodcutInitial', {
+          asset: detail.asset_id,
+          letter: detail.letter,
+        });
+      }
+      return t('warn.unreadableLayoutAsset', {
+        role: layoutAssetRoleLabel(detail.role, t),
+        asset: detail.asset_id,
+      });
+    case 'creep_excessive':
+      return t('warn.creepExcessive', {
+        creep: f1(detail.creep_mm),
+        margin: f1(detail.margin_inner_mm),
+      });
+    case 'page_range_duplicates':
+      return detail.sample_pages.length > 0
+        ? tp('warn.pageRangeDuplicates', detail.duplicate_count, {
+            count: fi(detail.duplicate_count),
+            pages: detail.sample_pages.map(String).join(', '),
+          })
+        : tp('warn.pageRangeDuplicatesGeneric', detail.duplicate_count, {
+            count: fi(detail.duplicate_count),
+          });
+    case 'page_range_invalid':
+      switch (detail.reason) {
+        case 'out_of_bounds': {
+          const limit = detail.limit ?? 0;
+          return tp('warn.pageRangeOutOfBounds', limit, { count: fi(limit) });
+        }
+        case 'too_many_pages':
+          return t('warn.pageRangeTooManyPages', { limit: fi(detail.limit ?? 0) });
+        case 'invalid':
+          return t('warn.pageRangeInvalid');
+      }
+      break;
+    case 'custom_signatures_short':
+      return tp('warn.customSignaturesShort', detail.requested_sheets, {
+        count: fi(detail.requested_sheets),
+        needed: fi(detail.needed_sheets),
+      });
+    case 'custom_signatures_extra':
+      return tp('warn.customSignaturesExtra', detail.extra_sheets, {
+        count: fi(detail.extra_sheets),
+        requested: fi(detail.requested_sheets),
+        blanks: fi(detail.extra_blank_pages),
+        needed: fi(detail.needed_sheets),
+      });
+    case 'leading_blanks_verso_start':
+      return tp('warn.leadingBlanksVersoStart', detail.leading_blank_pages, {
+        count: fi(detail.leading_blank_pages),
+      });
+    case 'sheet_orientation_mismatch':
+      return t('warn.sheetOrientationMismatch', {
+        format: formatImpositionFormatName(detail.format, t),
+        sheet: `${f1(detail.sheet_w_mm)}×${f1(detail.sheet_h_mm)} mm`,
+        page: `${f1(detail.page_w_mm)}×${f1(detail.page_h_mm)} mm`,
+      });
+    case 'spine_thick':
+      return detail.is_pdf
+        ? t('warn.spineThickPdf', {
+            spine: f1(detail.spine_mm),
+            limit: f1(detail.limit_mm),
+          })
+        : t('warn.spineThickEpub', {
+            spine: f1(detail.spine_mm),
+            limit: f1(detail.limit_mm),
+          });
+    case 'collation_marks_dense':
+      return t('warn.collationMarksDense', {
+        count: fi(detail.signatures),
+        threshold: fi(detail.threshold),
+      });
+    case 'vertical_writing_fallback':
+      return detail.right_bound
+        ? t('warn.verticalWritingFallbackRtl')
+        : t('warn.verticalWritingFallback');
+    case 'static_index_pages':
+      return t('warn.staticIndexPages', { title: detail.title });
+    case 'line_overflow': {
+      const margin = detail.side === 'left' ? t('warn.marginLeft') : t('warn.marginRight');
+      return detail.clipped
+        ? t('warn.lineOverflowClipped', {
+            page: String(detail.page),
+            margin,
+            mm: f1(detail.overflow_mm),
+            snippet: detail.snippet,
+          })
+        : t('warn.lineOverflow', {
+            page: String(detail.page),
+            margin,
+            mm: f1(detail.overflow_mm),
+            snippet: detail.snippet,
+          });
+    }
+    case 'line_overflow_summary':
+      return tp('warn.lineOverflowMore', detail.additional_pages, {
+        count: fi(detail.additional_pages),
+      });
+    case 'source_pdf_damaged':
+      if (detail.page != null) {
+        return t('warn.sourcePdfMissingPageContent', { page: String(detail.page) });
+      }
+      if (detail.missing_pages != null) {
+        return tp('warn.sourcePdfDamagedMissingPages', detail.missing_pages, {
+          count: fi(detail.missing_pages),
+        });
+      }
+      return t('warn.sourcePdfDamaged');
+    case 'source_pdf_unflattened_annotations':
+      return tp('warn.sourcePdfUnflattenedAnnotations', detail.count, {
+        page: String(detail.page),
+        count: fi(detail.count),
+      });
+    case 'source_pdf_undecodable_streams':
+      return tp('warn.sourcePdfUndecodableStreams', detail.count, {
+        page: String(detail.page),
+        count: fi(detail.count),
+      });
+    case 'mixed_page_sizes':
+      return t('warn.mixedPageSizes', {
+        minW: f1(detail.min_w_mm),
+        maxW: f1(detail.max_w_mm),
+        minH: f1(detail.min_h_mm),
+        maxH: f1(detail.max_h_mm),
+      });
+    case 'dropped_content':
+      return t('warn.droppedContent', { detail: detail.detail });
+    case 'epub_drm_detected':
+      return t('warn.epubDrmDetected');
+    case 'epub_duplicate_archive_entry':
+      return t('warn.epubDuplicateArchiveEntry', { entry: detail.entry });
+    case 'epub_legacy_encoding':
+      return t('warn.epubLegacyEncoding', { path: detail.path });
+    case 'epub_duplicate_spine_item':
+      return t('warn.epubDuplicateSpineItem', { idref: detail.idref });
+    case 'epub_missing_spine_file':
+      return t('warn.epubMissingSpineFile', { path: detail.path });
+    case 'epub_language_mismatch':
+      return t('warn.epubLanguageMismatch', {
+        opf: detail.opf_lang,
+        xhtml: detail.xhtml_lang,
+      });
+    case 'epub_rtl_direction_conflict':
+      return t('warn.epubRtlDirectionConflict');
+    case 'epub_title_truncated':
+      return t('warn.epubTitleTruncated', {
+        original: fi(detail.original_len),
+        max: fi(detail.max_len),
+      });
+    case 'epub_unrecognized_direction':
+      return t('warn.epubUnrecognizedDirection', { value: detail.value });
+    case 'epub_unrecognized_writing_mode':
+      return t('warn.epubUnrecognizedWritingMode', { value: detail.value });
+    case 'epub_malformed_data_image':
+      return t('warn.epubMalformedDataImage', { path: detail.path });
+    case 'epub_remote_image_omitted':
+      return t('warn.epubRemoteImageOmitted', { path: detail.path, url: detail.url });
+    case 'epub_missing_image':
+      return t('warn.epubMissingImage', { path: detail.path, image: detail.image_path });
+    case 'book_rtl_direction_mismatch':
+      return t('warn.bookRtlDirectionMismatch', { lang: detail.lang, id: String(detail.volume_id) });
+    case 'book_rtl_text_direction_mismatch':
+      return t('warn.bookRtlTextDirectionMismatch', { lang: detail.lang });
+    case 'body_script_direction_mismatch':
+      return detail.rtl_text
+        ? t('warn.bodyScriptRtlInLtr', {
+            rtl: fi(detail.rtl_letters),
+            ltr: fi(detail.ltr_letters),
+          })
+        : t('warn.bodyScriptLtrInRtl', {
+            ltr: fi(detail.ltr_letters),
+            rtl: fi(detail.rtl_letters),
+          });
+    case 'text_page_direction_mismatch':
+      return detail.rtl_text ? t('warn.textRtlPageLtr') : t('warn.textLtrPageRtl');
+    case 'book_cjk_default_ltr':
+      return t('warn.bookCjkDefaultLtr', { lang: detail.lang });
+    case 'plate_caption_long':
+      return t('warn.plateCaptionLong', { asset: detail.asset_id });
+    case 'unreadable_image':
+      return t('warn.unreadableImage', {
+        asset: detail.asset_id,
+        chapter: detail.chapter_title,
+      });
+    case 'svg_ignores_raster_settings':
+      return t('warn.svgIgnoresRasterSettings', { asset: detail.asset_id });
+    case 'unassigned_chapters':
+      return tp('warn.unassignedChapters', detail.count, { count: fi(detail.count) });
+    case 'nudge_same_page_skipped':
+      return tp('warn.nudgeSamePageSkipped', detail.after_count, {
+        before: fi(detail.before_count),
+        after: fi(detail.after_count),
+      });
+  }
+  const _exhaustive: never = detail;
+  return String(_exhaustive);
+}
+
+/**
+ * Formats a `StructuredWarning` in the active UI locale using its core-typed `detail` payload,
+ * locale number formatting, and plural rules; falls back to `humanizeWarningText` when a warning
+ * has no structured detail (e.g. an older host or an unclassified message).
+ */
+export function formatStructuredWarning(
+  warn: Pick<StructuredWarning, 'code' | 'message' | 'detail'>,
+  i18n: WarningI18n = defaultTranslator,
+): string {
+  if (warn.detail) {
+    return formatWarningDetail(warn.detail, i18n);
+  }
+  return humanizeWarningText(warn.message, i18n.t);
 }
 
 /**

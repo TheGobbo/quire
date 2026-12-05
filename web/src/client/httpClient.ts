@@ -64,6 +64,7 @@ interface RawApiInfo {
   auth_required?: boolean;
   can_shutdown?: boolean;
   can_override_compile_limit?: boolean;
+  can_write_host_library?: boolean;
   lan_enabled?: boolean;
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
@@ -126,20 +127,6 @@ function buildHttpQuireError(raw: string, fallback: string, messagePrefix?: stri
   return new Error(messagePrefix ? `${messagePrefix}${fallback}` : fallback);
 }
 
-function extractHttpErrorMessage(raw: string, fallback: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  try {
-    const parsed = JSON.parse(trimmed) as { error?: unknown };
-    if (typeof parsed?.error === 'string' && parsed.error.trim()) {
-      return parsed.error.trim();
-    }
-  } catch {
-    // Plain-text response body.
-  }
-  return trimmed;
-}
-
 export class LocalHttpQuireClient implements QuireClient {
   private sessionId: string | null = null;
   private initSessionPromise: Promise<void> | null = null;
@@ -189,6 +176,7 @@ export class LocalHttpQuireClient implements QuireClient {
   private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
     const lanEnabled = Boolean(raw?.lan_enabled);
     const canOverrideCompileLimit = raw?.can_override_compile_limit ?? !lanEnabled;
+    const canWriteHostLibrary = raw?.can_write_host_library ?? canOverrideCompileLimit;
     return {
       mode: 'local_native',
       version: raw?.version ?? APP_VERSION,
@@ -200,6 +188,7 @@ export class LocalHttpQuireClient implements QuireClient {
         canShutdown: Boolean(raw?.can_shutdown),
         draftRecovery: true,
         canOverrideCompileLimit,
+        canWriteHostLibrary,
         lanEnabled,
       },
       authRequired: Boolean(raw?.auth_required),
@@ -349,8 +338,7 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok && resp.status !== 404) {
       const raw = await resp.text().catch(() => resp.statusText);
-      const detail = extractHttpErrorMessage(raw, resp.statusText);
-      throw new Error(`Close project failed (${resp.status}): ${detail}`);
+      throw buildHttpQuireError(raw, resp.statusText, `Close project failed (${resp.status}): `);
     }
   }
 
@@ -397,8 +385,7 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isSessionExpiredError(resp.status, errText) && method !== 'initialize') {
         return { sessionExpired: true, expiredSessionId: sentSid };
       }
-      const detail = extractHttpErrorMessage(errText, resp.statusText);
-      throw new Error(`HTTP ${resp.status}: ${detail}`);
+      throw buildHttpQuireError(errText, resp.statusText, `HTTP ${resp.status}: `);
     }
     const data = (await resp.json()) as JsonRpcResponse;
     if (data.error) {
@@ -515,8 +502,7 @@ export class LocalHttpQuireClient implements QuireClient {
         await this.initializeSession(sentSid);
         return this.uploadFile(filename, bytes, false);
       }
-      const detail = extractHttpErrorMessage(raw, resp.statusText);
-      throw new Error(`Upload failed (${resp.status}): ${detail}`);
+      throw buildHttpQuireError(raw, resp.statusText, `Upload failed (${resp.status}): `);
     }
     const json = (await resp.json()) as { upload_id: string };
     return json.upload_id;

@@ -80,9 +80,30 @@ fn session_err(err: SessionError) -> JsValue {
     }
 }
 
+fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+    // Use `from_slice` across `quire-wasm` to share the single `serde_json` slice reader already
+    // compiled into `quire-core::archive` (keeping WASM size minimal).
+    let mut de = serde_json::Deserializer::from_slice(raw.as_bytes());
+    let parsed: T = serde_path_to_error::deserialize(&mut de).map_err(|err| {
+        let path = err.path().to_string();
+        let inner = err.into_inner();
+        if path.is_empty() || path == "." {
+            inner.to_string()
+        } else {
+            format!("field '{path}': {inner}")
+        }
+    })?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(parsed)
+}
+
 fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
     serde_json::from_slice(raw.as_bytes())
         .map_err(|e| create_quire_error("invalid_input", &e.to_string(), ""))
+}
+
+fn parse_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
+    deserialize_json_with_path(raw).map_err(|msg| create_quire_error("invalid_input", &msg, ""))
 }
 
 fn parse_scope(scope_node_ids_json: Option<String>) -> Result<Option<Vec<NodeId>>, JsValue> {
@@ -523,7 +544,7 @@ impl WasmQuireSession {
     }
 
     pub fn set_imposition(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ImpositionPatch = parse_json(patch_json)?;
+        let patch: ImpositionPatch = parse_json_with_path(patch_json)?;
         let view = self
             .inner
             .set_imposition(volume_id, patch)
@@ -583,7 +604,11 @@ impl WasmQuireSession {
         self.inner
             .compiled_pdf(volume_id)
             .map(|b| b.to_vec())
-            .ok_or_else(|| JsValue::from_str("volume has not been compiled yet"))
+            .ok_or_else(|| {
+                session_err(SessionError::InvalidInput(
+                    "volume has not been compiled yet".into(),
+                ))
+            })
     }
 
     /// Imposes a volume (or a single 1-based `signature_index`) and returns full metadata JSON
@@ -617,8 +642,8 @@ impl WasmQuireSession {
     /// Computes live sheet geometry, marks, signature plan, creep ladder, and summary from Rust
     /// so the Studio UI shares a single source of truth with the PDF imposer.
     pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
-        let spec: ImpositionSpec = parse_json(spec_json)?;
-        let query: ImpositionPreviewQuery = parse_json(query_json)?;
+        let spec: ImpositionSpec = parse_json_with_path(spec_json)?;
+        let query: ImpositionPreviewQuery = parse_json_with_path(query_json)?;
         let result = preview_imposition(&spec, &query)
             .map_err(|e| create_quire_error("invalid_input", &e, ""))?;
         serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
@@ -629,9 +654,13 @@ impl WasmQuireSession {
             Some((vid, bytes)) if vid == volume_id => Ok(bytes),
             Some(other) => {
                 self.last_imposed = Some(other);
-                Err(JsValue::from_str("volume has not been imposed yet"))
+                Err(session_err(SessionError::InvalidInput(
+                    "volume has not been imposed yet".into(),
+                )))
             }
-            None => Err(JsValue::from_str("volume has not been imposed yet")),
+            None => Err(session_err(SessionError::InvalidInput(
+                "volume has not been imposed yet".into(),
+            ))),
         }
     }
 
@@ -695,5 +724,32 @@ impl WasmQuireSession {
 impl Default for WasmQuireSession {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_type_errors_name_offending_imposition_fields() {
+        for (raw, expected_field) in [
+            (r#"{"creep_mode":123}"#, "creep_mode"),
+            (r#"{"flip_edge":true}"#, "flip_edge"),
+            (r#"{"format":42}"#, "format"),
+        ] {
+            let patch_err = deserialize_json_with_path::<ImpositionPatch>(raw)
+                .expect_err("wrong-typed patch must fail");
+            assert!(
+                patch_err.contains(expected_field),
+                "ImpositionPatch error must name '{expected_field}': {patch_err}"
+            );
+            let spec_err = deserialize_json_with_path::<ImpositionSpec>(raw)
+                .expect_err("wrong-typed spec must fail");
+            assert!(
+                spec_err.contains(expected_field),
+                "ImpositionSpec error must name '{expected_field}': {spec_err}"
+            );
+        }
     }
 }

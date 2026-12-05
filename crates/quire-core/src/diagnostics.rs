@@ -12,13 +12,18 @@ use crate::images::{
 };
 use crate::impose::{
     ImpositionSpec, SignaturePlan, creep_excessive_warning, imposition_plan_warnings,
-    parse_page_range, plan_signatures_for_document,
+    parse_page_range, plan_signatures_for_document, sheet_orientation_mismatch_warning,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
     NodeId, PageDirection, PdfSourceInfo, PhysicalBook, TextDirection, Work,
 };
 use crate::structure::estimate_spine_thickness_mm;
+
+pub use crate::warning_classify::{
+    OverflowSide, PageRangeErrorKind, StructuredWarning, WarningCode, WarningDetail,
+    classify_warning, classify_warnings,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -82,105 +87,6 @@ pub struct SpecialPageMarker {
     pub title: String,
 }
 
-/// Machine-readable warning classification emitted alongside human-readable warning strings
-/// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum WarningCode {
-    TrimMarksSuppressed,
-    PagesScaledDown,
-    InnerGutterNarrow,
-    OuterMarginsNarrow,
-    MissingGlyphs,
-    CreepExcessive,
-    PageRangeApplied,
-    PageRangeInvalid,
-    CustomSignaturesMismatch,
-    SpineThick,
-    CollationMarksDense,
-    VerticalWritingFallback,
-    StaticIndexPages,
-    LineOverflow,
-    SourcePdfDamaged,
-    MixedPageSizes,
-    DroppedContent,
-    General,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct StructuredWarning {
-    pub code: WarningCode,
-    pub message: String,
-}
-
-/// Classifies an engine warning string into a structured `(WarningCode, message)` pair.
-/// Messages that embed arbitrary user text (line overflow snippets, chapter titles) are matched
-/// by their fixed prefixes first so book text can never hijack another warning code.
-pub fn classify_warning(raw: &str) -> StructuredWarning {
-    let low = raw.to_ascii_lowercase();
-    let code = if (low.starts_with("page ") && low.contains(": line overflows "))
-        || (low.starts_with("… and ") && low.contains("with line overflows"))
-    {
-        WarningCode::LineOverflow
-    } else if low.starts_with("node ")
-        && low.contains("appears to contain static page numbers from the source edition")
-    {
-        WarningCode::StaticIndexPages
-    } else if low.starts_with("requested font '") && low.contains("is not loaded") {
-        // User-supplied font names can contain arbitrary words (e.g. "Scaled Down Sans" or
-        // "trim_marks is enabled"); match the fixed prefix before substring rules.
-        WarningCode::General
-    } else if low.starts_with("source pdf appears damaged") {
-        WarningCode::SourcePdfDamaged
-    } else if low.starts_with("source pdf contains mixed page sizes") {
-        WarningCode::MixedPageSizes
-    } else if low.starts_with("creep (") && low.contains("margin_inner_mm") {
-        WarningCode::CreepExcessive
-    } else if low.contains("trim_marks is enabled") {
-        WarningCode::TrimMarksSuppressed
-    } else if (low.contains("exceeds ") && (low.contains("scale") || low.contains("1:1")))
-        || low.contains("scaled down")
-    {
-        WarningCode::PagesScaledDown
-    } else if low.contains("inner gutter margin") {
-        WarningCode::InnerGutterNarrow
-    } else if low.contains("outer/top/bottom margins") {
-        WarningCode::OuterMarginsNarrow
-    } else if low.contains("no glyph in loaded fonts") {
-        WarningCode::MissingGlyphs
-    } else if low.contains("page_range") {
-        if low.starts_with("page_range selects ") && low.contains("duplicate page(s)") {
-            WarningCode::PageRangeApplied
-        } else {
-            WarningCode::PageRangeInvalid
-        }
-    } else if low.starts_with("custom_signatures sums to ") {
-        WarningCode::CustomSignaturesMismatch
-    } else if low.contains("estimated spine thickness") {
-        WarningCode::SpineThick
-    } else if low.contains("collation_marks enabled") {
-        WarningCode::CollationMarksDense
-    } else if low.contains("vertical-rl") || low.contains("vertical text layout") {
-        WarningCode::VerticalWritingFallback
-    } else if low.contains("may not occur inside of a paragraph and was ignored")
-        || low.contains("was ignored")
-    {
-        WarningCode::DroppedContent
-    } else {
-        WarningCode::General
-    };
-    StructuredWarning {
-        code,
-        message: raw.to_string(),
-    }
-}
-
-pub fn classify_warnings(warnings: &[String]) -> Vec<StructuredWarning> {
-    warnings.iter().map(|w| classify_warning(w)).collect()
-}
-
 /// Returns `true` for warnings that depend on the active `ImpositionSpec` / `paper_caliper_mm`
 /// and must be refreshed whenever `set_imposition` runs without a full Typst recompile.
 fn is_imposition_dependent_warning(code: WarningCode) -> bool {
@@ -189,6 +95,8 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
         WarningCode::PageRangeApplied
             | WarningCode::PageRangeInvalid
             | WarningCode::CustomSignaturesMismatch
+            | WarningCode::LeadingBlanksVersoStart
+            | WarningCode::SheetOrientationMismatch
             | WarningCode::PagesScaledDown
             | WarningCode::SpineThick
             | WarningCode::InnerGutterNarrow
@@ -226,10 +134,10 @@ pub struct BookDiagnostics {
 
 impl BookDiagnostics {
     /// Appends a warning to both `warnings` and `structured_warnings` so the two lists never diverge.
-    pub fn push_warning(&mut self, code: WarningCode, message: String) {
-        self.warnings.push(message.clone());
-        self.structured_warnings
-            .push(StructuredWarning { code, message });
+    pub fn push_warning(&mut self, message: String) {
+        let structured = classify_warning(&message);
+        self.warnings.push(message);
+        self.structured_warnings.push(structured);
     }
 }
 
@@ -476,6 +384,11 @@ pub fn analyze_document(
         warnings.push(err);
     }
     warnings.extend(imposition_plan_warnings(total_pages, imposition));
+    warnings.extend(sheet_orientation_mismatch_warning(
+        imposition,
+        Some((book.layout.trim_width_mm, book.layout.trim_height_mm)),
+        true,
+    ));
     if estimated_spine_mm > 40.0 {
         warnings.push(format!(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
@@ -597,6 +510,11 @@ pub fn analyze_pdf_document(
         warnings.push(err);
     }
     warnings.extend(imposition_plan_warnings(total_pages, imposition));
+    warnings.extend(sheet_orientation_mismatch_warning(
+        imposition,
+        Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
+        false,
+    ));
     if estimated_spine_mm > 40.0 {
         warnings.push(format!(
             "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes"
@@ -675,11 +593,22 @@ pub fn refresh_imposition_diagnostics(
         && !raw_range.trim().is_empty()
         && let Err(err) = parse_page_range(raw_range, total_pages)
     {
-        diag.push_warning(WarningCode::PageRangeInvalid, err);
+        diag.push_warning(err);
     }
     for w in imposition_plan_warnings(total_pages, imposition) {
-        let code = classify_warning(&w).code;
-        diag.push_warning(code, w);
+        diag.push_warning(w);
+    }
+    let orientation_source = match pdf_source {
+        Some(pdf_info) => (
+            Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
+            false,
+        ),
+        None => (Some((layout.trim_width_mm, layout.trim_height_mm)), true),
+    };
+    if let Some(w) =
+        sheet_orientation_mismatch_warning(imposition, orientation_source.0, orientation_source.1)
+    {
+        diag.push_warning(w);
     }
 
     if diag.estimated_spine_mm > 40.0 {
@@ -694,12 +623,12 @@ pub fn refresh_imposition_diagnostics(
                 diag.estimated_spine_mm
             )
         };
-        diag.push_warning(WarningCode::SpineThick, msg);
+        diag.push_warning(msg);
     }
 
     if let Some(pdf_info) = pdf_source {
         if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
-            diag.push_warning(WarningCode::PagesScaledDown, w);
+            diag.push_warning(w);
         }
     } else {
         if let Some(w) = creep_excessive_warning(
@@ -708,17 +637,14 @@ pub fn refresh_imposition_diagnostics(
             &diag.signature_plan,
             layout.margin_inner_mm,
         ) {
-            diag.push_warning(WarningCode::CreepExcessive, w);
+            diag.push_warning(w);
         }
         let min_safe_gutter_mm = (diag.estimated_spine_mm * 0.35 + 4.0).max(8.0);
         if layout.margin_inner_mm < min_safe_gutter_mm {
-            diag.push_warning(
-                WarningCode::InnerGutterNarrow,
-                format!(
-                    "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
-                    layout.margin_inner_mm, diag.estimated_spine_mm, min_safe_gutter_mm
-                ),
-            );
+            diag.push_warning(format!(
+                "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
+                layout.margin_inner_mm, diag.estimated_spine_mm, min_safe_gutter_mm
+            ));
         }
         let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
         if imposition.scaling_mode == crate::impose::ScalingMode::Original
@@ -726,13 +652,10 @@ pub fn refresh_imposition_diagnostics(
                 || layout.trim_height_mm > cell_avail_h + 0.2)
         {
             let cell_desc = imposition.format.layout().cell_desc_long;
-            diag.push_warning(
-                WarningCode::PagesScaledDown,
-                format!(
-                    "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
-                    layout.trim_width_mm, layout.trim_height_mm,
-                ),
-            );
+            diag.push_warning(format!(
+                "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
+                layout.trim_width_mm, layout.trim_height_mm,
+            ));
         }
     }
 }
@@ -1124,9 +1047,19 @@ mod tests {
         assert_eq!(range_too_big.code, WarningCode::PageRangeInvalid);
 
         let range_dups = classify_warning(
-            "page_range selects 2 duplicate page(s), which will print more than once",
+            "page_range selects 2 duplicate page(s) (e.g. p. 3, p. 4) which will print more than once",
         );
         assert_eq!(range_dups.code, WarningCode::PageRangeApplied);
+
+        let overflow_summary =
+            classify_warning("… and 4 more page(s) with line overflows (showing first 10)");
+        assert_eq!(overflow_summary.code, WarningCode::LineOverflow);
+        assert_eq!(
+            overflow_summary.detail,
+            Some(WarningDetail::LineOverflowSummary {
+                additional_pages: 4
+            })
+        );
 
         let creep = classify_warning(
             "creep (6.00 mm) approaches or exceeds margin_inner_mm (8.0 mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",

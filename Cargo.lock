@@ -1910,6 +1910,8 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_path_to_error",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1951,6 +1953,7 @@ dependencies = [
  "quire-import-epub",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "wasm-bindgen",
 ]
 

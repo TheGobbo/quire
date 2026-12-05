@@ -1,6 +1,6 @@
 import { CropMarks, Creep, Layers, Printer, RotateCcw, SheetFold } from '@/ui/icons';
 import { useState } from 'react';
-import { humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import type {
   CreepMode,
   DuplexMode,
@@ -16,7 +16,9 @@ import type {
   SewingMarkStyle,
   SewingMarksMode,
   SourceRotation,
+  StructuredWarning,
 } from '@/client/types';
+import { toStructuredList } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
@@ -91,7 +93,7 @@ interface BodyProps {
   /** Typeset inner margin the preview checks creep against; `null` for imported PDFs. */
   marginInnerMm: number | null;
   compiledTotalPages: number | null;
-  planWarnings: string[];
+  planWarnings: StructuredWarning[];
   resetNonce: number;
   onCustomSigsDirtyChange: (dirty: boolean) => void;
   onPageRangeDirtyChange: (dirty: boolean) => void;
@@ -122,7 +124,8 @@ function ImposeOptionsBody({
   onApplyDraft,
   guardDrafts,
 }: BodyProps) {
-  const { t, formatNumber } = useI18n();
+  const i18n = useI18n();
+  const { t, formatNumber } = i18n;
   const showPrintGuides = useStudioSelector((s) => s.showPrintGuides);
   const setShowPrintGuides = useStudioSelector((s) => s.setShowPrintGuides);
   // Bumped when a preset replaces the gatherings: both draft fields remount on their saved text.
@@ -310,7 +313,7 @@ function ImposeOptionsBody({
             data-testid="impose-options-warnings"
           >
             {planWarnings.map((w, idx) => (
-              <span key={idx}>{humanizeWarningText(w, t)}</span>
+              <span key={idx}>{formatStructuredWarning(w, i18n)}</span>
             ))}
           </div>
         )}
@@ -1021,7 +1024,10 @@ export function ImposeOptionsDialog() {
             caliperMm={volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM}
             marginInnerMm={capabilities.can_typeset && layout ? layout.margin_inner_mm : null}
             compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
-            planWarnings={volumeSettings?.warnings ?? []}
+            planWarnings={toStructuredList(
+              volumeSettings?.structured_warnings,
+              volumeSettings?.warnings,
+            )}
             resetNonce={resetNonce}
             onCustomSigsDirtyChange={setCustomSigsDirty}
             onPageRangeDirtyChange={setPageRangeDirty}

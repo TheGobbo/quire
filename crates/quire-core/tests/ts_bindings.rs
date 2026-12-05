@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS};
 
 use quire_core::diagnostics::{
-    BookDiagnostics, BreakIssueKind, ChapterMetrics, ShortTrailingPage, SpecialPageKind,
-    SpecialPageMarker, StructuredWarning, WarningCode, WidowOrphanIssue,
+    BookDiagnostics, BreakIssueKind, ChapterMetrics, OverflowSide, PageRangeErrorKind,
+    ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning, WarningCode,
+    WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChapterView, DiffSegment, EditBlockResult,
@@ -157,6 +158,9 @@ fn render_core_ts() -> String {
     export_decl::<SpecialPageKind>(&cfg, &mut out);
     export_decl::<SpecialPageMarker>(&cfg, &mut out);
     export_decl::<WarningCode>(&cfg, &mut out);
+    export_decl::<OverflowSide>(&cfg, &mut out);
+    export_decl::<PageRangeErrorKind>(&cfg, &mut out);
+    export_decl::<WarningDetail>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);

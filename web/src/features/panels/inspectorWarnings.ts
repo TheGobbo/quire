@@ -1,4 +1,4 @@
-import { humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning, type WarningI18n } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
   ChapterView,
@@ -10,6 +10,7 @@ import type {
   StructuredWarning,
   VolumeSettingsView,
   WarningCode,
+  WarningDetail,
 } from '@/client/types';
 import type { I18nContextValue } from '@/i18n';
 import type { RibbonTabId } from '@/state/studioStore';
@@ -31,14 +32,16 @@ export interface ParsedWarning {
 export interface InspectorWarning {
   code: WarningCode;
   message: string;
+  detail?: WarningDetail | null;
   uiKind?: 'oversize' | 'excluded';
 }
 
 export function warningActionsFor(
   warn: InspectorWarning,
-  t: I18nContextValue['t'],
-  opts: { creepAuto?: boolean } = {},
+  i18n: WarningI18n,
+  opts: { creepAuto?: boolean; canWriteHostLibrary?: boolean } = {},
 ): ParsedWarning {
+  const { t } = i18n;
   switch (warn.code) {
     case 'trim_marks_suppressed':
       return {
@@ -60,7 +63,7 @@ export function warningActionsFor(
       };
     case 'pages_scaled_down':
       return {
-        text: humanizeWarningText(warn.message, t),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
           {
             label: t('inspector.actTrimSize'),
@@ -85,7 +88,7 @@ export function warningActionsFor(
       };
     case 'inner_gutter_narrow':
       return {
-        text: humanizeWarningText(warn.message, t),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
           {
             label: t('inspector.actInnerMargin'),
@@ -97,20 +100,30 @@ export function warningActionsFor(
       };
     case 'missing_glyphs':
       return {
-        text: humanizeWarningText(warn.message, t),
-        actions: [
-          {
-            label: t('inspector.actFontsOrnaments'),
-            tab: 'file',
-            selector: '[data-testid="assets-upload-font"]',
-            beaconLabel: t('inspector.beaconAddFont'),
-            openAssets: true,
-          },
-        ],
+        text: formatStructuredWarning(warn, i18n),
+        actions:
+          opts.canWriteHostLibrary === false
+            ? [
+                {
+                  label: t('palette.cmd.font.beacon'),
+                  tab: 'typeset',
+                  selector: '[data-testid="select-font-family"]',
+                  beaconLabel: t('palette.cmd.font.beacon'),
+                },
+              ]
+            : [
+                {
+                  label: t('inspector.actFontsOrnaments'),
+                  tab: 'file',
+                  selector: '[data-testid="assets-upload-font"]',
+                  beaconLabel: t('inspector.beaconAddFont'),
+                  openAssets: true,
+                },
+              ],
       };
     case 'creep_excessive':
       return {
-        text: humanizeWarningText(warn.message, t),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
           {
             label: t('inspector.actAdjustCreep'),
@@ -127,7 +140,7 @@ export function warningActionsFor(
     case 'page_range_applied':
     case 'page_range_invalid':
       return {
-        text: humanizeWarningText(warn.message, t),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
           {
             label: t('inspector.actImposeOptions'),
@@ -140,7 +153,7 @@ export function warningActionsFor(
       };
     case 'custom_signatures_mismatch':
       return {
-        text: humanizeWarningText(warn.message, t),
+        text: formatStructuredWarning(warn, i18n),
         actions: [
           {
             label: t('inspector.actImposeOptions'),
@@ -151,8 +164,32 @@ export function warningActionsFor(
           },
         ],
       };
+    case 'leading_blanks_verso_start':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [
+          {
+            label: t('impose.signaturesMap'),
+            tab: 'impose',
+            selector: '[data-testid="ribbon-signatures-map"]',
+            beaconLabel: t('inspector.beaconBlankPlacement'),
+          },
+        ],
+      };
+    case 'sheet_orientation_mismatch':
+      return {
+        text: formatStructuredWarning(warn, i18n),
+        actions: [
+          {
+            label: t('impose.orientation'),
+            tab: 'impose',
+            selector: '[data-testid="sheet-orientation-control"]',
+            beaconLabel: t('inspector.beaconPortraitSheet'),
+          },
+        ],
+      };
     default:
-      return { text: humanizeWarningText(warn.message, t), actions: [] };
+      return { text: formatStructuredWarning(warn, i18n), actions: [] };
   }
 }
 
@@ -167,7 +204,10 @@ export function toStructuredList(
 }
 
 export interface EngineWarningSources {
-  structure?: Pick<StructureReport, 'import_warnings' | 'warnings'> | null;
+  structure?: Pick<
+    StructureReport,
+    'import_warnings' | 'structured_import_warnings' | 'warnings' | 'structured_warnings'
+  > | null;
   volumeSettings?: Pick<VolumeSettingsView, 'warnings' | 'structured_warnings'> | null;
   diagnostics?: Pick<BookDiagnostics, 'warnings' | 'structured_warnings'> | null;
   imposedOutput?: Pick<ImposedOutput, 'warnings' | 'structured_warnings'> | null;
@@ -188,7 +228,7 @@ export interface EngineWarningSources {
  */
 export function collectEngineWarnings(
   sources: EngineWarningSources,
-  t: I18nContextValue['t'],
+  i18n: WarningI18n,
 ): InspectorWarning[] {
   const imposedWarnings = toStructuredList(
     sources.imposedOutput?.structured_warnings,
@@ -203,23 +243,29 @@ export function collectEngineWarnings(
     sources.volumeSettings?.structured_warnings,
     sources.volumeSettings?.warnings,
   );
+  const structureImportWarnings = toStructuredList(
+    sources.structure?.structured_import_warnings,
+    sources.structure?.import_warnings,
+  );
+  const structureWarnings = toStructuredList(
+    sources.structure?.structured_warnings,
+    sources.structure?.warnings,
+  );
   const rawWarnings: InspectorWarning[] = [
     ...(sources.extra ?? []),
-    ...(sources.structure?.import_warnings ?? []).map((message) => ({
-      code: 'general' as const,
-      message,
-    })),
-    ...(sources.structure?.warnings ?? []).map((message) => ({
-      code: 'general' as const,
-      message,
-    })),
+    ...structureImportWarnings,
+    ...structureWarnings,
     ...volumeWarnings,
     ...diagWarnings.filter((w) => !(imposedScaleWarn && w.code === 'pages_scaled_down')),
     ...imposedWarnings,
   ];
   const seen = new Set<string>();
   return rawWarnings.filter((w) => {
-    const key = humanizeWarningText(w.message, t);
+    const formatted = formatStructuredWarning(w, i18n);
+    const key =
+      w.detail?.kind === 'static_index_pages'
+        ? `${w.code}:${w.detail.node_id}:${formatted}`
+        : formatted;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

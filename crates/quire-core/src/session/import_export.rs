@@ -272,6 +272,11 @@ impl QuireSession {
     ) -> Result<ImposedResult, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
+            if signature_index == Some(0) {
+                return Err(SessionError::InvalidInput(
+                    "signature_index must be >= 1".into(),
+                ));
+            }
             let is_pdf = self.project()?.is_pdf();
             if is_pdf {
                 let project = self.project()?;

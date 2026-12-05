@@ -26,11 +26,13 @@ pub use geometry::{
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
     MarkBox, MarkLine, PlacedCellGeometry, SheetGeometry, SheetMarksGeometry, SourceTurnSuggestion,
     ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry,
-    creep_excessive_warning, effective_creep_mm, preview_imposition, suggested_creep_mm,
+    creep_excessive_warning, effective_creep_mm, preview_imposition,
+    sheet_orientation_mismatch_warning, suggested_creep_mm,
 };
 pub use plan::{
-    effective_logical_pages, imposition_plan_warnings, parse_page_range, plan_signatures,
-    plan_signatures_for_document, plan_signatures_for_spec, sheet_size_slug,
+    effective_logical_pages, imposition_plan_warnings, leading_blanks_verso_warning,
+    parse_page_range, plan_signatures, plan_signatures_for_document, plan_signatures_for_spec,
+    sheet_size_slug,
 };
 pub use render::{
     ImposedResult, impose_folio_pdf, impose_loaded_pdf_with_options, impose_pdf_with_options,

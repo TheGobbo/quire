@@ -57,7 +57,8 @@ pub fn env_verbose_enabled() -> bool {
 
 /// Structured MCP error payload serialized into `_meta.quire_error`.
 /// Mirrors `quire_core::error::StructuredError` (including optional `oversize` details) while
-/// adding CLI-layer error codes (`"io_error"` and `"internal"`) that do not belong in the core.
+/// adding CLI-layer error codes (`"forbidden"`, `"asset_exists"`, `"io_error"`, and `"internal"`)
+/// that do not belong in the core.
 #[derive(Debug, Serialize)]
 pub(crate) struct McpStructuredError {
     pub code: &'static str,
@@ -92,6 +93,17 @@ impl McpToolError {
         Self {
             structured: McpStructuredError {
                 code: ErrorCode::InvalidInput.as_str(),
+                message: msg.into(),
+                causes: Vec::new(),
+                oversize: None,
+            },
+        }
+    }
+
+    fn forbidden(msg: impl Into<String>) -> Self {
+        Self {
+            structured: McpStructuredError {
+                code: "forbidden",
                 message: msg.into(),
                 causes: Vec::new(),
                 oversize: None,
@@ -173,7 +185,7 @@ fn require_host_write_allowed(
     if let Some(ctx) = http_ctx {
         ctx.peer
             .require(HostWritePolicy::HostMachineUnderLan, action)
-            .map_err(McpToolError::invalid_input)?;
+            .map_err(McpToolError::forbidden)?;
     }
     Ok(())
 }

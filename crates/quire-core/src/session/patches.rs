@@ -64,7 +64,11 @@ pub struct StructureReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_import_warnings: Vec<StructuredWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
     pub tree_truncated: bool,
     pub tree: Vec<NodeSummary>,
 }
@@ -422,4 +426,6 @@ pub struct NudgeReport {
     pub actions: Vec<NudgeAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }

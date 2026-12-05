@@ -454,7 +454,8 @@ export interface StudioActions {
 
 export type StudioStore = StudioState & StudioActions;
 
-export type I18nBridge = Pick<I18nContextValue, 't' | 'tp'>;
+export type I18nBridge = Pick<I18nContextValue, 't' | 'tp'> &
+  Partial<Pick<I18nContextValue, 'formatNumber'>>;
 
 export interface ThemeBridge {
   attachNativeThemeCss: (supported: boolean, authToken?: string) => void;

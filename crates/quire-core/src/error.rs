@@ -144,6 +144,7 @@ impl SessionError {
             Self::Import(_) => ErrorCode::ImportFailed,
             Self::PdfImport(_) => ErrorCode::PdfImportFailed,
             Self::Typeset(_) => ErrorCode::TypesetFailed,
+            Self::Impose(ImposeError::InvalidOption(_)) => ErrorCode::InvalidInput,
             Self::Impose(_) => ErrorCode::ImposeFailed,
             Self::Archive(_) => ErrorCode::ArchiveFailed,
         }
@@ -292,6 +293,10 @@ mod tests {
             ("src/error.rs", include_str!("error.rs")),
             ("src/trace.rs", include_str!("trace.rs")),
             ("src/diagnostics.rs", include_str!("diagnostics.rs")),
+            (
+                "src/warning_classify.rs",
+                include_str!("warning_classify.rs"),
+            ),
             ("src/model/work.rs", include_str!("model/work.rs")),
         ];
         for (path, src) in sources {

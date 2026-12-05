@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{StructuredWarning, WarningCode};
+use crate::diagnostics::{StructuredWarning, classify_warning};
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
     MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
@@ -13,7 +13,7 @@ use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
     primary_spine_fold_x,
 };
-use super::plan::{parse_page_range, plan_signatures_for_document};
+use super::plan::{leading_blanks_verso_warning, parse_page_range, plan_signatures_for_document};
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -427,6 +427,52 @@ pub fn creep_excessive_warning(
             "creep ({creep:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
         )
     })
+}
+
+/// Returns sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
+/// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
+/// to portrait yields a meaningfully larger placed page scale.
+pub fn sheet_orientation_mismatch_warning(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+) -> Option<String> {
+    let fmt_name = match spec.format {
+        ImpositionFormat::Quarto => "Quarto (4-up)",
+        ImpositionFormat::Sextodecimo => "Sextodecimo (16-up)",
+        ImpositionFormat::Folio | ImpositionFormat::Octavo => return None,
+    };
+    if spec.sheet_width_mm <= spec.sheet_height_mm + 0.5 {
+        return None;
+    }
+    let (raw_w, raw_h) = source_page_mm?;
+    let (page_w, page_h) = if upright_source {
+        (raw_w, raw_h)
+    } else {
+        spec.placed_source_dims(raw_w, raw_h)
+    };
+    if page_h <= page_w + 0.5 {
+        return None;
+    }
+    let (land_avail_w, land_avail_h) = spec.cell_available_mm();
+    let landscape_scale = (land_avail_w / page_w).min(land_avail_h / page_h).min(1.0);
+    if landscape_scale >= 0.999 {
+        return None;
+    }
+    let mut portrait_spec = spec.clone();
+    std::mem::swap(
+        &mut portrait_spec.sheet_width_mm,
+        &mut portrait_spec.sheet_height_mm,
+    );
+    let (port_avail_w, port_avail_h) = portrait_spec.cell_available_mm();
+    let portrait_scale = (port_avail_w / page_w).min(port_avail_h / page_h).min(1.0);
+    if portrait_scale <= landscape_scale + 0.01 {
+        return None;
+    }
+    Some(format!(
+        "{fmt_name} is configured on a landscape sheet ({:.1}×{:.1} mm) with portrait pages ({page_w:.1}×{page_h:.1} mm); switch the sheet to portrait orientation for upright folded leaves",
+        spec.sheet_width_mm, spec.sheet_height_mm
+    ))
 }
 
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
@@ -1169,14 +1215,23 @@ pub fn preview_imposition(
         max_sheets_in_sig,
         spec.format,
     );
-    let structured_warnings = query
-        .margin_inner_mm
-        .and_then(|m| creep_excessive_warning(spec, caliper, &plan, m))
-        .map(|message| StructuredWarning {
-            code: WarningCode::CreepExcessive,
-            message,
-        })
+    let mut raw_warnings = Vec::new();
+    if let Some(m) = query.margin_inner_mm
+        && let Some(msg) = creep_excessive_warning(spec, caliper, &plan, m)
+    {
+        raw_warnings.push(msg);
+    }
+    if let Some(msg) = leading_blanks_verso_warning(&plan) {
+        raw_warnings.push(msg);
+    }
+    if let Some(msg) =
+        sheet_orientation_mismatch_warning(spec, source_page_mm, query.upright_source)
+    {
+        raw_warnings.push(msg);
+    }
+    let structured_warnings = raw_warnings
         .into_iter()
+        .map(|msg| classify_warning(&msg))
         .collect();
 
     Ok(ImpositionPreviewResult {

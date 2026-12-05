@@ -5,7 +5,14 @@ import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
-import { humanizeError, humanizeMarkupError, humanizeWarningText, QuireError } from './humanizeError';
+import {
+  formatStructuredWarning,
+  humanizeError,
+  humanizeMarkupError,
+  humanizeWarningText,
+  QuireError,
+} from './humanizeError';
+import type { StructuredWarning, WarningDetail } from './types';
 
 const en = createTranslator('en', null);
 const pt = createTranslator('pt-BR', ptBrMessages);
@@ -500,6 +507,261 @@ describe('humanizeError', () => {
         expectCleanTranslated(code, res.message);
       }
     }
+  });
+
+  it('humanizes all host-only LAN refusals in plain language without raw tool names across all 5 locales', () => {
+    const lanCases = [
+      {
+        raw: 'local_assets register_font is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyFont',
+      },
+      {
+        raw: 'local_assets register_asset is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyAsset',
+      },
+      {
+        raw: 'local_assets remove is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyAssetRemove',
+      },
+      {
+        raw: 'bookshelf save is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyBookshelfSave',
+      },
+      {
+        raw: 'bookshelf delete is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyBookshelfDelete',
+      },
+      {
+        raw: 'Compile-limit override is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyCompileLimit',
+      },
+      {
+        raw: 'custom theme CSS editing is disabled in --lan mode',
+        key: 'errors.lanDisabledThemeCss',
+      },
+      {
+        raw: 'HTTP shutdown is disabled in --lan mode',
+        key: 'errors.lanDisabledShutdown',
+      },
+      {
+        raw: 'unknown host action is restricted to the host machine in --lan mode',
+        key: 'errors.lanHostOnlyGeneric',
+      },
+    ] as const;
+
+    for (const tc of lanCases) {
+      for (const input of [new QuireError(tc.raw, 'forbidden'), tc.raw]) {
+        const resEn = humanizeError(input, en.t);
+        expect(resEn.localized, tc.key).toBe(true);
+        expect(resEn.message, tc.key).toBe(en.t(tc.key));
+        expect(resEn.message, tc.key).not.toMatch(/local_assets|register_font|register_asset|set_compile_limit|bookshelf save|bookshelf delete/i);
+
+        for (const { code, tr } of NON_ENGLISH) {
+          const res = humanizeError(input, tr.t);
+          expect(res.localized, `${code}:${tc.key}`).toBe(true);
+          expect(res.message, `${code}:${tc.key}`).toBe(tr.t(tc.key));
+          expect(res.message, `${code}:${tc.key}`).not.toBe(resEn.message);
+          expect(res.message, `${code}:${tc.key}`).not.toMatch(
+            /local_assets|register_font|register_asset|set_compile_limit|bookshelf save|bookshelf delete/i,
+          );
+          expectCleanTranslated(code, res.message);
+        }
+      }
+    }
+
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      expect(humanizeError(new QuireError('body too large', 'payload_too_large'), tr.t).message, code).toBe(
+        tr.t('errors.payloadTooLarge'),
+      );
+      expect(humanizeError(new QuireError('session gone', 'session_expired'), tr.t).message, code).toBe(
+        tr.t('errors.sessionExpired'),
+      );
+      expect(humanizeError(new QuireError('too busy', 'server_busy'), tr.t).message, code).toBe(
+        tr.t('errors.serverBusy'),
+      );
+      expect(humanizeError(new QuireError('timed out', 'request_timeout'), tr.t).message, code).toBe(
+        tr.t('errors.requestTimeout'),
+      );
+      expect(
+        humanizeError(new QuireError('signature_index must be >= 1', 'invalid_input'), tr.t).message,
+        code,
+      ).toBe(tr.t('errors.signatureIndexMin'));
+    }
+  });
+
+  it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
+    const details: WarningDetail[] = [
+      { kind: 'trim_marks_suppressed' },
+      { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'folio', scale_percent: 70.7 },
+      { kind: 'pages_scaled_down', page_w_mm: 210, page_h_mm: 297, cell_w_mm: 148.5, cell_h_mm: 210, format: 'quarto', scale_percent: null },
+      { kind: 'inner_gutter_narrow', inner_mm: 12, spine_mm: 24, recommended_mm: 18 },
+      { kind: 'outer_margins_narrow', outer_mm: 6, top_mm: 10, bottom_mm: 10, min_mm: 8 },
+      { kind: 'missing_glyphs', distinct_count: 1, samples: 'U+4E2D (中)' },
+      { kind: 'missing_glyphs', distinct_count: 3, samples: 'U+4E2D (中)' },
+      { kind: 'missing_glyphs', distinct_count: 2, samples: '' },
+      { kind: 'font_fallback', requested_font: 'EB Garamond', loaded_fonts: 'Libertinus Serif' },
+      { kind: 'drop_cap_font_fallback', requested_font: 'Unifraktur' },
+      { kind: 'drop_cap_cursive_skipped' },
+      { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: false },
+      { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: true },
+      { kind: 'unreadable_layout_asset', role: 'title_page', asset_id: 'cover.png' },
+      { kind: 'unreadable_layout_asset', role: 'drop_cap', asset_id: 'init-a.png', letter: 'A' },
+      { kind: 'creep_excessive', creep_mm: 4.2, margin_inner_mm: 6.0 },
+      { kind: 'page_range_duplicates', duplicate_count: 1, sample_pages: [3] },
+      { kind: 'page_range_duplicates', duplicate_count: 2, sample_pages: [3, 4] },
+      { kind: 'page_range_duplicates', duplicate_count: 2, sample_pages: [] },
+      { kind: 'page_range_invalid', reason: 'out_of_bounds', limit: 16 },
+      { kind: 'page_range_invalid', reason: 'too_many_pages', limit: 2000 },
+      { kind: 'page_range_invalid', reason: 'invalid' },
+      { kind: 'custom_signatures_short', requested_sheets: 1, needed_sheets: 5 },
+      { kind: 'custom_signatures_short', requested_sheets: 3, needed_sheets: 5 },
+      { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 1, extra_blank_pages: 4, needed_sheets: 5 },
+      { kind: 'custom_signatures_extra', requested_sheets: 6, extra_sheets: 2, extra_blank_pages: 8, needed_sheets: 4 },
+      { kind: 'leading_blanks_verso_start', leading_blank_pages: 1 },
+      { kind: 'leading_blanks_verso_start', leading_blank_pages: 3 },
+      { kind: 'sheet_orientation_mismatch', format: 'quarto', sheet_w_mm: 297, sheet_h_mm: 210, page_w_mm: 105, page_h_mm: 148 },
+      { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: false },
+      { kind: 'spine_thick', spine_mm: 48.2, limit_mm: 45, is_pdf: true },
+      { kind: 'collation_marks_dense', signatures: 36, threshold: 30 },
+      { kind: 'vertical_writing_fallback', right_bound: false },
+      { kind: 'vertical_writing_fallback', right_bound: true },
+      { kind: 'static_index_pages', node_id: 9, title: 'Index' },
+      { kind: 'line_overflow', page: 12, overflow_mm: 2.3, clipped: false, side: 'right', snippet: 'superlongtoken' },
+      { kind: 'line_overflow', page: 14, overflow_mm: 4.5, clipped: true, side: 'left', snippet: 'anotherlongtoken' },
+      { kind: 'line_overflow_summary', additional_pages: 1 },
+      { kind: 'line_overflow_summary', additional_pages: 4 },
+      { kind: 'source_pdf_damaged' },
+      { kind: 'source_pdf_damaged', missing_pages: 1 },
+      { kind: 'source_pdf_damaged', missing_pages: 2 },
+      { kind: 'source_pdf_damaged', page: 5 },
+      { kind: 'source_pdf_unflattened_annotations', page: 3, count: 1 },
+      { kind: 'source_pdf_unflattened_annotations', page: 3, count: 2 },
+      { kind: 'source_pdf_undecodable_streams', page: 4, count: 1 },
+      { kind: 'source_pdf_undecodable_streams', page: 4, count: 3 },
+      { kind: 'mixed_page_sizes', min_w_mm: 140, max_w_mm: 210, min_h_mm: 200, max_h_mm: 297 },
+      { kind: 'dropped_content', detail: 'nested table' },
+      { kind: 'epub_drm_detected' },
+      { kind: 'epub_duplicate_archive_entry', entry: 'OEBPS/ch1.xhtml' },
+      { kind: 'epub_legacy_encoding', path: 'OEBPS/ch1.xhtml' },
+      { kind: 'epub_duplicate_spine_item', idref: 'ch1' },
+      { kind: 'epub_missing_spine_file', path: 'OEBPS/missing.xhtml' },
+      { kind: 'epub_language_mismatch', opf_lang: 'en', xhtml_lang: 'fr' },
+      { kind: 'epub_rtl_direction_conflict' },
+      { kind: 'epub_title_truncated', original_len: 1200, max_len: 500 },
+      { kind: 'epub_unrecognized_direction', value: 'btt' },
+      { kind: 'epub_unrecognized_writing_mode', value: 'sideways-lr' },
+      { kind: 'epub_malformed_data_image', path: 'OEBPS/ch1.xhtml' },
+      { kind: 'epub_remote_image_omitted', path: 'OEBPS/ch1.xhtml', url: 'https://example.test/a.png' },
+      { kind: 'epub_missing_image', path: 'OEBPS/ch1.xhtml', image_path: 'images/fig1.png' },
+      { kind: 'book_rtl_direction_mismatch', lang: 'ar', volume_id: 1 },
+      { kind: 'book_rtl_text_direction_mismatch', lang: 'ar' },
+      { kind: 'body_script_direction_mismatch', rtl_text: true, rtl_letters: 400, ltr_letters: 12 },
+      { kind: 'body_script_direction_mismatch', rtl_text: false, rtl_letters: 10, ltr_letters: 500 },
+      { kind: 'text_page_direction_mismatch', rtl_text: true },
+      { kind: 'text_page_direction_mismatch', rtl_text: false },
+      { kind: 'book_cjk_default_ltr', lang: 'ja' },
+      { kind: 'plate_caption_long', asset_id: 'fig1.png' },
+      { kind: 'unreadable_image', asset_id: 'fig2.png', chapter_title: 'Chapter 1' },
+      { kind: 'svg_ignores_raster_settings', asset_id: 'map.svg' },
+      { kind: 'unassigned_chapters', count: 1 },
+      { kind: 'unassigned_chapters', count: 2 },
+      { kind: 'nudge_same_page_skipped', before_count: 1, after_count: 1 },
+      { kind: 'nudge_same_page_skipped', before_count: 3, after_count: 3 },
+    ];
+
+    for (const detail of details) {
+      const warn: StructuredWarning = {
+        code: 'general',
+        message: 'unlocalized english fallback prose',
+        detail,
+      };
+      const enText = formatStructuredWarning(warn, en);
+      expect(enText, detail.kind).not.toBe(warn.message);
+      expect(enText, detail.kind).not.toContain('—');
+      expect(enText, detail.kind).not.toMatch(/\(s\)|\(en\)|\(n\)/);
+      for (const { code, tr } of NON_ENGLISH) {
+        const localized = formatStructuredWarning(warn, tr);
+        expect(localized, `${code}:${detail.kind}`).not.toBe(enText);
+        expect(localized, `${code}:${detail.kind}`).not.toBe(warn.message);
+        expect(localized, `${code}:${detail.kind}`).not.toContain('—');
+        expect(localized, `${code}:${detail.kind}`).not.toMatch(/\(s\)|\(en\)|\(n\)/);
+        expectCleanTranslated(code, localized);
+      }
+    }
+
+    // Locale-formatted decimals, collapsed single parenthetical, and percent spacing match Intl rules.
+    const scaledWarn: StructuredWarning = {
+      code: 'pages_scaled_down',
+      message: 'fallback',
+      detail: {
+        kind: 'pages_scaled_down',
+        page_w_mm: 210,
+        page_h_mm: 297,
+        cell_w_mm: 148.5,
+        cell_h_mm: 210,
+        format: 'folio',
+        scale_percent: 70.7,
+      },
+    };
+    expect(formatStructuredWarning(scaledWarn, en)).toContain('Folio (2-up, 148.5×210.0 mm)');
+    expect(formatStructuredWarning(scaledWarn, en)).toContain('70.7%');
+    expect(formatStructuredWarning(scaledWarn, de)).toContain('70,7%');
+    expect(formatStructuredWarning(scaledWarn, de)).toContain('148,5×210,0 mm');
+    expect(formatStructuredWarning(scaledWarn, fr)).toContain('70,7\u00a0%');
+    expect(formatStructuredWarning(scaledWarn, pt)).toContain('70,7%');
+
+    // Page numbers stay ungrouped (never "Page 1,234").
+    expect(
+      formatStructuredWarning(
+        {
+          code: 'line_overflow',
+          message: '',
+          detail: {
+            kind: 'line_overflow',
+            page: 1234,
+            overflow_mm: 2.3,
+            clipped: false,
+            side: 'right',
+            snippet: 'token',
+          },
+        },
+        en,
+      ),
+    ).toContain('Page 1234:');
+
+    // Transient server_busy storage/memory errors route to tooManyConnections instead of open-books cap.
+    expect(
+      humanizeError(
+        new QuireError('server busy: temporary upload storage budget is full', 'server_busy'),
+        en.t,
+      ).message,
+    ).toBe(en.t('errors.tooManyConnections'));
+
+    // Singular vs plural differentiation on key counted warnings.
+    expect(
+      formatStructuredWarning(
+        { code: 'missing_glyphs', message: '', detail: { kind: 'missing_glyphs', distinct_count: 1, samples: 'U+4E2D' } },
+        en,
+      ),
+    ).toContain('1 distinct character');
+    expect(
+      formatStructuredWarning(
+        { code: 'missing_glyphs', message: '', detail: { kind: 'missing_glyphs', distinct_count: 3, samples: 'U+4E2D' } },
+        en,
+      ),
+    ).toContain('3 distinct characters');
+    expect(
+      formatStructuredWarning(
+        { code: 'leading_blanks_verso_start', message: '', detail: { kind: 'leading_blanks_verso_start', leading_blank_pages: 1 } },
+        en,
+      ),
+    ).toContain('1 leading blank page');
+    expect(
+      formatStructuredWarning(
+        { code: 'leading_blanks_verso_start', message: '', detail: { kind: 'leading_blanks_verso_start', leading_blank_pages: 3 } },
+        en,
+      ),
+    ).toContain('3 leading blank pages');
   });
 });
 

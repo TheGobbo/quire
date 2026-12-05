@@ -107,6 +107,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       canShutdown: false,
       draftRecovery: false,
       canOverrideCompileLimit: true,
+      canWriteHostLibrary: true,
     },
   };
 

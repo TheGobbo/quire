@@ -78,9 +78,21 @@ pub fn plan_signatures_for_document(total_pages: usize, spec: &ImpositionSpec) -
     plan_signatures_for_spec(effective_logical_pages(total_pages, spec), spec)
 }
 
-/// Computes non-fatal imposition planning warnings (`page_range` duplicate pages and
-/// `custom_signatures` short-extension / extra-blank-sheet notices) so `set_imposition`,
-/// `compile_book`, and `impose_pdf` report identical guidance.
+/// Emits a core imposition diagnostic when `leading_blank_pages` is odd, which places logical
+/// page 1 on a verso (back) page instead of a recto.
+pub fn leading_blanks_verso_warning(plan: &SignaturePlan) -> Option<String> {
+    (plan.logical_pages > 0 && plan.leading_blank_pages % 2 == 1).then(|| {
+        format!(
+            "blank placement puts {} leading blank page(s) before page 1, starting page 1 on a verso page; adjust blank placement to keep page 1 on a recto",
+            plan.leading_blank_pages
+        )
+    })
+}
+
+/// Computes non-fatal imposition planning warnings (`page_range` duplicate pages,
+/// `custom_signatures` short-extension / extra-blank-sheet notices, and odd leading blank pages
+/// that place logical page 1 on a verso) so `set_imposition`, `compile_book`, and `impose_pdf`
+/// report identical guidance.
 pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Vec<String> {
     let mut warnings = Vec::new();
     if total_pages == 0 {
@@ -110,8 +122,8 @@ pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Ve
             ));
         }
     }
+    let plan = plan_signatures_for_document(total_pages, spec);
     if let Some(ref custom) = spec.custom_signatures {
-        let plan = plan_signatures_for_document(total_pages, spec);
         let requested: usize = custom.iter().sum();
         let min_needed = (plan.front_flyleaf_pages + plan.logical_pages + plan.back_flyleaf_pages)
             .div_ceil(plan.pages_per_sheet)
@@ -127,6 +139,9 @@ pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Ve
                 extra * plan.pages_per_sheet
             ));
         }
+    }
+    if let Some(msg) = leading_blanks_verso_warning(&plan) {
+        warnings.push(msg);
     }
     warnings
 }

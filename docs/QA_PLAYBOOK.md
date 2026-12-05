@@ -428,7 +428,8 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    errors must not add an undo step.
 7. **Session isolation.** Open two sessions, import different books, and mutate both at once.
    Neither may see the other's book, undo stack, uploads, or traces. Then open more sessions
-   than the limit (32) and check the error names the limit.
+   than the loopback pool limit (32; LAN peers use an independent 24-session pool) and check the
+   error names the limit.
 
 During fuzzing (step 1) and isolation probes, close each probe session with `DELETE /mcp` and
 its `Mcp-Session-Id` so you do not hit the session cap by accident.

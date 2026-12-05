@@ -1086,11 +1086,6 @@ impl QuireSession {
             }
             CoreCommand::ImposePdf(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                if args.signature_index == Some(0) {
-                    return Err(SessionError::InvalidInput(
-                        "signature_index must be >= 1".into(),
-                    ));
-                }
                 if args.all_signatures_zip && args.signature_index.is_some() {
                     return Err(SessionError::InvalidInput(
                         "cannot combine all_signatures_zip with signature_index".into(),

@@ -41,7 +41,8 @@ interface NudgeEntry {
 }
 
 export function InspectorDrawer() {
-  const { t, formatNumber } = useI18n();
+  const i18n = useI18n();
+  const { t, formatNumber } = i18n;
   const {
     client,
     inspectorOpen,
@@ -252,7 +253,7 @@ export function InspectorDrawer() {
   ];
   const allWarnings = collectEngineWarnings(
     { structure, volumeSettings, diagnostics, imposedOutput, extra: extraWarnings },
-    t,
+    i18n,
   );
   const chapterOverrides = volumeSettings?.layout.chapter_overrides ?? {};
   const overrideEntries = Object.entries(chapterOverrides);

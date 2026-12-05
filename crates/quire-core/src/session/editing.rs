@@ -14,7 +14,7 @@ use crate::images::{
 };
 use crate::impose::{
     compute_imposition_summary, creep_excessive_warning, imposition_plan_warnings,
-    plan_signatures_for_document,
+    plan_signatures_for_document, sheet_orientation_mismatch_warning,
 };
 use crate::model::{
     Asset, AssetId, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
@@ -47,32 +47,38 @@ impl QuireSession {
         });
 
         match &project.source {
-            ProjectSource::PreTypesetPdf(pdf) => Ok(StructureReport {
-                quire_version: QUIRE_VERSION,
-                source_kind: SourceKind::Pdf,
-                capabilities: project.capabilities(),
-                pdf_source: Some(pdf.info.clone()),
-                title: pdf.title.clone(),
-                authors: pdf.authors.clone(),
-                language: None,
-                detected_language: None,
-                source_page_direction: pdf.source_page_direction,
-                source_writing_mode: None,
-                total_nodes: 0,
-                chapter_count: 0,
-                total_words: 0,
-                asset_count: 0,
-                asset_bytes: pdf.bytes.len(),
-                loaded_font_families: self.fonts.families(),
-                undo_depth: self.undo_stack.len(),
-                redo_depth: self.redo_stack.len(),
-                volumes: summarize_volumes(project),
-                boilerplate_candidates: Vec::new(),
-                import_warnings: pdf.import_warnings.clone(),
-                warnings,
-                tree_truncated: false,
-                tree: Vec::new(),
-            }),
+            ProjectSource::PreTypesetPdf(pdf) => {
+                let structured_import_warnings = classify_warnings(&pdf.import_warnings);
+                let structured_warnings = classify_warnings(&warnings);
+                Ok(StructureReport {
+                    quire_version: QUIRE_VERSION,
+                    source_kind: SourceKind::Pdf,
+                    capabilities: project.capabilities(),
+                    pdf_source: Some(pdf.info.clone()),
+                    title: pdf.title.clone(),
+                    authors: pdf.authors.clone(),
+                    language: None,
+                    detected_language: None,
+                    source_page_direction: pdf.source_page_direction,
+                    source_writing_mode: None,
+                    total_nodes: 0,
+                    chapter_count: 0,
+                    total_words: 0,
+                    asset_count: 0,
+                    asset_bytes: pdf.bytes.len(),
+                    loaded_font_families: self.fonts.families(),
+                    undo_depth: self.undo_stack.len(),
+                    redo_depth: self.redo_stack.len(),
+                    volumes: summarize_volumes(project),
+                    boilerplate_candidates: Vec::new(),
+                    import_warnings: pdf.import_warnings.clone(),
+                    structured_import_warnings,
+                    warnings,
+                    structured_warnings,
+                    tree_truncated: false,
+                    tree: Vec::new(),
+                })
+            }
             ProjectSource::Literary(work) => {
                 let total_top = work.tree.len();
                 let slice_end = tree_offset.saturating_add(tree_limit).min(total_top);
@@ -128,6 +134,9 @@ impl QuireSession {
                     .cloned()
                     .collect();
 
+                let structured_import_warnings = classify_warnings(&import_warnings);
+                let structured_warnings = classify_warnings(&warnings);
+
                 Ok(StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Epub,
@@ -150,7 +159,9 @@ impl QuireSession {
                     volumes: summarize_volumes(project),
                     boilerplate_candidates: detect_boilerplate(work),
                     import_warnings,
+                    structured_import_warnings,
                     warnings,
+                    structured_warnings,
                     tree_truncated: slice_end < total_top,
                     tree: slice.iter().map(summarize_node).collect(),
                 })
@@ -262,6 +273,11 @@ impl QuireSession {
             vol.paper_caliper_mm,
             max_sheets_in_sig,
         );
+        warnings.extend(sheet_orientation_mismatch_warning(
+            &vol.imposition,
+            source_page_mm,
+            upright_source,
+        ));
         if !project.is_pdf() {
             warnings.extend(creep_excessive_warning(
                 &vol.imposition,

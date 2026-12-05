@@ -14,6 +14,7 @@ vi.mock('./wasmClient', () => ({
         canExportEpub: false,
         canShutdown: false,
         canOverrideCompileLimit: true,
+        canWriteHostLibrary: true,
         localAssetsPersisted: true,
         localBookshelf: false,
         draftRecovery: true,
@@ -80,6 +81,7 @@ describe('createQuireClient runtime probe', () => {
           auth_required: true,
           can_shutdown: true,
           can_override_compile_limit: true,
+          can_write_host_library: false,
           local_mcp_url: 'http://127.0.0.1:7420/mcp',
           lan_mcp_url: 'http://192.168.1.42:7420/mcp',
         });
@@ -100,6 +102,7 @@ describe('createQuireClient runtime probe', () => {
       expect(onModeDetected).toHaveBeenCalledWith('local_native');
       expect(client.info.mode).toBe('local_native');
       expect(client.info.authRequired).toBe(true);
+      expect(client.info.capabilities.canWriteHostLibrary).toBe(false);
       expect(client.info.lanMcpUrl).toBe('http://192.168.1.42:7420/mcp');
       expect(wasmClientMocks.constructed).not.toHaveBeenCalled();
     } finally {

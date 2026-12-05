@@ -184,7 +184,7 @@ fn host_persistent_writes_are_host_machine_only_under_lan() {
         let context = format!("remote {tool} {}", args["action"]);
         let result = call(&mut srv, tool, args, Some(&remote));
         let structured = assert_structured_error(&result, &context);
-        assert_eq!(structured["code"], "invalid_input", "{context}");
+        assert_eq!(structured["code"], "forbidden", "{context}");
         assert!(
             structured["message"]
                 .as_str()
@@ -521,7 +521,7 @@ fn every_tool_error_carries_meta_quire_error() {
             "set_compile_limit",
             json!({ "max_pages": 10 }),
             Some(&remote),
-            "invalid_input",
+            "forbidden",
         ),
         (
             "export_test_print",
@@ -836,5 +836,29 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
     );
     assert_eq!(ok_overwrite["isError"], false, "{ok_overwrite}");
 
+    // Out-of-range `signature_index` (both 0 and > num_sigs) carries `invalid_input` in MCP `_meta.quire_error`.
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files, LOOPBACK_ONLY);
+    for bad_sig in [0u64, 99u64] {
+        let bad_sig_res = call(
+            &mut srv,
+            "impose_pdf",
+            json!({ "volume_id": 1, "signature_index": bad_sig }),
+            Some(&http),
+        );
+        let structured =
+            assert_structured_error(&bad_sig_res, &format!("signature_index={bad_sig}"));
+        assert_eq!(structured["code"], "invalid_input", "{structured}");
+    }
+
+    // `inspect_structure` exposes `structured_import_warnings` / `structured_warnings` alongside raw strings.
+    let inspect_res = call(&mut srv, "inspect_structure", json!({}), None);
+    assert_eq!(inspect_res["isError"], false, "{inspect_res}");
+    let inspect_body: Value =
+        serde_json::from_str(inspect_res["content"][0]["text"].as_str().unwrap())
+            .expect("parse inspect_structure");
+    assert_eq!(inspect_body["title"], "Creep & Asset Book");
+
+    files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }

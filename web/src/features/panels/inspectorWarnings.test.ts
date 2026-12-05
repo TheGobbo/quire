@@ -18,11 +18,16 @@ import {
   warningActionsFor,
 } from './inspectorWarnings';
 
-const t = defaultTranslator.t;
-const pt = createTranslator('pt-BR', ptBrMessages).t;
-const es = createTranslator('es', esMessages).t;
-const fr = createTranslator('fr', frMessages).t;
-const de = createTranslator('de', deMessages).t;
+const enI18n = defaultTranslator;
+const ptI18n = createTranslator('pt-BR', ptBrMessages);
+const esI18n = createTranslator('es', esMessages);
+const frI18n = createTranslator('fr', frMessages);
+const deI18n = createTranslator('de', deMessages);
+const t = enI18n.t;
+const pt = ptI18n.t;
+const es = esI18n.t;
+const fr = frI18n.t;
+const de = deI18n.t;
 
 describe('inspectorWarnings', () => {
   it('routes every actionable WarningCode to its target tab, selector, and modal flag', () => {
@@ -40,11 +45,13 @@ describe('inspectorWarnings', () => {
       { code: 'page_range_applied', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'page_range_invalid', expectedTabs: ['impose'], openImposeOptions: true },
       { code: 'custom_signatures_mismatch', expectedTabs: ['impose'], openImposeOptions: true },
+      { code: 'leading_blanks_verso_start', expectedTabs: ['impose'] },
+      { code: 'sheet_orientation_mismatch', expectedTabs: ['impose'] },
       { code: 'general', expectedTabs: [] },
     ];
 
     for (const c of cases) {
-      const parsed = warningActionsFor({ code: c.code, message: `msg for ${c.code}` }, t);
+      const parsed = warningActionsFor({ code: c.code, message: `msg for ${c.code}` }, enI18n);
       expect(parsed.actions.map((a) => a.tab)).toEqual(c.expectedTabs);
       if (c.openImposeOptions) {
         expect(parsed.actions.some((a) => a.openImposeOptions)).toBe(true);
@@ -53,6 +60,17 @@ describe('inspectorWarnings', () => {
         expect(parsed.actions.some((a) => a.openAssets)).toBe(true);
       }
     }
+
+    // Remote LAN clients cannot upload fonts to the host, so missing_glyphs routes to Font picker instead.
+    const lanMissing = warningActionsFor(
+      { code: 'missing_glyphs', message: 'missing glyphs' },
+      enI18n,
+      { canWriteHostLibrary: false },
+    );
+    expect(lanMissing.actions).toHaveLength(1);
+    expect(lanMissing.actions[0].tab).toBe('typeset');
+    expect(lanMissing.actions[0].selector).toBe('[data-testid="select-font-family"]');
+    expect(lanMissing.actions[0].openAssets).toBeUndefined();
   });
 
   it('prefers structured warnings over raw string fallbacks', () => {
@@ -183,7 +201,7 @@ describe('inspectorWarnings', () => {
         },
         extra: [{ code: 'general', uiKind: 'excluded', message: 'Excluded chapter notice' }],
       },
-      t,
+      enI18n,
     );
 
     expect(result.map((w) => w.message)).toEqual([
@@ -201,9 +219,61 @@ describe('inspectorWarnings', () => {
           structured_warnings: [scaleDiag],
         },
       },
-      t,
+      enI18n,
     );
     expect(withoutImposed).toEqual([scaleDiag]);
+
+    // Structured structure/import warnings localize via their detail payload in non-English locales.
+    const structuredImport = {
+      code: 'general' as const,
+      message: 'EPUB declares DRM / encryption',
+      detail: { kind: 'epub_drm_detected' as const },
+    };
+    const localized = collectEngineWarnings(
+      {
+        structure: {
+          import_warnings: [structuredImport.message],
+          structured_import_warnings: [structuredImport],
+          warnings: [],
+          structured_warnings: [
+            {
+              code: 'general',
+              message: '2 chapters unassigned',
+              detail: { kind: 'unassigned_chapters', count: 2 },
+            },
+          ],
+        },
+      },
+      deI18n,
+    );
+    expect(localized).toHaveLength(2);
+    expect(warningActionsFor(localized[0], deI18n).text).toBe(de('warn.epubDrmDetected'));
+    expect(warningActionsFor(localized[1], deI18n).text).toBe(
+      deI18n.tp('warn.unassignedChapters', 2, { count: '2' }),
+    );
+
+    // Distinct static_index_pages nodes sharing the same title are not collapsed by dedupe.
+    const distinctIndexes = collectEngineWarnings(
+      {
+        diagnostics: {
+          warnings: [],
+          structured_warnings: [
+            {
+              code: 'static_index_pages',
+              message: 'Index 1',
+              detail: { kind: 'static_index_pages', node_id: 11, title: 'Index' },
+            },
+            {
+              code: 'static_index_pages',
+              message: 'Index 2',
+              detail: { kind: 'static_index_pages', node_id: 22, title: 'Index' },
+            },
+          ],
+        },
+      },
+      enI18n,
+    );
+    expect(distinctIndexes).toHaveLength(2);
   });
 
   it('imageWarningHint and dpiSeverityLabel use consistent 200+ DPI thresholds across all locales', () => {

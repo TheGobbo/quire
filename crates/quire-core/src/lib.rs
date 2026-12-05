@@ -12,6 +12,7 @@ pub mod session;
 pub mod structure;
 pub mod trace;
 pub mod typeset;
+mod warning_classify;
 
 pub use images::sanitize_mime_type;
 pub use typeset::{

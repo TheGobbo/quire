@@ -589,7 +589,7 @@ export function createRenderSlice(
           volumeSettings: isImposed ? s.volumeSettings : null,
           imposedOutput: isImposed ? s.imposedOutput : null,
         },
-        deps.i18n.t,
+        deps.i18n,
       );
       const hasWarnings =
         (s.diagnostics?.short_trailing_pages.length ?? 0) > 0 ||

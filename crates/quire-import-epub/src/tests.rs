@@ -514,6 +514,20 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
         "expected explicit vertical-rl + rtl notice, got {:?}",
         ja_work.import_warnings
     );
+    let ja_structured = quire_core::diagnostics::classify_warnings(&ja_work.import_warnings);
+    assert!(
+        ja_structured.iter().any(|w| {
+            w.code == quire_core::diagnostics::WarningCode::VerticalWritingFallback
+                && w.detail
+                    == Some(
+                        quire_core::diagnostics::WarningDetail::VerticalWritingFallback {
+                            right_bound: true,
+                        },
+                    )
+        }),
+        "real vertical-rl EPUB warning must classify as VerticalWritingFallback, got {:?}",
+        ja_structured
+    );
     // E1c-02: OPF page-progression-direction="rtl" MUST be honored even with vertical-rl CSS!
     let ja_proj = Project::from_work(ja_work.clone());
     assert_eq!(ja_proj.volumes[0].layout.text_direction, TextDirection::Ltr);
