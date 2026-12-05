@@ -22,6 +22,11 @@ import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui'
 import studioStyles from '@/components/studio.module.css';
 import { InlineRuns } from './InlineRuns';
 import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
+import {
+  chapterHasCjk,
+  findRichInlineKinds,
+  shouldShowBrowserCjkHint,
+} from './textViewCues';
 import styles from './TextEditView.module.css';
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
@@ -69,10 +74,30 @@ function withStrong(template: string, slot: string, strong: string) {
   );
 }
 
-export function TextEditView() {
-  const { t, formatNumber } = useI18n();
+/** Formats a short feature list using the active locale's conjunction list style. */
+function formatFeatureList(items: string[], locale: string): string {
+  if (items.length <= 1) return items[0] ?? '';
+  try {
+    return new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' }).format(items);
+  } catch {
+    return items.join(', ');
+  }
+}
+
+export function TextEditView({
+  dismissedCjkHintKey = null,
+  onDismissCjkHint,
+}: {
+  dismissedCjkHintKey?: string | null;
+  onDismissCjkHint?: (key: string) => void;
+} = {}) {
+  const { t, locale, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const {
+    runtime,
+    canTypeset,
+    diagnostics,
+    chapterPreview,
     structure,
     selectedNodeId,
     activeChapter,
@@ -94,6 +119,7 @@ export function TextEditView() {
     setTextSelection,
     markFocusedBlockScrolled,
     setImagesModalOpen,
+    setAssetsOpen,
     setPageDesignTarget,
     editBlock,
     deleteBlock,
@@ -102,6 +128,10 @@ export function TextEditView() {
     loadMoreBlocks,
     images,
   } = useStudioShallow((s) => ({
+    runtime: s.runtime,
+    canTypeset: s.capabilities.can_typeset,
+    diagnostics: s.diagnostics,
+    chapterPreview: s.chapterPreview,
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
     activeChapter: s.activeChapter,
@@ -123,6 +153,7 @@ export function TextEditView() {
     setTextSelection: s.setTextSelection,
     markFocusedBlockScrolled: s.markFocusedBlockScrolled,
     setImagesModalOpen: s.setImagesModalOpen,
+    setAssetsOpen: s.setAssetsOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     editBlock: s.editBlock,
     deleteBlock: s.deleteBlock,
@@ -148,6 +179,7 @@ export function TextEditView() {
   );
   const [activeBlockKey, setActiveBlockKey] = useState<string | null>(null);
   const [blockFormatOverrides, setBlockFormatOverrides] = useState<Record<string, TextFormat>>({});
+  const activeChapterHasCjk = useMemo(() => chapterHasCjk(activeChapter), [activeChapter]);
 
   // One delete at a time: block indices shift after a delete, so a second click that lands before
   // the re-render would remove the paragraph that moved into place. The ref closes that window;
@@ -355,6 +387,37 @@ export function TextEditView() {
     volumeSettings?.layout.keep_with_next_blocks?.[String(activeChapter.node_id)] ?? [],
   );
 
+  const chapterPreviewWarnings =
+    chapterPreview && chapterPreview.node_id === activeChapter.node_id
+      ? chapterPreview.structured_warnings
+      : null;
+  const compiledWarnings = diagnostics?.structured_warnings ?? null;
+  const volumePreviewWarnings = chapterPreview?.structured_warnings ?? null;
+  const cjkWarningSignature = (
+    chapterPreviewWarnings ??
+    compiledWarnings ??
+    volumePreviewWarnings ??
+    []
+  )
+    .filter((w) => w.code === 'missing_glyphs')
+    .map((w) =>
+      w.detail?.kind === 'missing_glyphs'
+        ? `${w.detail.distinct_count}:${w.detail.samples}`
+        : w.message,
+    )
+    .join('|');
+  const cjkHintKey = `${projectGen}:${cjkWarningSignature}`;
+  const showCjkFallbackHint =
+    dismissedCjkHintKey !== cjkHintKey &&
+    shouldShowBrowserCjkHint({
+      runtimeMode: runtime?.mode,
+      canTypeset,
+      chapterHasCjk: activeChapterHasCjk,
+      chapterPreviewWarnings,
+      compiledWarnings,
+      volumePreviewWarnings,
+    });
+
   const toggleSelect = (nodeId: number, idx: number, checked: boolean) => {
     const next = new Set(selectedIndices);
     if (checked) next.add(idx);
@@ -454,6 +517,33 @@ export function TextEditView() {
             )}
           </div>
         </div>
+
+        {showCjkFallbackHint && (
+          <div
+            className={`${studioStyles.banner} ${studioStyles.inlineBanner} ${styles.msCjkHint}`}
+            role="note"
+            data-testid="text-cjk-fallback-hint"
+          >
+            <span>{t('edit.cjkFallbackHint')}</span>
+            <div className={studioStyles.ribbonRow}>
+              <QButton
+                variant="secondary"
+                size="xs"
+                testId="btn-text-cjk-add-font"
+                onClick={() => setAssetsOpen(true)}
+              >
+                {t('glyphBanner.addFont')}
+              </QButton>
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<X size={13} />}
+                ariaLabel={t('oversize.dismiss')}
+                onClick={() => onDismissCjkHint?.(cjkHintKey)}
+              />
+            </div>
+          </div>
+        )}
 
         <div className={styles.manuscriptSheet}>
           {activeChapter.blocks.map((block) => {
@@ -642,6 +732,16 @@ export function TextEditView() {
                 icon: <AlignRight size={13} />,
               },
             ];
+
+            const richInlines =
+              isActive && effectiveFormat === 'plain' ? findRichInlineKinds(block.inlines) : null;
+            const richFeatureLabels = richInlines
+              ? [
+                  ...(richInlines.footnote ? [t('edit.richInline.footnote')] : []),
+                  ...(richInlines.ruby ? [t('edit.richInline.ruby')] : []),
+                  ...(richInlines.lineBreak ? [t('edit.richInline.lineBreak')] : []),
+                ]
+              : [];
 
             return (
               <div
@@ -887,8 +987,20 @@ export function TextEditView() {
                           )}
                         </div>
                       </div>
-                      {effectiveFormat === 'markup' && (
+                      {effectiveFormat === 'markup' ? (
                         <div className={styles.msMarkupHint}>{t('edit.markupHint')}</div>
+                      ) : (
+                        richFeatureLabels.length > 0 && (
+                          <div
+                            className={styles.msPlainInlineCue}
+                            role="note"
+                            data-testid={`block-plain-inline-cue-${activeChapter.node_id}-${block.index}`}
+                          >
+                            {t('edit.plainRichInlineCue', {
+                              features: formatFeatureList(richFeatureLabels, locale),
+                            })}
+                          </div>
+                        )
                       )}
                     </div>
                   ) : (

@@ -1,4 +1,5 @@
 import {
+  createSelectController,
   type ListData,
   Select,
   SelectContent,
@@ -11,7 +12,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@ui-sdk/react/select';
+import { useState } from 'react';
 import { Check, ChevronDown } from './icons';
+import { useCtrlWheelStep } from './scroll';
 import styles from './ui.module.css';
 
 export interface QSelectOption<T extends string = string> {
@@ -34,6 +37,31 @@ function sectionsOf<T extends string>(options: readonly QSelectOption<T>[]): QSe
     else sections.push({ group: opt.group, options: [opt] });
   }
   return sections;
+}
+
+/**
+ * Steps one enabled option in `direction` (`-1` previous, `1` next) without wrapping around.
+ * Returns `null` when already at the boundary or when no enabled option exists.
+ */
+export function stepSelectOption<T extends string>(
+  options: readonly QSelectOption<T>[],
+  currentValue: T,
+  direction: -1 | 1,
+): T | null {
+  const curIdx = options.findIndex((opt) => opt.value === currentValue);
+  if (curIdx === -1) {
+    if (direction > 0) {
+      return options.find((opt) => !opt.disabled)?.value ?? null;
+    }
+    for (let i = options.length - 1; i >= 0; i -= 1) {
+      if (!options[i].disabled) return options[i].value;
+    }
+    return null;
+  }
+  for (let i = curIdx + direction; i >= 0 && i < options.length; i += direction) {
+    if (!options[i].disabled) return options[i].value;
+  }
+  return null;
 }
 
 export interface QSelectProps<T extends string = string> {
@@ -66,6 +94,17 @@ export function QSelect<T extends string = string>({
   minWidth,
   fitOptions = false,
 }: QSelectProps<T>) {
+  const [controller] = useState(() => createSelectController<T>());
+  const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null);
+
+  // Ctrl + wheel steps one enabled option per notch (up = previous, down = next) without wrap-around,
+  // only while the pointer is on the trigger and the select is enabled.
+  useCtrlWheelStep(triggerEl, !disabled, (dir) => {
+    const next = stepSelectOption(options, value, dir);
+    if (next !== null && next !== value) {
+      controller.setValue(next, { reason: 'list-navigation' });
+    }
+  });
   const sections = sectionsOf(options);
   const toItem = (opt: QSelectOption<T>) => ({
     value: opt.value,
@@ -102,6 +141,7 @@ export function QSelect<T extends string = string>({
         value={value}
         items={items}
         disabled={disabled}
+        controller={controller}
         onValueChange={(next) => {
           if (next !== null && next !== value) {
             onChange(next);
@@ -110,6 +150,7 @@ export function QSelect<T extends string = string>({
       >
         {label && <SelectLabel className={styles.fieldLabel}>{label}</SelectLabel>}
         <SelectTrigger
+          ref={setTriggerEl}
           aria-label={ariaLabel ?? label}
           data-testid={testId}
           className={`${styles.selectTrigger} ${compact ? styles.selectTriggerSm : ''}`}

@@ -496,6 +496,120 @@ fn edit_block_text_with_markup_and_alignment_handles_noops_and_errors() {
 }
 
 #[test]
+fn plain_edit_inserting_word_before_footnote_preserves_footnote() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::Paragraph {
+                content: vec![
+                    Inline::Text("word".into()),
+                    Inline::Footnote(vec![Inline::Text("note".into())]),
+                    Inline::Text(" more.".into()),
+                ],
+                align: None,
+            }],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    let res = edit_block_text(&mut work, NodeId(1), 0, "word extra [note] more.".into()).unwrap();
+    assert!(res.changed);
+    assert!(
+        res.warnings.is_empty(),
+        "inserting a word before a footnote must not warn or flatten it: {:?}",
+        res.warnings
+    );
+    let Block::Paragraph { content, .. } = &work.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        content,
+        &vec![
+            Inline::Text("word extra".into()),
+            Inline::Footnote(vec![Inline::Text("note".into())]),
+            Inline::Text(" more.".into()),
+        ]
+    );
+    assert_eq!(
+        work.tree[0].blocks[0].plain_text(),
+        "word extra [note] more."
+    );
+
+    // An insertion right before `[note]` WITHOUT a trailing space must flatten only the footnote
+    // and keep unrelated sibling spans (`Strong("bold")`) intact.
+    let mut work2 = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::Paragraph {
+                content: vec![
+                    Inline::Strong(vec![Inline::Text("bold".into())]),
+                    Inline::Text(" word".into()),
+                    Inline::Footnote(vec![Inline::Text("note".into())]),
+                    Inline::Text(" more.".into()),
+                ],
+                align: None,
+            }],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let res2 = edit_block_text(&mut work2, NodeId(1), 0, "bold word x[note] more.".into()).unwrap();
+    assert!(res2.changed);
+    assert_eq!(
+        work2.tree[0].blocks[0].plain_text(),
+        "bold word x[note] more."
+    );
+    let Block::Paragraph { content: c2, .. } = &work2.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        c2.first(),
+        Some(&Inline::Strong(vec![Inline::Text("bold".into())])),
+        "unrelated Strong span must survive when a no-space edit touches the footnote bracket"
+    );
+
+    // Same invariant for CJK text inserted directly before a footnote without an ASCII space.
+    let mut work3 = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "第一章".into(),
+            blocks: vec![Block::Paragraph {
+                content: vec![
+                    Inline::Strong(vec![Inline::Text("重要".into())]),
+                    Inline::Text("日本語".into()),
+                    Inline::Footnote(vec![Inline::Text("注".into())]),
+                    Inline::Text("です。".into()),
+                ],
+                align: None,
+            }],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let res3 =
+        edit_block_text(&mut work3, NodeId(1), 0, "重要日本語漢字[注]です。".into()).unwrap();
+    assert!(res3.changed);
+    assert_eq!(
+        work3.tree[0].blocks[0].plain_text(),
+        "重要日本語漢字[注]です。"
+    );
+    let Block::Paragraph { content: c3, .. } = &work3.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        c3.first(),
+        Some(&Inline::Strong(vec![Inline::Text("重要".into())])),
+        "CJK insertion before footnote without ASCII space must preserve sibling Strong span"
+    );
+}
+
+#[test]
 fn smarten_text_for_lang_handles_greek_polish_hebrew_japanese_twixt_and_dot_leaders() {
     // Greek / Arabic / French / Russian use guillemets.
     assert_eq!(

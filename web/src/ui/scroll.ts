@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from 'react';
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react';
 
 export interface ScrollRectLike {
   top: number;
@@ -166,4 +166,103 @@ export function useRevealScroll<T extends HTMLElement>(shown: boolean): RefObjec
     wasShown.current = shown;
   }, [shown]);
   return ref;
+}
+
+const WHEEL_NOTCH_PX = 80;
+const WHEEL_IDLE_NOTCH_MIN_PX = 16;
+const WHEEL_LINE_PX = 34;
+const WHEEL_IDLE_RESET_MS = 240;
+
+export type CtrlWheelEventLike = Pick<
+  WheelEvent,
+  'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'deltaX' | 'deltaY'
+> & { deltaMode?: number };
+
+/**
+ * Returns `-1` for a vertical Ctrl+wheel up notch, `1` for down, or `0` when the gesture should
+ * not step a field (missing Ctrl, extra Meta/Alt/Shift modifier, horizontal-dominant, or zero delta).
+ */
+export function ctrlWheelDirection(e: CtrlWheelEventLike): -1 | 0 | 1 {
+  if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return 0;
+  if (e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
+  return e.deltaY < 0 ? -1 : 1;
+}
+
+/** Normalizes a wheel event's `deltaY` into approximate CSS pixels across pixel/line/page modes. */
+export function normalizeWheelDeltaY(
+  e: Pick<WheelEvent, 'deltaY'> & { deltaMode?: number },
+  thresholdPx = WHEEL_NOTCH_PX,
+): number {
+  if (e.deltaMode === 1) return e.deltaY * WHEEL_LINE_PX;
+  if (e.deltaMode === 2) return e.deltaY * thresholdPx;
+  return e.deltaY;
+}
+
+/**
+ * Accumulates fine/trackpad Ctrl+wheel deltas into discrete notches while stepping immediately on:
+ * - any single discrete notch `>= thresholdPx` (e.g. 120px at 100% zoom, 96px at 125% zoom, 3 lines), or
+ * - the first notch `>= idleNotchMinPx` after an idle gap (covering 200% zoom and small macOS clicks),
+ * while holding tiny trackpad pinch ticks (`1..8px`) until accumulated past `thresholdPx`.
+ */
+export function createWheelNotchAccumulator(
+  thresholdPx = WHEEL_NOTCH_PX,
+  resetIdleMs = WHEEL_IDLE_RESET_MS,
+  idleNotchMinPx = WHEEL_IDLE_NOTCH_MIN_PX,
+) {
+  let acc = 0;
+  let lastTs = -Infinity;
+
+  return {
+    push(e: CtrlWheelEventLike, now = performance.now()): -1 | 0 | 1 {
+      const dir = ctrlWheelDirection(e);
+      if (dir === 0) return 0;
+      const px = normalizeWheelDeltaY(e, thresholdPx);
+      const absPx = Math.abs(px);
+      const afterIdle = now - lastTs > resetIdleMs;
+      if (absPx >= thresholdPx || (afterIdle && absPx >= idleNotchMinPx)) {
+        acc = 0;
+        lastTs = now;
+        return dir;
+      }
+      if (afterIdle || (acc !== 0 && Math.sign(acc) !== dir)) {
+        acc = 0;
+      }
+      lastTs = now;
+      acc += px;
+      if (Math.abs(acc) >= thresholdPx) {
+        const step: -1 | 1 = acc < 0 ? -1 : 1;
+        acc -= step * thresholdPx;
+        return step;
+      }
+      return 0;
+    },
+  };
+}
+
+/**
+ * Intercepts vertical Ctrl+wheel notches only while the pointer is over `el` and `enabled` is true,
+ * suppressing browser page zoom on the field and invoking `onStep(-1 | 1, event)` once per notch.
+ */
+export function useCtrlWheelStep(
+  el: HTMLElement | null,
+  enabled: boolean,
+  onStep: (direction: -1 | 1, event: WheelEvent) => void,
+): void {
+  const onStepRef = useRef(onStep);
+  useLayoutEffect(() => {
+    onStepRef.current = onStep;
+  }, [onStep]);
+
+  useEffect(() => {
+    if (!el || !enabled) return;
+    const accumulator = createWheelNotchAccumulator();
+    const onWheel = (e: WheelEvent) => {
+      if (ctrlWheelDirection(e) === 0) return;
+      e.preventDefault();
+      const step = accumulator.push(e, performance.now());
+      if (step !== 0) onStepRef.current(step, e);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [el, enabled]);
 }

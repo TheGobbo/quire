@@ -500,6 +500,22 @@ pub(super) fn splice_inlines_preserving_structure(
                 }
                 Inline::Footnote(children) => {
                     // `Inline::Footnote` renders as `" [" + children + "]"` (2-char prefix, 1-char suffix).
+                    // A pure word insertion right after the synthetic leading space (`word extra [note]`)
+                    // lands at `node_start + 1` with a trailing ASCII space; move the space to the front
+                    // so plain_text round-trips identically and the footnote stays intact. Insertions
+                    // without a trailing space (e.g. `word x[note]`) fall through so only the footnote
+                    // flattens and sibling spans survive.
+                    if ctx.old_start == ctx.old_end
+                        && !ctx.inserted
+                        && ctx.old_start == node_start + 1
+                        && let Some(stripped) = ctx.replacement.strip_suffix(' ')
+                    {
+                        out.push(Inline::Text(format!(" {stripped}")));
+                        ctx.inserted = true;
+                        out.push(Inline::Footnote(children));
+                        *pos = node_end;
+                        continue;
+                    }
                     // If the plain edit stays strictly inside `[...]`, splice the footnote's children
                     // in place so typo fixes never demote the footnote into body text.
                     let inner_start = node_start + 2;

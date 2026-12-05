@@ -1,5 +1,5 @@
 import { BookOpen, Download, FileText, RotateCcw, RotateCw, Upload } from '@/ui/icons';
-import { useMemo, useRef, useState } from 'react';
+import { type FocusEvent, type PointerEvent, useMemo, useRef } from 'react';
 import type {
   ImageAlignment,
   ImageDiagnostic,
@@ -28,6 +28,7 @@ import {
   stepRotation,
 } from './artworkFraming';
 import { pickIllustrationTargetNodeId, shortAssetName } from './assetNames';
+import type { ImagePreviewLink } from './ImagePreviewStage';
 import styles from './ImagesDialog.module.css';
 
 /** The image settings on screen: each slider's live draft over the saved value. */
@@ -67,6 +68,10 @@ export function ImageControlsForm({
   onCaptionReset,
   guardCaptionDraft,
   requestCloseAnd,
+  controlsEl,
+  onControlsEl,
+  linkAttrs,
+  controlsHandlers,
 }: {
   item: ImageDiagnostic;
   values: ImageSpecValues;
@@ -85,6 +90,19 @@ export function ImageControlsForm({
   /** Runs `action` at once, or after the user agrees to discard an unsaved caption draft. */
   guardCaptionDraft: (action: () => void) => void;
   requestCloseAnd: (afterClose: () => void) => void;
+  controlsEl: HTMLDivElement | null;
+  onControlsEl: (el: HTMLDivElement | null) => void;
+  linkAttrs: (link: ImagePreviewLink, target?: boolean) => {
+    readonly 'data-link': ImagePreviewLink;
+    readonly 'data-link-target': '' | undefined;
+  };
+  controlsHandlers: {
+    onPointerDown: () => void;
+    onPointerOver: (e: PointerEvent) => void;
+    onPointerLeave: () => void;
+    onFocus: (e: FocusEvent) => void;
+    onBlur: () => void;
+  };
 }) {
   const { t, formatNumber } = useI18n();
   const { replaceBookAsset, downloadBookAsset, showImageInView, structure, activeVolumeId, structuralBusy } =
@@ -97,7 +115,6 @@ export function ImageControlsForm({
       structuralBusy: s.structuralBusy,
     }));
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
-  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
 
   const targetNodeId = useMemo(() => {
@@ -115,8 +132,9 @@ export function ImageControlsForm({
 
   return (
     <div className={styles.imageControlsWrap}>
-      <div ref={setControlsEl} className={styles.imageControlsPane}>
-        <div className={styles.fieldGroup}>
+      {/* One-way hover/focus link on artwork & plateFit protects drag-to-pan and click-to-inspect lightbox. */}
+      <div ref={onControlsEl} className={styles.imageControlsPane} {...controlsHandlers}>
+        <div className={styles.fieldGroup} {...linkAttrs('artwork')}>
           <span className={styles.controlLabel}>{t('images.placement')}</span>
           <QSegmentedControl<ImagePlacement>
             ariaLabel={t('images.placement')}
@@ -144,7 +162,7 @@ export function ImageControlsForm({
         </div>
 
         {item.placement !== 'hidden' && (
-          <div className={styles.controlSection}>
+          <div className={styles.controlSection} {...linkAttrs('artwork')}>
             <h3 className={studioStyles.optSectionTitle}>{t('images.sectionFraming')}</h3>
 
             <div className={styles.rotationRow}>
@@ -220,7 +238,7 @@ export function ImageControlsForm({
             )}
 
             {item.placement === 'full_page_plate' && (
-              <div className={styles.fieldGroup}>
+              <div className={styles.fieldGroup} {...linkAttrs('plateFit')}>
                 <span className={styles.controlLabel}>{t('images.fit')}</span>
                 <QSegmentedControl<PageArtworkFit>
                   ariaLabel={t('images.fit')}
@@ -294,7 +312,7 @@ export function ImageControlsForm({
           </div>
         )}
 
-        <div className={styles.controlSection}>
+        <div className={styles.controlSection} {...linkAttrs('artwork')}>
           <h3 className={studioStyles.optSectionTitle}>{t('images.sectionTone')}</h3>
 
           <QSwitch
@@ -342,7 +360,7 @@ export function ImageControlsForm({
           />
         </div>
 
-        <div className={styles.controlSection}>
+        <div className={styles.controlSection} {...linkAttrs('caption', true)}>
           <form
             className={styles.captionRow}
             onSubmit={(e) => {

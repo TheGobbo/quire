@@ -205,6 +205,19 @@
   z-index: 2;
 }
 
+.mockMarginGuide[data-linked] {
+  border-width: 1.5px;
+}
+
+.mockFrameBox[data-linked] {
+  outline: 1.5px dashed var(--q-guide-nonprint);
+  outline-offset: 2px;
+}
+
+.mockFrameBleed[data-linked] {
+  outline-offset: -3px;
+}
+
 .plateMarginsBox {
   position: absolute;
   display: flex;
@@ -308,6 +321,21 @@
   line-height: 1.3;
   overflow-wrap: anywhere;
   flex-shrink: 0;
+  border-radius: var(--q-radius-xs);
+}
+
+.mockCaption[data-link] {
+  cursor: pointer;
+}
+
+.plateBleedCaptionBand .mockCaption[data-link] {
+  pointer-events: auto;
+}
+
+.mockCaption[data-linked] {
+  color: var(--q-guide-nonprint);
+  outline: 1.5px dashed var(--q-guide-nonprint);
+  outline-offset: 2px;
 }
 
 .mockHiddenBadge {

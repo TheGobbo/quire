@@ -83,9 +83,29 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(listBlock.locator('em')).toHaveText('folded');
 
     // 2. Multi-point plain-text edit preserves untouched inline spans in the middle.
+    // Browser WASM Text view notes CJK fallback fonts on chapters with CJK glyphs (not in Native).
+    const telemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
+    const cjkHint = page.getByTestId('text-cjk-fallback-hint');
+    if (telemetry.runtime === 'browser_wasm') {
+      await expect(cjkHint).toBeVisible();
+    } else {
+      await expect(cjkHint).toHaveCount(0);
+    }
+
+    // Block with ruby + <br/> shows both kinds in Plain mode.
+    await rubyProse.click();
+    const rubyCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
+    await expect(rubyCue).toBeVisible();
+    await expect(rubyCue).toContainText(/ruby/i);
+    await expect(rubyCue).toContainText(/line breaks/i);
+    await page.keyboard.press('Escape');
+
     await firstProse.click();
     const firstEditor = page.locator('[data-testid^="block-editor-"]').first();
     await expect(firstEditor).toBeVisible();
+    const plainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
+    await expect(plainCue).toBeVisible();
+    await expect(plainCue).toContainText(/footnotes/i);
     const plainValue = await firstEditor.inputValue();
     expect(plainValue).not.toContain('<i>');
     const multiEditedPlain = plainValue
@@ -118,6 +138,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       'aria-pressed',
       'false',
     );
+    await expect(page.locator('[data-testid^="block-plain-inline-cue-"]')).toHaveCount(0);
     const markupValue = await firstEditor.inputValue();
     expect(markupValue).toContain('<i>linen thread</i>');
     expect(markupValue).toContain('<b>every folio</b>');
@@ -164,6 +185,13 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     //    Escape focus restoration, edit-panel unsaved-draft note, and layout audit in Light & Dark.
     await markupToggle.click();
     await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
+    // After saving ruby + footnote markup in step 3, Plain mode cues both inline kinds on block 0.
+    await firstProse.click();
+    const richPlainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
+    await expect(richPlainCue).toBeVisible();
+    await expect(richPlainCue).toContainText(/footnotes/i);
+    await expect(richPlainCue).toContainText(/ruby/i);
+    await page.keyboard.press('Escape');
     await centeredProse.click();
     const activeEditBar = page.locator('[data-testid^="block-edit-bar-"]').first();
     await expect(activeEditBar).toBeVisible();

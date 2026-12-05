@@ -785,4 +785,152 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('dialog-dirty-discard').click();
     await expect(imgDialog).toBeHidden();
   });
+
+  test('Book Options & Images preview links and Ctrl+wheel on select and number fields', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 800 });
+    await importEpubFromWelcome(
+      page,
+      'grand-chronicle.epub',
+      GRAND_CHRONICLE,
+      'The Grand Bindery Chronicle',
+    );
+
+    // 1. Book Options bidirectional preview links + Ctrl+wheel on QSelect and QNumberInput.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    const bookDialog = page.getByTestId('typeset-craft-dialog');
+    await expect(bookDialog).toBeVisible();
+
+    const headingSelect = page.getByTestId('select-heading-style');
+    const previewStage = page.locator('[data-testid="book-options-preview"] [data-active-link]');
+    await headingSelect.hover();
+    await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeading');
+
+    // Click a figure part in the preview to focus its controlling field (Chapter tab + TOC tab).
+    await page
+      .locator('[data-testid="book-options-preview"] svg [data-link="pageNumbers"]')
+      .first()
+      .click();
+    await expect(page.getByTestId('select-page-number-position')).toBeFocused();
+
+    await page.getByTestId('switch-toc-enabled').click();
+    await page.getByTestId('book-preview-toc').click();
+    await page
+      .locator('[data-testid="book-options-preview"] svg [data-link="tocTitle"]')
+      .first()
+      .click();
+    await expect(page.getByTestId('input-toc-title')).toBeFocused();
+    await page.getByTestId('book-preview-chapter').click();
+
+    const dispatchWheel = (
+      locator: ReturnType<typeof page.getByTestId>,
+      init: { deltaY: number; ctrlKey: boolean },
+    ) =>
+      locator.evaluate((el, opts) => {
+        const ev = new WheelEvent('wheel', {
+          deltaY: opts.deltaY,
+          ctrlKey: opts.ctrlKey,
+          bubbles: true,
+          cancelable: true,
+        });
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      }, init);
+
+    // Plain wheel on QSelect must not change value or preventDefault; Ctrl+wheel prevents zoom and steps without wrapping.
+    const initialHeading = (await headingSelect.textContent()) ?? '';
+    expect(await dispatchWheel(headingSelect, { deltaY: 120, ctrlKey: false })).toBe(false);
+    await expect(headingSelect).toHaveText(initialHeading);
+
+    expect(await dispatchWheel(headingSelect, { deltaY: 120, ctrlKey: true })).toBe(true);
+    await expect(headingSelect).toContainText(/Left/i);
+    expect(await dispatchWheel(headingSelect, { deltaY: 120, ctrlKey: true })).toBe(true);
+    await expect(headingSelect).toContainText(/Ornamental/i);
+    // Past last option: no wrap-around, still suppresses browser zoom on the field.
+    expect(await dispatchWheel(headingSelect, { deltaY: 120, ctrlKey: true })).toBe(true);
+    await expect(headingSelect).toContainText(/Ornamental/i);
+    // Step back up.
+    expect(await dispatchWheel(headingSelect, { deltaY: -120, ctrlKey: true })).toBe(true);
+    await expect(headingSelect).toContainText(/Left/i);
+
+    // Plain wheel on QNumberInput must not change value or preventDefault; Ctrl+wheel steps by 1 step and clamps.
+    const topSpace = page.getByTestId('input-chapter-top-space');
+    await expect(topSpace).toHaveValue('14');
+    expect(await dispatchWheel(topSpace, { deltaY: -120, ctrlKey: false })).toBe(false);
+    await expect(topSpace).toHaveValue('14');
+
+    expect(await dispatchWheel(topSpace, { deltaY: -96, ctrlKey: true })).toBe(true);
+    await expect(topSpace).toHaveValue('16');
+    expect(await dispatchWheel(topSpace, { deltaY: 96, ctrlKey: true })).toBe(true);
+    await expect(topSpace).toHaveValue('14');
+
+    // Clamp at min (0) without wrap-around; browser zoom still suppressed on the field.
+    await topSpace.fill('0');
+    await topSpace.press('Enter');
+    await expect(topSpace).toHaveValue('0');
+    expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: true })).toBe(true);
+    await expect(topSpace).toHaveValue('0');
+
+    // In same_page mode, chapterTopSpace is unlinked and chapterBreakSpace owns the chapterSpacing link.
+    await page.getByTestId('select-chapter-start').click();
+    await page.getByRole('option', { name: /Same page/i }).click();
+    await topSpace.hover();
+    await expect(previewStage).toHaveCount(0);
+    await page.getByTestId('input-chapter-break-space').hover();
+    await expect(previewStage).toHaveAttribute('data-active-link', 'chapterSpacing');
+    await page
+      .locator('[data-testid="book-options-preview"] svg [data-link="chapterSpacing"]')
+      .first()
+      .click();
+    await expect(page.getByTestId('input-chapter-break-space')).toBeFocused();
+
+    await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
+    await expect(bookDialog).toBeHidden();
+
+    // 2. Disabled select (Source rotation is PDF-only on EPUB) ignores Ctrl+wheel without calling preventDefault.
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const imposeDialog = page.getByTestId('impose-options-dialog');
+    await expect(imposeDialog).toBeVisible();
+    const sourceRot = page.getByTestId('select-source-rotation');
+    await expect(sourceRot).toBeDisabled();
+    const beforeDisabled = (await sourceRot.textContent()) ?? '';
+    expect(await dispatchWheel(sourceRot, { deltaY: 120, ctrlKey: true })).toBe(false);
+    await expect(sourceRot).toHaveText(beforeDisabled);
+
+    // Read-only QNumberInput (`input-creep-mm` in Auto creep mode) also ignores Ctrl+wheel.
+    await page.getByTestId('creep-mode-control').getByRole('radio', { name: /Auto/i }).click();
+    const creepInput = page.getByTestId('input-creep-mm');
+    await expect(creepInput).toHaveAttribute('readonly', '');
+    const beforeReadOnly = await creepInput.inputValue();
+    expect(await dispatchWheel(creepInput, { deltaY: -120, ctrlKey: true })).toBe(false);
+    await expect(creepInput).toHaveValue(beforeReadOnly);
+    await imposeDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imposeDialog).toBeHidden();
+
+    // 3. ImagesDialog preview-to-setting link: clicking caption focuses caption input on both inline and bleed plate.
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-open-images').click();
+    const imgDialog = page.getByTestId('images-dialog');
+    await expect(imgDialog).toBeVisible();
+    const captionInput = page.getByTestId('image-caption-input');
+    await captionInput.fill('Linked caption preview');
+    await page.getByTestId('image-caption-save').click();
+    await expect(page.getByTestId('image-caption-save')).toBeDisabled();
+    const previewCaption = page.getByTestId('image-preview-caption');
+    await expect(previewCaption).toBeVisible();
+    await previewCaption.click();
+    await expect(captionInput).toBeFocused();
+
+    // Switch to full-page plate + Fill (bleed) and confirm the bleed caption link stays clickable.
+    await page.getByTestId('image-placement-control').getByRole('radio', { name: /Plate/i }).click();
+    await page.getByTestId('image-plate-fit-control').getByRole('radio', { name: /Cover|Fill/i }).click();
+    await expect(page.getByTestId('image-page-preview')).toHaveAttribute('data-plate-fit', 'cover');
+    await page.getByTestId('image-preview-caption').click();
+    await expect(captionInput).toBeFocused();
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(imgDialog).toBeHidden();
+  });
 });

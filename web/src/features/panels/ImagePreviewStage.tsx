@@ -1,5 +1,11 @@
 import { RotateCcw, ZoomIn } from '@/ui/icons';
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
+import {
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ImageDiagnostic, PageArtworkFit } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, ZoomControls } from '@/features/canvas/CanvasPill';
@@ -23,6 +29,10 @@ export interface ImageMockGeometry {
   captionGap: number;
   captionStyle: { fontSize: string; lineHeight: number };
 }
+
+export type ImagePreviewLink = 'artwork' | 'plateFit' | 'caption';
+
+export const IMAGE_PREVIEW_LINKS: readonly ImagePreviewLink[] = ['artwork', 'plateFit', 'caption'];
 
 /**
  * The Images dialog stage: the image's name, DPI verdict and stage actions, then the watched
@@ -52,6 +62,8 @@ export function ImagePreviewStage({
   onPanDraft,
   onPanCommit,
   onPanCancel,
+  linked = null,
+  stageHandlers,
 }: {
   item: ImageDiagnostic;
   previewUrl: string | null;
@@ -77,6 +89,12 @@ export function ImagePreviewStage({
   onPanCommit: (offsetX: number, offsetY: number) => void;
   /** Must keep its identity across renders: the Escape listener is bound once per drag. */
   onPanCancel: () => void;
+  linked?: ImagePreviewLink | null;
+  stageHandlers?: {
+    onPointerOver: (e: ReactPointerEvent) => void;
+    onPointerLeave: () => void;
+    onClick: (e: ReactMouseEvent) => void;
+  };
 }) {
   const { t, formatNumber } = useI18n();
   const { rotation, alignment, plateFit, offsetX, offsetY } = values;
@@ -224,6 +242,7 @@ export function ImagePreviewStage({
     <div
       ref={frameBoxRef}
       className={frameClassName}
+      data-linked={linked === 'artwork' ? '' : undefined}
       style={{
         width: frame.frameW,
         height: frame.frameH,
@@ -334,7 +353,13 @@ export function ImagePreviewStage({
       </div>
 
       {/* Live zoomable book page mockup showing real placement, framing, filter, and caption */}
-      <div className={styles.imageStageShell} ref={stageRef} data-agent-watch="">
+      <div
+        className={styles.imageStageShell}
+        ref={stageRef}
+        data-agent-watch=""
+        data-active-link={linked ?? undefined}
+        {...stageHandlers}
+      >
         <div className={styles.imagePageStage}>
           <div
             className={`${styles.imageMockPage} ${
@@ -362,12 +387,13 @@ export function ImagePreviewStage({
               <>
                 <div
                   className={styles.mockMarginGuide}
+                  data-linked={linked === 'plateFit' ? '' : undefined}
                   style={{
                     left: marginRect.left,
                     top: marginRect.top,
                     width: marginRect.width,
                     height: marginRect.height,
-                    opacity: previewPlateFit === 'margins' ? 0.5 : 0.28,
+                    opacity: linked === 'plateFit' ? 1 : previewPlateFit === 'margins' ? 0.5 : 0.28,
                   }}
                   aria-hidden="true"
                 />
@@ -387,6 +413,8 @@ export function ImagePreviewStage({
                       <span
                         className={styles.mockCaption}
                         style={captionStyle}
+                        data-link="caption"
+                        data-linked={linked === 'caption' ? '' : undefined}
                         data-testid="image-preview-caption"
                       >
                         {caption.trim()}
@@ -408,6 +436,8 @@ export function ImagePreviewStage({
                         <span
                           className={styles.mockCaption}
                           style={captionStyle}
+                          data-link="caption"
+                          data-linked={linked === 'caption' ? '' : undefined}
                           data-testid="image-preview-caption"
                         >
                           {caption.trim()}
@@ -453,6 +483,8 @@ export function ImagePreviewStage({
                     <span
                       className={styles.mockCaption}
                       style={captionStyle}
+                      data-link="caption"
+                      data-linked={linked === 'caption' ? '' : undefined}
                       data-testid="image-preview-caption"
                     >
                       {caption.trim()}

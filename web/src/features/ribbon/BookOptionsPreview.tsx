@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp } from '@/ui/icons';
-import { useRef, useState } from 'react';
+import { type MouseEvent, type PointerEvent, useRef, useState } from 'react';
 import type {
   LayoutSpec,
   NodeSummary,
@@ -21,6 +21,37 @@ import {
 } from '@/ui';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'toc';
+
+export type BookPreviewLink =
+  | 'chapterStart'
+  | 'chapterHeading'
+  | 'chapterSpacing'
+  | 'dropCap'
+  | 'sceneBreak'
+  | 'runningHeaders'
+  | 'pageNumbers'
+  | 'direction'
+  | 'titlePage'
+  | 'endPage'
+  | 'toc'
+  | 'tocTitle'
+  | 'tocStyle';
+
+export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
+  'chapterStart',
+  'chapterHeading',
+  'chapterSpacing',
+  'dropCap',
+  'sceneBreak',
+  'runningHeaders',
+  'pageNumbers',
+  'direction',
+  'titlePage',
+  'endPage',
+  'toc',
+  'tocTitle',
+  'tocStyle',
+];
 
 /** The preview's body face: the app's serif stack, the closest stand-in for the book font. */
 const SERIF = 'var(--q-font-serif)';
@@ -70,6 +101,8 @@ export function BookOptionsPreview({
   structure,
   mode,
   onModeChange,
+  linked = null,
+  stageHandlers,
 }: {
   layout: LayoutSpec;
   toc: TocConfig;
@@ -77,6 +110,12 @@ export function BookOptionsPreview({
   structure: StructureReport | null;
   mode: BookPreviewTab;
   onModeChange: (next: BookPreviewTab) => void;
+  linked?: BookPreviewLink | null;
+  stageHandlers?: {
+    onPointerOver: (e: PointerEvent) => void;
+    onPointerLeave: () => void;
+    onClick: (e: MouseEvent) => void;
+  };
 }) {
   const { t } = useI18n();
   const chipsRef = useRef<HTMLDivElement | null>(null);
@@ -129,8 +168,11 @@ export function BookOptionsPreview({
   const INK_SUB = 'var(--q-paper-ink-secondary)';
   const INK_FAINT = 'var(--q-paper-ink-muted)';
   const ACCENT = 'var(--q-accent-fill)';
+  const PAPER_ACCENT = 'var(--q-guide-nonprint)';
   const RULE = 'var(--q-paper-rule)';
   const SPINE = 'var(--q-paper-spine)';
+
+  const isLinked = (link: BookPreviewLink) => linked === link;
 
   const authorHeader = truncateEllipsis(
     structure?.authors?.[0] || structure?.title || t('bookOpt.previewAuthor'),
@@ -142,44 +184,75 @@ export function BookOptionsPreview({
   );
 
   const renderSceneBreak = (pageX: number, centerY: number) => {
-    if (layout.scene_break_asset) {
-      if (ornamentUrl) {
-        return (
-          <image
-            href={ornamentUrl}
-            x={pageX + 24}
-            y={centerY - ornamentSvgH / 2}
-            width={120}
-            height={ornamentSvgH}
-            preserveAspectRatio="xMidYMid meet"
-            data-testid="book-preview-ornament-img"
-          />
-        );
-      }
-      return (
-        <text
-          x={pageX + 84}
-          y={centerY + 3}
-          textAnchor="middle"
-          fontSize={9.5}
-          fill={ACCENT}
-          fontFamily={SERIF}
-        >
-          ✦ {truncateEllipsis(layout.scene_break_asset, 14)} ✦
-        </text>
-      );
-    }
+    const active = isLinked('sceneBreak');
+    const boxH = Math.max(18, ornamentSvgH + 6);
+    const boxY = centerY - boxH / 2;
     return (
-      <text
-        x={pageX + 84}
-        y={centerY + 4}
-        textAnchor="middle"
-        fontSize={12}
-        fill={ACCENT}
-        fontFamily={SERIF}
-      >
-        {layout.scene_break_glyph.trim() || '* * *'}
-      </text>
+      <g data-link="sceneBreak">
+        <rect
+          x={pageX + 20}
+          y={boxY}
+          width={128}
+          height={boxH}
+          rx={2.5}
+          fill="transparent"
+          stroke={active ? PAPER_ACCENT : 'none'}
+          strokeWidth={1.1}
+          strokeDasharray="3 2"
+        />
+        {layout.scene_break_asset ? (
+          ornamentUrl ? (
+            <image
+              href={ornamentUrl}
+              x={pageX + 24}
+              y={centerY - ornamentSvgH / 2}
+              width={120}
+              height={ornamentSvgH}
+              preserveAspectRatio="xMidYMid meet"
+              data-testid="book-preview-ornament-img"
+            />
+          ) : (
+            <text
+              x={pageX + 84}
+              y={centerY + 3}
+              textAnchor="middle"
+              fontSize={9.5}
+              fill={active ? PAPER_ACCENT : ACCENT}
+              fontFamily={SERIF}
+            >
+              ✦ {truncateEllipsis(layout.scene_break_asset, 14)} ✦
+            </text>
+          )
+        ) : (
+          <text
+            x={pageX + 84}
+            y={centerY + 4}
+            textAnchor="middle"
+            fontSize={12}
+            fill={active ? PAPER_ACCENT : ACCENT}
+            fontFamily={SERIF}
+          >
+            {layout.scene_break_glyph.trim() || '* * *'}
+          </text>
+        )}
+      </g>
+    );
+  };
+
+  const renderSpine = () => {
+    const active = isLinked('direction');
+    return (
+      <g data-link="direction">
+        <rect x={183} y={10} width={12} height={244} fill="transparent" />
+        <line
+          x1={189}
+          y1={10}
+          x2={189}
+          y2={254}
+          stroke={active ? PAPER_ACCENT : SPINE}
+          strokeWidth={active ? 2.2 : 1.4}
+        />
+      </g>
     );
   };
 
@@ -229,6 +302,19 @@ export function BookOptionsPreview({
         ? `"${layout.drop_cap.font_family}", ${SERIF}`
         : SERIF;
 
+    const headingActive = isLinked('chapterHeading');
+    const spacingActive = isLinked('chapterSpacing');
+    const dropCapActive = isLinked('dropCap');
+    const headersActive = isLinked('runningHeaders');
+    const folioActive = isLinked('pageNumbers');
+    const startActive = isLinked('chapterStart');
+    const renderedFolioX = isTopOuter && hasChapter ? x + 84 : folioX;
+    // Keep the chapterSpacing hit band strictly above the chapter heading box (`titleY - 14`)
+    // so `same_page` mode leaves a clean non-overlapping hit target between previous tail and title.
+    const spacingTopY = showPrevTail ? 53 : 34;
+    const spacingBottomY = Math.max(spacingTopY, titleY - 14);
+    const spacingHeight = spacingBottomY - spacingTopY;
+
     return (
       <g key={`${side}-${pageNum}`}>
         <rect
@@ -238,119 +324,245 @@ export function BookOptionsPreview({
           height={244}
           rx={3}
           fill={PAPER}
-          stroke={PAPER_STROKE}
-          strokeWidth={1.2}
+          stroke={isBlank && startActive ? PAPER_ACCENT : PAPER_STROKE}
+          strokeWidth={isBlank && startActive ? 1.7 : 1.2}
+          data-link={isBlank ? 'chapterStart' : undefined}
         />
         {isBlank ? (
-          <text
-            x={x + 84}
-            y={134}
-            textAnchor="middle"
-            fontSize={12}
-            fill={INK_FAINT}
-            fontStyle="italic"
-            fontFamily={SERIF}
-          >
-            {t('bookOpt.previewBlankVerso')}
-          </text>
+          <g data-link="chapterStart">
+            <rect x={x + 12} y={114} width={144} height={36} fill="transparent" />
+            <text
+              x={x + 84}
+              y={134}
+              textAnchor="middle"
+              fontSize={12}
+              fill={startActive ? PAPER_ACCENT : INK_FAINT}
+              fontStyle="italic"
+              fontFamily={SERIF}
+            >
+              {t('bookOpt.previewBlankVerso')}
+            </text>
+          </g>
         ) : (
           <>
             {layout.running_headers && !hasChapter && (
-              <g data-testid={`book-preview-running-header-${side}`}>
+              <g data-testid={`book-preview-running-header-${side}`} data-link="runningHeaders">
+                <rect
+                  x={isTopOuter && isOuterLeft ? x + 42 : x + 16}
+                  y={19}
+                  width={isTopOuter ? 110 : 136}
+                  height={20}
+                  rx={2}
+                  fill="transparent"
+                  stroke={headersActive ? PAPER_ACCENT : 'none'}
+                  strokeWidth={1}
+                  strokeDasharray="3 2"
+                />
                 <text
                   x={headerTextX}
                   y={30}
                   textAnchor={headerAnchor}
                   fontSize={8.2}
                   fontStyle="italic"
-                  fill={INK_SUB}
+                  fill={headersActive ? PAPER_ACCENT : INK_SUB}
                   fontFamily={SERIF}
                 >
                   {isEven ? authorHeader : chapterHeader}
                 </text>
-                <line x1={x + 20} y1={36} x2={x + 148} y2={36} stroke={RULE} strokeWidth={0.8} />
+                <line
+                  x1={x + 20}
+                  y1={36}
+                  x2={x + 148}
+                  y2={36}
+                  stroke={headersActive ? PAPER_ACCENT : RULE}
+                  strokeWidth={headersActive ? 1.1 : 0.8}
+                />
               </g>
             )}
 
-            <text
-              x={isTopOuter && hasChapter ? x + 84 : folioX}
-              y={folioY}
-              textAnchor="middle"
-              fontSize={10}
-              fontWeight={600}
-              fill={INK}
-              fontFamily={SERIF}
-            >
-              {folio}
-            </text>
+            <g data-link="pageNumbers">
+              <rect
+                x={renderedFolioX - 16}
+                y={folioY - 12}
+                width={32}
+                height={18}
+                rx={2.5}
+                fill="transparent"
+                stroke={folioActive ? PAPER_ACCENT : 'none'}
+                strokeWidth={1.1}
+                strokeDasharray="3 2"
+              />
+              <text
+                x={renderedFolioX}
+                y={folioY}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={600}
+                fill={folioActive ? PAPER_ACCENT : INK}
+                fontFamily={SERIF}
+              >
+                {folio}
+              </text>
+            </g>
 
             {hasChapter ? (
               <>
                 {showPrevTail && (
-                  <g fill={INK_FAINT} opacity={0.6}>
-                    <rect x={x + 20} y={44} width={128} height={3.5} rx={1.5} />
-                    <rect x={x + 20} y={53} width={88} height={3.5} rx={1.5} />
+                  <g data-link="chapterStart">
+                    <rect
+                      x={x + 16}
+                      y={37}
+                      width={136}
+                      height={16}
+                      rx={2}
+                      fill="transparent"
+                      stroke={startActive ? PAPER_ACCENT : 'none'}
+                      strokeWidth={1}
+                      strokeDasharray="3 2"
+                    />
+                    <g fill={startActive ? PAPER_ACCENT : INK_FAINT} opacity={startActive ? 0.9 : 0.6}>
+                      <rect x={x + 20} y={40} width={128} height={3.5} rx={1.5} />
+                      <rect x={x + 20} y={48} width={88} height={3.5} rx={1.5} />
+                    </g>
                   </g>
                 )}
 
-                <text
-                  x={headingX(x)}
-                  y={titleY}
-                  textAnchor={headingAlign}
-                  fontSize={14}
-                  fontWeight={700}
-                  fill={INK}
-                  fontFamily={SERIF}
-                >
-                  {chapterHeading}
-                </text>
-
-                {layout.chapter_heading_style === 'ornamental' && (
-                  <g>
-                    <line x1={x + 48} y1={titleY + 8} x2={x + 76} y2={titleY + 8} stroke={ACCENT} strokeWidth={1.1} />
-                    <circle cx={x + 84} cy={titleY + 8} r={2} fill={ACCENT} />
-                    <line x1={x + 92} y1={titleY + 8} x2={x + 120} y2={titleY + 8} stroke={ACCENT} strokeWidth={1.1} />
+                {(spacingHeight > 0 || spacingActive) && (
+                  <g data-link={spacingHeight > 0 ? 'chapterSpacing' : undefined}>
+                    {spacingHeight > 0 && (
+                      <rect
+                        x={x + 20}
+                        y={spacingTopY}
+                        width={128}
+                        height={spacingHeight}
+                        fill="transparent"
+                      />
+                    )}
+                    {spacingActive &&
+                      (spacingHeight >= 4 ? (
+                        <g stroke={PAPER_ACCENT} strokeWidth={1.1} pointerEvents="none">
+                          <line
+                            x1={x + 84}
+                            y1={spacingTopY + 1}
+                            x2={x + 84}
+                            y2={spacingBottomY - 1}
+                            strokeDasharray="2.2 2"
+                          />
+                          <line x1={x + 76} y1={spacingTopY + 1} x2={x + 92} y2={spacingTopY + 1} />
+                          <line x1={x + 76} y1={spacingBottomY - 1} x2={x + 92} y2={spacingBottomY - 1} />
+                        </g>
+                      ) : (
+                        <line
+                          x1={x + 68}
+                          y1={(spacingTopY + spacingBottomY) / 2}
+                          x2={x + 100}
+                          y2={(spacingTopY + spacingBottomY) / 2}
+                          stroke={PAPER_ACCENT}
+                          strokeWidth={1.4}
+                          pointerEvents="none"
+                        />
+                      ))}
                   </g>
                 )}
+
+                <g data-link="chapterHeading">
+                  <rect
+                    x={x + 16}
+                    y={titleY - 14}
+                    width={136}
+                    height={layout.chapter_heading_style === 'ornamental' ? 28 : 20}
+                    rx={2.5}
+                    fill="transparent"
+                    stroke={headingActive ? PAPER_ACCENT : 'none'}
+                    strokeWidth={1.1}
+                    strokeDasharray="3 2"
+                  />
+                  <text
+                    x={headingX(x)}
+                    y={titleY}
+                    textAnchor={headingAlign}
+                    fontSize={14}
+                    fontWeight={700}
+                    fill={headingActive ? PAPER_ACCENT : INK}
+                    fontFamily={SERIF}
+                  >
+                    {chapterHeading}
+                  </text>
+
+                  {layout.chapter_heading_style === 'ornamental' && (
+                    <g>
+                      <line
+                        x1={x + 48}
+                        y1={titleY + 8}
+                        x2={x + 76}
+                        y2={titleY + 8}
+                        stroke={headingActive ? PAPER_ACCENT : ACCENT}
+                        strokeWidth={1.1}
+                      />
+                      <circle cx={x + 84} cy={titleY + 8} r={2} fill={headingActive ? PAPER_ACCENT : ACCENT} />
+                      <line
+                        x1={x + 92}
+                        y1={titleY + 8}
+                        x2={x + 120}
+                        y2={titleY + 8}
+                        stroke={headingActive ? PAPER_ACCENT : ACCENT}
+                        strokeWidth={1.1}
+                      />
+                    </g>
+                  )}
+                </g>
 
                 {hasDropCap ? (
                   <>
-                    {layout.drop_cap.mode === 'woodcut_images' ? (
-                      <g>
-                        <rect
-                          x={x + 20}
-                          y={bodyY}
-                          width={dcLines * 10}
-                          height={dcLines * 10}
-                          rx={2}
-                          fill={PAPER_TINT}
-                          stroke={ACCENT}
-                          strokeWidth={1.4}
-                        />
+                    <g data-link="dropCap">
+                      <rect
+                        x={x + 17}
+                        y={bodyY - 2}
+                        width={dcLines * 10 + 6}
+                        height={dcLines * 10 + 4}
+                        rx={2.5}
+                        fill="transparent"
+                        stroke={dropCapActive ? PAPER_ACCENT : 'none'}
+                        strokeWidth={1.1}
+                        strokeDasharray="3 2"
+                      />
+                      {layout.drop_cap.mode === 'woodcut_images' ? (
+                        <g>
+                          <rect
+                            x={x + 20}
+                            y={bodyY}
+                            width={dcLines * 10}
+                            height={dcLines * 10}
+                            rx={2}
+                            fill={PAPER_TINT}
+                            stroke={dropCapActive ? PAPER_ACCENT : ACCENT}
+                            strokeWidth={1.4}
+                          />
+                          <text
+                            x={x + 20 + dcLines * 5}
+                            y={bodyY + dcLines * 6.7}
+                            textAnchor="middle"
+                            fontSize={dcLines * 6}
+                            fontWeight={700}
+                            fill={dropCapActive ? PAPER_ACCENT : ACCENT}
+                            fontFamily={SERIF}
+                          >
+                            O
+                          </text>
+                        </g>
+                      ) : (
                         <text
-                          x={x + 20 + dcLines * 5}
-                          y={bodyY + dcLines * 6.7}
-                          textAnchor="middle"
-                          fontSize={dcLines * 6}
+                          x={x + 20}
+                          y={bodyY + dcLines * 9.5}
+                          fontSize={dcLines * 11.5}
                           fontWeight={700}
-                          fill={ACCENT}
-                          fontFamily={SERIF}
+                          fill={dropCapActive ? PAPER_ACCENT : ACCENT}
+                          fontFamily={dcFont}
                         >
                           O
                         </text>
-                      </g>
-                    ) : (
-                      <text
-                        x={x + 20}
-                        y={bodyY + dcLines * 9.5}
-                        fontSize={dcLines * 11.5}
-                        fontWeight={700}
-                        fill={ACCENT}
-                        fontFamily={dcFont}
-                      >
-                        O
-                      </text>
-                    )}
+                      )}
+                    </g>
                     <g fill={INK_SUB} opacity={0.78}>
                       {Array.from({ length: Math.min(5, dcLines + 2) }, (_, idx) => {
                         const beside = idx < dcLines;
@@ -371,21 +583,34 @@ export function BookOptionsPreview({
                     </g>
                   </>
                 ) : (
-                  <g fill={INK_SUB} opacity={0.78}>
-                    {[0, 1, 2, 3].map((idx) => {
-                      const y = bodyY + 4 + idx * 10;
-                      if (y > 218) return null;
-                      return (
-                        <rect
-                          key={idx}
-                          x={x + (idx === 0 ? 30 : 20)}
-                          y={y}
-                          width={idx === 0 ? 118 : idx === 3 ? 96 : 128}
-                          height={3.8}
-                          rx={1.5}
-                        />
-                      );
-                    })}
+                  <g data-link="dropCap">
+                    <rect
+                      x={x + 17}
+                      y={bodyY}
+                      width={134}
+                      height={42}
+                      rx={2.5}
+                      fill="transparent"
+                      stroke={dropCapActive ? PAPER_ACCENT : 'none'}
+                      strokeWidth={1.1}
+                      strokeDasharray="3 2"
+                    />
+                    <g fill={INK_SUB} opacity={0.78}>
+                      {[0, 1, 2, 3].map((idx) => {
+                        const y = bodyY + 4 + idx * 10;
+                        if (y > 218) return null;
+                        return (
+                          <rect
+                            key={idx}
+                            x={x + (idx === 0 ? 30 : 20)}
+                            y={y}
+                            width={idx === 0 ? 118 : idx === 3 ? 96 : 128}
+                            height={3.8}
+                            rx={1.5}
+                          />
+                        );
+                      })}
+                    </g>
                   </g>
                 )}
 
@@ -486,170 +711,212 @@ export function BookOptionsPreview({
     const titlePageX = isPageRtl ? 196 : 14;
     const tocPageX = isPageRtl ? 14 : 196;
 
+    const titlePageActive = isLinked('titlePage');
+    const tocPageActive = isLinked('toc');
+    const tocTitleActive = isLinked('tocTitle');
+    const tocStyleActive = isLinked('tocStyle');
+
     return (
       <g>
-        <rect
-          x={titlePageX}
-          y={10}
-          width={168}
-          height={244}
-          rx={3}
-          fill={PAPER}
-          stroke={PAPER_STROKE}
-          strokeWidth={1.2}
-        />
-        {layout.include_title_page ? (
-          titleArtUrl ? (
-            <image
-              href={titleArtUrl}
-              x={titlePageX + 2}
-              y={12}
-              width={164}
-              height={240}
-              preserveAspectRatio="xMidYMid meet"
-            />
-          ) : (
-            <>
-              {titleLines.map((line, i) => (
-                <text
-                  key={i}
-                  x={titlePageX + 84}
-                  y={titleStartY + i * 16}
-                  textAnchor="middle"
-                  fontSize={11.5}
-                  fontWeight={700}
-                  fill={INK}
-                  fontFamily={SERIF}
-                >
-                  {line}
-                </text>
-              ))}
-              <line
-                x1={titlePageX + 54}
-                y1={titleStartY + titleLines.length * 16 + 2}
-                x2={titlePageX + 114}
-                y2={titleStartY + titleLines.length * 16 + 2}
-                stroke={RULE}
-                strokeWidth={1}
+        <g data-link="titlePage">
+          <rect
+            x={titlePageX}
+            y={10}
+            width={168}
+            height={244}
+            rx={3}
+            fill={PAPER}
+            stroke={titlePageActive ? PAPER_ACCENT : PAPER_STROKE}
+            strokeWidth={titlePageActive ? 1.7 : 1.2}
+          />
+          {layout.include_title_page ? (
+            titleArtUrl ? (
+              <image
+                href={titleArtUrl}
+                x={titlePageX + 2}
+                y={12}
+                width={164}
+                height={240}
+                preserveAspectRatio="xMidYMid meet"
               />
-              <text
-                x={titlePageX + 84}
-                y={titleStartY + titleLines.length * 16 + 18}
-                textAnchor="middle"
-                fontSize={9}
-                fill={INK_SUB}
-                fontStyle="italic"
-                fontFamily={SERIF}
-              >
-                {t('bookOpt.previewTitlePage')}
-              </text>
-            </>
-          )
-        ) : (
-          <text
-            x={titlePageX + 84}
-            y={136}
-            textAnchor="middle"
-            fontSize={10.5}
-            fill={INK_FAINT}
-            fontStyle="italic"
-            fontFamily={SERIF}
-          >
-            {t('bookOpt.previewTitleOff')}
-          </text>
-        )}
-
-        <rect
-          x={tocPageX}
-          y={10}
-          width={168}
-          height={244}
-          rx={3}
-          fill={PAPER}
-          stroke={PAPER_STROKE}
-          strokeWidth={1.2}
-        />
-        <text
-          x={tocPageX + 84}
-          y={42}
-          textAnchor="middle"
-          fontSize={13}
-          fontWeight={700}
-          fill={INK}
-          fontFamily={SERIF}
-        >
-          {truncateEllipsis(tocHeading, 22)}
-        </text>
-        <line x1={tocPageX + 26} y1={50} x2={tocPageX + 142} y2={50} stroke={RULE} strokeWidth={0.9} />
-
-        {!toc.enabled ? (
-          <text
-            x={tocPageX + 84}
-            y={136}
-            textAnchor="middle"
-            fontSize={11}
-            fill={INK_FAINT}
-            fontStyle="italic"
-            fontFamily={SERIF}
-          >
-            {t('bookOpt.previewTocOff')}
-          </text>
-        ) : (
-          entries.map((entry, idx) => {
-            const y = 72 + idx * rowStep;
-            if (y > 236) return null;
-            const indent = (entry.level - 1) * 10;
-            const isPart = entry.isPart;
-            const fontSize = toc.style === 'compact' ? 8.1 : isPart ? 9.1 : 8.6;
-            const label = truncateEllipsis(entry.label, 21 - Math.floor(indent / 4));
-            const labelX = isTextRtl ? tocPageX + 154 - indent : tocPageX + 14 + indent;
-            const pageX = isTextRtl ? tocPageX + 14 : tocPageX + 154;
-            const leaderStart = isTextRtl
-              ? tocPageX + 28
-              : labelX + Math.min(96, label.length * 4.5 + 4);
-            const leaderEnd = isTextRtl
-              ? labelX - Math.min(96, label.length * 4.5 + 4)
-              : tocPageX + 138;
-            return (
-              <g key={`${entry.label}-${idx}`}>
+            ) : (
+              <>
+                {titleLines.map((line, i) => (
+                  <text
+                    key={i}
+                    x={titlePageX + 84}
+                    y={titleStartY + i * 16}
+                    textAnchor="middle"
+                    fontSize={11.5}
+                    fontWeight={700}
+                    fill={titlePageActive ? PAPER_ACCENT : INK}
+                    fontFamily={SERIF}
+                  >
+                    {line}
+                  </text>
+                ))}
+                <line
+                  x1={titlePageX + 54}
+                  y1={titleStartY + titleLines.length * 16 + 2}
+                  x2={titlePageX + 114}
+                  y2={titleStartY + titleLines.length * 16 + 2}
+                  stroke={titlePageActive ? PAPER_ACCENT : RULE}
+                  strokeWidth={1}
+                />
                 <text
-                  x={labelX}
-                  y={y}
-                  textAnchor={isTextRtl ? 'end' : 'start'}
-                  fontSize={fontSize}
-                  fontWeight={isPart ? 700 : 400}
-                  fill={isPart ? INK : INK_SUB}
+                  x={titlePageX + 84}
+                  y={titleStartY + titleLines.length * 16 + 18}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fill={titlePageActive ? PAPER_ACCENT : INK_SUB}
+                  fontStyle="italic"
                   fontFamily={SERIF}
                 >
-                  {label}
+                  {t('bookOpt.previewTitlePage')}
                 </text>
-                {toc.style === 'classic' && leaderEnd - leaderStart > 8 && (
-                  <line
-                    x1={leaderStart}
-                    y1={y - 2}
-                    x2={leaderEnd}
-                    y2={y - 2}
-                    stroke={INK_FAINT}
-                    strokeWidth={0.9}
-                    strokeDasharray="1.5 3"
-                  />
-                )}
-                <text
-                  x={pageX}
-                  y={y}
-                  textAnchor={isTextRtl ? 'start' : 'end'}
-                  fontSize={fontSize}
-                  fontWeight={600}
-                  fill={ACCENT}
-                  fontFamily={SERIF}
-                >
-                  {entry.page}
-                </text>
-              </g>
-            );
-          })
-        )}
-        <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
+              </>
+            )
+          ) : (
+            <text
+              x={titlePageX + 84}
+              y={136}
+              textAnchor="middle"
+              fontSize={10.5}
+              fill={titlePageActive ? PAPER_ACCENT : INK_FAINT}
+              fontStyle="italic"
+              fontFamily={SERIF}
+            >
+              {t('bookOpt.previewTitleOff')}
+            </text>
+          )}
+        </g>
+
+        <g data-link="toc">
+          <rect
+            x={tocPageX}
+            y={10}
+            width={168}
+            height={244}
+            rx={3}
+            fill={PAPER}
+            stroke={tocPageActive ? PAPER_ACCENT : PAPER_STROKE}
+            strokeWidth={tocPageActive ? 1.7 : 1.2}
+          />
+          <g data-link={toc.enabled ? 'tocTitle' : 'toc'}>
+            <rect
+              x={tocPageX + 16}
+              y={26}
+              width={136}
+              height={28}
+              rx={2.5}
+              fill="transparent"
+              stroke={tocTitleActive ? PAPER_ACCENT : 'none'}
+              strokeWidth={1.1}
+              strokeDasharray="3 2"
+            />
+            <text
+              x={tocPageX + 84}
+              y={42}
+              textAnchor="middle"
+              fontSize={13}
+              fontWeight={700}
+              fill={tocTitleActive || (!toc.enabled && tocPageActive) ? PAPER_ACCENT : INK}
+              fontFamily={SERIF}
+            >
+              {truncateEllipsis(tocHeading, 22)}
+            </text>
+            <line
+              x1={tocPageX + 26}
+              y1={50}
+              x2={tocPageX + 142}
+              y2={50}
+              stroke={tocTitleActive ? PAPER_ACCENT : RULE}
+              strokeWidth={0.9}
+            />
+          </g>
+
+          {!toc.enabled ? (
+            <text
+              x={tocPageX + 84}
+              y={136}
+              textAnchor="middle"
+              fontSize={11}
+              fill={tocPageActive ? PAPER_ACCENT : INK_FAINT}
+              fontStyle="italic"
+              fontFamily={SERIF}
+            >
+              {t('bookOpt.previewTocOff')}
+            </text>
+          ) : (
+            <g data-link="tocStyle">
+              <rect
+                x={tocPageX + 10}
+                y={58}
+                width={148}
+                height={186}
+                rx={2.5}
+                fill="transparent"
+                stroke={tocStyleActive ? PAPER_ACCENT : 'none'}
+                strokeWidth={1.1}
+                strokeDasharray="3 2"
+              />
+              {entries.map((entry, idx) => {
+                const y = 72 + idx * rowStep;
+                if (y > 236) return null;
+                const indent = (entry.level - 1) * 10;
+                const isPart = entry.isPart;
+                const fontSize = toc.style === 'compact' ? 8.1 : isPart ? 9.1 : 8.6;
+                const label = truncateEllipsis(entry.label, 21 - Math.floor(indent / 4));
+                const labelX = isTextRtl ? tocPageX + 154 - indent : tocPageX + 14 + indent;
+                const pageX = isTextRtl ? tocPageX + 14 : tocPageX + 154;
+                const leaderStart = isTextRtl
+                  ? tocPageX + 28
+                  : labelX + Math.min(96, label.length * 4.5 + 4);
+                const leaderEnd = isTextRtl
+                  ? labelX - Math.min(96, label.length * 4.5 + 4)
+                  : tocPageX + 138;
+                return (
+                  <g key={`${entry.label}-${idx}`}>
+                    <text
+                      x={labelX}
+                      y={y}
+                      textAnchor={isTextRtl ? 'end' : 'start'}
+                      fontSize={fontSize}
+                      fontWeight={isPart ? 700 : 400}
+                      fill={tocStyleActive ? PAPER_ACCENT : isPart ? INK : INK_SUB}
+                      fontFamily={SERIF}
+                    >
+                      {label}
+                    </text>
+                    {toc.style === 'classic' && leaderEnd - leaderStart > 8 && (
+                      <line
+                        x1={leaderStart}
+                        y1={y - 2}
+                        x2={leaderEnd}
+                        y2={y - 2}
+                        stroke={tocStyleActive ? PAPER_ACCENT : INK_FAINT}
+                        strokeWidth={0.9}
+                        strokeDasharray="1.5 3"
+                      />
+                    )}
+                    <text
+                      x={pageX}
+                      y={y}
+                      textAnchor={isTextRtl ? 'start' : 'end'}
+                      fontSize={fontSize}
+                      fontWeight={600}
+                      fill={tocStyleActive ? PAPER_ACCENT : ACCENT}
+                      fontFamily={SERIF}
+                    >
+                      {entry.page}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          )}
+        </g>
+        {renderSpine()}
       </g>
     );
   };
@@ -739,7 +1006,11 @@ export function BookOptionsPreview({
         )}
       </div>
 
-      <div className={styles.bookOptPreviewStage}>
+      <div
+        className={styles.bookOptPreviewStage}
+        data-active-link={linked ?? undefined}
+        {...stageHandlers}
+      >
         <svg
           viewBox="0 0 378 264"
           className={styles.bookOptSvgLarge}
@@ -753,7 +1024,7 @@ export function BookOptionsPreview({
               <>
                 {renderSpreadPage('left', bodyLeftNum, false, false, false)}
                 {renderSpreadPage('right', bodyRightNum, false, false, true)}
-                <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
+                {renderSpine()}
               </>
             ) : (
               <>
@@ -773,7 +1044,7 @@ export function BookOptionsPreview({
                   false,
                   rightPage.folio,
                 )}
-                <line x1={189} y1={10} x2={189} y2={254} stroke={SPINE} strokeWidth={1.4} />
+                {renderSpine()}
               </>
             )}
           </g>
@@ -786,31 +1057,56 @@ export function BookOptionsPreview({
         data-q-preview-chips=""
         data-scroll-start={chipEdges.canScrollStart ? '' : undefined}
         data-scroll-end={chipEdges.canScrollEnd ? '' : undefined}
+        {...stageHandlers}
       >
-        <QBadge tone="neutral">
-          {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
-          {layout.text_direction !== layout.page_direction
-            ? ` · ${t('bookOpt.chipTextDir', { dir: layout.text_direction.toUpperCase() })}`
-            : ''}
-        </QBadge>
-        {layout.running_headers && <QBadge tone="neutral">{t('bookOpt.chipHeadersOn')}</QBadge>}
-        {layout.include_title_page && <QBadge tone="accent">{t('typeset.titlePage')}</QBadge>}
-        {layout.include_end_page && <QBadge tone="accent">{t('bookOpt.chipEndPage')}</QBadge>}
-        {toc.enabled && (
-          <QBadge tone="accent">
-            {t('bookOpt.chipToc', {
-              style: TOC_STYLE_SHORT_KEYS[toc.style] ? t(TOC_STYLE_SHORT_KEYS[toc.style]) : toc.style,
-              depth: toc.depth,
-            })}
+        <span data-link="direction" data-linked={isLinked('direction') ? '' : undefined}>
+          <QBadge tone="neutral">
+            {isPageRtl ? t('bookOpt.chipBindingRtl') : t('bookOpt.chipBindingLtr')}
+            {layout.text_direction !== layout.page_direction
+              ? ` · ${t('bookOpt.chipTextDir', { dir: layout.text_direction.toUpperCase() })}`
+              : ''}
           </QBadge>
+        </span>
+        {layout.running_headers && (
+          <span
+            data-link="runningHeaders"
+            data-linked={isLinked('runningHeaders') ? '' : undefined}
+          >
+            <QBadge tone="neutral">{t('bookOpt.chipHeadersOn')}</QBadge>
+          </span>
+        )}
+        {layout.include_title_page && (
+          <span data-link="titlePage" data-linked={isLinked('titlePage') ? '' : undefined}>
+            <QBadge tone="accent">{t('typeset.titlePage')}</QBadge>
+          </span>
+        )}
+        {layout.include_end_page && (
+          <span data-link="endPage" data-linked={isLinked('endPage') ? '' : undefined}>
+            <QBadge tone="accent">{t('bookOpt.chipEndPage')}</QBadge>
+          </span>
+        )}
+        {toc.enabled && (
+          <span
+            data-link="toc"
+            data-linked={isLinked('toc') || isLinked('tocTitle') || isLinked('tocStyle') ? '' : undefined}
+          >
+            <QBadge tone="accent">
+              {t('bookOpt.chipToc', {
+                style: TOC_STYLE_SHORT_KEYS[toc.style] ? t(TOC_STYLE_SHORT_KEYS[toc.style]) : toc.style,
+                depth: toc.depth,
+              })}
+            </QBadge>
+          </span>
         )}
         {layout.drop_cap.mode !== 'none' && (
-          <QBadge tone="ok">
-            {layout.drop_cap.mode === 'woodcut_images'
-              ? t('bookOpt.chipWoodcut')
-              : t('bookOpt.chipDropCap')}{' '}
-            · {t('bookOpt.chipDropCapLines', { lines: layout.drop_cap.lines })}
-          </QBadge>
+          <span data-link="dropCap" data-linked={isLinked('dropCap') ? '' : undefined}>
+            <QBadge tone="ok">
+              {layout.drop_cap.mode === 'woodcut_images'
+                ? t('bookOpt.chipWoodcut')
+                : t('bookOpt.chipDropCap')}{' '}
+              · {t('bookOpt.chipDropCapLines', { lines: layout.drop_cap.lines })}
+            </QBadge>
+          </span>
         )}
       </div>
     </div>

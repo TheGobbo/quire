@@ -473,4 +473,69 @@ describe('createStudioStore (assets, fonts & images)', () => {
 
     handle.dispose();
   });
+
+  it('refreshes pre-compile chapterPreview warnings after font upload and removal', async () => {
+    let hasCjkFont = false;
+    const missingCjkWarning = {
+      code: 'missing_glyphs' as const,
+      message: "2 distinct character(s) have no glyph in loaded fonts (e.g. '漢' (U+6F22))",
+      detail: { kind: 'missing_glyphs' as const, distinct_count: 2, samples: '漢字' },
+    };
+    const mockClient = createMockClient({
+      previewChapterSvg: vi.fn(async (_volId, nodeId = 1) => ({
+        node_id: nodeId,
+        title: '第一章',
+        format: 'svg' as const,
+        total_pages_estimated: false,
+        total_chapter_pages: 1,
+        page_offset: 0,
+        rendered_pages: 1,
+        truncated: false,
+        svgs: ['<svg></svg>'],
+        warnings: hasCjkFont ? [] : [missingCjkWarning.message],
+        structured_warnings: hasCjkFont ? [] : [missingCjkWarning],
+      })),
+      registerUserFont: vi.fn(async (filename: string) => {
+        hasCjkFont = true;
+        return { families: ['Noto Serif JP'], filenames: [filename], skippedVariableCount: 0 };
+      }),
+      removeLocalAsset: vi.fn(async (category: string) => {
+        if (category === 'fonts') hasCjkFont = false;
+        return true;
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('cjk.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Pre-compile import populates chapterPreview with the missing_glyphs warning (diagnostics is null).
+    expect(store.getState().diagnostics).toBeNull();
+    expect(store.getState().chapterPreview?.structured_warnings).toEqual([missingCjkWarning]);
+    expect(mockClient.previewChapterSvg).toHaveBeenCalledTimes(1);
+
+    // Uploading a font while Assets is open defers the refresh until Assets closes, then clears warnings.
+    store.getState().setAssetsOpen(true);
+    await store.getState().registerUserFont(makeFile('NotoSerifJP.otf', [0x4f, 0x54, 0x54, 0x4f]), true);
+    expect(mockClient.previewChapterSvg).toHaveBeenCalledTimes(1);
+    store.getState().setAssetsOpen(false);
+    await vi.waitFor(() => {
+      expect(store.getState().chapterPreview?.structured_warnings).toEqual([]);
+    });
+    expect(mockClient.previewChapterSvg).toHaveBeenCalledTimes(2);
+
+    // Removing the font when Assets is closed refreshes chapterPreview immediately.
+    await store.getState().removeLocalAssets('fonts', ['NotoSerifJP.otf'], 'Noto Serif JP');
+    await vi.waitFor(() => {
+      expect(store.getState().chapterPreview?.structured_warnings).toEqual([missingCjkWarning]);
+    });
+    expect(mockClient.previewChapterSvg).toHaveBeenCalledTimes(3);
+
+    handle.dispose();
+  });
 });

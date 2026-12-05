@@ -87,8 +87,19 @@
 }
 
 /* A linked figure part takes the user to its field on click. */
-.bookOptPreviewStage [data-link] {
+.bookOptPreviewStage [data-link],
+.bookOptPreviewPane [data-q-preview-chips] [data-link] {
   cursor: pointer;
+}
+
+.bookOptPreviewPane [data-q-preview-chips] [data-link] {
+  display: inline-flex;
+  border-radius: var(--q-radius-sm);
+}
+
+.bookOptPreviewPane [data-q-preview-chips] [data-link][data-linked] {
+  outline: 1.5px dashed var(--q-guide-nonprint-bench);
+  outline-offset: 1px;
 }
 
 /* Impose & Sewing Options: tabs, then the figure tools, on one row that never wraps. When the
@@ -387,6 +398,7 @@
   .bookOptPreviewPane > [data-q-preview-chips] {
     flex-wrap: nowrap;
     overflow-x: auto;
+    padding: 3px;
     scrollbar-width: none;
   }
 

@@ -11,6 +11,7 @@ import {
   resolveSelectedPages,
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
+import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { IMAGE_RESET_DEFAULTS } from '@/features/panels/ImagesDialog';
 import { DEFAULT_TARGET_PAGES } from '@/features/panels/SplitDialogs';
 import { BOOK_OPTIONS_DEFAULTS } from '@/features/ribbon/BookOptionsDialog';
@@ -647,5 +648,12 @@ describe('quire-core mirror parity', () => {
     }
     expect(slugFnMatch![0]).toContain('format!("{}x{}mm"');
     expect(sheetSizeSlug({ sheet_width_mm: 250, sheet_height_mm: 180 })).toBe('250x180mm');
+  });
+
+  it('matches MISSING_GLYPH_SAMPLE_CAP against crates/quire-core/src/typeset/fonts.rs', () => {
+    const fontsRust = readRust('crates/quire-core/src/typeset/fonts.rs');
+    const match = /self\.missing_chars\.len\(\)\s*<\s*(\d+)/.exec(fontsRust);
+    expect(match, 'missing sample cap in MissingGlyphTracker::check_char').not.toBeNull();
+    expect(MISSING_GLYPH_SAMPLE_CAP).toBe(Number(match![1]));
   });
 });

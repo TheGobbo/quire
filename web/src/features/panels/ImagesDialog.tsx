@@ -11,7 +11,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog } from '@/ui';
+import { QButton, QDialog, usePreviewLinks } from '@/ui';
 import {
   computeImagePreviewFrame,
   imagePreviewLayout,
@@ -28,7 +28,11 @@ import {
   type ImageSpecValues,
 } from './ImageControlsForm';
 import { ImageFilmstrip } from './ImageFilmstrip';
-import { ImageInspectLightbox, ImagePreviewStage } from './ImagePreviewStage';
+import {
+  IMAGE_PREVIEW_LINKS,
+  ImageInspectLightbox,
+  ImagePreviewStage,
+} from './ImagePreviewStage';
 import styles from './ImagesDialog.module.css';
 import { imageWarningHint } from './inspectorWarnings';
 
@@ -77,6 +81,13 @@ function ImageInspectorPane({
   const [captionDraft, setCaptionDraft] = useState<string | null>(null);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
+  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
+  const {
+    linked,
+    linkAttrs,
+    controlsHandlers,
+    stageHandlers,
+  } = usePreviewLinks(IMAGE_PREVIEW_LINKS, controlsEl);
   const [loadedSize, setLoadedSize] = useState<{ url: string; w: number; h: number } | null>(null);
   const zoomState = useFitZoom();
   const [stageRef, stageSize] = useElementSize();
@@ -317,6 +328,8 @@ function ImageInspectorPane({
         onPanDraft={draftPan}
         onPanCommit={(x, y) => void commitImmediatePatch({ offset_x: x, offset_y: y })}
         onPanCancel={cancelPan}
+        linked={linked}
+        stageHandlers={stageHandlers}
       />
 
       <ImageControlsForm
@@ -336,6 +349,10 @@ function ImageInspectorPane({
         onCaptionReset={() => void restoreSourceCaption()}
         guardCaptionDraft={guardCaptionDraft}
         requestCloseAnd={requestCloseAnd}
+        controlsEl={controlsEl}
+        onControlsEl={setControlsEl}
+        linkAttrs={linkAttrs}
+        controlsHandlers={controlsHandlers}
       />
 
       <ImageInspectLightbox

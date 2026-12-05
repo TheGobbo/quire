@@ -1,13 +1,15 @@
 import {
+  createNumberInputController,
   NumberInput,
   NumberInputControl,
   NumberInputDecrement,
   NumberInputGroup,
   NumberInputIncrement,
 } from '@ui-sdk/react/number-input';
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
+import { useCtrlWheelStep } from './scroll';
 import styles from './ui.module.css';
 
 const formatCache = new Map<number, Intl.NumberFormatOptions>();
@@ -223,8 +225,32 @@ export function QNumberInput({
   const rawTextRef = useRef<string | null>(null);
   const handledTypedCommitRef = useRef(false);
   const prevValueRef = useRef(value);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [controller] = useState(() => createNumberInputController());
+  const [groupEl, setGroupEl] = useState<HTMLDivElement | null>(null);
   const maxFractionDigits = displayMaxFractionDigits(step, integer);
   const numberFormat = formatForFractionDigits(maxFractionDigits);
+
+  // Ctrl + wheel steps one `step` per notch (up = increment, down = decrement), clamped without
+  // wrap-around, only while the pointer is on the field and the field is neither disabled nor readOnly.
+  useCtrlWheelStep(groupEl, !disabled && !readOnly, (dir, event) => {
+    if (dir < 0) {
+      controller.increment({ reason: 'wheel', event });
+    } else {
+      controller.decrement({ reason: 'wheel', event });
+    }
+    // If a no-op step rewrote uncommitted typed text back to `value`, clear pending state at once.
+    if (
+      isTypingRef.current &&
+      inputRef.current &&
+      rawTextRef.current !== null &&
+      inputRef.current.value !== rawTextRef.current
+    ) {
+      isTypingRef.current = false;
+      rawTextRef.current = null;
+      onPendingChange?.(false);
+    }
+  });
 
   useEffect(() => {
     if (!Object.is(prevValueRef.current, value)) {
@@ -240,7 +266,12 @@ export function QNumberInput({
 
   const commitTyped = (fallbackRaw?: string, fromValueCommit = false) => {
     if (!isTypingRef.current) return;
-    const raw = rawTextRef.current ?? fallbackRaw ?? null;
+    // Prefer the live DOM value when it diverges from `rawTextRef` (e.g. a no-op step back to the
+    // committed value already rewrote the input text without firing `onValueChange`).
+    const raw =
+      fallbackRaw !== undefined && rawTextRef.current !== null && fallbackRaw !== rawTextRef.current
+        ? fallbackRaw
+        : (rawTextRef.current ?? fallbackRaw ?? null);
     isTypingRef.current = false;
     rawTextRef.current = null;
     if (!fromValueCommit) {
@@ -272,6 +303,7 @@ export function QNumberInput({
       format={numberFormat}
       disabled={disabled}
       readOnly={readOnly}
+      controller={controller}
       onValueCommit={(next, details) => {
         if (readOnly) return;
         onPendingChange?.(false);
@@ -306,6 +338,7 @@ export function QNumberInput({
             details.reason === 'increment-press' ||
             details.reason === 'decrement-press' ||
             details.reason === 'step-key' ||
+            details.reason === 'wheel' ||
             details.reason === 'imperative')
         ) {
           onChange(next);
@@ -321,8 +354,9 @@ export function QNumberInput({
           {label}
         </label>
       )}
-      <NumberInputGroup className={styles.numGroup}>
+      <NumberInputGroup ref={setGroupEl} className={styles.numGroup}>
         <NumberInputControl
+          ref={inputRef}
           id={id}
           aria-label={ariaLabel ?? label}
           data-testid={testId}

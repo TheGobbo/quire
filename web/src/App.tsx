@@ -180,6 +180,7 @@ function CanvasArea() {
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
   }));
+  const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
   return (
     <div className={styles.canvasHost}>
       <div className={styles.canvasRow}>
@@ -187,7 +188,10 @@ function CanvasArea() {
           {canvasView !== 'edit' && <OversizeGuidance />}
           {canvasView !== 'edit' && <MissingGlyphBanner />}
           {canvasView === 'edit' && canEditText ? (
-            <TextEditView />
+            <TextEditView
+              dismissedCjkHintKey={dismissedCjkHintKey}
+              onDismissCjkHint={setDismissedCjkHintKey}
+            />
           ) : canvasView === 'imposed' ? (
             <ImposedSheetView />
           ) : (

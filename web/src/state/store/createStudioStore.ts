@@ -164,7 +164,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.invalidateCompiled = render.invalidateCompiled;
     internals.scheduleAutoImpose = render.scheduleAutoImpose;
 
-    const project = createProjectSlice(set, get, rt, deps, h);
+    const project = createProjectSlice(set, get, rt, deps, h, internals);
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;

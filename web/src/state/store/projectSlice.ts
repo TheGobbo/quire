@@ -64,6 +64,7 @@ export function createProjectSlice(
   rt: StudioRuntime,
   deps: StudioDeps,
   h: RuntimeHelpers,
+  internals: StoreInternals,
 ): {
   actions: ProjectSliceActions;
   resetWorkspaceState: StoreInternals['resetWorkspaceState'];
@@ -350,13 +351,18 @@ export function createProjectSlice(
    * An asset in use as layout artwork changes `artwork_diagnostics`, and the core drops the
    * compiled book when it changes, which `compiled_signature_plan == null` reports.
    */
-  const refreshVolumeAfterAssetChange = async (client: QuireClient, gen: number) => {
+  const refreshVolumeAfterAssetChange = async (
+    client: QuireClient,
+    gen: number,
+    opts?: { refreshPreview?: boolean },
+  ) => {
     const s = get();
     if (!s.structure || s.isPdfProject || gen !== s.projectGen) return;
     const volumeId = s.activeVolumeId;
     const updated = await client.getVolumeSettings(volumeId);
     if (gen !== get().projectGen || get().activeVolumeId !== volumeId) return;
-    if (updated.compiled_signature_plan == null && get().diagnostics) {
+    const invalidatedCompiled = updated.compiled_signature_plan == null && get().diagnostics != null;
+    if (invalidatedCompiled) {
       set({
         volumeSettings: updated,
         diagnostics: null,
@@ -364,12 +370,16 @@ export function createProjectSlice(
         imposedOutput: null,
         compileState: 'idle',
       });
+    } else {
+      set({ volumeSettings: updated });
+    }
+    if (invalidatedCompiled || opts?.refreshPreview) {
       const st = get();
       if (st.assetsOpen || st.bookOptionsOpen || st.pageDesignTarget !== null) {
         rt.pendingPreviewRefresh = true;
+      } else {
+        void internals.refreshQuickPreview(volumeId, st.selectedNodeId);
       }
-    } else {
-      set({ volumeSettings: updated });
     }
   };
 
@@ -978,7 +988,7 @@ export function createProjectSlice(
             set(structureSlicePatch(updated));
           }
         }
-        await refreshVolumeAfterAssetChange(client, gen);
+        await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
         const replaced =
           result.filenames.length > 0
             ? result.filenames.some((name) => prevFonts.has(name.toLowerCase()))
@@ -1152,7 +1162,7 @@ export function createProjectSlice(
             set(structureSlicePatch(updated));
           }
         }
-        await refreshVolumeAfterAssetChange(client, gen);
+        await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: category === 'fonts' });
         if (firstErr !== null) {
           h.reportProblem(firstErr, null);
         } else {
