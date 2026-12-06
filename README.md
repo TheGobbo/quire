@@ -148,7 +148,8 @@ Release binaries are currently community-built without paid code-signing certifi
 Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 
 - **Not a cloud service or multi-tenant SaaS.** Local-first and single-user; `quire serve` listens on loopback only (use an SSH tunnel or `adb reverse` when reaching it from another device).
-- **Not InDesign, Scribus, or a full HTML/CSS-to-PDF engine.** EPUBs are normalized into a canonical book AST for consistent book typography: no CSS floats, fixed-layout comics, MathML, or raw Typst injection.
+- **Not a word processor or photo editor.** Quire handles bindery proofing and cleanup (Smart Typography, Find & Replace, spot fixes, stripping junk blocks, single-page binder inserts, and print-prep image framing with bulk ZIP export/replace), not writing a manuscript from scratch or retouching art. Write and spellcheck in LibreOffice, Word, Google Docs, Pages, Scrivener, or Obsidian, design custom art in Canva, GIMP, or Photoshop, and bring your manuscript (or a finished trim-size PDF from Affinity Publisher, InDesign, LaTeX, or Typst) into Quire to typeset and impose.
+- **Not InDesign, Scribus, or a full HTML/CSS-to-PDF engine.** EPUBs are normalized into a canonical book AST for consistent book typography: no CSS floats, fixed-layout comics, MathML, or raw Typst injection. If you need bespoke magazine-style spreads, design them in Affinity Publisher, InDesign, or Typst and drop the single-page PDF straight into Quire for signature imposition.
 - **Not a prepress CMYK RIP or printer driver.** No PDF/X-4 or spot-color separations and no CUPS/IPP integration; grayscale and levels are opt-in for raster images.
 - **Not a cover/case designer or non-folded specialty binding tool.** Focuses on sewn folded signatures: Folio, Quarto, Octavo, and Sextodecimo.
 - **Not a bundled mega-font or clipart pack.** Ships minimal open-source book fonts; bring your own fonts, drop caps, ornaments, and page art.

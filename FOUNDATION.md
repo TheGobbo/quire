@@ -114,6 +114,28 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   than faking it with rotated-glyph hacks, Quire supports horizontal CJK, native `<ruby>`
   furigana, and RTL folio imposition, and warns on `writing-mode: vertical-rl`. *Revisit when:*
   upstream Typst ships native vertical text layout.
+- **`DA-09` Bindery proofing & external bridges, not authoring or DTP (`L1`, `L2`, `L6`, `L7`, `L8`):**
+  Quire edits existing manuscripts for print readiness (spot fixes, block deletion, Find & Replace,
+  Smart Typography, per-block alignment, tag-wrapping markup bar, single-page binder inserts such as
+  title verso/credits/colophon and dedication, and print-prep image framing with Download All /
+  Replace All) and controls book-wide typography plus imposition. Quire deliberately stays out of
+  prose authoring from scratch ("new blank book"), WYSIWYG / `contentEditable` / ProseMirror rich
+  editors, cross-block word-processor surgery (split/merge/reorder blocks or table-structure editing),
+  and photo-editor or DTP features (free-shape non-uniform crop, text wrap around irregular art,
+  straighten/auto-trim, per-paragraph font/color overrides, or raw LaTeX editing). Heavy writing
+  belongs in LibreOffice, Word, Google Docs, Pages, Scrivener, or Obsidian; artwork in Canva, GIMP,
+  or Photoshop; bespoke page spreads in Affinity Publisher, InDesign, or raw Typst, connected via
+  clean import/export bridges and Pre-Typeset PDF imposition. *Revisit when:* a single core operation
+  earns its cross-layer cost strictly for print-prep cleanup without adding a competing document
+  model.
+- **`DA-10` Shared UI kit & single responsive feature body (`L2`, `L3`, `L6`, `L7`):**
+  Desktop docks/dialogs and phone sheets mount the same feature body component inside a shared
+  responsive shell rather than forking desktop vs phone logic. Shared interaction patterns (direct
+  frame/handle manipulation, fixed-height non-shifting preview stages with corner pending spinners,
+  single-flight dry runs, keyboard/long-press tips, unified Escape order, and `ContractBounds` from
+  `quire-core`) live once in `web/src/ui/` (verified in the Kitchen Sink) and are reused across
+  screens. *Revisit when:* a phone surface needs genuinely different domain semantics rather than
+  container layout.
 
 ### Repo, CI & Distribution
 - **`DA-05` CI and Pages trigger policy (`L3` vs `L8`, commit `188a8b7`):**

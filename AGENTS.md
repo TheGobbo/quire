@@ -131,6 +131,14 @@ When your diff touches an area below, verify every listed lens before reporting 
   responsibilities that hurt reading or maintenance, never to reach a line or byte count. Keep a
   large Rust integration suite as `tests/<suite>/main.rs` plus modules: one binary, one Typst
   link.
+- **Frontend single-body & shared-kit rule (L2, L3, L6, L7).** Per `DA-10`, never fork business
+  logic or state between desktop and phone layouts: desktop docks and phone sheets mount the same
+  feature body inside a responsive shell. Shared patterns (drag-frame/handle interaction,
+  fixed-height preview stages with corner pending spinners, single-flight dry-run helpers, focus and
+  long-press tips, unified Escape ordering, and `ContractBounds` from `quire-core`) belong once in
+  `web/src/ui/` (exercised in the Kitchen Sink) rather than copy-pasted across dialogs. When
+  redesigning a screen, decompose it cleanly into cohesive feature modules instead of expanding a
+  monolithic dialog file.
 - **WASM size budget (L8).** `web/src/wasm-pkg/quire_wasm_bg.wasm` stays at or below `24.50 MiB`
   (`make wasm` warns above `24.00 MiB`; Cloudflare Pages cap is `25 MiB`). Run `make wasm` after
   a core dependency or serialization change. Do not add a second `serde_json` reader or formatter,
