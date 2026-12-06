@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod batch_zip;
 pub mod command;
 pub mod diagnostics;
 pub mod edit;

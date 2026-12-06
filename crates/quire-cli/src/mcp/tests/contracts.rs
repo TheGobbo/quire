@@ -873,3 +873,235 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
+    use quire_core::model::AssetId;
+
+    let (tmp, host) = temp_mcp_host("wave2a");
+    fs::create_dir_all(&tmp).unwrap();
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let mut srv = McpServer::with_host(host, false);
+    srv.session.add_font_bytes(bundled_font());
+
+    // Build an archive with one embedded SVG illustration and one paragraph.
+    let mut assets = AssetStore::default();
+    assets.insert("hero.svg", "image/svg+xml", ORNAMENT_SVG.to_vec());
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Wave 2A MCP".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("alpha and alpha -- \"quote\"".into())]),
+                Block::Image {
+                    asset_id: AssetId("hero.svg".into()),
+                    alt: "Hero".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+
+    // 1. Batch replace over MCP (stage loose file -> apply with expected_state_version -> discard).
+    let imgs = srv
+        .dispatch_tool("inspect_images", &json!({ "volume_id": 1 }), None)
+        .unwrap();
+    let export_name = imgs[0]["export_name"].as_str().unwrap().to_string();
+    let new_svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
+    let staged = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({
+                "batch_action": "stage",
+                "volume_id": 1,
+                "files": [{
+                    "filename": export_name,
+                    "base64_data": encode_base64(new_svg),
+                }]
+            }),
+            None,
+        )
+        .expect("stage loose batch via MCP");
+    assert_eq!(staged["matched_count"], 1);
+    let batch_id = staged["batch_id"].as_str().unwrap().to_string();
+    let staged_ver = staged["state_version"].as_u64().unwrap();
+
+    // HTTP mode must reject local `path` inside `files[]` entries.
+    let path_err = call(
+        &mut srv,
+        "replace_book_asset",
+        json!({
+            "batch_action": "stage",
+            "files": [{ "filename": "hero.svg", "path": "/etc/passwd" }]
+        }),
+        Some(&http),
+    );
+    assert_eq!(
+        assert_structured_error(&path_err, "http batch path blocked")["code"],
+        "invalid_input"
+    );
+
+    let applied = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({
+                "batch_action": "apply",
+                "batch_id": batch_id,
+                "expected_state_version": staged_ver,
+            }),
+            None,
+        )
+        .expect("apply batch via MCP");
+    assert_eq!(applied["replaced_count"], 1);
+    let discarded = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({ "batch_action": "discard" }),
+            None,
+        )
+        .expect("discard empty batch");
+    assert_eq!(discarded["discarded"], false);
+
+    // 2. Book Pages: set_typography dry_run + added_pages + preview_chapter added_page SVG.
+    let cur_ver = srv
+        .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+        .unwrap()["state_version"]
+        .as_u64()
+        .unwrap();
+    let patch = json!({
+        "added_pages": [{
+            "id": "ded-mcp",
+            "kind": "dedication",
+            "position": { "slot": "after_title" },
+            "starts_on": "recto",
+            "text": "To every reader."
+        }]
+    });
+    let dry = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({
+                "volume_id": 1,
+                "patch": patch,
+                "dry_run": true,
+                "expected_state_version": cur_ver,
+            }),
+            None,
+        )
+        .expect("set_typography dry_run");
+    assert!(dry["delta_pages"].as_i64().unwrap() >= 1);
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({
+            "volume_id": 1,
+            "patch": patch,
+            "expected_state_version": cur_ver,
+        }),
+        None,
+    )
+    .expect("apply added_pages");
+    let prev = srv
+        .dispatch_tool(
+            "preview_chapter",
+            &json!({
+                "volume_id": 1,
+                "page_kind": "added_page",
+                "added_page_id": "ded-mcp",
+            }),
+            None,
+        )
+        .expect("preview added_page");
+    assert!(prev["svgs"][0].as_str().is_some_and(|s| s.contains("<svg")));
+
+    // 3. Edit Proofing: plain_newline_unsupported error code + `only` single-occurrence replace.
+    let nl_res = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "edit_block",
+            "node_id": 1,
+            "block_index": 0,
+            "new_text": "line1\nline2",
+            "format": "plain",
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&nl_res, "plain newline error")["code"],
+        "plain_newline_unsupported"
+    );
+    let rep = srv
+        .dispatch_tool(
+            "edit_text",
+            &json!({
+                "action": "replace",
+                "find": "alpha",
+                "replace": "BETA",
+                "case_sensitive": true,
+                "dry_run": false,
+                "only": [{ "node_id": 1, "block_index": 0, "ordinal": 1 }],
+            }),
+            None,
+        )
+        .expect("single occurrence replace via MCP");
+    assert_eq!(rep["replacements"], 1);
+    let ch = srv
+        .dispatch_tool("read_chapter", &json!({ "node_id": 1 }), None)
+        .unwrap();
+    assert_eq!(ch["blocks"][0]["text"], "alpha and BETA -- \"quote\"");
+
+    // 4. BP-11: local_assets register_asset sniffs real SVG over spoofed .png filename & rejects corrupt bytes without writing to disk.
+    let bad_asset = call(
+        &mut srv,
+        "local_assets",
+        json!({
+            "action": "register_asset",
+            "category": "pages",
+            "asset_id": "corrupt-plate",
+            "base64_data": encode_base64(b"not an image"),
+            "filename": "corrupt.png"
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&bad_asset, "corrupt page artwork")["code"],
+        "invalid_input"
+    );
+    assert!(!tmp.join("assets/pages/corrupt-plate.png").exists());
+
+    let spoofed = srv
+        .dispatch_tool(
+            "local_assets",
+            &json!({
+                "action": "register_asset",
+                "category": "pages",
+                "asset_id": "sniffed-plate",
+                "base64_data": encode_base64(ORNAMENT_SVG),
+                "filename": "actually-svg.png"
+            }),
+            None,
+        )
+        .expect("sniffed SVG stored with .svg extension");
+    assert_eq!(spoofed["asset_id"], "sniffed-plate");
+    assert!(
+        spoofed["saved_path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("sniffed-plate.svg"))
+    );
+    assert!(tmp.join("assets/pages/sniffed-plate.svg").exists());
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

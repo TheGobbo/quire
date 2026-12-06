@@ -39,13 +39,28 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     contrast: { min: 0.1, max: 5, default: 1 },
     brightness: { min: -1, max: 1, default: 0 },
     max_caption_chars: 500,
-    max_asset_bytes: 20 * 1024 * 1024,
+    max_asset_bytes: 64 * 1024 * 1024,
+    max_batch_files: 500,
+    max_batch_input_bytes: 256 * 1024 * 1024,
+    max_batch_zip_entries: 4096,
   },
   page_artwork: {
     zoom: { min: 0.25, max: 3, default: 1 },
     cover_zoom_min: 1,
     offset_x: { min: -1, max: 1, default: 0 },
     offset_y: { min: -1, max: 1, default: 0 },
+  },
+  page_design: {
+    max_added_pages: 32,
+    max_title_chars: 300,
+    max_subtitle_chars: 500,
+    max_added_page_name_chars: 120,
+    max_added_page_text_chars: 4000,
+    max_added_page_source_chars: 300,
+  },
+  edit: {
+    max_find_replace_chars: 4096,
+    max_block_bytes: 512 * 1024,
   },
   split_target_pages: { min: 24, max: 1200, default: 300 },
   imposition: {
@@ -81,6 +96,7 @@ export const BASE_SIGNATURE_PLAN: SignaturePlan = {
 export function makeTestVolumeSettings(): VolumeSettingsView {
   return {
     volume_id: 1,
+    state_version: 0,
     title: 'Sample Book',
     subtitle: null,
     author_line: 'A. Binder',

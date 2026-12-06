@@ -86,6 +86,40 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         typo_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
+    // Wave 2A EPUB-only modes also fail cleanly with UnsupportedForPdf.
+    let typo_dry_err = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": 1, "patch": { "include_end_page": true }, "dry_run": true }),
+            None,
+        )
+        .expect_err("set_typography dry_run must fail on PDF");
+    assert_eq!(
+        typo_dry_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    let batch_err = srv
+        .dispatch_tool(
+            "replace_book_asset",
+            &json!({ "batch_action": "stage", "files": [] }),
+            None,
+        )
+        .expect_err("replace_book_asset batch stage must fail on PDF");
+    assert_eq!(
+        batch_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    let added_prev_err = srv
+        .dispatch_tool(
+            "preview_chapter",
+            &json!({ "volume_id": 1, "page_kind": "added_page", "added_page_id": "ded-1" }),
+            None,
+        )
+        .expect_err("preview_chapter added_page must fail on PDF");
+    assert_eq!(
+        added_prev_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
 
     // Imposition + compile + bookshelf save/reopen succeed cleanly.
     let imp = srv

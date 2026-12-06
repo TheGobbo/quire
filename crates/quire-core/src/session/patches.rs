@@ -11,12 +11,13 @@ use crate::impose::{
     SewingMarksMode, SignaturePlan, SourceRotation,
 };
 use crate::model::{
-    AssetId, ChapterHeadingStyle, ChapterStart, ContractBounds, DropCapStyle, LayoutSpec, NodeId,
-    NodeKind, PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo,
-    ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig, TocStyle,
+    AddedPage, AssetId, ChapterHeadingStyle, ChapterStart, ContractBounds, DropCapStyle,
+    LayoutSpec, NodeId, NodeKind, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
+    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig,
+    TocStyle,
 };
-use crate::structure::{TocPreviewEntry, VolumeEstimate};
-use crate::typeset::TitlePageLines;
+use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
+use crate::typeset::{EndPageLines, TitlePageLines};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -143,6 +144,36 @@ pub struct VolumeSettingsView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub title_page_lines: Option<TitlePageLines>,
+    /// Resolved end-page heading/subtitle lines and localized core defaults (`BP-3`, `BP-10`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub end_page_lines: Option<EndPageLines>,
+    /// Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
+    /// trailing blanks) in physical book order (`BP-2`). Empty for PDF projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub book_pages: Vec<BookPageEntry>,
+    /// Monotonic session state version at the time this settings view was built.
+    #[serde(default)]
+    pub state_version: u64,
+}
+
+/// Dry-run impact preview returned by `set_typography(..., dry_run = true)` (`BP-6`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TypographyPreviewReport {
+    pub volume_id: u32,
+    pub state_version: u64,
+    pub before_pages: usize,
+    pub after_pages: usize,
+    pub delta_pages: isize,
+    pub before_sheets: usize,
+    pub after_sheets: usize,
+    pub delta_sheets: isize,
+    pub before_blanks: usize,
+    pub after_blanks: usize,
+    pub estimated_spine_mm: f64,
+    pub estimated_signature_plan: SignaturePlan,
+    pub book_pages: Vec<BookPageEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +315,8 @@ pub struct TypographyPatch {
     pub end_page_asset: Option<Option<AssetId>>,
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
     pub end_page_framing: Option<PageArtworkFramingPatch>,
+    /// Replaces the volume's ordered list of user-added single-page binder inserts (`BP-5`).
+    pub added_pages: Option<Vec<AddedPage>>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]

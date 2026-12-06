@@ -92,6 +92,19 @@ impl AssetStore {
         key
     }
 
+    pub fn insert_with_dims(
+        &mut self,
+        id: impl Into<String>,
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+        dims: Result<crate::images::ImageIntrinsicDims, String>,
+    ) -> AssetId {
+        let key = AssetId(id.into());
+        self.items
+            .insert(key.clone(), Asset::with_intrinsic_dims(mime, bytes, dims));
+        key
+    }
+
     pub fn get(&self, id: &AssetId) -> Option<&Asset> {
         self.items.get(id)
     }
@@ -184,6 +197,99 @@ pub enum TextAlign {
     Left,
     Center,
     Right,
+}
+
+/// Kind of rich inline cue exposed on `ReadableBlock.plain_spans` (`ED-7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlainSpanKind {
+    Footnote,
+    Ruby,
+    LineBreak,
+}
+
+/// Exact span of a footnote, ruby annotation, or line break in `ReadableBlock.text` (`ED-7`).
+///
+/// Offsets are UTF-16 code-unit indices into `ReadableBlock.text` (identical to Unicode scalar
+/// indices for BMP text and matching JavaScript `String.slice` / `textarea.selectionStart`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PlainInlineSpan {
+    pub kind: PlainSpanKind,
+    pub start: usize,
+    pub end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub annotation: Option<String>,
+}
+
+/// Renders `inlines` using the exact `Inline::plain_text` formula while recording UTF-16 cue
+/// spans for every `Footnote`, `Ruby`, and `LineBreak` (`ED-7`).
+pub fn collect_plain_inline_spans(inlines: &[Inline]) -> (String, Vec<PlainInlineSpan>) {
+    fn walk(
+        inlines: &[Inline],
+        out: &mut String,
+        utf16_pos: &mut usize,
+        spans: &mut Vec<PlainInlineSpan>,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                    out.push_str(s);
+                    *utf16_pos += s.encode_utf16().count();
+                }
+                Inline::Ruby { base, annotation } => {
+                    let start = *utf16_pos;
+                    out.push_str(base);
+                    *utf16_pos += base.encode_utf16().count();
+                    let end = *utf16_pos;
+                    spans.push(PlainInlineSpan {
+                        kind: PlainSpanKind::Ruby,
+                        start,
+                        end,
+                        annotation: Some(annotation.clone()),
+                    });
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    walk(children, out, utf16_pos, spans);
+                }
+                Inline::Footnote(children) => {
+                    let start = *utf16_pos;
+                    out.push_str(" [");
+                    *utf16_pos += 2;
+                    walk(children, out, utf16_pos, spans);
+                    out.push(']');
+                    *utf16_pos += 1;
+                    let end = *utf16_pos;
+                    spans.push(PlainInlineSpan {
+                        kind: PlainSpanKind::Footnote,
+                        start,
+                        end,
+                        annotation: None,
+                    });
+                }
+                Inline::LineBreak => {
+                    let start = *utf16_pos;
+                    out.push(' ');
+                    *utf16_pos += 1;
+                    spans.push(PlainInlineSpan {
+                        kind: PlainSpanKind::LineBreak,
+                        start,
+                        end: *utf16_pos,
+                        annotation: None,
+                    });
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut utf16_pos = 0usize;
+    let mut spans = Vec::new();
+    walk(inlines, &mut out, &mut utf16_pos, &mut spans);
+    // Keep spans sorted by start offset (outer footnotes first if nested cues exist).
+    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+    (out, spans)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

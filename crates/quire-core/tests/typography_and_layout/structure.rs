@@ -783,7 +783,14 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
     let diag_art = session
         .compile_and_inspect(1)
         .expect("compile with full-page custom artworks");
-    assert_eq!(diag_art.special_pages.len(), 3);
+    // TitlePage + ContentsPage (TOC enabled) + DividerPage + EndPage.
+    assert_eq!(diag_art.special_pages.len(), 4);
+    assert!(
+        diag_art
+            .special_pages
+            .iter()
+            .any(|p| p.kind == quire_core::diagnostics::SpecialPageKind::ContentsPage)
+    );
 
     // Previewing the container divider with custom artwork renders 1 clean page.
     let div_art_prev = session

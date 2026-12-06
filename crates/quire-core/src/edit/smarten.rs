@@ -7,7 +7,9 @@ use crate::model::{
 };
 
 use super::replace::{
-    DiffSegment, SampleCursor, SampleWindow, TypographyDiffSample, sample_from_segments,
+    ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind, SampleWindow,
+    SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
+    sample_location_kind_for_block,
 };
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
@@ -52,6 +54,14 @@ impl SmartRule {
     }
 }
 
+/// First before/after example observed for a smart-typography rule during a scan (`ED-11`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct RuleSamplePair {
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SmartTypographyOptions {
@@ -60,6 +70,12 @@ pub struct SmartTypographyOptions {
     pub rules: Option<Vec<SmartRule>>,
     #[serde(default)]
     pub samples: SampleWindow,
+    /// Specific change occurrences to exclude from this run (`ED-1`).
+    #[serde(default)]
+    pub skip: Option<Vec<ChangeOccurrence>>,
+    /// Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+    #[serde(default)]
+    pub only: Option<Vec<ChangeOccurrence>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +90,10 @@ pub struct TypographyCleanReport {
     /// Substitutions per rule that ran.
     #[serde(default)]
     pub by_rule: BTreeMap<SmartRule, usize>,
-    /// Changed nodes in reading order.
+    /// First before/after substitution observed per active rule across the entire scope (`ED-11`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub first_sample_by_rule: BTreeMap<SmartRule, RuleSamplePair>,
+    /// Changed nodes (including container subtree sums when `is_container == true`) in reading order.
     #[serde(default)]
     pub by_node: Vec<NodeTypographyCount>,
     /// Changed items (titles and blocks) the sample window selects from.
@@ -95,6 +114,9 @@ pub struct NodeTypographyCount {
     /// Blocks changed (the title is not counted here).
     pub blocks: usize,
     pub substitutions: usize,
+    /// `true` when this entry aggregates a literary container's subtree (`ED-12`).
+    #[serde(default)]
+    pub is_container: bool,
 }
 
 /// Applies (or previews when `dry_run = true`) smart typography across text blocks, titles, and
@@ -106,6 +128,7 @@ pub fn apply_smart_typography(
     dry_run: bool,
     opts: &SmartTypographyOptions,
 ) -> Result<TypographyCleanReport, String> {
+    let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
         Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
         None => None,
@@ -117,6 +140,7 @@ pub fn apply_smart_typography(
         titles_modified: 0,
         substitutions: 0,
         by_rule: BTreeMap::new(),
+        first_sample_by_rule: BTreeMap::new(),
         by_node: Vec::new(),
         samples_total: 0,
         samples: Vec::new(),
@@ -124,7 +148,11 @@ pub fn apply_smart_typography(
     };
 
     let lang = work.effective_language().map(str::to_string);
-    let mut pass = SmartPass::new(lang.as_deref(), RuleMask::from_rules(opts.rules.as_deref()));
+    let mut pass = SmartPass::new_with_filter(
+        lang.as_deref(),
+        RuleMask::from_rules(opts.rules.as_deref()),
+        filter,
+    );
     pass.write = !dry_run;
     let mut cursor = SampleCursor::new(opts.samples);
     let mut handled_overrides: HashSet<AssetId> = HashSet::new();
@@ -138,24 +166,32 @@ pub fn apply_smart_typography(
         pass: &mut SmartPass,
         cursor: &mut SampleCursor,
         report: &mut TypographyCleanReport,
-    ) {
+    ) -> (usize, usize) {
+        let mut subtree_blocks = 0usize;
+        let mut subtree_subs = 0usize;
         for node in nodes {
+            let is_container = !node.children.is_empty();
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
-            if in_scope {
-                let mut node_subs = 0usize;
-                let mut node_blocks = 0usize;
+            let title_before = node.title.clone();
+            let mut node_subs = 0usize;
+            let mut node_blocks = 0usize;
 
-                let title_before = pass.write.then(|| node.title.clone());
-                pass.begin(cursor.wants(node.id));
+            if in_scope && pass.filter.allows_node(node.id) {
+                pass.begin(node.id, None, cursor.wants(node.id, None));
                 let n = pass.leaf(&mut node.title);
                 if n > 0 {
                     let (rules, segs) = pass.finish();
                     if let Some(segs) = segs {
-                        report
-                            .samples
-                            .push(sample_from_segments(node.id, None, n, rules, segs));
+                        report.samples.push(sample_from_segments(
+                            node.id,
+                            None,
+                            SampleLocationKind::Title,
+                            n,
+                            rules,
+                            segs,
+                        ));
                     }
-                    cursor.count(node.id);
+                    cursor.count(node.id, None);
                     report.titles_modified += 1;
                     node_subs += n;
                 }
@@ -164,7 +200,9 @@ pub fn apply_smart_typography(
                     if masked_paired_image_at(&node.blocks, bidx, image_overrides).is_some() {
                         continue;
                     }
-                    pass.begin(cursor.wants(node.id));
+                    let loc_kind =
+                        sample_location_kind_for_block(&node.blocks[bidx], image_overrides);
+                    pass.begin(node.id, Some(bidx), cursor.wants(node.id, Some(bidx)));
                     let n = smarten_block(
                         &mut node.blocks[bidx],
                         image_overrides,
@@ -179,12 +217,13 @@ pub fn apply_smart_typography(
                         report.samples.push(sample_from_segments(
                             node.id,
                             Some(bidx),
+                            loc_kind,
                             n,
                             rules,
                             segs,
                         ));
                     }
-                    cursor.count(node.id);
+                    cursor.count(node.id, Some(bidx));
                     node_blocks += 1;
                     node_subs += n;
                 }
@@ -192,15 +231,19 @@ pub fn apply_smart_typography(
                 if node_subs > 0 {
                     report.blocks_modified += node_blocks;
                     report.substitutions += node_subs;
-                    report.by_node.push(NodeTypographyCount {
-                        node_id: node.id,
-                        title: title_before.unwrap_or_else(|| node.title.clone()),
-                        blocks: node_blocks,
-                        substitutions: node_subs,
-                    });
                 }
             }
-            walk(
+
+            let slot_idx = report.by_node.len();
+            report.by_node.push(NodeTypographyCount {
+                node_id: node.id,
+                title: title_before,
+                blocks: node_blocks,
+                substitutions: node_subs,
+                is_container,
+            });
+
+            let (child_blocks, child_subs) = walk(
                 &mut node.children,
                 scope,
                 image_overrides,
@@ -209,7 +252,14 @@ pub fn apply_smart_typography(
                 cursor,
                 report,
             );
+            let total_blocks = node_blocks + child_blocks;
+            let total_subs = node_subs + child_subs;
+            report.by_node[slot_idx].blocks = total_blocks;
+            report.by_node[slot_idx].substitutions = total_subs;
+            subtree_blocks += total_blocks;
+            subtree_subs += total_subs;
         }
+        (subtree_blocks, subtree_subs)
     }
 
     walk(
@@ -221,11 +271,15 @@ pub fn apply_smart_typography(
         &mut cursor,
         &mut report,
     );
+    report.by_node.retain(|n| n.substitutions > 0);
     report.samples_total = cursor.seen;
     for rule in SmartRule::ALL {
         let n = pass.by_rule[rule as usize];
         if n > 0 {
             report.by_rule.insert(rule, n);
+        }
+        if let Some(pair) = pass.first_by_rule[rule as usize].take() {
+            report.first_sample_by_rule.insert(rule, pair);
         }
     }
     Ok(report)
@@ -258,14 +312,30 @@ pub(super) struct SmartPass {
     rules: RuleMask,
     pub(super) write: bool,
     by_rule: [usize; SmartRule::ALL.len()],
+    first_by_rule: [Option<RuleSamplePair>; SmartRule::ALL.len()],
     /// Rules that changed the current block.
     block_rules: u8,
     /// The current block's text as unchanged runs and changes, when it may become a sample.
     trace: Option<Vec<DiffSegment>>,
+    filter: SelectionFilter,
+    current_node_id: NodeId,
+    current_block_index: Option<usize>,
+    item_ordinal: usize,
+    plain_utf16_pos: usize,
+    leaf_path: Vec<usize>,
+    leaf_utf16_pos: usize,
 }
 
 impl SmartPass {
     pub(super) fn new(lang: Option<&str>, rules: RuleMask) -> Self {
+        Self::new_with_filter(
+            lang,
+            rules,
+            SelectionFilter::new(None, None).expect("empty filter"),
+        )
+    }
+
+    fn new_with_filter(lang: Option<&str>, rules: RuleMask, filter: SelectionFilter) -> Self {
         let (open_dq, close_dq) = quote_pair_for_lang(lang);
         Self {
             open_dq,
@@ -273,13 +343,27 @@ impl SmartPass {
             rules,
             write: true,
             by_rule: [0; SmartRule::ALL.len()],
+            first_by_rule: std::array::from_fn(|_| None),
             block_rules: 0,
             trace: None,
+            filter,
+            current_node_id: NodeId(0),
+            current_block_index: None,
+            item_ordinal: 0,
+            plain_utf16_pos: 0,
+            leaf_path: Vec::new(),
+            leaf_utf16_pos: 0,
         }
     }
 
     /// Starts a new block (or title), tracing its text when it may become a sample.
-    pub(super) fn begin(&mut self, trace: bool) {
+    pub(super) fn begin(&mut self, node_id: NodeId, block_index: Option<usize>, trace: bool) {
+        self.current_node_id = node_id;
+        self.current_block_index = block_index;
+        self.item_ordinal = 0;
+        self.plain_utf16_pos = 0;
+        self.leaf_path.clear();
+        self.leaf_utf16_pos = 0;
         self.block_rules = 0;
         self.trace = trace.then(Vec::new);
     }
@@ -295,6 +379,7 @@ impl SmartPass {
 
     /// Text shown in a sample but never changed (separators, ruby bases, alt text).
     fn literal(&mut self, text: &str) {
+        self.plain_utf16_pos += text.encode_utf16().count();
         if let Some(trace) = self.trace.as_mut() {
             push_same(trace, text);
         }
@@ -312,41 +397,68 @@ impl SmartPass {
         st: &mut LeafState,
         next_after: Option<char>,
     ) -> usize {
-        let mut out = String::with_capacity(s.len() + 8);
-        let n = self.smarten_with_context(s, &mut out, st, next_after);
-        if n > 0 && self.write {
-            *s = out;
+        self.leaf_utf16_pos = 0;
+        if self.write {
+            let mut out = String::with_capacity(s.len() + 8);
+            let n = self.smarten_with_context(s, Some(&mut out), st, next_after);
+            if n > 0 {
+                *s = out;
+            }
+            n
+        } else {
+            // ED-13: zero String allocation per unchanged/dry-run leaf!
+            self.smarten_with_context(s, None, st, next_after)
         }
-        n
     }
 
-    fn record(&mut self, src: &str, emitted: &str, rule: SmartRule) {
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        src: &str,
+        emitted: &str,
+        rule: SmartRule,
+        ordinal: usize,
+        plain_start: usize,
+        plain_end: usize,
+        leaf_start: usize,
+        leaf_end: usize,
+    ) {
         self.by_rule[rule as usize] += 1;
         self.block_rules |= rule.bit();
+        if self.first_by_rule[rule as usize].is_none() {
+            self.first_by_rule[rule as usize] = Some(RuleSamplePair {
+                before: src.to_string(),
+                after: emitted.to_string(),
+            });
+        }
         if let Some(trace) = self.trace.as_mut() {
             trace.push(DiffSegment {
                 text: src.to_string(),
                 after: Some(emitted.to_string()),
                 rule: Some(rule),
+                ordinal: Some(ordinal),
+                plain_start: Some(plain_start),
+                plain_end: Some(plain_end),
+                marks: vec![DiffMark {
+                    leaf: self.leaf_path.clone(),
+                    start: leaf_start,
+                    end: leaf_end,
+                }],
             });
         }
     }
 
     /// Runs the language-aware normalizer over `input` into `out`, returning substitutions.
-    ///
-    /// Every decision (quote direction, prime vs quote, collapsed space) is made on the text as
-    /// the full pass would see it, whatever rules are enabled. A disabled rule then only puts the
-    /// source characters back. So a subset never makes a choice that the full pass would not, and
-    /// running subsets one after another lands on the full pass's result.
     pub(super) fn smarten(&mut self, input: &str, out: &mut String) -> usize {
         let mut st = LeafState::default();
-        self.smarten_with_context(input, out, &mut st, None)
+        self.leaf_utf16_pos = 0;
+        self.smarten_with_context(input, Some(out), &mut st, None)
     }
 
     fn smarten_with_context(
         &mut self,
         input: &str,
-        out: &mut String,
+        mut out: Option<&mut String>,
         st: &mut LeafState,
         trailing_next: Option<char>,
     ) -> usize {
@@ -363,12 +475,16 @@ impl SmartPass {
                 let next_after = url
                     .and_then(|(start, _)| input[start..].chars().next())
                     .or(trailing_next);
-                subs += self.prose(&input[pos..prose_end], next_after, out, st);
+                subs += self.prose(&input[pos..prose_end], next_after, out.as_deref_mut(), st);
             }
             match url {
                 Some((start, end)) => {
                     let link = &input[start..end];
-                    out.push_str(link);
+                    if let Some(buf) = out.as_deref_mut() {
+                        buf.push_str(link);
+                    }
+                    let u16_len = link.encode_utf16().count();
+                    self.leaf_utf16_pos += u16_len;
                     self.literal(link);
                     st.last = link.chars().next_back();
                     st.last_was_url = true;
@@ -384,7 +500,7 @@ impl SmartPass {
         &mut self,
         input: &str,
         next_after: Option<char>,
-        out: &mut String,
+        mut out: Option<&mut String>,
         st: &mut LeafState,
     ) -> usize {
         let units = pre_pass_units(input);
@@ -581,14 +697,49 @@ impl SmartPass {
                     _ => None,
                 },
             };
+            let src_u16 = src.encode_utf16().count();
+            let plain_start = self.plain_utf16_pos;
+            let plain_end = plain_start + src_u16;
+            let leaf_start = self.leaf_utf16_pos;
+            let leaf_end = leaf_start + src_u16;
+            self.plain_utf16_pos = plain_end;
+            self.leaf_utf16_pos = leaf_end;
+
             match emitted {
                 Some((text, rule)) if text != src => {
-                    out.push_str(text);
-                    self.record(src, text, rule);
-                    subs += 1;
+                    let ord = self.item_ordinal;
+                    self.item_ordinal += 1;
+                    if self
+                        .filter
+                        .allows(self.current_node_id, self.current_block_index, ord)
+                    {
+                        if let Some(buf) = out.as_deref_mut() {
+                            buf.push_str(text);
+                        }
+                        self.record(
+                            src,
+                            text,
+                            rule,
+                            ord,
+                            plain_start,
+                            plain_end,
+                            leaf_start,
+                            leaf_end,
+                        );
+                        subs += 1;
+                    } else {
+                        if let Some(buf) = out.as_deref_mut() {
+                            buf.push_str(src);
+                        }
+                        if let Some(trace) = self.trace.as_mut() {
+                            push_same(trace, src);
+                        }
+                    }
                 }
                 _ => {
-                    out.push_str(src);
+                    if let Some(buf) = out.as_deref_mut() {
+                        buf.push_str(src);
+                    }
                     if let Some(trace) = self.trace.as_mut() {
                         push_same(trace, src);
                     }
@@ -671,11 +822,7 @@ fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
     }
     match trace.last_mut() {
         Some(last) if last.after.is_none() => last.text.push_str(text),
-        _ => trace.push(DiffSegment {
-            text: text.to_string(),
-            after: None,
-            rule: None,
-        }),
+        _ => trace.push(same_segment(text.to_string())),
     }
 }
 
@@ -821,6 +968,7 @@ fn smarten_inlines_with_context(
     let mut total = 0usize;
     for i in 0..inlines.len() {
         let next_after = first_visible_inline_char(&inlines[i + 1..]).or(trailing_next);
+        pass.leaf_path.push(i);
         total += match &mut inlines[i] {
             Inline::Text(s) => pass.leaf_with_context(s, st, next_after),
             Inline::Superscript(s) | Inline::Subscript(s) => {
@@ -862,6 +1010,7 @@ fn smarten_inlines_with_context(
                 0
             }
         };
+        pass.leaf_path.pop();
     }
     total
 }

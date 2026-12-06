@@ -1,6 +1,8 @@
 import {
   extractOversizeErrorDetails,
   QuireError,
+  type AssetBatchApplyReport,
+  type AssetBatchStageReport,
   type AssetBinary,
   type BookDiagnostics,
   type BookshelfEntry,
@@ -28,11 +30,13 @@ import {
   type ReplaceTextOptions,
   type SmartTypographyOptions,
   type SplitPreviewReport,
+  type StagedBatchFilePayload,
   type RuntimeInfo,
   type StructuredWarning,
   type StructureReport,
   type TypographyCleanReport,
   type TypographyPatch,
+  type TypographyPreviewReport,
   type UndoReport,
   type VolumeEstimate,
   type VolumeSettingsView,
@@ -144,6 +148,141 @@ function buildHttpQuireError(
   }
   const message = messagePrefix ? `${messagePrefix}${fallback}` : fallback;
   return defaultCode ? new QuireError(message, defaultCode) : new Error(message);
+}
+
+const ZIP_CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function zipCrc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    c = ZIP_CRC32_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function looksLikeZipBytes(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06))
+  );
+}
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a loose batch filename into a safe ZIP entry path prefixed with its index so
+ * duplicate basenames never collide, `__MACOSX/` metadata remains detectable, and `batch_zip.rs`
+ * recovers the exact original basename. Returns `null` for paths with control characters or
+ * traversal/empty basenames that should be passed as individual entries instead.
+ */
+function safeBatchZipEntryName(rawFilename: string, index: number): string | null {
+  const normalized = rawFilename.replace(/\\/g, '/');
+  if (!normalized || hasControlChar(normalized)) return null;
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return null;
+  const segments = normalized.split('/');
+  const base = segments[segments.length - 1] ?? '';
+  if (!base || base === '.' || base === '..') return null;
+  if (segments.some((seg) => seg === '..')) return null;
+  return `f${index}/${normalized}`;
+}
+
+/**
+ * Packs named byte buffers into a single uncompressed (Stored, method 0, UTF-8) ZIP archive.
+ * Used by `LocalHttpQuireClient.stageBookAssetBatchFiles` so batches up to `MAX_BATCH_FILES` (500)
+ * consume a single `/api/upload` slot instead of hitting the 256-file temporary store limit.
+ */
+export function buildStoredZip(
+  entries: ReadonlyArray<{ name: string; bytes: Uint8Array }>,
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const prepared = entries.map((entry) => ({
+    nameBytes: encoder.encode(entry.name),
+    bytes: entry.bytes,
+    crc: zipCrc32(entry.bytes),
+  }));
+  let localSize = 0;
+  let cdSize = 0;
+  for (const item of prepared) {
+    localSize += 30 + item.nameBytes.length + item.bytes.length;
+    cdSize += 46 + item.nameBytes.length;
+  }
+  const out = new Uint8Array(localSize + cdSize + 22);
+  const view = new DataView(out.buffer);
+  const offsets: number[] = [];
+  let pos = 0;
+
+  for (const item of prepared) {
+    offsets.push(pos);
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.bytes.length, true);
+    view.setUint32(pos + 22, item.bytes.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    pos += 30;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+    out.set(item.bytes, pos);
+    pos += item.bytes.length;
+  }
+
+  const cdOffset = pos;
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i]!;
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x0021, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.bytes.length, true);
+    view.setUint32(pos + 24, item.bytes.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, offsets[i]!, true);
+    pos += 46;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, cdSize, true);
+  view.setUint32(pos + 16, cdOffset, true);
+  view.setUint16(pos + 20, 0, true);
+  return out;
 }
 
 export class LocalHttpQuireClient implements QuireClient {
@@ -723,6 +862,8 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.wholeWord) args.whole_word = true;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.skip) args.skip = opts.skip;
+    if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
@@ -739,6 +880,8 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.rules) args.rules = opts.rules;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.skip) args.skip = opts.skip;
+    if (opts.only) args.only = opts.only;
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
@@ -777,6 +920,120 @@ export class LocalHttpQuireClient implements QuireClient {
     if (mime?.trim()) args.mime = mime.trim();
     if (volumeId !== undefined) args.volume_id = volumeId;
     return this.callTool<ImageDiagnostic>('replace_book_asset', args);
+  }
+
+  async stageBookAssetBatchZip(
+    filename: string,
+    bytes: Uint8Array,
+    volumeId?: number,
+  ): Promise<AssetBatchStageReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    const args: Record<string, unknown> = {
+      batch_action: 'stage',
+      upload_id: uploadId,
+      filename,
+    };
+    if (volumeId !== undefined) args.volume_id = volumeId;
+    return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+  }
+
+  async stageBookAssetBatchFiles(
+    files: StagedBatchFilePayload[],
+    volumeId?: number,
+  ): Promise<AssetBatchStageReport> {
+    const hasUserZip = files.some((f) => f.bytes !== undefined && looksLikeZipBytes(f.bytes));
+    if (files.length === 0 || hasUserZip) {
+      const wireFiles: Array<Record<string, unknown>> = [];
+      for (const file of files) {
+        const entry: Record<string, unknown> = { filename: file.filename };
+        if (file.mime?.trim()) entry.mime = file.mime.trim();
+        if (file.declaredSizeBytes !== undefined) {
+          entry.declared_size_bytes = file.declaredSizeBytes;
+        }
+        if (file.bytes !== undefined) {
+          entry.upload_id = await this.uploadFile(file.filename, file.bytes);
+        }
+        wireFiles.push(entry);
+      }
+      const args: Record<string, unknown> = {
+        batch_action: 'stage',
+        files: wireFiles,
+      };
+      if (volumeId !== undefined) args.volume_id = volumeId;
+      return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+    }
+
+    const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
+    const leftoverFiles: StagedBatchFilePayload[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]!;
+      if (file.bytes !== undefined) {
+        const entryName = safeBatchZipEntryName(file.filename, i);
+        if (entryName !== null) {
+          zipEntries.push({ name: entryName, bytes: file.bytes });
+          continue;
+        }
+      }
+      leftoverFiles.push(file);
+    }
+
+    if (zipEntries.length > 0 && leftoverFiles.length === 0) {
+      const zipBytes = buildStoredZip(zipEntries);
+      const uploadId = await this.uploadFile('batch.zip', zipBytes);
+      const args: Record<string, unknown> = {
+        batch_action: 'stage',
+        upload_id: uploadId,
+        filename: 'batch.zip',
+      };
+      if (volumeId !== undefined) args.volume_id = volumeId;
+      return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+    }
+
+    const wireFiles: Array<Record<string, unknown>> = [];
+    if (zipEntries.length > 0) {
+      const zipBytes = buildStoredZip(zipEntries);
+      const uploadId = await this.uploadFile('batch.zip', zipBytes);
+      wireFiles.push({ filename: 'batch.zip', upload_id: uploadId });
+    }
+    for (const file of leftoverFiles) {
+      const entry: Record<string, unknown> = { filename: file.filename };
+      if (file.mime?.trim()) entry.mime = file.mime.trim();
+      if (file.declaredSizeBytes !== undefined) {
+        entry.declared_size_bytes = file.declaredSizeBytes;
+      }
+      if (file.bytes !== undefined) {
+        entry.upload_id = await this.uploadFile(file.filename, file.bytes);
+      }
+      wireFiles.push(entry);
+    }
+    const args: Record<string, unknown> = {
+      batch_action: 'stage',
+      files: wireFiles,
+    };
+    if (volumeId !== undefined) args.volume_id = volumeId;
+    return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+  }
+
+  async applyBookAssetBatch(
+    batchId: string,
+    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+  ): Promise<AssetBatchApplyReport> {
+    const args: Record<string, unknown> = {
+      batch_action: 'apply',
+      batch_id: batchId,
+    };
+    if (opts?.selectedAssetIds) args.selected_asset_ids = opts.selectedAssetIds;
+    if (opts?.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
+    return this.callTool<AssetBatchApplyReport>('replace_book_asset', args);
+  }
+
+  async discardBookAssetBatch(batchId?: string): Promise<boolean> {
+    const args: Record<string, unknown> = { batch_action: 'discard' };
+    if (batchId !== undefined) args.batch_id = batchId;
+    const res = await this.callTool<{ discarded?: boolean }>('replace_book_asset', args);
+    return Boolean(res.discarded);
   }
 
   async exportBookAssetsZip(): Promise<Uint8Array> {
@@ -825,8 +1082,28 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.fetchAssetBytes(assetId, category, true);
   }
 
-  async setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView> {
-    return this.callTool<VolumeSettingsView>('set_typography', { volume_id: volumeId, patch });
+  async setTypography(
+    volumeId: number,
+    patch: TypographyPatch,
+    opts?: { expectedStateVersion?: number },
+  ): Promise<VolumeSettingsView> {
+    const args: Record<string, unknown> = { volume_id: volumeId, patch };
+    if (opts?.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
+    return this.callTool<VolumeSettingsView>('set_typography', args);
+  }
+
+  async previewTypographyImpact(
+    volumeId: number,
+    patch: TypographyPatch,
+    opts?: { expectedStateVersion?: number },
+  ): Promise<TypographyPreviewReport> {
+    const args: Record<string, unknown> = { volume_id: volumeId, patch, dry_run: true };
+    if (opts?.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
+    return this.callTool<TypographyPreviewReport>('set_typography', args);
   }
 
   async setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
@@ -876,6 +1153,7 @@ export class LocalHttpQuireClient implements QuireClient {
     pageOffset = 0,
     allowUnassigned = false,
     pageKind?: PreviewPageKind,
+    addedPageId?: string,
   ): Promise<ChapterPreview> {
     const args: Record<string, unknown> = {
       volume_id: volumeId,
@@ -887,6 +1165,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (pageOffset > 0) args.page_offset = pageOffset;
     if (allowUnassigned) args.allow_unassigned = true;
     if (pageKind !== undefined) args.page_kind = pageKind;
+    if (addedPageId !== undefined) args.added_page_id = addedPageId;
     return this.callTool<ChapterPreview>('preview_chapter', args);
   }
 

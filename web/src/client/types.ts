@@ -1,7 +1,10 @@
 import type {
+  AssetBatchApplyReport,
+  AssetBatchStageReport,
   BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
   ChapterPreview as CoreChapterPreview,
+  ChangeOccurrence,
   ErrorCode,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
@@ -27,6 +30,7 @@ import type {
   TextFormat,
   TypographyCleanReport,
   TypographyPatch,
+  TypographyPreviewReport,
   UndoReport,
   VolumeEstimate,
   VolumeSettingsView,
@@ -35,11 +39,24 @@ import type {
 } from './generated/core';
 
 export type {
+  AddedPage,
+  AddedPageKind,
+  AddedPagePosition,
+  AddedPageStart,
+  AssetBatchApplyReport,
+  AssetBatchRow,
+  AssetBatchRowStatus,
+  AssetBatchStageReport,
   AssetId,
   BlankPlacement,
   BlockAlignPatch,
   BoilerplateCandidate,
+  BookPageEntry,
+  BookPageFacing,
+  BookPageInactiveReason,
+  BookPageKey,
   BreakIssueKind,
+  ChangeOccurrence,
   ChapterHeadingStyle,
   ChapterMetrics,
   ChapterOverride,
@@ -49,17 +66,21 @@ export type {
   ChapterView,
   ContractBounds,
   CreepMode,
+  DiffMark,
   DiffSegment,
   DpiSeverity,
   DropCapStyle,
   DuplexMode,
   EditBlockResult,
+  EditBounds,
+  EndPageLines,
   ErrorCode,
   FlipEdge,
   PageArtworkBounds,
   PageArtworkFit,
   PageArtworkFraming,
   PageArtworkFramingPatch,
+  PageDesignBounds,
   PageNumberPosition,
   ImageAlignment,
   ImageBounds,
@@ -107,12 +128,16 @@ export type {
   PdfSourceInfo,
   PhysicalSplitSpec,
   PlacedCellGeometry,
+  PlainInlineSpan,
+  PlainSpanKind,
   PreviewFormat,
   PreviewPageKind,
   ProjectCapabilities,
   ReadableBlock,
   RedoReport,
   ReplaceReport,
+  RuleSamplePair,
+  SampleLocationKind,
   SampleWindow,
   ScalingMode,
   SewingMarkStyle,
@@ -149,6 +174,7 @@ export type {
   TypographyCleanReport,
   TypographyDiffSample,
   TypographyPatch,
+  TypographyPreviewReport,
   UndoReport,
   VolumeEstimate,
   VolumeSettingsView,
@@ -187,6 +213,8 @@ export interface ReplaceTextOptions {
   includeTitles: boolean;
   wholeWord?: boolean;
   samples?: SampleWindow;
+  skip?: ChangeOccurrence[];
+  only?: ChangeOccurrence[];
   expectedStateVersion?: number;
 }
 
@@ -196,7 +224,16 @@ export interface SmartTypographyOptions {
   /** Rules to run; omitted runs every rule. */
   rules?: SmartRule[];
   samples?: SampleWindow;
+  skip?: ChangeOccurrence[];
+  only?: ChangeOccurrence[];
   expectedStateVersion?: number;
+}
+
+export interface StagedBatchFilePayload {
+  filename: string;
+  bytes?: Uint8Array;
+  mime?: string;
+  declaredSizeBytes?: number;
 }
 
 export interface ImposedOutput {
@@ -403,6 +440,20 @@ export interface QuireClient {
     mime?: string,
     volumeId?: number,
   ): Promise<ImageDiagnostic>;
+  stageBookAssetBatchZip(
+    filename: string,
+    bytes: Uint8Array,
+    volumeId?: number,
+  ): Promise<AssetBatchStageReport>;
+  stageBookAssetBatchFiles(
+    files: StagedBatchFilePayload[],
+    volumeId?: number,
+  ): Promise<AssetBatchStageReport>;
+  applyBookAssetBatch(
+    batchId: string,
+    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+  ): Promise<AssetBatchApplyReport>;
+  discardBookAssetBatch(batchId?: string): Promise<boolean>;
   exportBookAssetsZip(): Promise<Uint8Array>;
   getAssetBytes(assetId: string, category?: 'initials' | 'ornaments' | 'pages'): Promise<AssetBinary>;
   getCompiledPdf?(volumeId: number): Promise<Uint8Array>;
@@ -411,7 +462,16 @@ export interface QuireClient {
   onFatalReset?(listener: (rawError: string, code?: string) => void): () => void;
   onSessionLost?(listener: (rawError: string) => void): () => void;
 
-  setTypography(volumeId: number, patch: TypographyPatch): Promise<VolumeSettingsView>;
+  setTypography(
+    volumeId: number,
+    patch: TypographyPatch,
+    opts?: { expectedStateVersion?: number },
+  ): Promise<VolumeSettingsView>;
+  previewTypographyImpact(
+    volumeId: number,
+    patch: TypographyPatch,
+    opts?: { expectedStateVersion?: number },
+  ): Promise<TypographyPreviewReport>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;
   previewImposition(
     spec: ImpositionSpec,
@@ -432,6 +492,7 @@ export interface QuireClient {
     pageOffset?: number,
     allowUnassigned?: boolean,
     pageKind?: PreviewPageKind,
+    addedPageId?: string,
   ): Promise<ChapterPreview>;
   compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;

@@ -324,6 +324,7 @@ const IMAGE_ROLE_KEYS = {
   title_page: 'images.roleTitlePage',
   divider_page: 'images.roleDividerPage',
   end_page: 'images.roleEndPage',
+  added_page: 'images.roleAddedPage',
   scene_break: 'images.roleSceneBreak',
   drop_cap: 'images.roleDropCap',
 } as const satisfies Record<Exclude<ImageRole, 'illustration'>, string>;

@@ -9,7 +9,9 @@ use super::bounds::{
     DROP_CAP_LINES_MIN, IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN, IMAGE_CONTRAST_MAX,
     IMAGE_CONTRAST_MIN, IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN, IMAGE_WIDTH_DEFAULT_PCT,
     IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM,
-    PAGE_ARTWORK_ZOOM_MAX, PAGE_ARTWORK_ZOOM_MIN, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX, TOC_DEPTH_MIN,
+    MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
+    MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, PAGE_ARTWORK_ZOOM_MAX,
+    PAGE_ARTWORK_ZOOM_MIN, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX, TOC_DEPTH_MIN,
 };
 use super::work::{AssetId, AssetStore, Caption, NodeId};
 
@@ -749,6 +751,208 @@ impl Default for ImageSpec {
     }
 }
 
+/// Single-page binder insert kind (`BP-5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AddedPageKind {
+    HalfTitle,
+    Dedication,
+    Epigraph,
+    /// Title verso / copyright / colophon page (also accepts `"colophon"` alias).
+    #[serde(alias = "colophon")]
+    Credits,
+    /// Full blank leaf (2 pages: recto + verso).
+    BlankLeaf,
+}
+
+impl AddedPageKind {
+    /// Core default page start rule for each added page kind (`BP-5`).
+    pub const fn default_starts_on(self) -> AddedPageStart {
+        match self {
+            Self::Credits => AddedPageStart::NextPage,
+            Self::HalfTitle | Self::Dedication | Self::Epigraph | Self::BlankLeaf => {
+                AddedPageStart::Recto
+            }
+        }
+    }
+
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            Self::HalfTitle => "Half Title",
+            Self::Dedication => "Dedication",
+            Self::Epigraph => "Epigraph",
+            Self::Credits => "Credits",
+            Self::BlankLeaf => "Blank Leaf",
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HalfTitle => "half_title",
+            Self::Dedication => "dedication",
+            Self::Epigraph => "epigraph",
+            Self::Credits => "credits",
+            Self::BlankLeaf => "blank_leaf",
+        }
+    }
+}
+
+/// How an added binder page starts relative to preceding content (`BP-5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AddedPageStart {
+    #[default]
+    Recto,
+    NextPage,
+}
+
+/// Legal book-boundary slot for a single-page binder insert (`BP-5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "slot", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AddedPagePosition {
+    BeforeTitle,
+    AfterTitle,
+    BeforeContents,
+    AfterContents,
+    AfterDivider { node_id: NodeId },
+    BeforeEnd,
+}
+
+/// User-added single-page binder insert (`BP-5`): half-title, title verso / credits / colophon,
+/// dedication, epigraph, or blank leaf, optionally carrying custom full-page artwork.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AddedPage {
+    /// Stable identifier within the volume (`1..=64` ASCII `[A-Za-z0-9_-]`; empty string auto-assigns on patch).
+    pub id: String,
+    pub kind: AddedPageKind,
+    pub position: AddedPagePosition,
+    #[serde(default)]
+    pub starts_on: AddedPageStart,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub heading: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub asset_id: Option<AssetId>,
+    #[serde(default)]
+    pub framing: PageArtworkFraming,
+    #[serde(default)]
+    pub list_in_contents: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl AddedPage {
+    /// Normalizes line endings (`\r\n` / `\r` -> `\n`), trims single-line fields, and enforces
+    /// `BlankLeaf` recto invariant.
+    pub fn normalize(&mut self) {
+        self.id = self.id.trim().to_string();
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = self.kind.default_name().to_string();
+        }
+        self.heading = self
+            .heading
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.text = self
+            .text
+            .take()
+            .map(|s| {
+                s.replace("\r\n", "\n")
+                    .replace('\r', "\n")
+                    .trim()
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty());
+        self.source = self
+            .source
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if self.kind == AddedPageKind::BlankLeaf {
+            self.starts_on = AddedPageStart::Recto;
+            self.list_in_contents = false;
+        }
+        if self.asset_id.is_none() {
+            self.framing = PageArtworkFraming::default();
+        }
+    }
+
+    pub fn validate(&self, index: usize) -> Result<(), String> {
+        let prefix = format!("added_pages[{index}]");
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(format!(
+                "{prefix}.id must be 1..=64 ASCII alphanumeric, '-', or '_' characters"
+            ));
+        }
+        if self.name.trim().is_empty() {
+            return Err(format!("{prefix}.name must not be empty"));
+        }
+        validate_text_field(
+            &self.name,
+            &format!("{prefix}.name"),
+            MAX_ADDED_PAGE_NAME_CHARS,
+        )?;
+        if self.name.chars().any(|c| c.is_control()) {
+            return Err(format!("{prefix}.name must not contain control characters"));
+        }
+        if let Some(ref h) = self.heading {
+            validate_text_field(h, &format!("{prefix}.heading"), MAX_PAGE_TITLE_CHARS)?;
+            if h.chars().any(|c| c.is_control()) {
+                return Err(format!(
+                    "{prefix}.heading must not contain control characters"
+                ));
+            }
+        }
+        if let Some(ref t) = self.text {
+            validate_text_field(t, &format!("{prefix}.text"), MAX_ADDED_PAGE_TEXT_CHARS)?;
+            if t.chars().any(|c| c.is_control() && c != '\n') {
+                return Err(format!(
+                    "{prefix}.text must not contain control characters other than line feeds"
+                ));
+            }
+        }
+        if let Some(ref s) = self.source {
+            validate_text_field(s, &format!("{prefix}.source"), MAX_ADDED_PAGE_SOURCE_CHARS)?;
+            if s.chars().any(|c| c.is_control()) {
+                return Err(format!(
+                    "{prefix}.source must not contain control characters"
+                ));
+            }
+        }
+        if self.kind == AddedPageKind::BlankLeaf && self.starts_on != AddedPageStart::Recto {
+            return Err(format!("{prefix}: blank_leaf must start on recto"));
+        }
+        self.framing.validate(&format!("{prefix}.framing"))?;
+        Ok(())
+    }
+}
+
 /// Craft-first physical typography specification (defaults to A5 trim for A4 folio binding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -842,6 +1046,9 @@ pub struct LayoutSpec {
     /// Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
     #[serde(default)]
     pub end_page_framing: PageArtworkFraming,
+    /// User-added single-page binder inserts (half-title, credits/verso, dedication, epigraph, blank leaf).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_pages: Vec<AddedPage>,
     pub drop_cap: DropCapStyle,
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, ChapterOverride>"))]
     pub chapter_overrides: BTreeMap<NodeId, ChapterOverride>,
@@ -860,6 +1067,7 @@ impl LayoutSpec {
             .iter()
             .chain(self.end_page_asset.iter())
             .chain(self.divider_page_assets.values())
+            .chain(self.added_pages.iter().filter_map(|p| p.asset_id.as_ref()))
     }
 
     /// All assets assigned to layout chrome roles (full-page artwork, scene-break ornaments,
@@ -980,10 +1188,33 @@ impl LayoutSpec {
             ));
         }
         if let Some(ref end_t) = self.end_page_title {
-            validate_text_field(end_t, "end_page_title", 300)?;
+            validate_text_field(end_t, "end_page_title", MAX_PAGE_TITLE_CHARS)?;
         }
         if let Some(ref end_sub) = self.end_page_subtitle {
-            validate_text_field(end_sub, "end_page_subtitle", 500)?;
+            validate_text_field(end_sub, "end_page_subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
+        }
+        if self.added_pages.len() > MAX_ADDED_PAGES {
+            return Err(format!(
+                "added_pages exceeds maximum of {MAX_ADDED_PAGES} pages (got {})",
+                self.added_pages.len()
+            ));
+        }
+        let mut seen_added_ids = std::collections::HashSet::with_capacity(self.added_pages.len());
+        for (idx, page) in self.added_pages.iter().enumerate() {
+            page.validate(idx)?;
+            if !seen_added_ids.insert(page.id.as_str()) {
+                return Err(format!("duplicate added_pages id '{}'", page.id));
+            }
+            if let Some(ref aid) = page.asset_id
+                && (work_assets.is_some() || custom_assets.is_some())
+                && !(work_assets.is_some_and(|s| s.get(aid).is_some())
+                    || custom_assets.is_some_and(|s| s.get(aid).is_some()))
+            {
+                return Err(format!(
+                    "added_pages[{idx}].asset_id '{}' not found in project",
+                    aid.0
+                ));
+            }
         }
         let asset_exists = |aid: &AssetId| -> bool {
             work_assets.is_some_and(|s| s.get(aid).is_some())
@@ -1151,6 +1382,7 @@ impl Default for LayoutSpec {
             end_page_subtitle: None,
             end_page_asset: None,
             end_page_framing: PageArtworkFraming::default(),
+            added_pages: Vec::new(),
             drop_cap: DropCapStyle::None,
             chapter_overrides: BTreeMap::new(),
             keep_with_next_blocks: BTreeMap::new(),

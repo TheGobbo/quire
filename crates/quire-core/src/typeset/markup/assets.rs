@@ -184,6 +184,13 @@ pub(in crate::typeset) fn collect_book_needed_assets(
     for asset_id in layout.divider_page_assets.values() {
         ids.insert(asset_id.clone());
     }
+    for page in &layout.added_pages {
+        if page.enabled
+            && let Some(ref aid) = page.asset_id
+        {
+            ids.insert(aid.clone());
+        }
+    }
     if let Some(ref orn) = layout.scene_break_asset {
         ids.insert(orn.clone());
     }

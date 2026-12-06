@@ -10,20 +10,44 @@ use serde::{Deserialize, Serialize};
 pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, MAX_IMAGE_CAPTION_CHARS, NodeId,
-    NodeKind, TextAlign, Work, format_image_plain_text, image_source_caption, is_cover_title,
-    is_sparse_front_boilerplate, validate_text_field,
+    NodeKind, PlainInlineSpan, TextAlign, Work, collect_plain_inline_spans,
+    format_image_plain_text, image_source_caption, is_cover_title, is_sparse_front_boilerplate,
+    validate_text_field,
 };
+
+const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EditBlockError {
+    PlainNewlineUnsupported,
+    InvalidInput(String),
+}
+
+impl EditBlockError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::PlainNewlineUnsupported => PLAIN_NEWLINE_ERR.to_string(),
+            Self::InvalidInput(msg) => msg,
+        }
+    }
+}
+
+impl From<String> for EditBlockError {
+    fn from(msg: String) -> Self {
+        Self::InvalidInput(msg)
+    }
+}
 
 pub use markup::{
     MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, format_inlines_markup, normalize_inlines,
     parse_inlines_markup,
 };
 pub use replace::{
-    DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions, ReplaceReport, SampleWindow,
-    TypographyDiffSample, replace_text,
+    ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
+    ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
 };
 pub use smarten::{
-    NodeTypographyCount, SmartRule, SmartTypographyOptions, TypographyCleanReport,
+    NodeTypographyCount, RuleSamplePair, SmartRule, SmartTypographyOptions, TypographyCleanReport,
     apply_smart_typography, smarten_text, smarten_text_for_lang,
 };
 use splice::{plain_text_of_inlines, splice_inlines_preserving_structure};
@@ -125,6 +149,9 @@ pub struct ReadableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub alt: Option<String>,
+    /// UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text` (`ED-7`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_spans: Vec<PlainInlineSpan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,7 +310,7 @@ fn build_readable_block(
         Block::SceneBreak | Block::Image { .. } => {}
     }
 
-    let (asset_id, caption, alt, text) = match b {
+    let (asset_id, caption, alt, text, plain_spans) = match b {
         Block::Image { asset_id, alt, .. } => {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
             let caption = spec
@@ -298,9 +325,14 @@ fn build_readable_block(
                 caption,
                 (!alt.is_empty()).then(|| alt.clone()),
                 text,
+                Vec::new(),
             )
         }
-        _ => (None, None, None, b.plain_text()),
+        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+            let (text, spans) = collect_plain_inline_spans(content);
+            (None, None, None, text, spans)
+        }
+        _ => (None, None, None, b.plain_text(), Vec::new()),
     };
 
     ReadableBlock {
@@ -321,6 +353,7 @@ fn build_readable_block(
         asset_id,
         caption,
         alt,
+        plain_spans,
     }
 }
 
@@ -369,6 +402,7 @@ pub fn edit_block_text_with(
         align_patch,
     )
     .map(|(res, _)| res)
+    .map_err(EditBlockError::into_message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -528,21 +562,25 @@ pub(crate) fn edit_block_text_with_detail(
     new_text: Option<String>,
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
-) -> Result<(EditBlockResult, bool), String> {
+) -> Result<(EditBlockResult, bool), EditBlockError> {
     if new_text.is_none() && align_patch.is_none() {
-        return Err("edit_block requires at least one of 'new_text' or 'align'".into());
+        return Err(EditBlockError::InvalidInput(
+            "edit_block requires at least one of 'new_text' or 'align'".into(),
+        ));
     }
     let node = work
         .find_node_mut(node_id)
-        .ok_or_else(|| format!("node {} not found", node_id.0))?;
+        .ok_or_else(|| EditBlockError::InvalidInput(format!("node {} not found", node_id.0)))?;
     if node.blocks.is_empty() && !node.children.is_empty() {
-        return Err(format!(
+        return Err(EditBlockError::InvalidInput(format!(
             "node {} is a container with no direct text blocks; target a child chapter node instead",
             node_id.0
-        ));
+        )));
     }
     if block_index >= node.blocks.len() {
-        return Err(format!("block index {block_index} out of bounds"));
+        return Err(EditBlockError::InvalidInput(format!(
+            "block index {block_index} out of bounds"
+        )));
     }
 
     match &mut node.blocks[block_index] {
@@ -561,9 +599,9 @@ pub(crate) fn edit_block_text_with_detail(
 
             if let Some(next_text) = new_text {
                 if next_text.len() > MAX_MARKUP_BYTES {
-                    return Err(format!(
+                    return Err(EditBlockError::InvalidInput(format!(
                         "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
-                    ));
+                    )));
                 }
                 match format {
                     TextFormat::Markup => {
@@ -576,13 +614,12 @@ pub(crate) fn edit_block_text_with_detail(
                     }
                     TextFormat::Plain => {
                         if next_text.contains('\0') {
-                            return Err("block text must not contain NUL bytes".into());
+                            return Err(EditBlockError::InvalidInput(
+                                "block text must not contain NUL bytes".into(),
+                            ));
                         }
                         if next_text.contains(['\n', '\r']) {
-                            return Err(
-                                "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
-                                    .into(),
-                            );
+                            return Err(EditBlockError::PlainNewlineUnsupported);
                         }
                         let old_plain = plain_text_of_inlines(inlines);
                         if next_text != old_plain {
@@ -622,23 +659,25 @@ pub(crate) fn edit_block_text_with_detail(
             asset_id, caption, ..
         } => {
             if align_patch.is_some() {
-                return Err(
+                return Err(EditBlockError::InvalidInput(
                     "cannot set text alignment on an image block; adjust image alignment instead"
                         .into(),
-                );
+                ));
             }
             if format == TextFormat::Markup {
-                return Err(
+                return Err(EditBlockError::InvalidInput(
                     "image captions are plain text and do not accept format 'markup'".into(),
-                );
+                ));
             }
             let next_text = new_text.ok_or_else(|| {
-                "missing required string field 'new_text' for image caption edit".to_string()
+                EditBlockError::InvalidInput(
+                    "missing required string field 'new_text' for image caption edit".to_string(),
+                )
             })?;
             if next_text.len() > MAX_MARKUP_BYTES {
-                return Err(format!(
+                return Err(EditBlockError::InvalidInput(format!(
                     "image caption exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
-                ));
+                )));
             }
             validate_text_field(&next_text, "image caption", MAX_IMAGE_CAPTION_CHARS)?;
             let next = if next_text.trim().is_empty() {
@@ -668,10 +707,10 @@ pub(crate) fn edit_block_text_with_detail(
                 true,
             ))
         }
-        _ => Err(
+        _ => Err(EditBlockError::InvalidInput(
             "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
                 .into(),
-        ),
+        )),
     }
 }
 

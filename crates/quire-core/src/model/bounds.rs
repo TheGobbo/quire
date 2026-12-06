@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_ZIP_ENTRIES};
 use crate::images::MAX_IMAGE_ASSET_BYTES;
 
 use super::DEFAULT_PAPER_CALIPER_MM;
@@ -101,11 +102,21 @@ pub const IMAGE_BRIGHTNESS_MIN: f64 = -1.0;
 pub const IMAGE_BRIGHTNESS_MAX: f64 = 1.0;
 pub const IMAGE_BRIGHTNESS_DEFAULT: f64 = 0.0;
 
-// ---- Page Artwork Framing bounds ----
+// ---- Page Artwork Framing & Book Pages bounds ----
 pub const PAGE_ARTWORK_ZOOM_MIN: f64 = 0.25;
 pub const PAGE_ARTWORK_ZOOM_MAX: f64 = 3.0;
 pub const PAGE_ARTWORK_ZOOM_DEFAULT: f64 = 1.0;
 pub const PAGE_ARTWORK_COVER_ZOOM_MIN: f64 = 1.0;
+
+pub const MAX_ADDED_PAGES: usize = 32;
+pub const MAX_PAGE_TITLE_CHARS: usize = 300;
+pub const MAX_PAGE_SUBTITLE_CHARS: usize = 500;
+pub const MAX_ADDED_PAGE_NAME_CHARS: usize = 120;
+pub const MAX_ADDED_PAGE_TEXT_CHARS: usize = 4_000;
+pub const MAX_ADDED_PAGE_SOURCE_CHARS: usize = 300;
+
+// ---- Edit Proofing bounds (ED-10) ----
+pub const MAX_FIND_REPLACE_CHARS: usize = 4_096;
 
 // ---- Split bounds ----
 pub const SPLIT_TARGET_PAGES_MIN: usize = 24;
@@ -207,6 +218,29 @@ pub struct ImageBounds {
     pub brightness: NumericBound,
     pub max_caption_chars: usize,
     pub max_asset_bytes: usize,
+    pub max_batch_files: usize,
+    pub max_batch_input_bytes: usize,
+    pub max_batch_zip_entries: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PageDesignBounds {
+    pub max_added_pages: usize,
+    pub max_title_chars: usize,
+    pub max_subtitle_chars: usize,
+    pub max_added_page_name_chars: usize,
+    pub max_added_page_text_chars: usize,
+    pub max_added_page_source_chars: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct EditBounds {
+    pub max_find_replace_chars: usize,
+    pub max_block_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -249,6 +283,8 @@ pub struct ContractBounds {
     pub chapter_override: ChapterOverrideBounds,
     pub image: ImageBounds,
     pub page_artwork: PageArtworkBounds,
+    pub page_design: PageDesignBounds,
+    pub edit: EditBounds,
     pub split_target_pages: IntBound,
     pub imposition: ImpositionBounds,
 }
@@ -396,6 +432,9 @@ impl ContractBounds {
                 },
                 max_caption_chars: MAX_IMAGE_CAPTION_CHARS,
                 max_asset_bytes: MAX_IMAGE_ASSET_BYTES,
+                max_batch_files: MAX_BATCH_FILES,
+                max_batch_input_bytes: MAX_BATCH_INPUT_BYTES,
+                max_batch_zip_entries: MAX_BATCH_ZIP_ENTRIES,
             },
             page_artwork: PageArtworkBounds {
                 zoom: NumericBound {
@@ -414,6 +453,18 @@ impl ContractBounds {
                     max: IMAGE_OFFSET_MAX,
                     default: IMAGE_OFFSET_DEFAULT,
                 },
+            },
+            page_design: PageDesignBounds {
+                max_added_pages: MAX_ADDED_PAGES,
+                max_title_chars: MAX_PAGE_TITLE_CHARS,
+                max_subtitle_chars: MAX_PAGE_SUBTITLE_CHARS,
+                max_added_page_name_chars: MAX_ADDED_PAGE_NAME_CHARS,
+                max_added_page_text_chars: MAX_ADDED_PAGE_TEXT_CHARS,
+                max_added_page_source_chars: MAX_ADDED_PAGE_SOURCE_CHARS,
+            },
+            edit: EditBounds {
+                max_find_replace_chars: MAX_FIND_REPLACE_CHARS,
+                max_block_bytes: crate::edit::MAX_MARKUP_BYTES,
             },
             split_target_pages: IntBound {
                 min: SPLIT_TARGET_PAGES_MIN,

@@ -290,6 +290,15 @@ function classifyByQuireCode(
       return generic(t('errors.nothingToRedo'));
     case 'unsupported_for_pdf':
       return generic(t('errors.epubOnly'));
+    case 'plain_newline_unsupported':
+      return generic(t('errors.plainNewlineUnsupported'));
+    case 'project_archive_full': {
+      const capMatch = /(\d+)\s*MiB/i.exec(raw);
+      const capMib = capMatch ? Number(capMatch[1]) : 256;
+      return generic(
+        t('errors.projectArchiveFull', { size: formatByteLimit(capMib * 1024 * 1024, t) }),
+      );
+    }
     case 'stale_preview':
       return generic(t('errors.stalePreview'));
     case 'archive_failed': {
@@ -588,6 +597,8 @@ function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
       return t('images.roleDividerPage');
     case 'end_page':
       return t('images.roleEndPage');
+    case 'added_page':
+      return t('images.roleAddedPage');
     case 'scene_break':
       return t('images.roleSceneBreak');
     case 'drop_cap':

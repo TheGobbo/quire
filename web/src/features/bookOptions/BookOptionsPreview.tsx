@@ -149,7 +149,7 @@ export function BookOptionsPreview({
   const versoLeftEdge = rtlBinding ? tw : 0;
 
   const firstChapterTitle = useMemo(() => {
-    const ch = tocPreview.find((e) => !e.is_divider);
+    const ch = tocPreview.find((e) => !e.is_divider && !e.added_page_id);
     return cutText(ch?.title || t('bookOpt.previewChapterHeading'), 20);
   }, [tocPreview, t]);
 

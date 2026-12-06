@@ -100,6 +100,17 @@ impl McpToolError {
         }
     }
 
+    fn project_archive_full(msg: impl Into<String>) -> Self {
+        Self {
+            structured: McpStructuredError {
+                code: ErrorCode::ProjectArchiveFull.as_str(),
+                message: msg.into(),
+                causes: Vec::new(),
+                oversize: None,
+            },
+        }
+    }
+
     fn conflict(msg: impl Into<String>) -> Self {
         Self {
             structured: McpStructuredError {
@@ -149,6 +160,7 @@ impl From<HostOpError> for McpToolError {
     fn from(err: HostOpError) -> Self {
         match err {
             HostOpError::InvalidInput(message) => Self::invalid_input(message),
+            HostOpError::ProjectArchiveFull(message) => Self::project_archive_full(message),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
         }

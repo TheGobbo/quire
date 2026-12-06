@@ -736,6 +736,8 @@ fn proof_book_replace_round_trip_and_expected_counts() {
                 whole_word: ww,
                 include_titles: titles,
                 samples: SampleWindow::default(),
+                skip: None,
+                only: None,
             },
             true,
         )
@@ -792,6 +794,8 @@ fn proof_book_replace_round_trip_and_expected_counts() {
                     whole_word: ww,
                     include_titles: false,
                     samples: SampleWindow::default(),
+                    skip: None,
+                    only: None,
                 },
                 true,
             )
@@ -814,6 +818,8 @@ fn proof_book_replace_round_trip_and_expected_counts() {
                 whole_word: false,
                 include_titles: true,
                 samples: SampleWindow::default(),
+                skip: None,
+                only: None,
             },
             false,
         )
@@ -833,6 +839,8 @@ fn proof_book_replace_round_trip_and_expected_counts() {
                 whole_word: false,
                 include_titles: true,
                 samples: SampleWindow::default(),
+                skip: None,
+                only: None,
             },
             false,
         )

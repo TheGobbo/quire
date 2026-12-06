@@ -11,8 +11,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
-use quire_core::error::format_error_chain;
-use quire_core::images::validate_image_bytes;
+use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
 use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes};
@@ -584,17 +583,14 @@ impl AssetLibrary {
             ));
         }
         let safe_upload = sanitize_filename(raw_filename);
-        let ext = Path::new(&safe_upload)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .filter(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "svg" | "gif" | "webp"))
-            .unwrap_or_else(|| "png".to_string());
+        let hint_mime = guess_mime(Path::new(&safe_upload));
+        let (canonical_mime, _dims) =
+            validate_and_decode_image_asset(hint_mime, &bytes).map_err(|reason| {
+                HostOpError::invalid_input(format!("invalid image asset '{asset_id}': {reason}"))
+            })?;
+        let ext = image_mime_to_ext(canonical_mime);
         let stored_name = format!("{asset_id}.{ext}");
-        let mime = guess_mime(Path::new(&stored_name));
-        validate_image_bytes(mime, &bytes).map_err(|reason| {
-            HostOpError::invalid_input(format!("invalid image asset '{asset_id}': {reason}"))
-        })?;
+        let mime = canonical_mime;
 
         let mut st = self.write_state();
         for other_cat in CRAFT_CATEGORIES {
@@ -621,6 +617,12 @@ impl AssetLibrary {
             return Err(HostOpError::conflict(format!(
                 "asset '{asset_id}' already exists in the open book; pass overwrite: true or remove it first"
             )));
+        }
+
+        if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
+            session
+                .check_custom_asset_headroom(&AssetId(asset_id.to_string()), bytes.len())
+                .map_err(HostOpError::from_session)?;
         }
 
         fs::create_dir_all(&dst_dir)
@@ -653,7 +655,7 @@ impl AssetLibrary {
             }
             session
                 .add_custom_asset(asset_id, mime, bytes)
-                .map_err(|e| HostOpError::invalid_input(format_error_chain(&e)))?;
+                .map_err(HostOpError::from_session)?;
             library_craft_ids.insert(asset_id.to_string());
         }
         Ok((dst.display().to_string(), new_rev))
@@ -771,8 +773,8 @@ fn scan_local_craft_assets(root: &Path) -> BTreeMap<String, (String, Vec<u8>)> {
             }
             if let Ok(bytes) = fs::read(&path) {
                 let mime = guess_mime(&path);
-                if validate_image_bytes(mime, &bytes).is_ok() {
-                    out.insert(stem.to_string(), (mime.to_string(), bytes));
+                if let Ok((canonical_mime, _)) = validate_and_decode_image_asset(mime, &bytes) {
+                    out.insert(stem.to_string(), (canonical_mime.to_string(), bytes));
                 }
             }
         }
@@ -1067,8 +1069,8 @@ fn read_local_craft_asset_exact(root: &Path, asset_id: &str) -> Option<(String, 
             if path.file_stem().and_then(|s| s.to_str()) == Some(asset_id) {
                 let bytes = fs::read(&path).ok()?;
                 let mime = guess_mime(&path);
-                if validate_image_bytes(mime, &bytes).is_ok() {
-                    return Some((mime.to_string(), bytes));
+                if let Ok((canonical_mime, _)) = validate_and_decode_image_asset(mime, &bytes) {
+                    return Some((canonical_mime.to_string(), bytes));
                 }
             }
         }

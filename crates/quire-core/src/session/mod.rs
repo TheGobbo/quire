@@ -9,7 +9,7 @@ use typst::Library;
 use typst::utils::LazyHash;
 
 use crate::error::SessionError;
-use crate::images::{sanitize_mime_type, validate_image_bytes};
+use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
 use crate::impose::{ImpositionSpec, SourceRotation};
 use crate::model::{
     Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PhysicalBook,
@@ -23,7 +23,8 @@ pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
-    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
+    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
+    UndoReport, VolumeSettingsView,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
@@ -44,14 +45,31 @@ enum TreeSnapshot {
     Full(Vec<LiteraryNode>),
 }
 
-/// Lightweight project state snapshot for undo (omits unchanged text and only stores a single
-/// swapped binary asset when an illustration is replaced).
+/// Lightweight project state snapshot for undo (omits unchanged text and only stores the
+/// swapped binary assets when one or more illustrations are replaced).
 struct ProjectSnapshot {
     action: String,
     tree: TreeSnapshot,
     volumes: Vec<PhysicalBook>,
     image_overrides: BTreeMap<AssetId, ImageSpec>,
-    replaced_book_asset: Option<(AssetId, Asset)>,
+    replaced_book_assets: Vec<(AssetId, Asset)>,
+}
+
+/// One staged replacement candidate held inside the active `StagedAssetBatch`.
+pub(super) struct StagedBatchReplacement {
+    pub(super) asset_id: AssetId,
+    pub(super) canonical_mime: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) dims: ImageIntrinsicDims,
+}
+
+/// At most one staged bulk illustration replacement batch held in session memory (`IL-R2`, `L8`).
+/// Replaced by any subsequent stage call and cleared on apply, discard, project close/replace, or drop.
+pub(super) struct StagedAssetBatch {
+    pub(super) batch_id: String,
+    pub(super) volume_id: u32,
+    pub(super) state_version: u64,
+    pub(super) replacements: Vec<StagedBatchReplacement>,
 }
 
 /// User-library or archive-embedded font buffer paired with its pre-parsed `Arc`-backed faces so
@@ -95,6 +113,8 @@ pub struct QuireSession {
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     state_version: u64,
+    next_batch_seq: u64,
+    staged_asset_batch: Option<StagedAssetBatch>,
     nudge_cache: Option<CachedNudgePreview>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
@@ -117,6 +137,7 @@ impl Drop for QuireSession {
         let had_state =
             !self.compiled_cache.is_empty() || self.nudge_cache.is_some() || self.project.is_some();
         self.compiled_cache.clear();
+        self.staged_asset_batch = None;
         self.nudge_cache = None;
         self.leaf_estimate_cache = None;
         if had_state {
@@ -136,6 +157,8 @@ impl QuireSession {
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             state_version: 0,
+            next_batch_seq: 0,
+            staged_asset_batch: None,
             nudge_cache: None,
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
@@ -211,6 +234,7 @@ impl QuireSession {
 
     pub(super) fn invalidate_compiled_all(&mut self) {
         self.compiled_cache.clear();
+        self.staged_asset_batch = None;
         self.nudge_cache = None;
         self.bump_state_version();
     }
@@ -294,6 +318,7 @@ impl QuireSession {
         let had_state =
             self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
         let had_project = self.project.take().is_some();
+        self.staged_asset_batch = None;
         self.invalidate_compiled_all();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -340,26 +365,29 @@ impl QuireSession {
         mime: impl Into<String>,
         bytes: Vec<u8>,
     ) -> bool {
-        let inserted = if let Some(project) = self.project.as_mut() {
-            if project.is_pdf() {
-                false
-            } else {
-                let key = AssetId(id.into());
-                if project.custom_assets.get(&key).is_none() {
-                    let clean_mime = sanitize_mime_type(&mime.into(), &bytes);
-                    project.custom_assets.insert(key.0, clean_mime, bytes);
-                    true
-                } else {
-                    false
-                }
-            }
-        } else {
-            false
+        let key = AssetId(id.into());
+        let already_present_or_blocked = match self.project.as_ref() {
+            Some(project) if !project.is_pdf() => project.custom_assets.get(&key).is_some(),
+            _ => true,
         };
-        if inserted {
-            self.invalidate_compiled_all();
+        if already_present_or_blocked {
+            return false;
         }
-        inserted
+        let Ok((canonical_mime, dims)) = validate_and_decode_image_asset(&mime.into(), &bytes)
+        else {
+            return false;
+        };
+        if self.check_custom_asset_headroom(&key, bytes.len()).is_err() {
+            return false;
+        }
+        let Some(project) = self.project.as_mut() else {
+            return false;
+        };
+        project
+            .custom_assets
+            .insert_with_dims(key.0, canonical_mime, bytes, Ok(dims));
+        self.invalidate_compiled_all();
+        true
     }
 
     /// Removes a custom craft asset from the active project if present and invalidates
@@ -547,6 +575,7 @@ impl QuireSession {
     /// and `embedded_fonts` (from the new archive, if any) are registered in their place.
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
         self.project = Some(project);
+        self.staged_asset_batch = None;
         self.invalidate_compiled_all();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -664,7 +693,7 @@ impl QuireSession {
             tree: TreeSnapshot::Unchanged,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_asset: None,
+            replaced_book_assets: Vec::new(),
         })
     }
 
@@ -683,7 +712,7 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_asset: None,
+            replaced_book_assets: Vec::new(),
         })
     }
 
@@ -721,7 +750,7 @@ impl QuireSession {
                     tree: TreeSnapshot::Nodes(saved),
                     volumes: p.volumes.clone(),
                     image_overrides: p.image_overrides.clone(),
-                    replaced_book_asset: None,
+                    replaced_book_assets: Vec::new(),
                 });
             }
         }
@@ -739,7 +768,7 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_asset: None,
+            replaced_book_assets: Vec::new(),
         })
     }
 
@@ -759,9 +788,10 @@ impl QuireSession {
 
     fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
         self.trim_budget_with_limit(max_bytes, |s| {
-            s.replaced_book_asset
-                .as_ref()
-                .map_or(0, |(_, a)| a.bytes.len())
+            s.replaced_book_assets
+                .iter()
+                .map(|(_, a)| a.bytes.len())
+                .sum()
         });
     }
 
@@ -860,19 +890,17 @@ impl QuireSession {
                 None => TreeSnapshot::Unchanged,
             },
         };
-        let inverse_asset = match snap.replaced_book_asset {
-            Some((aid, saved_asset)) => {
-                if let Some(work) = project.work_mut()
-                    && let Some(slot) = work.assets.items.get_mut(&aid)
-                {
+        let mut inverse_assets = Vec::with_capacity(snap.replaced_book_assets.len());
+        if !snap.replaced_book_assets.is_empty()
+            && let Some(work) = project.work_mut()
+        {
+            for (aid, saved_asset) in snap.replaced_book_assets {
+                if let Some(slot) = work.assets.items.get_mut(&aid) {
                     let prev = std::mem::replace(slot, saved_asset);
-                    Some((aid, prev))
-                } else {
-                    None
+                    inverse_assets.push((aid, prev));
                 }
             }
-            None => None,
-        };
+        }
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
         self.invalidate_compiled_all();
@@ -883,7 +911,7 @@ impl QuireSession {
                 tree: inverse_tree,
                 volumes: inverse_volumes,
                 image_overrides: inverse_images,
-                replaced_book_asset: inverse_asset,
+                replaced_book_assets: inverse_assets,
             },
         ))
     }
@@ -965,6 +993,72 @@ impl QuireSession {
         res
     }
 
+    /// Computes remaining project archive headroom (bytes) below `MAX_ARCHIVE_TOTAL_BYTES`
+    /// after accounting for book assets, referenced custom assets, referenced fonts, and a 4 MiB
+    /// manifest reserve (`BP-11`, `IL-R2`).
+    pub fn project_archive_headroom_bytes(&self) -> Result<i64, SessionError> {
+        let project = self.project()?;
+        let book_bytes = project.work().map_or(0usize, |w| w.assets.total_bytes());
+        let ref_custom = project.referenced_custom_asset_ids();
+        let custom_bytes: usize = project
+            .custom_assets
+            .items
+            .iter()
+            .filter(|(id, _)| ref_custom.contains(*id))
+            .map(|(_, a)| a.bytes.len())
+            .sum();
+        let ref_families = project.referenced_font_families();
+        let font_bytes: usize = self
+            .user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .filter(|e| e.families_lower.iter().any(|f| ref_families.contains(f)))
+            .map(|e| e.bytes.len())
+            .sum();
+        let manifest_headroom: usize = 4 * 1024 * 1024;
+        let used = book_bytes
+            .saturating_add(custom_bytes)
+            .saturating_add(font_bytes)
+            .saturating_add(manifest_headroom);
+        Ok(crate::archive::MAX_ARCHIVE_TOTAL_BYTES as i64 - used as i64)
+    }
+
+    /// Validates that adding `delta_bytes` to the active project stays within
+    /// `MAX_ARCHIVE_TOTAL_BYTES` (returns remaining headroom after delta).
+    pub(super) fn check_project_archive_headroom(
+        &self,
+        delta_bytes: i64,
+    ) -> Result<i64, SessionError> {
+        let headroom = self.project_archive_headroom_bytes()?;
+        if delta_bytes > headroom {
+            return Err(SessionError::ProjectArchiveFull {
+                max_mib: crate::archive::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+            });
+        }
+        Ok(headroom - delta_bytes)
+    }
+
+    /// Validates that storing `new_bytes` for custom asset `id` stays within
+    /// `MAX_ARCHIVE_TOTAL_BYTES`, subtracting any currently referenced bytes for `id` that
+    /// would be replaced.
+    pub fn check_custom_asset_headroom(
+        &self,
+        id: &AssetId,
+        new_bytes: usize,
+    ) -> Result<(), SessionError> {
+        let project = self.project()?;
+        let existing_referenced_len = if project.referenced_custom_asset_ids().contains(id) {
+            project
+                .custom_assets
+                .get(id)
+                .map_or(0usize, |a| a.bytes.len())
+        } else {
+            0usize
+        };
+        let delta = new_bytes as i64 - existing_referenced_len as i64;
+        self.check_project_archive_headroom(delta).map(|_| ())
+    }
+
     pub fn add_custom_asset(
         &mut self,
         id: impl Into<String>,
@@ -974,12 +1068,18 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let byte_len = bytes.len();
         let raw_mime = mime.into();
+        let key_str = id.into();
         let res = (|| {
             self.require_editable_work("add_custom_asset")?;
-            let mime = sanitize_mime_type(&raw_mime, &bytes);
-            validate_image_bytes(&mime, &bytes).map_err(SessionError::InvalidInput)?;
+            let (canonical_mime, dims) = validate_and_decode_image_asset(&raw_mime, &bytes)
+                .map_err(SessionError::InvalidInput)?;
+            let check_id = AssetId(key_str.clone());
+            self.check_custom_asset_headroom(&check_id, byte_len)?;
             let project = self.project_mut()?;
-            let aid = project.custom_assets.insert(id, mime, bytes);
+            let aid =
+                project
+                    .custom_assets
+                    .insert_with_dims(key_str, canonical_mime, bytes, Ok(dims));
             self.invalidate_compiled_all();
             Ok(aid)
         })();

@@ -575,6 +575,9 @@ impl StructuredWarning {
                 "unreadable woodcut drop-cap asset '{asset_id}' for letter '{}' ({reason}); fell back to regular opening paragraph",
                 letter.as_deref().unwrap_or("")
             ),
+            ImageRole::AddedPage => {
+                format!("unreadable added page artwork '{asset_id}' ({reason}); skipped artwork")
+            }
             ImageRole::Illustration => {
                 format!("unreadable asset '{asset_id}' ({reason}); skipped with placeholder")
             }

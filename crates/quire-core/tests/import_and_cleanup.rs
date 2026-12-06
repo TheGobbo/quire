@@ -210,7 +210,9 @@ fn smart_typography_reports_rules_nodes_and_pages_samples_by_chapter() {
                     node_id: Some(NodeId(29)),
                     offset: 20,
                     limit: 20,
+                    ..Default::default()
                 },
+                ..Default::default()
             },
         )
         .unwrap();
@@ -265,6 +267,8 @@ fn replace_reports_per_node_counts_whole_words_and_pages() {
         include_titles: false,
         whole_word,
         samples,
+        skip: None,
+        only: None,
     };
 
     let sub = session
@@ -286,6 +290,7 @@ fn replace_reports_per_node_counts_whole_words_and_pages() {
         node_id: Some(NodeId(30)),
         offset: 0,
         limit: 10,
+        ..Default::default()
     };
     let whole = session
         .replace_text_with(None, "the", "a", &opts(true, window), true)

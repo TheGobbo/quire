@@ -11,6 +11,8 @@ fn exact() -> ReplaceOptions {
         include_titles: false,
         whole_word: false,
         samples: SampleWindow::default(),
+        skip: None,
+        only: None,
     }
 }
 
@@ -1018,14 +1020,21 @@ fn samples_show_every_change_in_word_aligned_context() {
     let text = format!("{long}\"first\" {long}-- last {long}");
     let mut pass = SmartPass::new(None, RuleMask::ALL);
     pass.write = false;
-    pass.begin(true);
+    pass.begin(NodeId(1), Some(0), true);
     let mut leaf = text.clone();
     let n = pass.leaf(&mut leaf);
     assert_eq!(leaf, text, "a dry pass must not write");
     assert_eq!(n, 3);
     let (rules, segs) = pass.finish();
     assert_eq!(rules, vec![SmartRule::Dashes, SmartRule::DoubleQuotes]);
-    let sample = sample_from_segments(NodeId(1), Some(0), n, rules, segs.unwrap());
+    let sample = sample_from_segments(
+        NodeId(1),
+        Some(0),
+        SampleLocationKind::Paragraph,
+        n,
+        rules,
+        segs.unwrap(),
+    );
     assert!(sample.before.starts_with("… word"), "{}", sample.before);
     assert!(sample.before.ends_with("word …"), "{}", sample.before);
     assert!(sample.after.contains("“first”") && sample.after.contains("— last"));
@@ -1809,4 +1818,135 @@ fn read_chapter_keeps_image_text_in_sync_with_caption_override() {
     assert_eq!(hidden.blocks[0].text, "[Image: fig-map] (alt: Harbor map)");
     assert_eq!(hidden.blocks[1].caption, None);
     assert_eq!(hidden.blocks[1].text, "[Image: fig-plain]");
+}
+
+#[test]
+fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() {
+    fn slice_utf16(s: &str, start: usize, end: usize) -> String {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        String::from_utf16(&units[start..end]).unwrap()
+    }
+
+    let img_id = AssetId("bq-fig".into());
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Nested".into(),
+            blocks: vec![
+                // Block 0: nested Inline::Footnote inside Inline::Footnote.
+                Block::paragraph(vec![
+                    Inline::Text("Lead ".into()),
+                    Inline::Footnote(vec![
+                        Inline::Text("outer foo ".into()),
+                        Inline::Footnote(vec![Inline::Text("inner foo".into())]),
+                    ]),
+                    Inline::Text(" tail foo".into()),
+                ]),
+                // Block 1: BlockQuote with SceneBreak, Paragraph, and Image caption.
+                Block::BlockQuote(vec![
+                    Block::SceneBreak,
+                    Block::paragraph(vec![Inline::Text("Quote foo here".into())]),
+                    Block::Image {
+                        asset_id: img_id.clone(),
+                        alt: "alt".into(),
+                        caption: Some("  Caption foo text  ".into()),
+                    },
+                ]),
+                // Block 2: Top-level image with padded caption.
+                Block::Image {
+                    asset_id: AssetId("top-fig".into()),
+                    alt: String::new(),
+                    caption: Some("   Top foo caption   ".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    };
+
+    let overrides = BTreeMap::new();
+    let readable = read_chapter(&work, &overrides, NodeId(1), 0, 10).unwrap();
+
+    // 1. Dry run reports every match (including inside the nested footnote) with plain_start/plain_end
+    //    matching exact UTF-16 slices of ReadableBlock.text.
+    let dry = replace_text(
+        &mut work,
+        &mut overrides.clone(),
+        None,
+        "foo",
+        "bar",
+        &ReplaceOptions {
+            case_sensitive: true,
+            include_titles: false,
+            whole_word: false,
+            samples: SampleWindow::default(),
+            skip: None,
+            only: None,
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        dry.replacements, 6,
+        "expected 3 + 2 + 1 matches: {:?}",
+        dry.samples
+    );
+    for sample in &dry.samples {
+        let bi = sample.block_index.expect("block sample");
+        let text = &readable.blocks[bi].text;
+        for seg in sample.segments.iter().filter(|s| s.after.is_some()) {
+            assert_eq!(
+                slice_utf16(text, seg.plain_start.unwrap(), seg.plain_end.unwrap()),
+                "foo",
+                "offset mismatch in block {bi}: seg={seg:?}, text={text:?}"
+            );
+        }
+    }
+
+    // 2. Replacing with `only` targeting the nested inner footnote (block 0, ordinal 1) and
+    //    the blockquote image caption (block 1, ordinal 1) with equal-length replacement (`bar`)
+    //    must keep ordinals synchronized in validate_replace_limits and mutate only those two.
+    let mut apply_overrides = BTreeMap::new();
+    let applied = replace_text(
+        &mut work,
+        &mut apply_overrides,
+        None,
+        "foo",
+        "bar",
+        &ReplaceOptions {
+            case_sensitive: true,
+            include_titles: false,
+            whole_word: false,
+            samples: SampleWindow::default(),
+            skip: None,
+            only: Some(vec![
+                ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(0),
+                    ordinal: 1,
+                },
+                ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(1),
+                    ordinal: 1,
+                },
+            ]),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(applied.replacements, 2);
+    assert_eq!(
+        work.tree[0].blocks[0].plain_text(),
+        "Lead  [outer foo  [inner bar]] tail foo"
+    );
+    let Block::BlockQuote(ref children) = work.tree[0].blocks[1] else {
+        panic!("expected blockquote");
+    };
+    assert_eq!(children[1].plain_text(), "Quote foo here");
+    let Block::Image { ref caption, .. } = children[2] else {
+        panic!("expected image in blockquote");
+    };
+    assert_eq!(caption.as_deref(), Some("  Caption bar text  "));
 }

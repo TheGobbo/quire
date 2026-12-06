@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 pub use bounds::{
-    ChapterOverrideBounds, ContractBounds, ImageBounds, ImpositionBounds, IntBound, LayoutBounds,
-    NudgeBounds, NumericBound, PageArtworkBounds,
+    ChapterOverrideBounds, ContractBounds, EditBounds, ImageBounds, ImpositionBounds, IntBound,
+    LayoutBounds, NudgeBounds, NumericBound, PageArtworkBounds, PageDesignBounds,
 };
 
 pub(crate) use imposition::parse_page_range_segments;
@@ -22,16 +22,18 @@ pub use imposition::{
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
-    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS,
-    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingStyle,
+    ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation,
+    ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, PageArtworkFit,
+    PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
     SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, TextAlign,
-    Work, WorkMetadata, count_script_words, has_visible_text, image_source_caption,
-    is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
-    is_short_figure_caption, primary_lang_subtag,
+    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind,
+    PlainInlineSpan, PlainSpanKind, TextAlign, Work, WorkMetadata, collect_plain_inline_spans,
+    count_script_words, has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
+    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
+    primary_lang_subtag,
 };
 pub(crate) use work::{format_image_plain_text, is_cover_title, is_sparse_front_boilerplate};
 
@@ -437,30 +439,8 @@ impl Project {
             }
         }
         for vol in &self.volumes {
-            if let Some(ref aid) = vol.layout.scene_break_asset {
+            for aid in vol.layout.layout_artwork_assets() {
                 refs.insert(aid.clone());
-            }
-            if let Some(ref aid) = vol.layout.title_page_asset {
-                refs.insert(aid.clone());
-            }
-            if let Some(ref aid) = vol.layout.end_page_asset {
-                refs.insert(aid.clone());
-            }
-            for aid in vol.layout.divider_page_assets.values() {
-                refs.insert(aid.clone());
-            }
-            if let DropCapStyle::WoodcutImages {
-                assets_by_letter, ..
-            } = &vol.layout.drop_cap
-            {
-                for aid in assets_by_letter.values() {
-                    refs.insert(aid.clone());
-                }
-            }
-            for ov in vol.layout.chapter_overrides.values() {
-                if let Some(ref aid) = ov.drop_cap_asset {
-                    refs.insert(aid.clone());
-                }
             }
         }
         refs
@@ -618,6 +598,12 @@ impl Project {
                             vol.id, nid.0
                         ));
                     }
+                    if !vol.layout.added_pages.is_empty() {
+                        return Err(format!(
+                            "PDF volume {} must not contain added_pages",
+                            vol.id
+                        ));
+                    }
                     if !vol.node_ids.is_empty() {
                         return Err(format!(
                             "PDF volume {} must not reference literary node_ids",
@@ -651,6 +637,22 @@ impl Project {
                                 "volume {} divider_page_framings references unknown node_id {}",
                                 vol.id, nid.0
                             ));
+                        }
+                    }
+                    for page in &vol.layout.added_pages {
+                        if let AddedPagePosition::AfterDivider { node_id } = page.position {
+                            let Some(&node) = node_map.get(&node_id) else {
+                                return Err(format!(
+                                    "volume {} added_pages '{}' references unknown divider node_id {}",
+                                    vol.id, page.id, node_id.0
+                                ));
+                            };
+                            if node.children.is_empty() {
+                                return Err(format!(
+                                    "volume {} added_pages '{}' references non-container node_id {}",
+                                    vol.id, page.id, node_id.0
+                                ));
+                            }
                         }
                     }
                     for (&nid, indices) in &vol.layout.keep_with_next_blocks {

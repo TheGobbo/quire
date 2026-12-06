@@ -23,15 +23,29 @@ export type NudgeBounds = { max_leading_delta_pt: NumericBound, max_tracking_em:
 
 export type ChapterOverrideBounds = { leading_delta_pt: NumericBound, tracking_em: NumericBound, };
 
-export type ImageBounds = { width_percent: NumericBound, zoom: NumericBound, offset_x: NumericBound, offset_y: NumericBound, contrast: NumericBound, brightness: NumericBound, max_caption_chars: number, max_asset_bytes: number, };
+export type ImageBounds = { width_percent: NumericBound, zoom: NumericBound, offset_x: NumericBound, offset_y: NumericBound, contrast: NumericBound, brightness: NumericBound, max_caption_chars: number, max_asset_bytes: number, max_batch_files: number, max_batch_input_bytes: number, max_batch_zip_entries: number, };
 
 export type PageArtworkBounds = { zoom: NumericBound, cover_zoom_min: number, offset_x: NumericBound, offset_y: NumericBound, };
 
+export type PageDesignBounds = { max_added_pages: number, max_title_chars: number, max_subtitle_chars: number, max_added_page_name_chars: number, max_added_page_text_chars: number, max_added_page_source_chars: number, };
+
+export type EditBounds = { max_find_replace_chars: number, max_block_bytes: number, };
+
 export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, sewing_stations: IntBound, sewing_margin_mm: NumericBound, sewing_tape_width_mm: NumericBound, };
 
-export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, split_target_pages: IntBound, imposition: ImpositionBounds, };
+export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, split_target_pages: IntBound, imposition: ImpositionBounds, };
 
 export type TitlePageLines = { title: string, subtitle?: string | null, author?: string | null, };
+
+export type EndPageLines = { title: string, subtitle?: string | null, 
+/**
+ * Core default closing heading when `end_page_title` is empty (localized by book language).
+ */
+default_title: string, 
+/**
+ * Core default secondary line when `end_page_title` and `end_page_subtitle` are empty.
+ */
+default_subtitle?: string | null, };
 
 export type PageDirection = "ltr" | "rtl";
 
@@ -190,6 +204,18 @@ offset_x?: number,
  */
 offset_y?: number, };
 
+export type AddedPageKind = "half_title" | "dedication" | "epigraph" | "credits" | "blank_leaf";
+
+export type AddedPageStart = "recto" | "next_page";
+
+export type AddedPagePosition = { "slot": "before_title" } | { "slot": "after_title" } | { "slot": "before_contents" } | { "slot": "after_contents" } | { "slot": "after_divider", node_id: NodeId, } | { "slot": "before_end" };
+
+export type AddedPage = { 
+/**
+ * Stable identifier within the volume (`1..=64` ASCII `[A-Za-z0-9_-]`; empty string auto-assigns on patch).
+ */
+id: string, kind: AddedPageKind, position: AddedPagePosition, starts_on: AddedPageStart, name: string, heading?: string | null, text?: string | null, source?: string | null, asset_id?: AssetId | null, framing: PageArtworkFraming, list_in_contents: boolean, enabled: boolean, };
+
 export type LayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, text_direction: TextDirection, page_direction: PageDirection, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, include_title_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, 
 /**
  * Where the page number sits on each body page.
@@ -238,7 +264,11 @@ end_page_asset?: AssetId | null,
 /**
  * Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
  */
-end_page_framing: PageArtworkFraming, drop_cap: DropCapStyle, chapter_overrides: Record<string, ChapterOverride>, 
+end_page_framing: PageArtworkFraming, 
+/**
+ * User-added single-page binder inserts (half-title, credits/verso, dedication, epigraph, blank leaf).
+ */
+added_pages?: Array<AddedPage>, drop_cap: DropCapStyle, chapter_overrides: Record<string, ChapterOverride>, 
 /**
  * Per-block indices wrapped in Typst `block(sticky: true)` to keep a paragraph, heading,
  * or scene break attached to the following block (manual widow/orphan fine-tuning).
@@ -571,7 +601,11 @@ export type SplitSuggestion = { target_pages: number, respect_containers: boolea
 
 export type SplitPreviewReport = { dry_run: boolean, state_version: number, volumes: Array<VolumeEstimate>, leaves: Array<LeafSplitEstimate>, unassigned_node_ids?: Array<NodeId>, bounds: ContractBounds, suggestion?: SplitSuggestion | null, };
 
-export type TocPreviewEntry = { node_id: NodeId, title: string, 
+export type TocPreviewEntry = { node_id: NodeId, 
+/**
+ * Present when this TOC entry represents a user-added page (`list_in_contents: true`).
+ */
+added_page_id?: string | null, title: string, 
 /**
  * Outline level (1..=3), the same level the compiled TOC indents the entry at.
  */
@@ -580,6 +614,43 @@ level: number,
  * 1-based page number in the physical volume.
  */
 page: number, is_divider: boolean, exact: boolean, };
+
+export type BookPageFacing = "none" | "blank" | "text";
+
+export type BookPageInactiveReason = "divider_continued" | "divider_not_in_volume";
+
+export type BookPageKey = { "kind": "front_blanks" } | { "kind": "title_page" } | { "kind": "contents_page" } | { "kind": "divider_page", node_id: NodeId, } | { "kind": "added_page", id: string, } | { "kind": "end_page" } | { "kind": "trailing_blanks" };
+
+export type BookPageEntry = { key: BookPageKey, title: string, 
+/**
+ * For `DividerPage`: container `NodeKind` (`volume`/`part`/`book`); for `AddedPage`: `AddedPageKind`.
+ */
+subkind?: string | null, 
+/**
+ * Indentation level (`0` for front/end/blanks, `1..=2` for dividers and after-divider inserts).
+ */
+level: number, enabled: boolean, has_artwork: boolean, 
+/**
+ * 1-based page number when printed (`None` when disabled or blank-count row).
+ */
+page?: number | null, 
+/**
+ * For `FrontBlanks` / `TrailingBlanks`: blank pages from the active `SignaturePlan`.
+ */
+blank_pages?: number | null, 
+/**
+ * For `FrontBlanks` / `TrailingBlanks`: configured flyleaves (`front_flyleaves`/`back_flyleaves`).
+ */
+flyleaves?: number | null, exact: boolean, facing: BookPageFacing, 
+/**
+ * Count of imported chapters running immediately after this row before the next book-page row.
+ */
+chapters_after: number, 
+/**
+ * Present when a configured row cannot print in this volume (for example an `after_divider`
+ * insert whose container divider is continued from an earlier book or absent here).
+ */
+inactive_reason?: BookPageInactiveReason | null, };
 
 export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, };
 
@@ -605,9 +676,17 @@ export type TextFormat = "plain" | "markup";
 
 export type BlockAlignPatch = "inherit" | "left" | "center" | "right";
 
+export type PlainSpanKind = "footnote" | "ruby" | "line_break";
+
+export type PlainInlineSpan = { kind: PlainSpanKind, start: number, end: number, annotation?: string | null, };
+
 export type Inline = { "type": "text", "data": string } | { "type": "emphasis", "data": Array<Inline> } | { "type": "strong", "data": Array<Inline> } | { "type": "superscript", "data": string } | { "type": "subscript", "data": string } | { "type": "ruby", "data": { base: string, annotation: string, } } | { "type": "footnote", "data": Array<Inline> } | { "type": "line_break" };
 
-export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, list_items_markup?: Array<string> | null, table_headers?: Array<Array<Inline>> | null, table_headers_markup?: Array<string> | null, table_rows?: Array<Array<Array<Inline>>> | null, table_rows_markup?: Array<Array<string>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, };
+export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, list_items_markup?: Array<string> | null, table_headers?: Array<Array<Inline>> | null, table_headers_markup?: Array<string> | null, table_rows?: Array<Array<Array<Inline>>> | null, table_rows_markup?: Array<Array<string>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, 
+/**
+ * UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text` (`ED-7`).
+ */
+plain_spans?: Array<PlainInlineSpan>, };
 
 export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
 
@@ -615,19 +694,65 @@ export type EditBlockResult = { changed: boolean, warnings?: Array<string>, };
 
 export type SmartRule = "ellipsis" | "dashes" | "double_quotes" | "single_quotes" | "primes" | "hebrew" | "spaces";
 
+export type ChangeOccurrence = { node_id: NodeId, 
+/**
+ * `None` means the node's title; `Some(idx)` means block index `idx`.
+ */
+block_index?: number | null, 
+/**
+ * 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
+ */
+ordinal: number, };
+
 export type SampleWindow = { 
 /**
  * Only this node's items.
  */
-node_id?: NodeId, offset?: number, limit?: number, };
+node_id?: NodeId, offset?: number, limit?: number, 
+/**
+ * Optional inclusive starting block index filter (`ED-2`).
+ */
+block_start?: number | null, 
+/**
+ * Optional exclusive ending block index filter (`ED-2`).
+ */
+block_end?: number | null, };
 
-export type DiffSegment = { text: string, after?: string, rule?: SmartRule, };
+export type DiffMark = { 
+/**
+ * Index path into the block's inline AST (`inlines[i0]...`). Empty for titles/captions.
+ */
+leaf?: Array<number>, start: number, end: number, };
+
+export type DiffSegment = { text: string, after?: string, rule?: SmartRule, 
+/**
+ * 0-based occurrence index among all changes in the item (`ED-1`).
+ */
+ordinal?: number | null, 
+/**
+ * Inclusive UTF-16 start offset in the item's full plain text (`ED-2`).
+ */
+plain_start?: number | null, 
+/**
+ * Exclusive UTF-16 end offset in the item's full plain text (`ED-2`).
+ */
+plain_end?: number | null, 
+/**
+ * Exact inline AST leaf positions touched by this change (`ED-2`).
+ */
+marks?: Array<DiffMark>, };
+
+export type SampleLocationKind = "title" | "paragraph" | "heading" | "blockquote" | "list" | "table" | "caption" | "caption_override";
 
 export type TypographyDiffSample = { node_id: NodeId, 
 /**
  * `None` means the node's title; `Some(idx)` means block index `idx`.
  */
-block_index?: number | null, before: string, after: string, 
+block_index?: number | null, 
+/**
+ * Semantic location kind of the changed item (`ED-3`).
+ */
+location_kind: SampleLocationKind, before: string, after: string, 
 /**
  * Substitutions (smart typography) or matches (replace) in the whole block.
  */
@@ -645,7 +770,11 @@ export type NodeMatchCount = { node_id: NodeId,
 /**
  * The title as it reads before this run.
  */
-title: string, count: number, };
+title: string, count: number, 
+/**
+ * `true` when this entry aggregates a literary container's subtree (`ED-12`).
+ */
+is_container: boolean, };
 
 export type ReplaceReport = { dry_run: boolean, 
 /**
@@ -653,7 +782,7 @@ export type ReplaceReport = { dry_run: boolean,
  */
 replacements: number, affected_nodes: Array<NodeId>, 
 /**
- * Matches per node, in reading order.
+ * Matches per node (including container subtree sums when `is_container == true`), in reading order.
  */
 by_node: Array<NodeMatchCount>, 
 /**
@@ -665,6 +794,8 @@ samples_total: number, samples: Array<TypographyDiffSample>,
  */
 state_version: number, };
 
+export type RuleSamplePair = { before: string, after: string, };
+
 export type NodeTypographyCount = { node_id: NodeId, 
 /**
  * The title as it reads before this run.
@@ -673,7 +804,11 @@ title: string,
 /**
  * Blocks changed (the title is not counted here).
  */
-blocks: number, substitutions: number, };
+blocks: number, substitutions: number, 
+/**
+ * `true` when this entry aggregates a literary container's subtree (`ED-12`).
+ */
+is_container: boolean, };
 
 export type TypographyCleanReport = { dry_run: boolean, blocks_modified: number, titles_modified: number, 
 /**
@@ -685,7 +820,11 @@ substitutions: number,
  */
 by_rule: { [key in SmartRule]?: number }, 
 /**
- * Changed nodes in reading order.
+ * First before/after substitution observed per active rule across the entire scope (`ED-11`).
+ */
+first_sample_by_rule?: { [key in SmartRule]?: RuleSamplePair }, 
+/**
+ * Changed nodes (including container subtree sums when `is_container == true`) in reading order.
  */
 by_node: Array<NodeTypographyCount>, 
 /**
@@ -703,7 +842,7 @@ export type RedoReport = { reapplied_action: string, undo_depth: number, remaini
 
 export type DpiSeverity = "ok" | "low" | "critical";
 
-export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "scene_break" | "drop_cap";
+export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "added_page" | "scene_break" | "drop_cap";
 
 export type ImageHeldBy = "none" | "natural_dpi" | "page_height" | "minimum_size";
 
@@ -716,6 +855,10 @@ export type ImageDiagnostic = { role: ImageRole,
  * The divider page's container, or the chapter whose override sets a drop-cap initial.
  */
 node_id?: NodeId | null, 
+/**
+ * The added page's stable ID when `role == ImageRole::AddedPage`.
+ */
+added_page_id?: string | null, 
 /**
  * Reading-order literary node IDs where this book illustration is referenced.
  */
@@ -744,6 +887,34 @@ page?: number | null,
  * book illustrations.
  */
 limits?: ImageLimits | null, };
+
+export type AssetBatchRowStatus = "matched" | "unchanged" | "too_large" | "unreadable" | "ambiguous" | "unmatched";
+
+export type AssetBatchRow = { index: number, 
+/**
+ * Sanitized display filename (control and bidi-control chars stripped, capped at 128 chars).
+ */
+filename: string, status: AssetBatchRowStatus, matched_asset_id?: AssetId | null, matched_export_name?: string | null, size_bytes: number, 
+/**
+ * Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
+ */
+size_delta_bytes: number, width_px?: number | null, height_px?: number | null, dpi_before?: number | null, severity_before?: DpiSeverity | null, dpi_after?: number | null, severity_after?: DpiSeverity | null, mime?: string | null, };
+
+export type AssetBatchStageReport = { batch_id: string, volume_id: number, state_version: number, source_zip_name?: string | null, total_files: number, matched_count: number, unchanged_count: number, too_large_count: number, unreadable_count: number, ambiguous_count: number, unmatched_count: number, unmatched_omitted: number, 
+/**
+ * Remaining project archive headroom (bytes) before applying any row in this batch.
+ */
+project_headroom_bytes: number, 
+/**
+ * Aggregate byte delta across all `matched` rows in this batch.
+ */
+projected_delta_bytes: number, 
+/**
+ * Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
+ */
+over_limit_bytes: number, rows: Array<AssetBatchRow>, };
+
+export type AssetBatchApplyReport = { replaced_count: number, replaced_asset_ids: Array<AssetId>, diagnostics: Array<ImageDiagnostic>, state_version: number, };
 
 export type TocPatch = { enabled?: boolean, 
 /**
@@ -842,7 +1013,11 @@ include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: 
 /**
  * Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
  */
-end_page_framing?: PageArtworkFramingPatch, drop_cap?: DropCapStyle, 
+end_page_framing?: PageArtworkFramingPatch, 
+/**
+ * Replaces the volume's ordered list of user-added single-page binder inserts (`BP-5`).
+ */
+added_pages?: Array<AddedPage>, drop_cap?: DropCapStyle, 
 /**
  * Clears all existing `chapter_overrides` before applying any new entries below.
  */
@@ -1020,7 +1195,22 @@ effective_chapter_break_space_mm: number,
 /**
  * Resolved title, subtitle, and author lines printed on the generated title page (`BO-C2`).
  */
-title_page_lines?: TitlePageLines | null, };
+title_page_lines?: TitlePageLines | null, 
+/**
+ * Resolved end-page heading/subtitle lines and localized core defaults (`BP-3`, `BP-10`).
+ */
+end_page_lines?: EndPageLines | null, 
+/**
+ * Ordered sequence of book pages (front blanks, title, contents, dividers, added pages, end,
+ * trailing blanks) in physical book order (`BP-2`). Empty for PDF projects.
+ */
+book_pages?: Array<BookPageEntry>, 
+/**
+ * Monotonic session state version at the time this settings view was built.
+ */
+state_version: number, };
+
+export type TypographyPreviewReport = { volume_id: number, state_version: number, before_pages: number, after_pages: number, delta_pages: number, before_sheets: number, after_sheets: number, delta_sheets: number, before_blanks: number, after_blanks: number, estimated_spine_mm: number, estimated_signature_plan: SignaturePlan, book_pages: Array<BookPageEntry>, };
 
 export type NudgeAction = { node_id: NodeId, title: string, before_trailing_lines: number, leading_delta_pt: number, tracking_em: number, resolved: boolean, };
 
@@ -1058,9 +1248,9 @@ node_id?: NodeId | null,
  */
 block_index?: number | null, };
 
-export type SpecialPageKind = "title_page" | "divider_page" | "end_page";
+export type SpecialPageKind = "title_page" | "contents_page" | "divider_page" | "added_page" | "end_page";
 
-export type SpecialPageMarker = { kind: SpecialPageKind, page: number, node_id?: NodeId, title: string, };
+export type SpecialPageMarker = { kind: SpecialPageKind, page: number, node_id?: NodeId, added_page_id?: string | null, title: string, };
 
 export type WarningCode = "trim_marks_suppressed" | "pages_scaled_down" | "inner_gutter_narrow" | "outer_margins_narrow" | "missing_glyphs" | "creep_excessive" | "page_range_applied" | "page_range_invalid" | "custom_signatures_mismatch" | "leading_blanks_verso_start" | "sheet_orientation_mismatch" | "spine_thick" | "collation_marks_dense" | "vertical_writing_fallback" | "static_index_pages" | "line_overflow" | "source_pdf_damaged" | "mixed_page_sizes" | "dropped_content" | "general";
 
@@ -1074,7 +1264,7 @@ export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "pag
 
 export type StructuredWarning = { code: WarningCode, message: string, detail?: WarningDetail | null, };
 
-export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
+export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "plain_newline_unsupported" | "project_archive_full" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
 
 export type OversizeErrorDetails = { volume_id: number, words: number, estimated_pages: number, max_words: number, max_pages: number, };
 
@@ -1114,7 +1304,7 @@ export type MemoryProfile = "low_memory" | "balanced" | "fast";
 
 export type PreviewFormat = "svg" | "pdf";
 
-export type PreviewPageKind = "title_page" | "divider_page" | "end_page";
+export type PreviewPageKind = "title_page" | "divider_page" | "added_page" | "end_page";
 
 export type ChapterPreview = { node_id: NodeId, title: string, format: PreviewFormat, 
 /**

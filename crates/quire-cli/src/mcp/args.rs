@@ -23,12 +23,20 @@ pub(super) struct ImportSourceMcpArgs {
     pub(super) filename: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReplaceAssetBatchAction {
+    Stage,
+    Apply,
+    Discard,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ReplaceBookAssetMcpArgs {
-    /// Book illustration asset_id from `inspect_images` to replace.
-    pub(super) asset_id: AssetId,
-    /// Optional MIME type hint (e.g. `'image/png'`, `'image/jpeg'`, `'image/webp'`, `'image/svg+xml'`); inferred from bytes/filename when omitted.
+pub(super) struct ReplaceBatchFileMcpArg {
+    /// Original filename used to match against book illustration export names or stems.
+    pub(super) filename: String,
+    /// Optional MIME type hint; content sniffing always takes precedence.
     #[serde(default)]
     pub(super) mime: Option<String>,
     /// Local image file path (stdio mode only; disabled over HTTP).
@@ -37,10 +45,48 @@ pub(super) struct ReplaceBookAssetMcpArgs {
     /// Token returned by `POST /api/upload` (recommended over HTTP).
     #[serde(default)]
     pub(super) upload_id: Option<String>,
-    /// Base64-encoded image bytes for remote replacement without HTTP upload.
+    /// Base64-encoded image bytes.
     #[serde(default)]
     pub(super) base64_data: Option<String>,
-    /// Optional filename hint (e.g. `'plate-01.png'`) when using `base64_data`.
+    /// Optional declared byte size when the caller skipped transferring an oversize file (>64 MiB).
+    #[serde(default)]
+    pub(super) declared_size_bytes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplaceBookAssetMcpArgs {
+    /// Book illustration asset_id from `inspect_images` to replace (required for single-asset replacement; omitted when `batch_action` is set).
+    #[serde(default)]
+    pub(super) asset_id: Option<AssetId>,
+    /// Optional staged batch action (`stage`, `apply`, `discard`) for replacing multiple book illustrations atomically in one undo step.
+    #[serde(default)]
+    pub(super) batch_action: Option<ReplaceAssetBatchAction>,
+    /// Loose named replacement files for `batch_action: "stage"` (mutually exclusive with ZIP input `path`/`upload_id`/`base64_data`).
+    #[serde(default)]
+    pub(super) files: Option<Vec<ReplaceBatchFileMcpArg>>,
+    /// Staged batch identifier returned by `batch_action: "stage"` (required for `"apply"`, optional for `"discard"`).
+    #[serde(default)]
+    pub(super) batch_id: Option<String>,
+    /// Optional subset of matched `asset_id` values to apply during `batch_action: "apply"` (defaults to all matched rows).
+    #[serde(default)]
+    pub(super) selected_asset_ids: Option<Vec<AssetId>>,
+    /// Optional `state_version` guard for `batch_action: "apply"`; fails with `stale_preview` if project state changed since staging.
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
+    /// Optional MIME type hint (e.g. `'image/png'`, `'image/jpeg'`, `'image/webp'`, `'image/svg+xml'`); inferred from bytes/filename when omitted.
+    #[serde(default)]
+    pub(super) mime: Option<String>,
+    /// Local image or `.zip` file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    /// Token returned by `POST /api/upload` (recommended over HTTP).
+    #[serde(default)]
+    pub(super) upload_id: Option<String>,
+    /// Base64-encoded image or `.zip` bytes for remote replacement without HTTP upload.
+    #[serde(default)]
+    pub(super) base64_data: Option<String>,
+    /// Optional filename hint (e.g. `'plate-01.png'` or `'plates.zip'`) when using `base64_data`.
     #[serde(default)]
     pub(super) filename: Option<String>,
     /// Optional 1-based physical volume ID whose trim/margins are used to compute the returned print DPI (defaults to the first volume referencing this image).
@@ -65,6 +111,12 @@ pub(super) struct SetTypographyMcpArgs {
     pub(super) volume_id: Option<u32>,
     #[serde(default)]
     pub(super) patch: Option<TypographyPatch>,
+    /// When `true`, compute estimated page and blank-verso impact without mutating project state.
+    #[serde(default)]
+    pub(super) dry_run: Option<bool>,
+    /// Optional project `state_version` guard; rejects with `stale_preview` if state changed.
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -97,9 +149,12 @@ pub(super) struct PreviewChapterMcpArgs {
     pub(super) allow_unassigned: bool,
     #[serde(default)]
     pub(super) format: PreviewFormat,
-    /// Optional named special-page selector (`title_page`, `divider_page`, `end_page`).
+    /// Optional named special-page selector (`title_page`, `divider_page`, `end_page`, `added_page`).
     #[serde(default)]
     pub(super) page_kind: Option<PreviewPageKind>,
+    /// Stable ID of an added binder page when `page_kind` is `"added_page"`.
+    #[serde(default)]
+    pub(super) added_page_id: Option<String>,
     /// Local file/dir path (stdio mode only; disabled over HTTP).
     #[serde(default)]
     pub(super) output_path: Option<String>,

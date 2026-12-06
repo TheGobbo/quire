@@ -905,4 +905,58 @@ describe('formatSmartTypographyToast', () => {
       expectCleanTranslated(code, res.message);
     }
   });
+
+  it('localizes plain_newline_unsupported, project_archive_full, and added_page artwork warnings across all 5 locales', () => {
+    const nlErr = new QuireError(
+      "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break",
+      'plain_newline_unsupported',
+    );
+    const nlEn = humanizeError(nlErr, en.t);
+    expect(nlEn.localized).toBe(true);
+    expect(nlEn.message).toBe(en.t('errors.plainNewlineUnsupported'));
+
+    const fullErr = new QuireError(
+      'adding or replacing artwork would exceed the 256 MiB maximum project size; resize or compress the image first',
+      'project_archive_full',
+    );
+    const fullEn = humanizeError(fullErr, en.t);
+    expect(fullEn.localized).toBe(true);
+    expect(fullEn.message).toBe(en.t('errors.projectArchiveFull', { size: '256 MB' }));
+
+    const addedWarn: StructuredWarning = {
+      code: 'general',
+      message: 'unreadable added page artwork',
+      detail: {
+        kind: 'unreadable_layout_asset',
+        role: 'added_page',
+        asset_id: 'dedication-art',
+        letter: null,
+      },
+    };
+    const warnEn = formatStructuredWarning(addedWarn, en);
+    expect(warnEn).toContain(en.t('images.roleAddedPage'));
+
+    for (const { code, tr } of NON_ENGLISH) {
+      const nlLoc = humanizeError(nlErr, tr.t);
+      expect(nlLoc.localized, `${code} plain_newline_unsupported`).toBe(true);
+      expect(nlLoc.message).toBe(tr.t('errors.plainNewlineUnsupported'));
+      expect(nlLoc.message).not.toBe(nlEn.message);
+      expect(nlLoc.message).not.toContain('—');
+      expectCleanTranslated(code, nlLoc.message);
+
+      const fullLoc = humanizeError(fullErr, tr.t);
+      expect(fullLoc.localized, `${code} projectArchiveFull`).toBe(true);
+      expect(fullLoc.message).toBe(
+        tr.t('errors.projectArchiveFull', { size: tr.t('common.sizeMb', { size: '256' }) }),
+      );
+      expect(fullLoc.message).not.toBe(fullEn.message);
+      expect(fullLoc.message).not.toContain('—');
+      expectCleanTranslated(code, fullLoc.message);
+
+      const warnLoc = formatStructuredWarning(addedWarn, tr);
+      expect(warnLoc, `${code} added_page role`).toContain(tr.t('images.roleAddedPage'));
+      expect(warnLoc).not.toBe(warnEn);
+      expectCleanTranslated(code, warnLoc);
+    }
+  });
 });

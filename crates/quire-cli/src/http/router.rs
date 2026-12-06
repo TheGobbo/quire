@@ -1124,6 +1124,13 @@ fn handle_upload(
             Some(sid),
             params.cors_origin,
         ),
+        Err(StreamStoreError::Host(HostOpError::ProjectArchiveFull(msg))) => write_json(
+            stream,
+            "400 Bad Request",
+            &json!({ "error": msg, "code": ErrorCode::ProjectArchiveFull.as_str() }),
+            Some(sid),
+            params.cors_origin,
+        ),
         Err(StreamStoreError::Busy(msg)) => write_json(
             stream,
             "503 Service Unavailable",

@@ -2,9 +2,13 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat};
+use quire_core::edit::{
+    ChangeOccurrence, ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat,
+};
 use quire_core::error::{SessionError, format_error_chain};
-use quire_core::images::{sanitize_mime_type, validate_image_bytes};
+use quire_core::images::{
+    AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
+};
 use quire_core::importer::ImporterRegistry;
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
@@ -235,8 +239,7 @@ impl WasmQuireSession {
     }
 
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
-        let clean_mime = sanitize_mime_type(mime, bytes);
-        validate_image_bytes(&clean_mime, bytes)
+        validate_and_decode_image_asset(mime, bytes)
             .map(|_| ())
             .map_err(|e| session_err(SessionError::InvalidInput(e)))
     }
@@ -260,8 +263,7 @@ impl WasmQuireSession {
         mime: &str,
         bytes: &[u8],
     ) -> Result<bool, JsValue> {
-        let clean_mime = sanitize_mime_type(mime, bytes);
-        validate_image_bytes(&clean_mime, bytes)
+        let (clean_mime, _) = validate_and_decode_image_asset(mime, bytes)
             .map_err(|e| session_err(SessionError::InvalidInput(e)))?;
         Ok(self
             .inner
@@ -511,7 +513,7 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    /// `options_json` (optional): `{ "whole_word": bool, "samples": { node_id, offset, limit }, "expected_state_version": u64 }`.
+    /// `options_json` (optional): `{ "whole_word": bool, "samples": { ... }, "skip": [...], "only": [...], "expected_state_version": u64 }`.
     #[allow(clippy::too_many_arguments)]
     pub fn replace_text(
         &mut self,
@@ -531,6 +533,10 @@ impl WasmQuireSession {
             #[serde(default)]
             samples: SampleWindow,
             #[serde(default)]
+            skip: Option<Vec<ChangeOccurrence>>,
+            #[serde(default)]
+            only: Option<Vec<ChangeOccurrence>>,
+            #[serde(default)]
             expected_state_version: Option<u64>,
         }
         let scope = parse_scope(scope_node_ids_json)?;
@@ -540,6 +546,8 @@ impl WasmQuireSession {
             include_titles,
             whole_word: extra.whole_word,
             samples: extra.samples,
+            skip: extra.skip,
+            only: extra.only,
         };
         let report = self
             .inner
@@ -555,7 +563,7 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { node_id, offset, limit }, "expected_state_version": u64 }`.
+    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { ... }, "skip": [...], "only": [...], "expected_state_version": u64 }`.
     pub fn apply_smart_typography(
         &mut self,
         scope_node_ids_json: Option<String>,
@@ -570,6 +578,10 @@ impl WasmQuireSession {
             #[serde(default)]
             samples: SampleWindow,
             #[serde(default)]
+            skip: Option<Vec<ChangeOccurrence>>,
+            #[serde(default)]
+            only: Option<Vec<ChangeOccurrence>>,
+            #[serde(default)]
             expected_state_version: Option<u64>,
         }
         let scope = parse_scope(scope_node_ids_json)?;
@@ -577,6 +589,8 @@ impl WasmQuireSession {
         let opts = SmartTypographyOptions {
             rules: extra.rules,
             samples: extra.samples,
+            skip: extra.skip,
+            only: extra.only,
         };
         let report = self
             .inner
@@ -626,13 +640,123 @@ impl WasmQuireSession {
         self.inner.export_book_assets_zip().map_err(session_err)
     }
 
-    pub fn set_typography(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
+    pub fn stage_book_asset_batch_zip(
+        &mut self,
+        filename: &str,
+        bytes: Vec<u8>,
+        volume_id: Option<u32>,
+    ) -> Result<String, JsValue> {
+        let report = self
+            .inner
+            .stage_book_asset_batch(
+                AssetBatchPayload::Zip {
+                    filename: Some(filename.to_string()),
+                    bytes,
+                },
+                volume_id,
+            )
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn stage_book_asset_batch_files(
+        &mut self,
+        manifest_json: &str,
+        concatenated_bytes: Vec<u8>,
+        volume_id: Option<u32>,
+    ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ManifestEntry {
+            filename: String,
+            #[serde(default)]
+            mime: Option<String>,
+            byte_offset: usize,
+            byte_len: usize,
+            #[serde(default)]
+            declared_size_bytes: Option<usize>,
+        }
+        let entries: Vec<ManifestEntry> = parse_json(manifest_json)?;
+        let mut files = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let end = entry
+                .byte_offset
+                .checked_add(entry.byte_len)
+                .ok_or_else(|| {
+                    session_err(SessionError::InvalidInput(
+                        "batch file byte range overflow".into(),
+                    ))
+                })?;
+            if end > concatenated_bytes.len() {
+                return Err(session_err(SessionError::InvalidInput(
+                    "batch file byte range exceeds buffer length".into(),
+                )));
+            }
+            files.push(StagedBatchFileInput {
+                filename: entry.filename,
+                mime: entry.mime,
+                bytes: concatenated_bytes[entry.byte_offset..end].to_vec(),
+                declared_size_bytes: entry.declared_size_bytes,
+            });
+        }
+        let report = self
+            .inner
+            .stage_book_asset_batch(AssetBatchPayload::Files(files), volume_id)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn apply_book_asset_batch(
+        &mut self,
+        batch_id: &str,
+        selected_asset_ids_json: Option<String>,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
+        self.last_imposed = None;
+        let selected: Option<Vec<AssetId>> = selected_asset_ids_json
+            .as_deref()
+            .map(parse_json)
+            .transpose()?;
+        let expected = parse_expected_state_version(expected_state_version)?;
+        let report = self
+            .inner
+            .apply_book_asset_batch(batch_id, selected.as_deref(), expected)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn discard_book_asset_batch(&mut self, batch_id: Option<String>) -> bool {
+        self.inner.discard_book_asset_batch(batch_id.as_deref())
+    }
+
+    pub fn set_typography(
+        &mut self,
+        volume_id: u32,
+        patch_json: &str,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
         let patch: TypographyPatch = parse_json(patch_json)?;
+        let expected = parse_expected_state_version(expected_state_version)?;
         let view = self
             .inner
-            .set_typography(volume_id, patch)
+            .set_typography_with_version(volume_id, patch, expected)
             .map_err(session_err)?;
         serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn preview_typography_impact(
+        &mut self,
+        volume_id: u32,
+        patch_json: &str,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
+        let patch: TypographyPatch = parse_json(patch_json)?;
+        let expected = parse_expected_state_version(expected_state_version)?;
+        let report = self
+            .inner
+            .preview_typography_impact(volume_id, patch, expected)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn set_imposition(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
@@ -668,7 +792,8 @@ impl WasmQuireSession {
 
     /// Sliding-window single-chapter SVG preview starting at 0-based `page_offset`,
     /// optionally allowing preview of excluded/unassigned chapters or a named special page
-    /// (`title_page`, `divider_page`, `end_page`).
+    /// (`title_page`, `divider_page`, `end_page`, or `added_page` with `added_page_id`).
+    #[allow(clippy::too_many_arguments)]
     pub fn preview_chapter_svg_window(
         &mut self,
         volume_id: u32,
@@ -677,6 +802,7 @@ impl WasmQuireSession {
         page_offset: usize,
         allow_unassigned: bool,
         page_kind: Option<String>,
+        added_page_id: Option<String>,
     ) -> Result<String, JsValue> {
         let kind: Option<quire_core::typeset::PreviewPageKind> = match page_kind.as_deref() {
             None | Some("") => None,
@@ -688,7 +814,7 @@ impl WasmQuireSession {
         };
         let preview = self
             .inner
-            .preview_chapter_with_page_kind(
+            .preview_chapter_with_selector(
                 volume_id,
                 node_id.map(NodeId),
                 max_pages,
@@ -696,6 +822,7 @@ impl WasmQuireSession {
                 allow_unassigned,
                 PreviewFormat::Svg,
                 kind,
+                added_page_id.as_deref(),
             )
             .map_err(session_err)?;
         serde_json::to_string(&preview).map_err(|e| JsValue::from_str(&e.to_string()))

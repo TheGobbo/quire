@@ -104,6 +104,7 @@ impl HostServices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostOpError {
     InvalidInput(String),
+    ProjectArchiveFull(String),
     Conflict(String),
     Io(String),
 }
@@ -111,6 +112,14 @@ pub enum HostOpError {
 impl HostOpError {
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::InvalidInput(msg.into())
+    }
+
+    pub fn from_session(err: quire_core::error::SessionError) -> Self {
+        let msg = quire_core::error::format_error_chain(&err);
+        match err.code() {
+            quire_core::error::ErrorCode::ProjectArchiveFull => Self::ProjectArchiveFull(msg),
+            _ => Self::InvalidInput(msg),
+        }
     }
 
     pub fn conflict(msg: impl Into<String>) -> Self {
@@ -123,7 +132,10 @@ impl HostOpError {
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
+            Self::InvalidInput(m)
+            | Self::ProjectArchiveFull(m)
+            | Self::Conflict(m)
+            | Self::Io(m) => m,
         }
     }
 

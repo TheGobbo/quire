@@ -85,7 +85,9 @@ pub struct WidowOrphanIssue {
 #[serde(rename_all = "snake_case")]
 pub enum SpecialPageKind {
     TitlePage,
+    ContentsPage,
     DividerPage,
+    AddedPage,
     EndPage,
 }
 
@@ -97,6 +99,9 @@ pub struct SpecialPageMarker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub node_id: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub added_page_id: Option<String>,
     pub title: String,
 }
 
@@ -230,7 +235,17 @@ pub fn analyze_document(
                     kind: SpecialPageKind::TitlePage,
                     page: pos.page.get(),
                     node_id: None,
+                    added_page_id: None,
                     title: book.title.clone(),
+                });
+            }
+            Some("contents-page") => {
+                special_pages.push(SpecialPageMarker {
+                    kind: SpecialPageKind::ContentsPage,
+                    page: pos.page.get(),
+                    node_id: None,
+                    added_page_id: None,
+                    title: title_opt.unwrap_or_else(|| book.toc.title.clone()),
                 });
             }
             Some("divider-page") => {
@@ -238,7 +253,21 @@ pub fn analyze_document(
                     kind: SpecialPageKind::DividerPage,
                     page: pos.page.get(),
                     node_id: id,
+                    added_page_id: None,
                     title: title_opt.unwrap_or_else(|| "Section Divider".to_string()),
+                });
+            }
+            Some("added-page") => {
+                let page_id = dict.get("added_id").ok().and_then(|v| match v {
+                    Value::Str(s) => Some(s.as_str().to_string()),
+                    _ => None,
+                });
+                special_pages.push(SpecialPageMarker {
+                    kind: SpecialPageKind::AddedPage,
+                    page: pos.page.get(),
+                    node_id: None,
+                    added_page_id: page_id,
+                    title: title_opt.unwrap_or_else(|| "Added Page".to_string()),
                 });
             }
             Some("end-page") => {
@@ -246,6 +275,7 @@ pub fn analyze_document(
                     kind: SpecialPageKind::EndPage,
                     page: pos.page.get(),
                     node_id: None,
+                    added_page_id: None,
                     title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
                 });
             }
@@ -380,6 +410,11 @@ pub fn analyze_document(
         .filter(|p| p.kind == SpecialPageKind::DividerPage)
         .filter_map(|p| p.node_id.map(|nid| (nid, p.page)))
         .collect();
+    let added_page_nums: HashMap<&str, usize> = special_pages
+        .iter()
+        .filter(|p| p.kind == SpecialPageKind::AddedPage)
+        .filter_map(|p| p.added_page_id.as_deref().map(|id| (id, p.page)))
+        .collect();
     let chapter_start_map: HashMap<NodeId, usize> =
         chapters.iter().map(|c| (c.node_id, c.start_page)).collect();
     let export_names: HashMap<AssetId, String> =
@@ -415,6 +450,10 @@ pub fn analyze_document(
                         .node_id
                         .and_then(|nid| chapter_start_map.get(&nid).copied())
                         .or_else(|| chapters.first().map(|c| c.start_page)),
+                    crate::images::ImageRole::AddedPage => diag
+                        .added_page_id
+                        .as_deref()
+                        .and_then(|id| added_page_nums.get(id).copied()),
                     crate::images::ImageRole::SceneBreak
                     | crate::images::ImageRole::Illustration => {
                         image_first_page.get(&diag.asset_id).copied()

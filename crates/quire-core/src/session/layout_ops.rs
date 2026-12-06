@@ -4,24 +4,29 @@ use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
 use crate::error::SessionError;
-use crate::impose::{ImpositionSpec, parse_page_range};
+use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
 use crate::model::bounds::{
-    NUDGE_MAX_LEADING_PT, NUDGE_MAX_TRACKING_EM, NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM,
+    MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NUDGE_MAX_LEADING_PT, NUDGE_MAX_TRACKING_EM,
+    NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM,
 };
 use crate::model::{
-    Block, ChapterStart, CreepMode, DropCapStyle, NodeId, PageArtworkFraming, ProjectSource,
-    format_f64_compact,
+    AddedPagePosition, Block, ChapterStart, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
+    PhysicalBook, ProjectSource, format_f64_compact,
 };
-use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
+use crate::structure::{
+    build_book_pages_sequence, estimate_volume_pagination, unassigned_non_boilerplate_nodes,
+    volume_printing_dividers,
+};
 use crate::trace::Stopwatch;
 use crate::typeset::{
     ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, PreviewPageKind,
-    compile_book_with_options, preview_chapter_window, preview_divider_page, preview_special_page,
+    compile_book_with_options, preview_added_page, preview_chapter_window, preview_divider_page,
+    preview_special_page,
 };
 
 use super::{
     CachedNudgePreview, ImpositionPatch, NudgeAction, NudgeReport, Project, QuireSession,
-    TypographyPatch, VolumeSettingsView,
+    TypographyPatch, TypographyPreviewReport, VolumeSettingsView,
 };
 
 fn normalized_f64_bits(v: f64) -> u64 {
@@ -32,371 +37,434 @@ fn normalized_f64_bits(v: f64) -> u64 {
     }
 }
 
+/// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
+/// returning `(candidate, will_change)`. Shared by both `set_typography_with_version` and
+/// `preview_typography_impact` so dry-run preview and apply never diverge.
+fn apply_typography_patch(
+    project: &Project,
+    vol: &PhysicalBook,
+    patch: TypographyPatch,
+) -> Result<(PhysicalBook, bool), SessionError> {
+    let work = project
+        .work()
+        .ok_or(SessionError::UnsupportedForPdf("set_typography"))?;
+
+    let mut next = vol.clone();
+
+    if let Some(v) = patch.title {
+        let trimmed = v.trim().to_string();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_PAGE_TITLE_CHARS {
+            return Err(SessionError::InvalidInput(format!(
+                "volume title must be between 1 and {MAX_PAGE_TITLE_CHARS} characters"
+            )));
+        }
+        if trimmed.chars().any(|c| c.is_control()) {
+            return Err(SessionError::InvalidInput(
+                "volume title must not contain control characters".into(),
+            ));
+        }
+        next.title = trimmed;
+    }
+    if let Some(v) = patch.subtitle {
+        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(ref s) = cleaned
+            && (s.chars().count() > MAX_PAGE_SUBTITLE_CHARS || s.chars().any(|c| c.is_control()))
+        {
+            return Err(SessionError::InvalidInput(format!(
+                "volume subtitle must be <= {MAX_PAGE_SUBTITLE_CHARS} non-control characters"
+            )));
+        }
+        next.subtitle = cleaned;
+    }
+    if let Some(v) = patch.author_line {
+        let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(ref s) = cleaned
+            && (s.chars().count() > MAX_PAGE_TITLE_CHARS || s.chars().any(|c| c.is_control()))
+        {
+            return Err(SessionError::InvalidInput(format!(
+                "volume author_line must be <= {MAX_PAGE_TITLE_CHARS} non-control characters"
+            )));
+        }
+        next.author_line = cleaned;
+    }
+
+    if let Some(v) = patch.trim_width_mm {
+        next.layout.trim_width_mm = v;
+    }
+    if let Some(v) = patch.trim_height_mm {
+        next.layout.trim_height_mm = v;
+    }
+    if let Some(v) = patch.margin_inner_mm {
+        next.layout.margin_inner_mm = v;
+    }
+    if let Some(v) = patch.margin_outer_mm {
+        next.layout.margin_outer_mm = v;
+    }
+    if let Some(v) = patch.margin_top_mm {
+        next.layout.margin_top_mm = v;
+    }
+    if let Some(v) = patch.margin_bottom_mm {
+        next.layout.margin_bottom_mm = v;
+    }
+    if let Some(v) = patch.font_family {
+        next.layout.font_family = v.trim().to_string();
+    }
+    if let Some(v) = patch.font_size_pt {
+        next.layout.font_size_pt = v;
+    }
+    if let Some(v) = patch.leading_pt {
+        next.layout.leading_pt = v;
+    }
+    if let Some(v) = patch.indent_em {
+        next.layout.indent_em = v;
+    }
+    if let Some(v) = patch.text_direction {
+        next.layout.text_direction = v;
+    }
+    if let Some(v) = patch.page_direction {
+        next.layout.page_direction = v;
+        next.imposition.page_direction = v;
+    }
+    if let Some(v) = patch.chapter_start {
+        next.layout.chapter_start = v;
+    }
+    if let Some(v) = patch.chapter_break_space_mm {
+        next.layout.chapter_break_space_mm = v;
+    }
+    if let Some(v) = patch.chapter_top_space_mm {
+        next.layout.chapter_top_space_mm = v;
+    }
+    if let Some(v) = patch.chapter_heading_style {
+        next.layout.chapter_heading_style = v;
+    }
+    if let Some(v) = patch.include_title_page {
+        next.layout.include_title_page = v;
+    }
+    if let Some(v) = patch.justify {
+        next.layout.justify = v;
+    }
+    if let Some(v) = patch.hyphenate {
+        next.layout.hyphenate = v;
+    }
+    if let Some(v) = patch.widow_orphan_control {
+        next.layout.widow_orphan_control = v;
+    }
+    if let Some(v) = patch.running_headers {
+        next.layout.running_headers = v;
+    }
+    if let Some(v) = patch.page_number_position {
+        next.layout.page_number_position = v;
+    }
+    if let Some(v) = patch.include_toc {
+        next.toc.enabled = v;
+    }
+    if let Some(tp) = patch.toc {
+        if let Some(e) = tp.enabled {
+            next.toc.enabled = e;
+        }
+        if let Some(t) = tp.title {
+            next.toc.title = t;
+        }
+        if let Some(s) = tp.style {
+            next.toc.style = s;
+        }
+        if let Some(d) = tp.depth {
+            next.toc.depth = d;
+        }
+    }
+    if let Some(v) = patch.scene_break_glyph {
+        next.layout.scene_break_glyph = v;
+    }
+    if let Some(v) = patch.scene_break_asset {
+        next.layout.scene_break_asset = v;
+    }
+    if let Some(v) = patch.scene_break_height_mm {
+        next.layout.scene_break_height_mm = v;
+    }
+    if let Some(v) = patch.title_page_asset {
+        if v.is_none() {
+            next.layout.title_page_framing = PageArtworkFraming::default();
+        }
+        next.layout.title_page_asset = v;
+    }
+    if let Some(fp) = patch.title_page_framing {
+        next.layout.title_page_framing.apply_patch(fp);
+        if next.layout.title_page_asset.is_none() && !next.layout.title_page_framing.is_default() {
+            return Err(SessionError::InvalidInput(
+                "title_page_framing requires title_page_asset to be set".into(),
+            ));
+        }
+    }
+    for (nid, maybe_asset) in patch.divider_page_assets {
+        let Some(node) = work.find_node(nid) else {
+            return Err(SessionError::NodeNotFound(nid.0));
+        };
+        match maybe_asset {
+            Some(aid) => {
+                if node.children.is_empty() {
+                    return Err(SessionError::InvalidInput(format!(
+                        "divider_page_assets[{}]: node {} is not a container with a divider page",
+                        nid.0, nid.0
+                    )));
+                }
+                next.layout.divider_page_assets.insert(nid, aid);
+            }
+            None => {
+                next.layout.divider_page_assets.remove(&nid);
+                next.layout.divider_page_framings.remove(&nid);
+            }
+        }
+    }
+    for (nid, maybe_framing) in patch.divider_page_framings {
+        let Some(node) = work.find_node(nid) else {
+            return Err(SessionError::InvalidInput(format!(
+                "divider_page_framings[{}]: literary node {} not found",
+                nid.0, nid.0
+            )));
+        };
+        match maybe_framing {
+            Some(fp) => {
+                if node.children.is_empty() {
+                    return Err(SessionError::InvalidInput(format!(
+                        "divider_page_framings[{}]: node {} is not a container with a divider page",
+                        nid.0, nid.0
+                    )));
+                }
+                let mut merged = next
+                    .layout
+                    .divider_page_framings
+                    .get(&nid)
+                    .cloned()
+                    .unwrap_or_default();
+                merged.apply_patch(fp);
+                if merged.is_default() {
+                    next.layout.divider_page_framings.remove(&nid);
+                } else {
+                    if !next.layout.divider_page_assets.contains_key(&nid) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "divider_page_framings[{}]: divider_page_assets[{}] must be set first",
+                            nid.0, nid.0
+                        )));
+                    }
+                    next.layout.divider_page_framings.insert(nid, merged);
+                }
+            }
+            None => {
+                next.layout.divider_page_framings.remove(&nid);
+            }
+        }
+    }
+    if let Some(v) = patch.include_end_page {
+        next.layout.include_end_page = v;
+    }
+    if let Some(v) = patch.end_page_title {
+        next.layout.end_page_title = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = patch.end_page_subtitle {
+        next.layout.end_page_subtitle = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = patch.end_page_asset {
+        if v.is_none() {
+            next.layout.end_page_framing = PageArtworkFraming::default();
+        }
+        next.layout.end_page_asset = v;
+    }
+    if let Some(fp) = patch.end_page_framing {
+        next.layout.end_page_framing.apply_patch(fp);
+        if next.layout.end_page_asset.is_none() && !next.layout.end_page_framing.is_default() {
+            return Err(SessionError::InvalidInput(
+                "end_page_framing requires end_page_asset to be set".into(),
+            ));
+        }
+    }
+    if let Some(mut pages) = patch.added_pages {
+        let continued = project.containers_continued_in(vol.id);
+        let printing_dividers = volume_printing_dividers(work, vol, &continued);
+        let mut used_ids: std::collections::HashSet<String> = pages
+            .iter()
+            .map(|p| p.id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        let mut seq = 1usize;
+        for page in &mut pages {
+            page.normalize();
+            if page.id.is_empty() {
+                loop {
+                    let cand = format!("pg-{seq}");
+                    seq += 1;
+                    if used_ids.insert(cand.clone()) {
+                        page.id = cand;
+                        break;
+                    }
+                }
+            }
+            if let AddedPagePosition::AfterDivider { node_id } = page.position {
+                let Some(node) = work.find_node(node_id) else {
+                    return Err(SessionError::NodeNotFound(node_id.0));
+                };
+                if node.children.is_empty() {
+                    return Err(SessionError::InvalidInput(format!(
+                        "added_pages '{}': node {} is not a container with a divider page",
+                        page.id, node_id.0
+                    )));
+                }
+                let already_anchored_here = vol
+                    .layout
+                    .added_pages
+                    .iter()
+                    .any(|prev| prev.id == page.id && prev.position == page.position);
+                if !printing_dividers.contains(&node_id) && !already_anchored_here {
+                    let reason = if continued.contains(&node_id) {
+                        format!(
+                            "container {} is continued from an earlier physical volume and prints no divider in volume {}",
+                            node_id.0, vol.id
+                        )
+                    } else {
+                        format!(
+                            "container {} has no printing divider in volume {}",
+                            node_id.0, vol.id
+                        )
+                    };
+                    return Err(SessionError::InvalidInput(format!(
+                        "added_pages '{}': {reason}",
+                        page.id
+                    )));
+                }
+            }
+        }
+        next.layout.added_pages = pages;
+    }
+    if let Some(mut v) = patch.drop_cap {
+        v.normalize_keys();
+        if let DropCapStyle::Typographic {
+            ref mut font_family,
+            ..
+        } = v
+            && let Some(f) = font_family.as_mut()
+        {
+            let trimmed = f.trim().to_string();
+            if trimmed.is_empty() {
+                *font_family = None;
+            } else {
+                *f = trimmed;
+            }
+        }
+        next.layout.drop_cap = v;
+    }
+    if patch.clear_chapter_overrides == Some(true) {
+        next.layout.chapter_overrides.clear();
+    }
+    for (nid, maybe_ov) in patch.chapter_overrides {
+        if work.find_node(nid).is_none() {
+            return Err(SessionError::NodeNotFound(nid.0));
+        }
+        match maybe_ov {
+            Some(ov_patch) => {
+                let mut merged = next
+                    .layout
+                    .chapter_overrides
+                    .get(&nid)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(ld) = ov_patch.leading_delta_pt {
+                    merged.leading_delta_pt = ld;
+                }
+                if let Some(tr) = ov_patch.tracking_em {
+                    merged.tracking_em = tr;
+                }
+                if let Some(dc) = ov_patch.drop_cap_asset {
+                    merged.drop_cap_asset = dc;
+                }
+                let is_noop = merged.leading_delta_pt.abs() < 1e-9
+                    && merged.tracking_em.abs() < 1e-9
+                    && merged.drop_cap_asset.is_none();
+                if is_noop {
+                    next.layout.chapter_overrides.remove(&nid);
+                } else {
+                    next.layout.chapter_overrides.insert(nid, merged);
+                }
+            }
+            None => {
+                next.layout.chapter_overrides.remove(&nid);
+            }
+        }
+    }
+    for (nid, maybe_indices) in patch.keep_with_next_blocks {
+        let Some(node) = work.find_node(nid) else {
+            return Err(SessionError::NodeNotFound(nid.0));
+        };
+        match maybe_indices {
+            Some(indices) if !indices.is_empty() => {
+                let mut set = BTreeSet::new();
+                for idx in indices {
+                    let Some(blk) = node.blocks.get(idx) else {
+                        return Err(SessionError::InvalidInput(format!(
+                            "keep_with_next block index {idx} out of bounds for node {} (len {})",
+                            nid.0,
+                            node.blocks.len()
+                        )));
+                    };
+                    if !matches!(
+                        blk,
+                        Block::Paragraph { .. }
+                            | Block::Heading { .. }
+                            | Block::SceneBreak
+                            | Block::Image { .. }
+                    ) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "keep_with_next block index {idx} on node {} must be a paragraph, heading, scene break, or image",
+                            nid.0
+                        )));
+                    }
+                    set.insert(idx);
+                }
+                next.layout.keep_with_next_blocks.insert(nid, set);
+            }
+            _ => {
+                next.layout.keep_with_next_blocks.remove(&nid);
+            }
+        }
+    }
+
+    // Validate candidate settings strictly BEFORE mutating live volume.
+    next.toc.validate().map_err(SessionError::InvalidInput)?;
+    next.layout
+        .validate(Some(&work.assets), Some(&project.custom_assets))
+        .map_err(SessionError::InvalidInput)?;
+
+    let will_change = next != *vol;
+    Ok((next, will_change))
+}
+
 impl QuireSession {
     pub fn set_typography(
         &mut self,
         volume_id: u32,
         patch: TypographyPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
+        self.set_typography_with_version(volume_id, patch, None)
+    }
+
+    /// Applies a typography patch guarded by optional `expected_state_version`.
+    pub fn set_typography_with_version(
+        &mut self,
+        volume_id: u32,
+        patch: TypographyPatch,
+        expected_state_version: Option<u64>,
+    ) -> Result<VolumeSettingsView, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_typography")?;
+            self.check_expected_state_version(expected_state_version)?;
             {
                 let project = self.project_mut()?;
-                let vol = project
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-
-                let mut next_title = vol.title.clone();
-                let mut next_subtitle = vol.subtitle.clone();
-                let mut next_author_line = vol.author_line.clone();
-                let mut next_layout = vol.layout.clone();
-                let mut next_toc = vol.toc.clone();
-
-                if let Some(v) = patch.title {
-                    let trimmed = v.trim().to_string();
-                    if trimmed.is_empty() || trimmed.chars().count() > 300 {
-                        return Err(SessionError::InvalidInput(
-                            "volume title must be between 1 and 300 characters".into(),
-                        ));
-                    }
-                    if trimmed.chars().any(|c| c.is_control()) {
-                        return Err(SessionError::InvalidInput(
-                            "volume title must not contain control characters".into(),
-                        ));
-                    }
-                    next_title = trimmed;
-                }
-                if let Some(v) = patch.subtitle {
-                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                    if let Some(ref s) = cleaned
-                        && (s.chars().count() > 500 || s.chars().any(|c| c.is_control()))
-                    {
-                        return Err(SessionError::InvalidInput(
-                            "volume subtitle must be <= 500 non-control characters".into(),
-                        ));
-                    }
-                    next_subtitle = cleaned;
-                }
-                if let Some(v) = patch.author_line {
-                    let cleaned = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                    if let Some(ref s) = cleaned
-                        && (s.chars().count() > 300 || s.chars().any(|c| c.is_control()))
-                    {
-                        return Err(SessionError::InvalidInput(
-                            "volume author_line must be <= 300 non-control characters".into(),
-                        ));
-                    }
-                    next_author_line = cleaned;
-                }
-
-                if let Some(v) = patch.trim_width_mm {
-                    next_layout.trim_width_mm = v;
-                }
-                if let Some(v) = patch.trim_height_mm {
-                    next_layout.trim_height_mm = v;
-                }
-                if let Some(v) = patch.margin_inner_mm {
-                    next_layout.margin_inner_mm = v;
-                }
-                if let Some(v) = patch.margin_outer_mm {
-                    next_layout.margin_outer_mm = v;
-                }
-                if let Some(v) = patch.margin_top_mm {
-                    next_layout.margin_top_mm = v;
-                }
-                if let Some(v) = patch.margin_bottom_mm {
-                    next_layout.margin_bottom_mm = v;
-                }
-                if let Some(v) = patch.font_family {
-                    next_layout.font_family = v.trim().to_string();
-                }
-                if let Some(v) = patch.font_size_pt {
-                    next_layout.font_size_pt = v;
-                }
-                if let Some(v) = patch.leading_pt {
-                    next_layout.leading_pt = v;
-                }
-                if let Some(v) = patch.indent_em {
-                    next_layout.indent_em = v;
-                }
-                if let Some(v) = patch.text_direction {
-                    next_layout.text_direction = v;
-                }
-                if let Some(v) = patch.page_direction {
-                    next_layout.page_direction = v;
-                }
-                if let Some(v) = patch.chapter_start {
-                    next_layout.chapter_start = v;
-                }
-                if let Some(v) = patch.chapter_break_space_mm {
-                    next_layout.chapter_break_space_mm = v;
-                }
-                if let Some(v) = patch.chapter_top_space_mm {
-                    next_layout.chapter_top_space_mm = v;
-                }
-                if let Some(v) = patch.chapter_heading_style {
-                    next_layout.chapter_heading_style = v;
-                }
-                if let Some(v) = patch.include_title_page {
-                    next_layout.include_title_page = v;
-                }
-                if let Some(v) = patch.justify {
-                    next_layout.justify = v;
-                }
-                if let Some(v) = patch.hyphenate {
-                    next_layout.hyphenate = v;
-                }
-                if let Some(v) = patch.widow_orphan_control {
-                    next_layout.widow_orphan_control = v;
-                }
-                if let Some(v) = patch.running_headers {
-                    next_layout.running_headers = v;
-                }
-                if let Some(v) = patch.page_number_position {
-                    next_layout.page_number_position = v;
-                }
-                if let Some(v) = patch.include_toc {
-                    next_toc.enabled = v;
-                }
-                if let Some(tp) = patch.toc {
-                    if let Some(e) = tp.enabled {
-                        next_toc.enabled = e;
-                    }
-                    if let Some(t) = tp.title {
-                        next_toc.title = t;
-                    }
-                    if let Some(s) = tp.style {
-                        next_toc.style = s;
-                    }
-                    if let Some(d) = tp.depth {
-                        next_toc.depth = d;
-                    }
-                }
-                if let Some(v) = patch.scene_break_glyph {
-                    next_layout.scene_break_glyph = v;
-                }
-                if let Some(v) = patch.scene_break_asset {
-                    next_layout.scene_break_asset = v;
-                }
-                if let Some(v) = patch.scene_break_height_mm {
-                    next_layout.scene_break_height_mm = v;
-                }
-                if let Some(v) = patch.title_page_asset {
-                    if v.is_none() {
-                        next_layout.title_page_framing = PageArtworkFraming::default();
-                    }
-                    next_layout.title_page_asset = v;
-                }
-                if let Some(fp) = patch.title_page_framing {
-                    next_layout.title_page_framing.apply_patch(fp);
-                    if next_layout.title_page_asset.is_none()
-                        && !next_layout.title_page_framing.is_default()
-                    {
-                        return Err(SessionError::InvalidInput(
-                            "title_page_framing requires title_page_asset to be set".into(),
-                        ));
-                    }
-                }
-                let work = project
-                    .work()
-                    .ok_or(SessionError::UnsupportedForPdf("set_typography"))?;
-                for (nid, maybe_asset) in patch.divider_page_assets {
-                    let Some(node) = work.find_node(nid) else {
-                        return Err(SessionError::NodeNotFound(nid.0));
-                    };
-                    match maybe_asset {
-                        Some(aid) => {
-                            if node.children.is_empty() {
-                                return Err(SessionError::InvalidInput(format!(
-                                    "divider_page_assets[{}]: node {} is not a container with a divider page",
-                                    nid.0, nid.0
-                                )));
-                            }
-                            next_layout.divider_page_assets.insert(nid, aid);
-                        }
-                        None => {
-                            next_layout.divider_page_assets.remove(&nid);
-                            next_layout.divider_page_framings.remove(&nid);
-                        }
-                    }
-                }
-                for (nid, maybe_framing) in patch.divider_page_framings {
-                    let Some(node) = work.find_node(nid) else {
-                        return Err(SessionError::InvalidInput(format!(
-                            "divider_page_framings[{}]: literary node {} not found",
-                            nid.0, nid.0
-                        )));
-                    };
-                    match maybe_framing {
-                        Some(fp) => {
-                            if node.children.is_empty() {
-                                return Err(SessionError::InvalidInput(format!(
-                                    "divider_page_framings[{}]: node {} is not a container with a divider page",
-                                    nid.0, nid.0
-                                )));
-                            }
-                            let mut merged = next_layout
-                                .divider_page_framings
-                                .get(&nid)
-                                .cloned()
-                                .unwrap_or_default();
-                            merged.apply_patch(fp);
-                            if merged.is_default() {
-                                next_layout.divider_page_framings.remove(&nid);
-                            } else {
-                                if !next_layout.divider_page_assets.contains_key(&nid) {
-                                    return Err(SessionError::InvalidInput(format!(
-                                        "divider_page_framings[{}]: divider_page_assets[{}] must be set first",
-                                        nid.0, nid.0
-                                    )));
-                                }
-                                next_layout.divider_page_framings.insert(nid, merged);
-                            }
-                        }
-                        None => {
-                            next_layout.divider_page_framings.remove(&nid);
-                        }
-                    }
-                }
-                if let Some(v) = patch.include_end_page {
-                    next_layout.include_end_page = v;
-                }
-                if let Some(v) = patch.end_page_title {
-                    next_layout.end_page_title =
-                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                }
-                if let Some(v) = patch.end_page_subtitle {
-                    next_layout.end_page_subtitle =
-                        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                }
-                if let Some(v) = patch.end_page_asset {
-                    if v.is_none() {
-                        next_layout.end_page_framing = PageArtworkFraming::default();
-                    }
-                    next_layout.end_page_asset = v;
-                }
-                if let Some(fp) = patch.end_page_framing {
-                    next_layout.end_page_framing.apply_patch(fp);
-                    if next_layout.end_page_asset.is_none()
-                        && !next_layout.end_page_framing.is_default()
-                    {
-                        return Err(SessionError::InvalidInput(
-                            "end_page_framing requires end_page_asset to be set".into(),
-                        ));
-                    }
-                }
-                if let Some(mut v) = patch.drop_cap {
-                    v.normalize_keys();
-                    if let DropCapStyle::Typographic {
-                        ref mut font_family,
-                        ..
-                    } = v
-                        && let Some(f) = font_family.as_mut()
-                    {
-                        let trimmed = f.trim().to_string();
-                        if trimmed.is_empty() {
-                            *font_family = None;
-                        } else {
-                            *f = trimmed;
-                        }
-                    }
-                    next_layout.drop_cap = v;
-                }
-                if patch.clear_chapter_overrides == Some(true) {
-                    next_layout.chapter_overrides.clear();
-                }
-                for (nid, maybe_ov) in patch.chapter_overrides {
-                    if work.find_node(nid).is_none() {
-                        return Err(SessionError::NodeNotFound(nid.0));
-                    }
-                    match maybe_ov {
-                        Some(ov_patch) => {
-                            let mut merged = next_layout
-                                .chapter_overrides
-                                .get(&nid)
-                                .cloned()
-                                .unwrap_or_default();
-                            if let Some(ld) = ov_patch.leading_delta_pt {
-                                merged.leading_delta_pt = ld;
-                            }
-                            if let Some(tr) = ov_patch.tracking_em {
-                                merged.tracking_em = tr;
-                            }
-                            if let Some(dc) = ov_patch.drop_cap_asset {
-                                merged.drop_cap_asset = dc;
-                            }
-                            let is_noop = merged.leading_delta_pt.abs() < 1e-9
-                                && merged.tracking_em.abs() < 1e-9
-                                && merged.drop_cap_asset.is_none();
-                            if is_noop {
-                                next_layout.chapter_overrides.remove(&nid);
-                            } else {
-                                next_layout.chapter_overrides.insert(nid, merged);
-                            }
-                        }
-                        None => {
-                            next_layout.chapter_overrides.remove(&nid);
-                        }
-                    }
-                }
-                for (nid, maybe_indices) in patch.keep_with_next_blocks {
-                    let Some(node) = work.find_node(nid) else {
-                        return Err(SessionError::NodeNotFound(nid.0));
-                    };
-                    match maybe_indices {
-                        Some(indices) if !indices.is_empty() => {
-                            let mut set = BTreeSet::new();
-                            for idx in indices {
-                                let Some(blk) = node.blocks.get(idx) else {
-                                    return Err(SessionError::InvalidInput(format!(
-                                        "keep_with_next block index {idx} out of bounds for node {} (len {})",
-                                        nid.0,
-                                        node.blocks.len()
-                                    )));
-                                };
-                                if !matches!(
-                                    blk,
-                                    Block::Paragraph { .. }
-                                        | Block::Heading { .. }
-                                        | Block::SceneBreak
-                                        | Block::Image { .. }
-                                ) {
-                                    return Err(SessionError::InvalidInput(format!(
-                                        "keep_with_next block index {idx} on node {} must be a paragraph, heading, scene break, or image",
-                                        nid.0
-                                    )));
-                                }
-                                set.insert(idx);
-                            }
-                            next_layout.keep_with_next_blocks.insert(nid, set);
-                        }
-                        _ => {
-                            next_layout.keep_with_next_blocks.remove(&nid);
-                        }
-                    }
-                }
-
-                // Validate candidate settings strictly BEFORE mutating live volume.
-                next_toc.validate().map_err(SessionError::InvalidInput)?;
-                next_layout
-                    .validate(Some(&work.assets), Some(&project.custom_assets))
-                    .map_err(SessionError::InvalidInput)?;
-
-                let will_change = {
-                    let vol_ref = project
+                let (next_vol, will_change) = {
+                    let vol = project
                         .volume(volume_id)
                         .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    let dir_sync = patch.page_direction.is_some()
-                        && vol_ref.imposition.page_direction != next_layout.page_direction;
-                    vol_ref.title != next_title
-                        || vol_ref.subtitle != next_subtitle
-                        || vol_ref.author_line != next_author_line
-                        || vol_ref.layout != next_layout
-                        || vol_ref.toc != next_toc
-                        || dir_sync
+                    apply_typography_patch(project, vol, patch)?
                 };
                 if will_change {
                     snap = Some(super::ProjectSnapshot {
@@ -404,19 +472,12 @@ impl QuireSession {
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
-                        replaced_book_asset: None,
+                        replaced_book_assets: Vec::new(),
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)
                         .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                    if patch.page_direction.is_some() {
-                        vol_mut.imposition.page_direction = next_layout.page_direction;
-                    }
-                    vol_mut.title = next_title;
-                    vol_mut.subtitle = next_subtitle;
-                    vol_mut.author_line = next_author_line;
-                    vol_mut.layout = next_layout;
-                    vol_mut.toc = next_toc;
+                    *vol_mut = next_vol;
                     changed = true;
                 }
             }
@@ -437,6 +498,71 @@ impl QuireSession {
                 "vol={} size={}pt leading={}pt",
                 v.volume_id, v.layout.font_size_pt, v.layout.leading_pt
             )
+        })
+    }
+
+    /// Dry-run preview of a typography / book-pages patch (`BP-6`), computing before/after
+    /// estimated pages, sheets, blank pages, spine thickness, signature plan, and ordered
+    /// `book_pages` without mutating session state.
+    pub fn preview_typography_impact(
+        &self,
+        volume_id: u32,
+        patch: TypographyPatch,
+        expected_state_version: Option<u64>,
+    ) -> Result<TypographyPreviewReport, SessionError> {
+        self.require_editable_work("set_typography")?;
+        self.check_expected_state_version(expected_state_version)?;
+        let project = self.project()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("set_typography"))?;
+        let vol = project
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?;
+        let continued = project.containers_continued_in(volume_id);
+
+        let before_est = estimate_volume_pagination(work, vol, 1.0, &continued);
+        let before_plan = plan_signatures_for_document(before_est.estimated_pages, &vol.imposition);
+        let before_pages = before_est.estimated_pages;
+        let before_sheets = before_plan.total_sheets;
+        let before_blanks = before_plan.blank_pages;
+
+        let (candidate, _) = apply_typography_patch(project, vol, patch)?;
+
+        let after_est = estimate_volume_pagination(work, &candidate, 1.0, &continued);
+        let after_plan =
+            plan_signatures_for_document(after_est.estimated_pages, &candidate.imposition);
+        let after_pages = after_est.estimated_pages;
+        let after_sheets = after_plan.total_sheets;
+        let after_blanks = after_plan.blank_pages;
+        let estimated_spine_mm = crate::structure::estimate_spine_thickness_mm(
+            after_plan.padded_pages,
+            candidate.paper_caliper_mm,
+        );
+        let book_pages = build_book_pages_sequence(
+            work,
+            &candidate,
+            &continued,
+            &after_plan,
+            None,
+            Some(&after_est.estimated_page_positions),
+            after_pages,
+        );
+
+        Ok(TypographyPreviewReport {
+            volume_id,
+            state_version: self.state_version,
+            before_pages,
+            after_pages,
+            delta_pages: after_pages as isize - before_pages as isize,
+            before_sheets,
+            after_sheets,
+            delta_sheets: after_sheets as isize - before_sheets as isize,
+            before_blanks,
+            after_blanks,
+            estimated_spine_mm,
+            estimated_signature_plan: after_plan,
+            book_pages,
         })
     }
 
@@ -610,7 +736,7 @@ impl QuireSession {
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
-                        replaced_book_asset: None,
+                        replaced_book_assets: Vec::new(),
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)
@@ -1088,7 +1214,7 @@ impl QuireSession {
     }
 
     /// Sliding-window single-chapter preview starting at 0-based `page_offset`, with optional
-    /// named special-page selector (`TitlePage`, `DividerPage`, `EndPage`).
+    /// named special-page selector (`TitlePage`, `DividerPage`, `AddedPage`, `EndPage`).
     #[allow(clippy::too_many_arguments)]
     pub fn preview_chapter_with_page_kind(
         &mut self,
@@ -1100,7 +1226,37 @@ impl QuireSession {
         format: PreviewFormat,
         page_kind: Option<PreviewPageKind>,
     ) -> Result<ChapterPreview, SessionError> {
+        self.preview_chapter_with_selector(
+            volume_id,
+            node_id,
+            max_pages,
+            page_offset,
+            allow_unassigned,
+            format,
+            page_kind,
+            None,
+        )
+    }
+
+    /// Sliding-window single-chapter preview with full special-page and added-page selector (`BP-1`, `BP-5`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_chapter_with_selector(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+        format: PreviewFormat,
+        page_kind: Option<PreviewPageKind>,
+        added_page_id: Option<&str>,
+    ) -> Result<ChapterPreview, SessionError> {
         let Some(kind) = page_kind else {
+            if added_page_id.is_some() {
+                return Err(SessionError::InvalidInput(
+                    "added_page_id requires page_kind 'added_page'".into(),
+                ));
+            }
             return self.preview_chapter_window(
                 volume_id,
                 node_id,
@@ -1132,9 +1288,9 @@ impl QuireSession {
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
             match kind {
                 PreviewPageKind::TitlePage | PreviewPageKind::EndPage => {
-                    if node_id.is_some() {
+                    if node_id.is_some() || added_page_id.is_some() {
                         return Err(SessionError::InvalidInput(
-                            "page_kind 'title_page' and 'end_page' do not accept 'node_id'".into(),
+                            "page_kind 'title_page' and 'end_page' do not accept 'node_id' or 'added_page_id'".into(),
                         ));
                     }
                     Ok(preview_special_page(
@@ -1149,7 +1305,48 @@ impl QuireSession {
                         self.memory_profile,
                     )?)
                 }
+                PreviewPageKind::AddedPage => {
+                    if node_id.is_some() {
+                        return Err(SessionError::InvalidInput(
+                            "page_kind 'added_page' does not accept 'node_id'".into(),
+                        ));
+                    }
+                    let pid = added_page_id
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput(
+                                "page_kind 'added_page' requires 'added_page_id'".into(),
+                            )
+                        })?;
+                    let page = vol
+                        .layout
+                        .added_pages
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .ok_or_else(|| {
+                            SessionError::InvalidInput(format!(
+                                "added page '{pid}' not found in volume {volume_id}"
+                            ))
+                        })?;
+                    Ok(preview_added_page(
+                        work,
+                        vol,
+                        page,
+                        &self.fonts,
+                        &self.library,
+                        &project.custom_assets,
+                        &project.image_overrides,
+                        format,
+                        self.memory_profile,
+                    )?)
+                }
                 PreviewPageKind::DividerPage => {
+                    if added_page_id.is_some() {
+                        return Err(SessionError::InvalidInput(
+                            "page_kind 'divider_page' does not accept 'added_page_id'".into(),
+                        ));
+                    }
                     let cid = node_id.ok_or_else(|| {
                         SessionError::InvalidInput(
                             "page_kind 'divider_page' requires a container 'node_id'".into(),

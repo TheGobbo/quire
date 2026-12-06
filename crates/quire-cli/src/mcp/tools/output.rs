@@ -28,8 +28,11 @@ impl McpServer {
             .execute(CoreCommand::SetTypography(Box::new(SetTypographyArgs {
                 volume_id,
                 patch,
+                dry_run: parsed.dry_run.unwrap_or(false),
+                expected_state_version: parsed.expected_state_version,
             })))? {
             CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            CoreOutput::TypographyPreview(preview) => to_json(*preview),
             _ => unreachable!(),
         }
     }
@@ -92,6 +95,7 @@ impl McpServer {
                     allow_unassigned: parsed.allow_unassigned,
                     format,
                     page_kind: parsed.page_kind,
+                    added_page_id: parsed.added_page_id,
                 }))? {
                 CoreOutput::ChapterPreview(preview) => preview,
                 _ => unreachable!(),

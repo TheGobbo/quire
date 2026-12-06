@@ -474,10 +474,16 @@ async function handleCall(
     case 'replaceText': {
       const [opts] = args as [ReplaceTextOptions];
       const extra =
-        opts.wholeWord || opts.samples || opts.expectedStateVersion !== undefined
+        opts.wholeWord ||
+        opts.samples ||
+        opts.skip ||
+        opts.only ||
+        opts.expectedStateVersion !== undefined
           ? JSON.stringify({
               whole_word: Boolean(opts.wholeWord),
               samples: opts.samples,
+              skip: opts.skip,
+              only: opts.only,
               expected_state_version: opts.expectedStateVersion,
             })
           : undefined;
@@ -498,10 +504,16 @@ async function handleCall(
     case 'applySmartTypography': {
       const [opts] = args as [SmartTypographyOptions];
       const extra =
-        opts.rules || opts.samples || opts.expectedStateVersion !== undefined
+        opts.rules ||
+        opts.samples ||
+        opts.skip ||
+        opts.only ||
+        opts.expectedStateVersion !== undefined
           ? JSON.stringify({
               rules: opts.rules,
               samples: opts.samples,
+              skip: opts.skip,
+              only: opts.only,
               expected_state_version: opts.expectedStateVersion,
             })
           : undefined;
@@ -532,6 +544,47 @@ async function handleCall(
         number | undefined,
       ];
       return { value: JSON.parse(s.replace_book_asset(assetId, mime, bytes, volumeId ?? undefined)) };
+    }
+    case 'stageBookAssetBatchZip': {
+      const [filename, bytes, volumeId] = args as [string, Uint8Array, number | undefined];
+      return {
+        value: JSON.parse(s.stage_book_asset_batch_zip(filename, bytes, volumeId ?? undefined)),
+      };
+    }
+    case 'stageBookAssetBatchFiles': {
+      const [manifest, packedBytes, volumeId] = args as [
+        unknown[],
+        Uint8Array,
+        number | undefined,
+      ];
+      return {
+        value: JSON.parse(
+          s.stage_book_asset_batch_files(
+            JSON.stringify(manifest),
+            packedBytes,
+            volumeId ?? undefined,
+          ),
+        ),
+      };
+    }
+    case 'applyBookAssetBatch': {
+      const [batchId, opts] = args as [
+        string,
+        { selectedAssetIds?: string[]; expectedStateVersion?: number } | undefined,
+      ];
+      return {
+        value: JSON.parse(
+          s.apply_book_asset_batch(
+            batchId,
+            opts?.selectedAssetIds ? JSON.stringify(opts.selectedAssetIds) : undefined,
+            opts?.expectedStateVersion,
+          ),
+        ),
+      };
+    }
+    case 'discardBookAssetBatch': {
+      const [batchId] = args as [string | undefined];
+      return { value: s.discard_book_asset_batch(batchId ?? undefined) };
     }
     case 'exportBookAssetsZip': {
       const zipBytes = s.export_book_assets_zip();
@@ -579,8 +632,28 @@ async function handleCall(
       return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
     }
     case 'setTypography': {
-      const [volumeId, patch] = args as [number, unknown];
-      return { value: JSON.parse(s.set_typography(volumeId, JSON.stringify(patch))) };
+      const [volumeId, patch, opts] = args as [
+        number,
+        unknown,
+        { expectedStateVersion?: number } | undefined,
+      ];
+      return {
+        value: JSON.parse(
+          s.set_typography(volumeId, JSON.stringify(patch), opts?.expectedStateVersion),
+        ),
+      };
+    }
+    case 'previewTypographyImpact': {
+      const [volumeId, patch, opts] = args as [
+        number,
+        unknown,
+        { expectedStateVersion?: number } | undefined,
+      ];
+      return {
+        value: JSON.parse(
+          s.preview_typography_impact(volumeId, JSON.stringify(patch), opts?.expectedStateVersion),
+        ),
+      };
     }
     case 'setImposition': {
       const [volumeId, patch] = args as [number, unknown];
@@ -613,8 +686,15 @@ async function handleCall(
       };
     }
     case 'previewChapterSvg': {
-      const [volumeId, nodeId, maxPages = 4, pageOffset = 0, allowUnassigned = false, pageKind] =
-        args as [number, number | undefined, number?, number?, boolean?, string?];
+      const [
+        volumeId,
+        nodeId,
+        maxPages = 4,
+        pageOffset = 0,
+        allowUnassigned = false,
+        pageKind,
+        addedPageId,
+      ] = args as [number, number | undefined, number?, number?, boolean?, string?, string?];
       return {
         value: JSON.parse(
           s.preview_chapter_svg_window(
@@ -624,6 +704,7 @@ async function handleCall(
             pageOffset,
             allowUnassigned,
             pageKind,
+            addedPageId,
           ),
         ),
       };

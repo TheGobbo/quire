@@ -429,4 +429,119 @@ describe('WasmWorkerQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('forwards Wave 2A batch replace, book-pages dry-run/added_page preview, and edit skip/only calls to the worker', async () => {
+    const sent: PostedMessage[] = [];
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        if (data.method === 'init') {
+          this.onmessage?.({ data: { id: data.id, ok: true, result: { version: '2026.11.29' } } } as MessageEvent);
+        } else if (data.method === 'discardBookAssetBatch') {
+          this.onmessage?.({ data: { id: data.id, ok: true, result: true } } as MessageEvent);
+        } else {
+          this.onmessage?.({ data: { id: data.id, ok: true, result: {} } } as MessageEvent);
+        }
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+
+      await client.stageBookAssetBatchZip('plates.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 2);
+      await client.stageBookAssetBatchFiles(
+        [
+          { filename: 'plate-01.png', bytes: new Uint8Array([1, 2, 3]) },
+          { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 },
+        ],
+        1,
+      );
+      await client.applyBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
+      expect(await client.discardBookAssetBatch('batch-1')).toBe(true);
+      await client.previewTypographyImpact(
+        1,
+        { include_end_page: true },
+        { expectedStateVersion: 13 },
+      );
+      await client.setTypography(1, { font_size_pt: 11 }, { expectedStateVersion: 13 });
+      await client.previewChapterSvg(1, undefined, 1, 0, false, 'added_page', 'dedication-1');
+      await client.replaceText({
+        find: 'foo',
+        replace: 'bar',
+        caseSensitive: true,
+        dryRun: false,
+        includeTitles: false,
+        only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+      });
+      await client.applySmartTypography({
+        dryRun: false,
+        skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+      });
+
+      const calls = sent.slice(1);
+      expect(calls.map((c) => c.method)).toEqual([
+        'stageBookAssetBatchZip',
+        'stageBookAssetBatchFiles',
+        'applyBookAssetBatch',
+        'discardBookAssetBatch',
+        'previewTypographyImpact',
+        'setTypography',
+        'previewChapterSvg',
+        'replaceText',
+        'applySmartTypography',
+      ]);
+      expect(calls[0].args[0]).toBe('plates.zip');
+      expect(Array.from(calls[0].args[1] as Uint8Array)).toEqual([0x50, 0x4b, 0x03, 0x04]);
+      expect(calls[0].args[2]).toBe(2);
+      expect(calls[1].args[0]).toEqual([
+        { filename: 'plate-01.png', mime: 'image/png', byte_offset: 0, byte_len: 3 },
+        {
+          filename: 'huge.png',
+          mime: 'image/png',
+          byte_offset: 3,
+          byte_len: 0,
+          declared_size_bytes: 70 * 1024 * 1024,
+        },
+      ]);
+      expect(Array.from(calls[1].args[1] as Uint8Array)).toEqual([1, 2, 3]);
+      expect(calls[1].args[2]).toBe(1);
+      expect(calls[2].args).toEqual([
+        'batch-1',
+        { selectedAssetIds: ['img-1'], expectedStateVersion: 12 },
+      ]);
+      expect(calls[3].args).toEqual(['batch-1']);
+      expect(calls[4].args).toEqual([1, { include_end_page: true }, { expectedStateVersion: 13 }]);
+      expect(calls[5].args).toEqual([1, { font_size_pt: 11 }, { expectedStateVersion: 13 }]);
+      expect(calls[6].args).toEqual([1, undefined, 1, 0, false, 'added_page', 'dedication-1']);
+      expect(calls[7].args).toEqual([
+        {
+          find: 'foo',
+          replace: 'bar',
+          caseSensitive: true,
+          dryRun: false,
+          includeTitles: false,
+          only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+        },
+      ]);
+      expect(calls[8].args).toEqual([
+        {
+          dryRun: false,
+          skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+        },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

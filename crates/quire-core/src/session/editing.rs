@@ -1,19 +1,25 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::batch_zip::{
+    MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_UNMATCHED_ROWS, basename_from_raw,
+    extract_asset_batch_zip, is_ignored_os_metadata, is_safe_cross_os_basename,
+    looks_like_zip_signature, sanitize_display_filename,
+};
 use crate::diagnostics::{
     StructuredWarning, analyze_pdf_document, classify_warnings, pdf_oversize_structured_warning,
 };
 use crate::edit::{
-    BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
-    ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport,
-    apply_smart_typography, delete_block, delete_blocks, detect_boilerplate,
+    BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
+    ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
+    TypographyCleanReport, apply_smart_typography, delete_block, delete_blocks, detect_boilerplate,
     edit_block_text_with_detail, read_chapter_with, replace_text,
 };
 use crate::error::SessionError;
 use crate::images::{
-    ImageDiagnostic, canonical_image_mime, collect_image_usages, collect_source_captions,
-    compute_book_asset_export_names, inspect_image_with_caption, inspect_layout_artwork,
-    validate_image_intrinsic_dims,
+    AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
+    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES, collect_image_usages,
+    collect_source_captions, compute_book_asset_export_names, inspect_image_with_caption,
+    inspect_layout_artwork, validate_and_decode_image_asset,
 };
 use crate::impose::{
     compute_imposition_summary, creep_excessive_structured_warning,
@@ -21,19 +27,21 @@ use crate::impose::{
     sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
-    Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind,
-    PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
-    is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
+    NodeId, NodeKind, PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode,
+    TextDirection, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate, auto_split_physical_books,
-    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes,
-    preview_auto_splits_from_table, preview_explicit_splits_from_table,
+    build_book_pages_sequence, build_compiled_toc_preview, estimate_volume_pagination,
+    group_literary_nodes, preview_auto_splits_from_table, preview_explicit_splits_from_table,
     set_physical_splits_with_pattern, summarize_volumes, unassigned_non_boilerplate_nodes,
     ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::Stopwatch;
-use crate::typeset::{effective_chapter_break_space_mm, resolve_title_page_lines};
+use crate::typeset::{
+    effective_chapter_break_space_mm, resolve_end_page_lines_for_work, resolve_title_page_lines,
+};
 
 use super::{
     MAX_READ_CHAPTER_BLOCKS, QuireSession, StructureReport, VolumeSettingsView,
@@ -204,6 +212,8 @@ impl QuireSession {
             upright_source,
             artwork_diagnostics,
             toc_preview,
+            est_positions,
+            continued_containers,
         ) = match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let page_basis = pdf.info.page_count;
@@ -228,6 +238,8 @@ impl QuireSession {
                     false,
                     Vec::new(),
                     Vec::new(),
+                    None,
+                    std::collections::BTreeSet::new(),
                 )
             }
             ProjectSource::Literary(work) => {
@@ -243,14 +255,19 @@ impl QuireSession {
                 let continued = project.containers_continued_in(volume_id);
                 let artwork_diagnostics =
                     inspect_layout_artwork(work, &project.custom_assets, vol, &nodes, &continued);
-                let (page_basis, toc_preview) = match compiled {
+                let (page_basis, toc_preview, est_positions) = match compiled {
                     Some(c) => (
                         c.diagnostics.total_pages,
                         build_compiled_toc_preview(work, vol, &c.diagnostics, &continued),
+                        None,
                     ),
                     None => {
                         let est = estimate_volume_pagination(work, vol, 1.0, &continued);
-                        (est.estimated_pages, est.toc_preview)
+                        (
+                            est.estimated_pages,
+                            est.toc_preview,
+                            Some(est.estimated_page_positions),
+                        )
                     }
                 };
                 let warnings = imposition_plan_structured_warnings(page_basis, &vol.imposition);
@@ -267,6 +284,8 @@ impl QuireSession {
                     true,
                     artwork_diagnostics,
                     toc_preview,
+                    est_positions,
+                    continued,
                 )
             }
         };
@@ -308,6 +327,20 @@ impl QuireSession {
         let title_page_lines = project
             .work()
             .map(|work| resolve_title_page_lines(work, vol));
+        let end_page_lines = project
+            .work()
+            .map(|work| resolve_end_page_lines_for_work(work, vol));
+        let book_pages = project.work().map_or_else(Vec::new, |work| {
+            build_book_pages_sequence(
+                work,
+                vol,
+                &continued_containers,
+                &active_plan,
+                compiled.map(|c| &c.diagnostics),
+                est_positions.as_ref(),
+                page_basis,
+            )
+        });
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -331,6 +364,9 @@ impl QuireSession {
             bounds: ContractBounds::current(),
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
+            end_page_lines,
+            book_pages,
+            state_version: self.state_version,
         })
     }
 
@@ -362,6 +398,16 @@ impl QuireSession {
                         .chain(v.layout.divider_page_framings.keys())
                         .chain(v.layout.chapter_overrides.keys())
                         .chain(v.layout.keep_with_next_blocks.keys())
+                        .copied()
+                        .chain(
+                            v.layout
+                                .added_pages
+                                .iter()
+                                .filter_map(|p| match p.position {
+                                    AddedPagePosition::AfterDivider { node_id } => Some(node_id),
+                                    _ => None,
+                                }),
+                        )
                 })
                 .map(|id| id.0)
                 .max()
@@ -437,6 +483,12 @@ impl QuireSession {
                 vol.layout.divider_page_framings.remove(&container_id);
                 vol.layout.chapter_overrides.remove(&container_id);
                 vol.layout.keep_with_next_blocks.remove(&container_id);
+                vol.layout.added_pages.retain(|p| {
+                    !matches!(
+                        p.position,
+                        AddedPagePosition::AfterDivider { node_id } if node_id == container_id
+                    )
+                });
             }
             self.invalidate_compiled_all();
             Ok(restored)
@@ -470,6 +522,20 @@ impl QuireSession {
             changed = update_node_metadata(work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
             if changed {
+                if let Some(k) = kind
+                    && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
+                {
+                    for vol in &mut project.volumes {
+                        vol.layout.divider_page_assets.remove(&node_id);
+                        vol.layout.divider_page_framings.remove(&node_id);
+                        vol.layout.added_pages.retain(|p| {
+                            !matches!(
+                                p.position,
+                                AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
+                            )
+                        });
+                    }
+                }
                 self.invalidate_compiled_all();
             }
             Ok(())
@@ -516,7 +582,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
-                    replaced_book_asset: None,
+                    replaced_book_assets: Vec::new(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -852,7 +918,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
-                    replaced_book_asset: None,
+                    replaced_book_assets: Vec::new(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -951,7 +1017,10 @@ impl QuireSession {
                 format,
                 align,
             )
-            .map_err(SessionError::InvalidInput)?;
+            .map_err(|err| match err {
+                EditBlockError::PlainNewlineUnsupported => SessionError::PlainNewlineUnsupported,
+                EditBlockError::InvalidInput(msg) => SessionError::InvalidInput(msg),
+            })?;
             text_changed = did_text_change;
             if edit_res.changed {
                 self.invalidate_compiled_all();
@@ -1053,6 +1122,8 @@ impl QuireSession {
             include_titles,
             whole_word: false,
             samples: SampleWindow::default(),
+            skip: None,
+            only: None,
         };
         self.replace_text_with(scope, find, replace, &opts, dry_run)
     }
@@ -1101,7 +1172,14 @@ impl QuireSession {
                 });
             }
             if !dry_run {
-                snap = self.capture_scoped_text_snapshot("replace_text", scope);
+                let effective_snap_scope: Option<Vec<NodeId>> = match (&opts.only, scope) {
+                    (Some(only), None) if !only.is_empty() => {
+                        Some(only.iter().map(|o| o.node_id).collect())
+                    }
+                    _ => None,
+                };
+                let snap_scope = effective_snap_scope.as_deref().or(scope);
+                snap = self.capture_scoped_text_snapshot("replace_text", snap_scope);
             }
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
@@ -1171,7 +1249,14 @@ impl QuireSession {
             self.require_editable_work("apply_smart_typography")?;
             self.check_expected_state_version(expected_state_version)?;
             if !dry_run {
-                snap = self.capture_scoped_text_snapshot("apply_smart_typography", scope);
+                let effective_snap_scope: Option<Vec<NodeId>> = match (&opts.only, scope) {
+                    (Some(only), None) if !only.is_empty() => {
+                        Some(only.iter().map(|o| o.node_id).collect())
+                    }
+                    _ => None,
+                };
+                let snap_scope = effective_snap_scope.as_deref().or(scope);
+                snap = self.capture_scoped_text_snapshot("apply_smart_typography", snap_scope);
             }
             let project = self.project_mut()?;
             let ProjectSource::Literary(work) = &mut project.source else {
@@ -1335,44 +1420,11 @@ impl QuireSession {
                     .assets
                     .get(asset_id)
                     .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
-                // Reserve headroom for project.json + referenced custom assets & fonts so a
-                // replaced image can never push `.quire` export past `MAX_ARCHIVE_TOTAL_BYTES`.
-                let ref_custom = project.referenced_custom_asset_ids();
-                let custom_bytes: usize = project
-                    .custom_assets
-                    .items
-                    .iter()
-                    .filter(|(id, _)| ref_custom.contains(*id))
-                    .map(|(_, a)| a.bytes.len())
-                    .sum();
-                let ref_families = project.referenced_font_families();
-                let font_bytes: usize = self
-                    .user_fonts
-                    .values()
-                    .chain(self.archive_fonts.values())
-                    .filter(|e| e.families_lower.iter().any(|f| ref_families.contains(f)))
-                    .map(|e| e.bytes.len())
-                    .sum();
-                let projected_assets = work
-                    .assets
-                    .total_bytes()
-                    .saturating_sub(existing.bytes.len())
-                    .saturating_add(bytes.len())
-                    .saturating_add(custom_bytes)
-                    .saturating_add(font_bytes);
-                let manifest_headroom = 4 * 1024 * 1024;
-                if projected_assets.saturating_add(manifest_headroom)
-                    > crate::archive::MAX_ARCHIVE_TOTAL_BYTES
-                {
-                    return Err(SessionError::InvalidInput(format!(
-                        "replacing this image would exceed the {} MiB maximum project size; resize or compress the image first",
-                        crate::archive::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
-                    )));
-                }
+                let delta = bytes.len() as i64 - existing.bytes.len() as i64;
+                self.check_project_archive_headroom(delta)?;
             }
-            let canonical_mime =
-                canonical_image_mime(mime, &bytes).map_err(SessionError::InvalidInput)?;
-            let decoded_dims = validate_image_intrinsic_dims(canonical_mime, &bytes);
+            let (canonical_mime, decoded_dims) = validate_and_decode_image_asset(mime, &bytes)
+                .map_err(SessionError::InvalidInput)?;
             let project = self.project_mut()?;
             let prev_asset = {
                 let work = project
@@ -1386,7 +1438,11 @@ impl QuireSession {
                 if slot.mime != canonical_mime || slot.bytes != bytes {
                     Some(std::mem::replace(
                         slot,
-                        Asset::with_intrinsic_dims(canonical_mime.to_string(), bytes, decoded_dims),
+                        Asset::with_intrinsic_dims(
+                            canonical_mime.to_string(),
+                            bytes,
+                            Ok(decoded_dims),
+                        ),
                     ))
                 } else {
                     None
@@ -1398,7 +1454,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
-                    replaced_book_asset: Some((asset_id.clone(), prev)),
+                    replaced_book_assets: vec![(asset_id.clone(), prev)],
                 });
                 self.invalidate_compiled_all();
                 changed = true;
@@ -1417,6 +1473,688 @@ impl QuireSession {
                 d.mime, d.effective_dpi
             )
         })
+    }
+
+    /// Stages a bulk illustration replacement batch from either one unopened ZIP archive or loose
+    /// named files (`IL-R2`, `IL-R4`). Validates content, decodes dimensions once, computes DPI
+    /// before -> after and project archive headroom, and stores at most one active staged batch in
+    /// session memory keyed by `batch_id` + `state_version`.
+    pub fn stage_book_asset_batch(
+        &mut self,
+        payload: AssetBatchPayload,
+        volume_id: Option<u32>,
+    ) -> Result<AssetBatchStageReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("replace_book_asset")?;
+            let resolved_vol_id = {
+                let project = self.project()?;
+                match volume_id {
+                    Some(vid) => {
+                        if project.volume(vid).is_none() {
+                            return Err(SessionError::VolumeNotFound(vid));
+                        }
+                        vid
+                    }
+                    None => project.volumes.first().map_or(1, |v| v.id),
+                }
+            };
+
+            struct CandidateInput {
+                display_name: String,
+                raw_basename: String,
+                mime_hint: String,
+                bytes: Vec<u8>,
+                size_bytes: usize,
+                too_large: bool,
+                force_unreadable: bool,
+                unsafe_basename: bool,
+            }
+
+            let mut source_zip_name: Option<String> = None;
+            let mut candidates: Vec<CandidateInput> = Vec::new();
+            let mut total_input_bytes: usize = 0;
+
+            match payload {
+                AssetBatchPayload::Zip { filename, bytes } => {
+                    source_zip_name = filename.map(|f| sanitize_display_filename(&f));
+                    let extracted =
+                        extract_asset_batch_zip(&bytes).map_err(SessionError::InvalidInput)?;
+                    for entry in extracted {
+                        candidates.push(CandidateInput {
+                            display_name: entry.display_name,
+                            raw_basename: entry.raw_basename,
+                            mime_hint: String::new(),
+                            bytes: entry.bytes,
+                            size_bytes: entry.size_bytes,
+                            too_large: entry.too_large,
+                            force_unreadable: false,
+                            unsafe_basename: entry.unsafe_basename,
+                        });
+                    }
+                }
+                AssetBatchPayload::Files(files) => {
+                    let mut saw_zip = false;
+                    for file in files {
+                        if is_ignored_os_metadata(&file.filename) {
+                            continue;
+                        }
+                        let raw_base = basename_from_raw(&file.filename).to_string();
+                        let display_name = sanitize_display_filename(&raw_base);
+                        let observed_size = file.declared_size_bytes.unwrap_or(file.bytes.len());
+                        if !file.bytes.is_empty() && looks_like_zip_signature(&file.bytes) {
+                            if saw_zip {
+                                // Second ZIP in a mixed pick becomes an Unreadable row (spec 2.11).
+                                candidates.push(CandidateInput {
+                                    display_name,
+                                    raw_basename: raw_base,
+                                    mime_hint: String::new(),
+                                    bytes: Vec::new(),
+                                    size_bytes: observed_size,
+                                    too_large: false,
+                                    force_unreadable: true,
+                                    unsafe_basename: false,
+                                });
+                                continue;
+                            }
+                            saw_zip = true;
+                            source_zip_name = Some(display_name);
+                            let extracted = extract_asset_batch_zip(&file.bytes)
+                                .map_err(SessionError::InvalidInput)?;
+                            for entry in extracted {
+                                total_input_bytes =
+                                    total_input_bytes.saturating_add(entry.bytes.len());
+                                candidates.push(CandidateInput {
+                                    display_name: entry.display_name,
+                                    raw_basename: entry.raw_basename,
+                                    mime_hint: String::new(),
+                                    bytes: entry.bytes,
+                                    size_bytes: entry.size_bytes,
+                                    too_large: entry.too_large,
+                                    force_unreadable: false,
+                                    unsafe_basename: entry.unsafe_basename,
+                                });
+                            }
+                            continue;
+                        }
+                        let too_large = observed_size > MAX_IMAGE_ASSET_BYTES
+                            || file.bytes.len() > MAX_IMAGE_ASSET_BYTES;
+                        if !too_large {
+                            total_input_bytes = total_input_bytes.saturating_add(file.bytes.len());
+                        }
+                        if total_input_bytes > MAX_BATCH_INPUT_BYTES {
+                            return Err(SessionError::InvalidInput(format!(
+                                "batch input exceeds maximum size limit of {} MiB",
+                                MAX_BATCH_INPUT_BYTES / (1024 * 1024)
+                            )));
+                        }
+                        let unsafe_basename = !is_safe_cross_os_basename(&raw_base);
+                        candidates.push(CandidateInput {
+                            display_name,
+                            raw_basename: raw_base,
+                            mime_hint: file.mime.unwrap_or_default(),
+                            bytes: if too_large { Vec::new() } else { file.bytes },
+                            size_bytes: observed_size,
+                            too_large,
+                            force_unreadable: false,
+                            unsafe_basename,
+                        });
+                    }
+                    if candidates.len() > MAX_BATCH_FILES {
+                        return Err(SessionError::InvalidInput(format!(
+                            "too many files in batch: {} files exceed the maximum of {MAX_BATCH_FILES} files",
+                            candidates.len()
+                        )));
+                    }
+                }
+            }
+
+            let headroom_bytes = self.project_archive_headroom_bytes()?;
+            let project = self.project()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+            let vol = project
+                .volume(resolved_vol_id)
+                .ok_or(SessionError::VolumeNotFound(resolved_vol_id))?;
+
+            let export_list = compute_book_asset_export_names(work);
+            let mut rank_by_id: HashMap<AssetId, usize> = HashMap::with_capacity(export_list.len());
+            let mut export_by_id: HashMap<AssetId, String> =
+                HashMap::with_capacity(export_list.len());
+            let mut exact_lookup: HashMap<String, AssetId> =
+                HashMap::with_capacity(export_list.len());
+            let mut stem_lookup: HashMap<String, Vec<AssetId>> =
+                HashMap::with_capacity(export_list.len());
+
+            for (rank, (aid, export_name)) in export_list.into_iter().enumerate() {
+                let lower = export_name.to_ascii_lowercase();
+                let stem = lower
+                    .rsplit_once('.')
+                    .map(|(s, _)| s)
+                    .unwrap_or(&lower)
+                    .to_string();
+                rank_by_id.insert(aid.clone(), rank);
+                export_by_id.insert(aid.clone(), export_name);
+                exact_lookup.insert(lower, aid.clone());
+                stem_lookup.entry(stem).or_default().push(aid);
+            }
+
+            let node_map = work.node_map();
+            let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
+
+            // Step 1: Resolve candidate matches by ASCII name / stem alone.
+            enum NameMatch {
+                Matched(AssetId),
+                Ambiguous,
+                Unmatched,
+            }
+
+            let mut name_matches: Vec<NameMatch> = Vec::with_capacity(candidates.len());
+            let mut target_counts: HashMap<AssetId, usize> = HashMap::new();
+
+            for cand in &candidates {
+                if cand.force_unreadable {
+                    name_matches.push(NameMatch::Unmatched);
+                    continue;
+                }
+                if cand.unsafe_basename || !cand.raw_basename.is_ascii() {
+                    name_matches.push(NameMatch::Unmatched);
+                    continue;
+                }
+                let lower = cand.raw_basename.to_ascii_lowercase();
+                if let Some(aid) = exact_lookup.get(&lower) {
+                    *target_counts.entry(aid.clone()).or_default() += 1;
+                    name_matches.push(NameMatch::Matched(aid.clone()));
+                } else {
+                    let stem = lower.rsplit_once('.').map(|(s, _)| s).unwrap_or(&lower);
+                    match stem_lookup.get(stem) {
+                        Some(ids) if ids.len() == 1 => {
+                            let aid = &ids[0];
+                            *target_counts.entry(aid.clone()).or_default() += 1;
+                            name_matches.push(NameMatch::Matched(aid.clone()));
+                        }
+                        Some(ids) if ids.len() > 1 => {
+                            name_matches.push(NameMatch::Ambiguous);
+                        }
+                        _ => name_matches.push(NameMatch::Unmatched),
+                    }
+                }
+            }
+
+            // Step 2: Evaluate each candidate in spec priority order (no decode for unmatched/ambiguous/too_large).
+            struct PendingRow {
+                sort_key: (u8, usize, usize),
+                row: AssetBatchRow,
+            }
+
+            let mut pending_rows: Vec<PendingRow> = Vec::with_capacity(candidates.len());
+            let mut staged_replacements: Vec<(usize, super::StagedBatchReplacement)> = Vec::new();
+            let mut matched_count = 0usize;
+            let mut unchanged_count = 0usize;
+            let mut too_large_count = 0usize;
+            let mut unreadable_count = 0usize;
+            let mut ambiguous_count = 0usize;
+            let mut unmatched_count = 0usize;
+            let mut projected_delta_bytes: i64 = 0;
+
+            for (orig_idx, (cand, name_match)) in
+                candidates.into_iter().zip(name_matches).enumerate()
+            {
+                let make_row =
+                    |status: AssetBatchRowStatus,
+                     matched_asset_id: Option<AssetId>,
+                     matched_export_name: Option<String>,
+                     size_bytes: usize,
+                     size_delta_bytes: i64| AssetBatchRow {
+                        index: 0,
+                        filename: cand.display_name.clone(),
+                        status,
+                        matched_asset_id,
+                        matched_export_name,
+                        size_bytes,
+                        size_delta_bytes,
+                        width_px: None,
+                        height_px: None,
+                        dpi_before: None,
+                        severity_before: None,
+                        dpi_after: None,
+                        severity_after: None,
+                        mime: None,
+                    };
+
+                if cand.force_unreadable {
+                    unreadable_count += 1;
+                    pending_rows.push(PendingRow {
+                        sort_key: (3, orig_idx, orig_idx),
+                        row: make_row(
+                            AssetBatchRowStatus::Unreadable,
+                            None,
+                            None,
+                            cand.size_bytes,
+                            0,
+                        ),
+                    });
+                    continue;
+                }
+
+                let aid = match name_match {
+                    NameMatch::Unmatched => {
+                        unmatched_count += 1;
+                        pending_rows.push(PendingRow {
+                            sort_key: (5, orig_idx, orig_idx),
+                            row: make_row(
+                                AssetBatchRowStatus::Unmatched,
+                                None,
+                                None,
+                                cand.size_bytes,
+                                0,
+                            ),
+                        });
+                        continue;
+                    }
+                    NameMatch::Ambiguous => {
+                        ambiguous_count += 1;
+                        pending_rows.push(PendingRow {
+                            sort_key: (4, orig_idx, orig_idx),
+                            row: make_row(
+                                AssetBatchRowStatus::Ambiguous,
+                                None,
+                                None,
+                                cand.size_bytes,
+                                0,
+                            ),
+                        });
+                        continue;
+                    }
+                    NameMatch::Matched(id) => {
+                        if target_counts.get(&id).copied().unwrap_or(0) > 1 {
+                            ambiguous_count += 1;
+                            pending_rows.push(PendingRow {
+                                sort_key: (4, orig_idx, orig_idx),
+                                row: make_row(
+                                    AssetBatchRowStatus::Ambiguous,
+                                    Some(id.clone()),
+                                    export_by_id.get(&id).cloned(),
+                                    cand.size_bytes,
+                                    0,
+                                ),
+                            });
+                            continue;
+                        }
+                        id
+                    }
+                };
+
+                let rank = rank_by_id.get(&aid).copied().unwrap_or(usize::MAX);
+                let export_name = export_by_id.get(&aid).cloned();
+
+                if cand.too_large {
+                    too_large_count += 1;
+                    pending_rows.push(PendingRow {
+                        sort_key: (2, rank, orig_idx),
+                        row: make_row(
+                            AssetBatchRowStatus::TooLarge,
+                            Some(aid),
+                            export_name,
+                            cand.size_bytes,
+                            0,
+                        ),
+                    });
+                    continue;
+                }
+
+                let Ok((canonical_mime, dims)) =
+                    validate_and_decode_image_asset(&cand.mime_hint, &cand.bytes)
+                else {
+                    unreadable_count += 1;
+                    pending_rows.push(PendingRow {
+                        sort_key: (3, rank, orig_idx),
+                        row: make_row(
+                            AssetBatchRowStatus::Unreadable,
+                            Some(aid),
+                            export_name,
+                            cand.size_bytes,
+                            0,
+                        ),
+                    });
+                    continue;
+                };
+
+                let Some(existing) = work.assets.get(&aid) else {
+                    unmatched_count += 1;
+                    pending_rows.push(PendingRow {
+                        sort_key: (5, orig_idx, orig_idx),
+                        row: make_row(
+                            AssetBatchRowStatus::Unmatched,
+                            None,
+                            None,
+                            cand.size_bytes,
+                            0,
+                        ),
+                    });
+                    continue;
+                };
+
+                let spec = project
+                    .image_overrides
+                    .get(&aid)
+                    .cloned()
+                    .unwrap_or_default();
+                let source_caption = source_captions.get(&aid).cloned().flatten();
+                let before_diag = inspect_image_with_caption(
+                    &aid,
+                    existing,
+                    &spec,
+                    &vol.layout,
+                    source_caption.clone(),
+                );
+
+                if existing.mime == canonical_mime && existing.bytes == cand.bytes {
+                    unchanged_count += 1;
+                    let mut row = make_row(
+                        AssetBatchRowStatus::Unchanged,
+                        Some(aid),
+                        export_name,
+                        cand.bytes.len(),
+                        0,
+                    );
+                    let px = dims.raster_px();
+                    row.width_px = px.map(|(w, _)| w);
+                    row.height_px = px.map(|(_, h)| h);
+                    row.dpi_before = before_diag.effective_dpi;
+                    row.severity_before = Some(before_diag.severity);
+                    row.dpi_after = before_diag.effective_dpi;
+                    row.severity_after = Some(before_diag.severity);
+                    row.mime = Some(canonical_mime.to_string());
+                    pending_rows.push(PendingRow {
+                        sort_key: (1, rank, orig_idx),
+                        row,
+                    });
+                    continue;
+                }
+
+                let new_len = cand.bytes.len();
+                let size_delta = new_len as i64 - existing.bytes.len() as i64;
+                let candidate_asset =
+                    Asset::with_intrinsic_dims(canonical_mime.to_string(), cand.bytes, Ok(dims));
+                let after_diag = inspect_image_with_caption(
+                    &aid,
+                    &candidate_asset,
+                    &spec,
+                    &vol.layout,
+                    source_caption,
+                );
+                matched_count += 1;
+                projected_delta_bytes = projected_delta_bytes.saturating_add(size_delta);
+
+                let mut row = make_row(
+                    AssetBatchRowStatus::Matched,
+                    Some(aid.clone()),
+                    export_name,
+                    new_len,
+                    size_delta,
+                );
+                let px = dims.raster_px();
+                row.width_px = px.map(|(w, _)| w);
+                row.height_px = px.map(|(_, h)| h);
+                row.dpi_before = before_diag.effective_dpi;
+                row.severity_before = Some(before_diag.severity);
+                row.dpi_after = after_diag.effective_dpi;
+                row.severity_after = Some(after_diag.severity);
+                row.mime = Some(canonical_mime.to_string());
+
+                staged_replacements.push((
+                    rank,
+                    super::StagedBatchReplacement {
+                        asset_id: aid,
+                        canonical_mime: candidate_asset.mime,
+                        bytes: candidate_asset.bytes,
+                        dims,
+                    },
+                ));
+                pending_rows.push(PendingRow {
+                    sort_key: (0, rank, orig_idx),
+                    row,
+                });
+            }
+
+            pending_rows.sort_by_key(|p| p.sort_key);
+            staged_replacements.sort_by_key(|(rank, _)| *rank);
+
+            let total_files = pending_rows.len();
+            let mut unmatched_kept = 0usize;
+            let mut rows = Vec::with_capacity(pending_rows.len());
+            for item in pending_rows {
+                if item.row.status == AssetBatchRowStatus::Unmatched {
+                    if unmatched_kept >= MAX_BATCH_UNMATCHED_ROWS {
+                        continue;
+                    }
+                    unmatched_kept += 1;
+                }
+                let mut row = item.row;
+                row.index = rows.len();
+                rows.push(row);
+            }
+            let unmatched_omitted = unmatched_count.saturating_sub(unmatched_kept);
+            let over_limit_bytes = if projected_delta_bytes > headroom_bytes {
+                (projected_delta_bytes - headroom_bytes) as usize
+            } else {
+                0
+            };
+
+            let state_version = self.state_version;
+            self.next_batch_seq = self.next_batch_seq.wrapping_add(1).max(1);
+            let batch_id = format!("batch-{}", self.next_batch_seq);
+
+            // Enforce staged batch memory cap (MAX_BATCH_INPUT_BYTES) before storing.
+            let staged_bytes: usize = staged_replacements.iter().map(|(_, r)| r.bytes.len()).sum();
+            if staged_bytes > MAX_BATCH_INPUT_BYTES {
+                return Err(SessionError::InvalidInput(format!(
+                    "staged illustration batch exceeds maximum size limit of {} MiB",
+                    MAX_BATCH_INPUT_BYTES / (1024 * 1024)
+                )));
+            }
+
+            // Replace any prior staged batch so at most one lives in session memory (L8).
+            self.staged_asset_batch = Some(super::StagedAssetBatch {
+                batch_id: batch_id.clone(),
+                volume_id: resolved_vol_id,
+                state_version,
+                replacements: staged_replacements.into_iter().map(|(_, r)| r).collect(),
+            });
+
+            Ok(AssetBatchStageReport {
+                batch_id,
+                volume_id: resolved_vol_id,
+                state_version,
+                source_zip_name,
+                total_files,
+                matched_count,
+                unchanged_count,
+                too_large_count,
+                unreadable_count,
+                ambiguous_count,
+                unmatched_count,
+                unmatched_omitted,
+                project_headroom_bytes: headroom_bytes,
+                projected_delta_bytes,
+                over_limit_bytes,
+                rows,
+            })
+        })();
+        self.record_result("stage_book_asset_batch", &sw, res, |r| {
+            format!(
+                "batch={} total={} matched={} unchanged={} unmatched={}",
+                r.batch_id, r.total_files, r.matched_count, r.unchanged_count, r.unmatched_count
+            )
+        })
+    }
+
+    /// Applies the staged bulk illustration replacement batch (or a selected subset of its matched
+    /// `AssetId`s) as ONE single undo step (`IL-R2`), invalidating caches and dropping the staged batch.
+    pub fn apply_book_asset_batch(
+        &mut self,
+        batch_id: &str,
+        selected_asset_ids: Option<&[AssetId]>,
+        expected_state_version: Option<u64>,
+    ) -> Result<AssetBatchApplyReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let mut changed = false;
+        let res = (|| {
+            self.require_editable_work("replace_book_asset")?;
+            self.check_expected_state_version(expected_state_version)?;
+
+            let (batch_vol_id, batch_state_version, selected_indices) = {
+                let batch = self.staged_asset_batch.as_ref().ok_or_else(|| {
+                    SessionError::InvalidInput(
+                        "no staged illustration batch is active; preview the batch first".into(),
+                    )
+                })?;
+                if batch.batch_id != batch_id {
+                    return Err(SessionError::InvalidInput(format!(
+                        "staged illustration batch '{batch_id}' not found or superseded; preview the batch again"
+                    )));
+                }
+                if batch.state_version != self.state_version {
+                    return Err(SessionError::StalePreview {
+                        expected: batch.state_version,
+                        actual: self.state_version,
+                    });
+                }
+                let indices: Vec<usize> = match selected_asset_ids {
+                    None => (0..batch.replacements.len()).collect(),
+                    Some(req_ids) => {
+                        let by_id: HashMap<&AssetId, usize> = batch
+                            .replacements
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| (&r.asset_id, i))
+                            .collect();
+                        let mut seen = HashSet::with_capacity(req_ids.len());
+                        let mut out = Vec::with_capacity(req_ids.len());
+                        for aid in req_ids {
+                            let Some(&idx) = by_id.get(aid) else {
+                                return Err(SessionError::InvalidInput(format!(
+                                    "asset '{}' is not a replaceable entry in batch '{batch_id}'",
+                                    aid.0
+                                )));
+                            };
+                            if seen.insert(idx) {
+                                out.push(idx);
+                            }
+                        }
+                        out.sort_unstable();
+                        out
+                    }
+                };
+                if indices.is_empty() {
+                    return Err(SessionError::InvalidInput(
+                        "batch apply requires at least one matched illustration".into(),
+                    ));
+                }
+                // Re-verify aggregate archive headroom atomically before mutating anything.
+                let project = self.project()?;
+                let work = project
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+                let mut total_delta: i64 = 0;
+                for &idx in &indices {
+                    let rep = &batch.replacements[idx];
+                    let existing = work
+                        .assets
+                        .get(&rep.asset_id)
+                        .ok_or_else(|| SessionError::AssetNotFound(rep.asset_id.0.clone()))?;
+                    total_delta = total_delta
+                        .saturating_add(rep.bytes.len() as i64 - existing.bytes.len() as i64);
+                }
+                self.check_project_archive_headroom(total_delta)?;
+                (batch.volume_id, batch.state_version, indices)
+            };
+
+            let _ = batch_state_version;
+            let batch = self
+                .staged_asset_batch
+                .take()
+                .expect("validated staged_asset_batch");
+            let selected_set: HashSet<usize> = selected_indices.into_iter().collect();
+
+            let mut replaced_prevs: Vec<(AssetId, Asset)> = Vec::with_capacity(selected_set.len());
+            let mut replaced_ids: Vec<AssetId> = Vec::with_capacity(selected_set.len());
+            {
+                let project = self.project_mut()?;
+                let volumes_snap = project.volumes.clone();
+                let overrides_snap = project.image_overrides.clone();
+                let work = project
+                    .work_mut()
+                    .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+                for (idx, rep) in batch.replacements.into_iter().enumerate() {
+                    if !selected_set.contains(&idx) {
+                        continue;
+                    }
+                    if let Some(slot) = work.assets.items.get_mut(&rep.asset_id) {
+                        let prev = std::mem::replace(
+                            slot,
+                            Asset::with_intrinsic_dims(rep.canonical_mime, rep.bytes, Ok(rep.dims)),
+                        );
+                        replaced_ids.push(rep.asset_id.clone());
+                        replaced_prevs.push((rep.asset_id, prev));
+                    }
+                }
+                if !replaced_prevs.is_empty() {
+                    snap = Some(super::ProjectSnapshot {
+                        action: "replace_book_asset_batch".into(),
+                        tree: super::TreeSnapshot::Unchanged,
+                        volumes: volumes_snap,
+                        image_overrides: overrides_snap,
+                        replaced_book_assets: replaced_prevs,
+                    });
+                    changed = true;
+                }
+            }
+
+            if changed {
+                self.invalidate_compiled_all();
+            }
+
+            let mut diagnostics = Vec::with_capacity(replaced_ids.len());
+            for aid in &replaced_ids {
+                diagnostics.push(self.inspect_single_book_asset(aid, Some(batch_vol_id))?);
+            }
+
+            Ok(AssetBatchApplyReport {
+                replaced_count: replaced_ids.len(),
+                replaced_asset_ids: replaced_ids,
+                diagnostics,
+                state_version: self.state_version,
+            })
+        })();
+        if res.is_ok()
+            && changed
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("apply_book_asset_batch", &sw, res, |r| {
+            format!("replaced {} illustrations", r.replaced_count)
+        })
+    }
+
+    /// Discards the currently staged bulk illustration replacement batch (if any), freeing its
+    /// memory immediately (`IL-R2`, `L8`). Returns `true` if a staged batch was dropped.
+    pub fn discard_book_asset_batch(&mut self, batch_id: Option<&str>) -> bool {
+        let matches = match (&self.staged_asset_batch, batch_id) {
+            (Some(b), Some(id)) => b.batch_id == id,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if matches {
+            self.staged_asset_batch = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Merges a partial `ImageSpecPatch` into the asset's existing print configuration
@@ -1453,7 +2191,7 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
-                    replaced_book_asset: None,
+                    replaced_book_assets: Vec::new(),
                 });
                 project.image_overrides.insert(asset_id, merged.clone());
                 self.invalidate_compiled_all();

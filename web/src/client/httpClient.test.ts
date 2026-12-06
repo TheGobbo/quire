@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
-import { isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
+import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
 import { type ImpositionPreviewResult, QuireError } from './types';
 
 function jsonResponse(
@@ -882,6 +882,295 @@ describe('LocalHttpQuireClient', () => {
           },
         },
       ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('forwards Wave 2A batch replace, book-pages dry-run/added_page preview, and edit skip/only arguments', async () => {
+    const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const uploadedFilenames: string[] = [];
+    let uploadSeq = 1;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp')) {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (req.method === 'initialize') {
+          return jsonResponse(
+            { jsonrpc: '2.0', id: req.id, result: {} },
+            200,
+            { 'Mcp-Session-Id': 'sid-w2a' },
+          );
+        }
+        const name = req.params?.name ?? '';
+        toolCalls.push({ name, args: req.params?.arguments ?? {} });
+        const text =
+          name === 'replace_book_asset' && req.params?.arguments?.batch_action === 'discard'
+            ? JSON.stringify({ discarded: true })
+            : JSON.stringify({});
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { content: [{ type: 'text', text }] },
+        });
+      }
+      if (url.includes('/api/upload')) {
+        const parsed = new URL(url);
+        uploadedFilenames.push(parsed.searchParams.get('filename') ?? '');
+        return jsonResponse({ upload_id: `up-${uploadSeq++}` });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      await client.stageBookAssetBatchZip('plates.zip', new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 2);
+      await client.stageBookAssetBatchFiles(
+        [
+          { filename: 'plate-01.png', bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' },
+          { filename: 'huge.png', declaredSizeBytes: 70 * 1024 * 1024 },
+        ],
+        1,
+      );
+      await client.applyBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
+      expect(await client.discardBookAssetBatch('batch-1')).toBe(true);
+      await client.previewTypographyImpact(
+        1,
+        { include_end_page: true },
+        { expectedStateVersion: 13 },
+      );
+      await client.setTypography(1, { font_size_pt: 11 }, { expectedStateVersion: 13 });
+      await client.previewChapterSvg(1, undefined, 1, 0, false, 'added_page', 'dedication-1');
+      await client.replaceText({
+        find: 'foo',
+        replace: 'bar',
+        caseSensitive: true,
+        dryRun: false,
+        includeTitles: false,
+        only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+        expectedStateVersion: 14,
+      });
+      await client.applySmartTypography({
+        dryRun: false,
+        skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+        expectedStateVersion: 15,
+      });
+
+      expect(uploadedFilenames).toEqual(['plates.zip', 'batch.zip']);
+      expect(toolCalls).toEqual([
+        {
+          name: 'replace_book_asset',
+          args: {
+            batch_action: 'stage',
+            upload_id: 'up-1',
+            filename: 'plates.zip',
+            volume_id: 2,
+          },
+        },
+        {
+          name: 'replace_book_asset',
+          args: {
+            batch_action: 'stage',
+            files: [
+              { filename: 'batch.zip', upload_id: 'up-2' },
+              { filename: 'huge.png', declared_size_bytes: 70 * 1024 * 1024 },
+            ],
+            volume_id: 1,
+          },
+        },
+        {
+          name: 'replace_book_asset',
+          args: {
+            batch_action: 'apply',
+            batch_id: 'batch-1',
+            selected_asset_ids: ['img-1'],
+            expected_state_version: 12,
+          },
+        },
+        {
+          name: 'replace_book_asset',
+          args: { batch_action: 'discard', batch_id: 'batch-1' },
+        },
+        {
+          name: 'set_typography',
+          args: {
+            volume_id: 1,
+            patch: { include_end_page: true },
+            dry_run: true,
+            expected_state_version: 13,
+          },
+        },
+        {
+          name: 'set_typography',
+          args: {
+            volume_id: 1,
+            patch: { font_size_pt: 11 },
+            expected_state_version: 13,
+          },
+        },
+        {
+          name: 'preview_chapter',
+          args: {
+            volume_id: 1,
+            max_pages: 1,
+            format: 'svg',
+            inline_svg: true,
+            page_kind: 'added_page',
+            added_page_id: 'dedication-1',
+          },
+        },
+        {
+          name: 'edit_text',
+          args: {
+            action: 'replace',
+            find: 'foo',
+            replace: 'bar',
+            case_sensitive: true,
+            dry_run: false,
+            include_titles: false,
+            only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+            expected_state_version: 14,
+          },
+        },
+        {
+          name: 'edit_text',
+          args: {
+            action: 'smart_typography',
+            dry_run: false,
+            skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+            expected_state_version: 15,
+          },
+        },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('packs 257 loose batch files into a single Stored ZIP upload so Local Native matches MAX_BATCH_FILES', async () => {
+    const uploadedBodies: Uint8Array[] = [];
+    const uploadedFilenames: string[] = [];
+    const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id?: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (req.method === 'initialize') {
+          return jsonResponse(
+            { jsonrpc: '2.0', id: req.id, result: { protocolVersion: '2025-03-26' } },
+            200,
+            { 'Mcp-Session-Id': 'sid-batch-257' },
+          );
+        }
+        if (req.method === 'notifications/initialized') {
+          return new Response('', { status: 202 });
+        }
+        const name = req.params?.name ?? '';
+        toolCalls.push({ name, args: req.params?.arguments ?? {} });
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  batch_id: 'batch-257',
+                  volume_id: 1,
+                  state_version: 2,
+                  total_files: 257,
+                  matched_count: 257,
+                  unchanged_count: 0,
+                  too_large_count: 0,
+                  unreadable_count: 0,
+                  ambiguous_count: 0,
+                  unmatched_count: 0,
+                  unmatched_omitted: 0,
+                  rows: [],
+                }),
+              },
+            ],
+          },
+        });
+      }
+      if (url.includes('/api/upload')) {
+        const parsed = new URL(url);
+        uploadedFilenames.push(parsed.searchParams.get('filename') ?? '');
+        const body = init?.body;
+        if (body instanceof Uint8Array) {
+          uploadedBodies.push(body);
+        } else if (body instanceof ArrayBuffer) {
+          uploadedBodies.push(new Uint8Array(body));
+        } else {
+          throw new Error('Expected binary upload body');
+        }
+        return jsonResponse({ upload_id: 'up-batch-zip' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      const files = Array.from({ length: 257 }, (_, i) => ({
+        filename: `plate-${String(i + 1).padStart(3, '0')}.png`,
+        bytes: new TextEncoder().encode(i === 0 ? '123456789' : `img-${i + 1}`),
+        mime: 'image/png',
+      }));
+      const report = await client.stageBookAssetBatchFiles(files, 1);
+
+      expect(report.batch_id).toBe('batch-257');
+      expect(uploadedFilenames).toEqual(['batch.zip']);
+      expect(uploadedBodies).toHaveLength(1);
+      expect(toolCalls).toEqual([
+        {
+          name: 'replace_book_asset',
+          args: {
+            batch_action: 'stage',
+            upload_id: 'up-batch-zip',
+            filename: 'batch.zip',
+            volume_id: 1,
+          },
+        },
+      ]);
+
+      // Verify Stored ZIP framing, EOCD count = 257, and standard IEEE CRC32 check vector.
+      const zip = uploadedBodies[0]!;
+      const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+      expect(view.getUint32(0, true)).toBe(0x04034b50);
+      expect(view.getUint16(6, true)).toBe(0x0800);
+      expect(view.getUint16(8, true)).toBe(0);
+      expect(view.getUint32(14, true)).toBe(0xcbf43926);
+      const eocdPos = zip.byteLength - 22;
+      expect(view.getUint32(eocdPos, true)).toBe(0x06054b50);
+      expect(view.getUint16(eocdPos + 8, true)).toBe(257);
+      expect(view.getUint16(eocdPos + 10, true)).toBe(257);
+
+      // Verify standalone helper also preserves exact filenames and payloads.
+      const tiny = buildStoredZip([{ name: 'f0/plate-001.png', bytes: new Uint8Array([1, 2, 3]) }]);
+      const tinyView = new DataView(tiny.buffer, tiny.byteOffset, tiny.byteLength);
+      expect(tinyView.getUint32(0, true)).toBe(0x04034b50);
+      expect(tinyView.getUint32(tiny.byteLength - 22, true)).toBe(0x06054b50);
+      expect(tinyView.getUint16(tiny.byteLength - 14, true)).toBe(1);
 
       await client.dispose();
     } finally {

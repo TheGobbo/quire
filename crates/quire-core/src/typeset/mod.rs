@@ -18,7 +18,9 @@ use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_document, classify_warning, detect_line_overflows,
 };
 use crate::impose::ImpositionSpec;
-use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work};
+use crate::model::{
+    AddedPage, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work,
+};
 
 pub use fonts::{
     ExtractedFontFile, FontRegistry, FontZipExtraction, SystemFontEntry, extract_fonts_from_zip,
@@ -26,15 +28,16 @@ pub use fonts::{
 };
 use fonts::{QuireWorld, collect_content_warnings, collect_divider_warnings};
 pub use markup::{
-    PreparedAsset, TitlePageLines, chapter_opening_letter, effective_chapter_break_space_mm,
-    generate_typst_source, resolve_title_page_lines,
+    EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
+    effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
+    resolve_title_page_lines,
 };
 use markup::{
-    collect_book_needed_assets, collect_needed_assets, emit_divider_page, emit_end_page,
-    emit_title_page, generate_typst_source_with_options, prepare_virtual_assets,
+    collect_book_needed_assets, collect_needed_assets, emit_added_page, emit_divider_page,
+    emit_end_page, emit_title_page, generate_typst_source_with_options, prepare_virtual_assets,
 };
 
-/// Named special-page selector accepted by `preview_chapter` (`BP-1` / Book Pages).
+/// Named special-page selector accepted by `preview_chapter` (`BP-1`, `BP-5` / Book Pages).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -42,6 +45,7 @@ use markup::{
 pub enum PreviewPageKind {
     TitlePage,
     DividerPage,
+    AddedPage,
     EndPage,
 }
 
@@ -729,7 +733,7 @@ pub fn preview_special_page(
                 needed.insert(aid.clone());
             }
         }
-        PreviewPageKind::DividerPage => {
+        PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => {
             return Err(TypesetError::Compile(
                 "preview_special_page requires title_page or end_page".into(),
             ));
@@ -759,10 +763,10 @@ pub fn preview_special_page(
             preview_book.title.clone()
         }
         PreviewPageKind::EndPage => {
-            emit_end_page(&mut markup, &preview_book, false, &prepared_assets);
-            markup::resolve_end_page_lines(&preview_book).0
+            emit_end_page(&mut markup, work, &preview_book, false, &prepared_assets);
+            resolve_end_page_lines_for_work(work, &preview_book).title
         }
-        PreviewPageKind::DividerPage => unreachable!(),
+        PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
     };
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
@@ -771,13 +775,13 @@ pub fn preview_special_page(
     if let Some(aid) = match kind {
         PreviewPageKind::TitlePage => preview_book.layout.title_page_asset.as_ref(),
         PreviewPageKind::EndPage => preview_book.layout.end_page_asset.as_ref(),
-        PreviewPageKind::DividerPage => None,
+        PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => None,
     } && let Some(reason) = bad_assets.get(aid)
     {
         let role = match kind {
             PreviewPageKind::TitlePage => crate::images::ImageRole::TitlePage,
             PreviewPageKind::EndPage => crate::images::ImageRole::EndPage,
-            PreviewPageKind::DividerPage => unreachable!(),
+            PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
         };
         structured_warnings.push(StructuredWarning::unreadable_layout_asset(
             role,
@@ -851,6 +855,154 @@ pub fn preview_special_page(
     Ok(ChapterPreview {
         node_id: NodeId(0),
         title,
+        format,
+        page_offset: 0,
+        total_chapter_pages: rendered_pages.max(1),
+        total_pages_estimated: false,
+        rendered_pages,
+        truncated: false,
+        svgs,
+        pdf_bytes,
+        warnings,
+        structured_warnings,
+    })
+}
+
+/// Fast single-page preview of a user-added binder page (`BP-5`), honoring custom artwork and
+/// framing even when the page is currently toggled off.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_added_page(
+    work: &Work,
+    book: &PhysicalBook,
+    page: &AddedPage,
+    fonts: &FontRegistry,
+    library: &LazyHash<Library>,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    format: PreviewFormat,
+    memory_profile: MemoryProfile,
+) -> Result<ChapterPreview, TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    preview_layout.added_pages.clear();
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: Vec::new(),
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+
+    let mut needed = HashSet::new();
+    if let Some(ref aid) = page.asset_id {
+        needed.insert(aid.clone());
+    }
+    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
+        &work.assets,
+        extra_assets,
+        image_overrides,
+        &book.layout,
+        Some(&needed),
+    );
+
+    let mut markup = generate_typst_source_with_options(
+        work,
+        &preview_book,
+        &[],
+        &prepared_assets,
+        image_overrides,
+        false,
+        Some(fonts),
+        &BTreeSet::new(),
+    );
+    emit_added_page(&mut markup, page, false, &book.layout, &prepared_assets);
+
+    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+    let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
+    if let Some(ref aid) = page.asset_id
+        && let Some(reason) = bad_assets.get(aid)
+    {
+        structured_warnings.push(StructuredWarning::unreadable_layout_asset(
+            crate::images::ImageRole::AddedPage,
+            aid.0.clone(),
+            None,
+            None,
+            reason,
+        ));
+    }
+    let mut seen_typst_warnings = HashSet::new();
+    for w in warned.warnings {
+        let msg = w.message.to_string();
+        if seen_typst_warnings.insert(msg.clone()) {
+            structured_warnings.push(classify_warning(&msg));
+        }
+    }
+    let document = match warned.output {
+        Ok(doc) => doc,
+        Err(errs) => {
+            evict_typst_cache();
+            let joined = errs
+                .into_iter()
+                .map(|e| e.message.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(TypesetError::Compile(joined));
+        }
+    };
+
+    let res = match format {
+        PreviewFormat::Svg => {
+            let opts = SvgOptions::default();
+            let pages: Vec<String> = document
+                .pages()
+                .iter()
+                .take(1)
+                .map(|p| typst_svg::svg(p, &opts))
+                .collect();
+            let count = pages.len();
+            Ok((pages, None, count))
+        }
+        PreviewFormat::Pdf => {
+            let pdf_options = PdfOptions {
+                ident: Smart::Auto,
+                creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
+                page_ranges: Some(PageRanges::new(vec![
+                    NonZeroUsize::new(1)..=NonZeroUsize::new(1),
+                ])),
+                tagged: false,
+                ..PdfOptions::default()
+            };
+            typst_pdf::pdf(&document, &pdf_options)
+                .map(|bytes| (Vec::new(), Some(bytes), 1))
+                .map_err(|errs| {
+                    let joined = errs
+                        .into_iter()
+                        .map(|e| e.message.to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    TypesetError::PdfExport(joined)
+                })
+        }
+    };
+    drop(document);
+    memory_profile.evict_typst_cache();
+    let (svgs, pdf_bytes, rendered_pages) = res?;
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
+    Ok(ChapterPreview {
+        node_id: NodeId(0),
+        title: page.name.clone(),
         format,
         page_offset: 0,
         total_chapter_pages: rendered_pages.max(1),

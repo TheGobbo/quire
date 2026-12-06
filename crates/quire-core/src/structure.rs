@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    Block, ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode,
-    MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, Block, ChapterStart,
+    ContractBounds, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, NodeKind,
+    PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{SPLIT_TARGET_PAGES_MAX, SPLIT_TARGET_PAGES_MIN},
     validate_text_field,
 };
@@ -932,12 +933,89 @@ pub fn estimate_node_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
     }
 }
 
-/// One entry in the volume's Table of Contents preview (divider or chapter).
+/// What sits on the facing side of a book page in a two-page spread (`BP-2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum BookPageFacing {
+    None,
+    Blank,
+    Text,
+}
+
+/// Stable identifier of one row in `VolumeSettingsView.book_pages` (`BP-2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BookPageKey {
+    FrontBlanks,
+    TitlePage,
+    ContentsPage,
+    DividerPage { node_id: NodeId },
+    AddedPage { id: String },
+    EndPage,
+    TrailingBlanks,
+}
+
+/// Reason a configured `BookPageEntry` cannot print in this volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum BookPageInactiveReason {
+    /// The target container opened in an earlier physical volume, so no divider prints here.
+    DividerContinued,
+    /// The target container has no printing divider in this volume.
+    DividerNotInVolume,
+}
+
+/// One ordered book-page row exposed on `VolumeSettingsView.book_pages` (`BP-2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct BookPageEntry {
+    pub key: BookPageKey,
+    pub title: String,
+    /// For `DividerPage`: container `NodeKind` (`volume`/`part`/`book`); for `AddedPage`: `AddedPageKind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub subkind: Option<String>,
+    /// Indentation level (`0` for front/end/blanks, `1..=2` for dividers and after-divider inserts).
+    pub level: u8,
+    pub enabled: bool,
+    pub has_artwork: bool,
+    /// 1-based page number when printed (`None` when disabled or blank-count row).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub page: Option<usize>,
+    /// For `FrontBlanks` / `TrailingBlanks`: blank pages from the active `SignaturePlan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub blank_pages: Option<usize>,
+    /// For `FrontBlanks` / `TrailingBlanks`: configured flyleaves (`front_flyleaves`/`back_flyleaves`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub flyleaves: Option<usize>,
+    pub exact: bool,
+    pub facing: BookPageFacing,
+    /// Count of imported chapters running immediately after this row before the next book-page row.
+    #[serde(default)]
+    pub chapters_after: usize,
+    /// Present when a configured row cannot print in this volume (for example an `after_divider`
+    /// insert whose container divider is continued from an earlier book or absent here).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub inactive_reason: Option<BookPageInactiveReason>,
+}
+
+/// One entry in the volume's Table of Contents preview (divider, chapter, or listed added page).
 /// `exact` is `true` when page numbers come from a compiled book and `false` for pre-compile estimates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct TocPreviewEntry {
     pub node_id: NodeId,
+    /// Present when this TOC entry represents a user-added page (`list_in_contents: true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub added_page_id: Option<String>,
     pub title: String,
     /// Outline level (1..=3), the same level the compiled TOC indents the entry at.
     pub level: u8,
@@ -958,6 +1036,20 @@ pub struct VolumePaginationEstimate {
     pub expanded_ids: Vec<NodeId>,
     /// Entries the volume's TOC lists at `toc.depth`, with estimated pages.
     pub toc_preview: Vec<TocPreviewEntry>,
+    /// Estimated page positions for book-pages sequence (`BP-2`).
+    pub estimated_page_positions: EstimatedBookPagePositions,
+}
+
+/// Pre-compile page positions recorded during `walk_volume_pagination` so `book_pages` reuses
+/// the exact same walk without a second pass.
+#[derive(Debug, Clone, Default)]
+pub struct EstimatedBookPagePositions {
+    pub title_page: Option<usize>,
+    pub contents_page: Option<usize>,
+    pub divider_pages: HashMap<NodeId, usize>,
+    pub added_pages: HashMap<String, usize>,
+    pub end_page: Option<usize>,
+    pub blank_pages: HashSet<usize>,
 }
 
 /// Page start the typeset book gives a divider or chapter.
@@ -985,16 +1077,47 @@ fn volume_nodes_with_index<'a>(
         .collect()
 }
 
-/// Walks a volume's divider pages and chapters with the ancestor, depth, and continuation rules
-/// of `typeset::markup::generate_typst_source`, asks `place` for the page each anchor starts on,
-/// and returns the entries the TOC outline lists at `toc_depth`. A container continued from an
-/// earlier physical book gets no divider page; its hidden outline heading, and so its entry,
-/// lands on the next page this walk opens. `place` sees every anchor in order, including the
-/// ones the TOC depth hides, so it can advance a page cursor.
+/// Returns the set of literary container IDs that actually print a divider page in `vol`
+/// (depth <= 2 ancestors of `vol`'s chapters that are not continued from an earlier volume).
+pub(crate) fn volume_printing_dividers(
+    work: &Work,
+    vol: &PhysicalBook,
+    continued_containers: &BTreeSet<NodeId>,
+) -> HashSet<NodeId> {
+    let node_map = work.node_map();
+    let ancestors_map = work.ancestor_containers_map();
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
+    let max_container_depth = nodes
+        .iter()
+        .map(|(_, trail)| trail.len())
+        .max()
+        .unwrap_or(0)
+        .min(2);
+    let mut printing = HashSet::new();
+    for (_node, trail) in nodes {
+        for &(anc_id, _) in &trail[..trail.len().min(max_container_depth)] {
+            if !continued_containers.contains(&anc_id) {
+                printing.insert(anc_id);
+            }
+        }
+    }
+    printing
+}
+
+/// Walks a volume's divider pages, listed added pages, and chapters with the ancestor, depth, and
+/// continuation rules of `typeset::markup::generate_typst_source`, asks `place` for the page each
+/// anchor starts on, and returns the entries the TOC outline lists at `toc_depth`. A container
+/// continued from an earlier physical book gets no divider page; its hidden outline heading, and
+/// so its entry, lands on the next page this walk opens. `place` sees every anchor in order,
+/// including the ones the TOC depth hides, so it can advance a page cursor.
 fn walk_toc_anchors<'a>(
     nodes: &[NodeWithTrail<'a>],
     toc_depth: u8,
     continued_containers: &BTreeSet<NodeId>,
+    added_pages: &[AddedPage],
+    added_page_pages: &HashMap<&str, usize>,
     exact: bool,
     mut place: impl FnMut(TocAnchor<'a>) -> Option<usize>,
 ) -> Vec<TocPreviewEntry> {
@@ -1015,6 +1138,7 @@ fn walk_toc_anchors<'a>(
         if level <= toc_depth {
             entries.push(TocPreviewEntry {
                 node_id,
+                added_page_id: None,
                 title: title.to_string(),
                 level,
                 page,
@@ -1023,6 +1147,31 @@ fn walk_toc_anchors<'a>(
             });
         }
     };
+    let push_added_toc = |entries: &mut Vec<TocPreviewEntry>, pos: AddedPagePosition| {
+        for page in added_pages {
+            if page.enabled
+                && page.list_in_contents
+                && page.kind != AddedPageKind::BlankLeaf
+                && page.position == pos
+                && let Some(&page_num) = added_page_pages.get(page.id.as_str())
+            {
+                entries.push(TocPreviewEntry {
+                    node_id: NodeId(0),
+                    added_page_id: Some(page.id.clone()),
+                    title: page.name.clone(),
+                    level: 1,
+                    page: page_num,
+                    is_divider: false,
+                    exact,
+                });
+            }
+        }
+    };
+
+    push_added_toc(&mut entries, AddedPagePosition::BeforeTitle);
+    push_added_toc(&mut entries, AddedPagePosition::AfterTitle);
+    push_added_toc(&mut entries, AddedPagePosition::BeforeContents);
+    push_added_toc(&mut entries, AddedPagePosition::AfterContents);
 
     let mut active: &[(NodeId, &str)] = &[];
     for (node, trail) in nodes {
@@ -1045,6 +1194,10 @@ fn walk_toc_anchors<'a>(
                 }
                 push(&mut entries, *anc_id, title, level, page, true);
             }
+            push_added_toc(
+                &mut entries,
+                AddedPagePosition::AfterDivider { node_id: *anc_id },
+            );
         }
         let chapter_level = (ancestors.len() + 1).min(3) as u8;
         active = ancestors;
@@ -1062,16 +1215,19 @@ fn walk_toc_anchors<'a>(
             );
         }
     }
+    push_added_toc(&mut entries, AddedPagePosition::BeforeEnd);
     entries
 }
 
-/// Cursor (pages filled so far) after `#pagebreak(to: "odd", weak: true)`.
-fn advance_to_recto(cursor: f64, emitted_any: bool) -> f64 {
+/// Cursor (pages filled so far) after `#pagebreak(to: "odd", weak: true)`, optionally recording
+/// any skipped even blank verso page in `blanks`.
+fn advance_to_recto_recording(cursor: f64, emitted_any: bool, blanks: &mut HashSet<usize>) -> f64 {
     if !emitted_any {
         return 0.0;
     }
     let end_page = cursor.ceil() as usize;
     let next_start = if end_page % 2 == 1 {
+        blanks.insert(end_page + 1);
         end_page + 2
     } else {
         end_page + 1
@@ -1082,6 +1238,51 @@ fn advance_to_recto(cursor: f64, emitted_any: bool) -> f64 {
 /// Cursor (pages filled so far) after `#pagebreak(weak: true)`.
 fn advance_to_next_page(cursor: f64, emitted_any: bool) -> f64 {
     if !emitted_any { 0.0 } else { cursor.ceil() }
+}
+
+fn place_added_pages_at(
+    added_pages: &[AddedPage],
+    pos: AddedPagePosition,
+    cursor: &mut f64,
+    emitted_any: &mut bool,
+    positions: &mut EstimatedBookPagePositions,
+    mut toc_preview: Option<&mut Vec<TocPreviewEntry>>,
+) {
+    for page in added_pages {
+        if !page.enabled || page.position != pos {
+            continue;
+        }
+        *cursor = match page.starts_on {
+            AddedPageStart::Recto => {
+                advance_to_recto_recording(*cursor, *emitted_any, &mut positions.blank_pages)
+            }
+            AddedPageStart::NextPage => advance_to_next_page(*cursor, *emitted_any),
+        };
+        let start_page = *cursor as usize + 1;
+        positions.added_pages.insert(page.id.clone(), start_page);
+        if page.list_in_contents
+            && page.kind != AddedPageKind::BlankLeaf
+            && let Some(ref mut toc) = toc_preview
+        {
+            toc.push(TocPreviewEntry {
+                node_id: NodeId(0),
+                added_page_id: Some(page.id.clone()),
+                title: page.name.clone(),
+                level: 1,
+                page: start_page,
+                is_divider: false,
+                exact: false,
+            });
+        }
+        if page.kind == AddedPageKind::BlankLeaf {
+            positions.blank_pages.insert(start_page);
+            positions.blank_pages.insert(start_page + 1);
+            *cursor += 2.0;
+        } else {
+            *cursor += 1.0;
+        }
+        *emitted_any = true;
+    }
 }
 
 /// Lines of the body text block one TOC entry takes, by style (`typeset::markup::emit_toc`).
@@ -1145,6 +1346,7 @@ struct PaginationWalkResult {
     estimated_pages: usize,
     toc_preview: Vec<TocPreviewEntry>,
     leaf_pages: Vec<(NodeId, usize)>,
+    positions: EstimatedBookPagePositions,
 }
 
 /// Shared pagination walker used by both block-based (`estimate_volume_pagination_indexed`) and
@@ -1167,15 +1369,71 @@ fn walk_volume_pagination<A: AncestorEntry>(
         .min(2);
     let toc_depth = toc.depth.clamp(1, 3);
 
+    let mut printing_dividers: HashSet<NodeId> = HashSet::new();
+    for leaf in leaves {
+        for anc_entry in &leaf.ancestors[..leaf.ancestors.len().min(max_container_depth)] {
+            let anc_id = anc_entry.id();
+            if !continued_containers.contains(&anc_id) {
+                printing_dividers.insert(anc_id);
+            }
+        }
+    }
+
     let mut cursor = 0.0f64;
     let mut emitted_any = false;
+    let mut positions = EstimatedBookPagePositions::default();
+    let mut toc_preview = Vec::new();
+
+    place_added_pages_at(
+        &layout.added_pages,
+        AddedPagePosition::BeforeTitle,
+        &mut cursor,
+        &mut emitted_any,
+        &mut positions,
+        collect_toc.then_some(&mut toc_preview),
+    );
+
     if layout.include_title_page {
-        cursor = 1.0;
+        cursor = advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages);
+        positions.title_page = Some(cursor as usize + 1);
+        cursor += 1.0;
         emitted_any = true;
     }
+
+    place_added_pages_at(
+        &layout.added_pages,
+        AddedPagePosition::AfterTitle,
+        &mut cursor,
+        &mut emitted_any,
+        &mut positions,
+        collect_toc.then_some(&mut toc_preview),
+    );
+    place_added_pages_at(
+        &layout.added_pages,
+        AddedPagePosition::BeforeContents,
+        &mut cursor,
+        &mut emitted_any,
+        &mut positions,
+        collect_toc.then_some(&mut toc_preview),
+    );
+
     if toc.enabled {
         let mut active: &[A] = &[];
-        let mut entry_count = 0usize;
+        let mut entry_count: usize = layout
+            .added_pages
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && p.list_in_contents
+                    && p.kind != AddedPageKind::BlankLeaf
+                    && match p.position {
+                        AddedPagePosition::AfterDivider { node_id } => {
+                            printing_dividers.contains(&node_id)
+                        }
+                        _ => true,
+                    }
+            })
+            .count();
         for leaf in leaves {
             let anc = &leaf.ancestors[..leaf.ancestors.len().min(max_container_depth)];
             let common = active
@@ -1195,13 +1453,23 @@ fn walk_volume_pagination<A: AncestorEntry>(
         }
         let toc_lines = 4.0 + entry_count as f64 * toc_lines_per_entry(toc.style);
         let toc_pages = (toc_lines / metrics.lines_per_page).ceil().max(1.0);
-        cursor = advance_to_recto(cursor, emitted_any) + toc_pages;
+        cursor = advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages);
+        positions.contents_page = Some(cursor as usize + 1);
+        cursor += toc_pages;
         emitted_any = true;
     }
 
+    place_added_pages_at(
+        &layout.added_pages,
+        AddedPagePosition::AfterContents,
+        &mut cursor,
+        &mut emitted_any,
+        &mut positions,
+        collect_toc.then_some(&mut toc_preview),
+    );
+
     let flow_gap_pages =
         (crate::typeset::effective_chapter_break_space_mm(layout) * MM_TO_PT) / metrics.body_h_pt;
-    let mut toc_preview = Vec::new();
     let mut leaf_pages = if collect_leaf_pages {
         Vec::with_capacity(leaves.len())
     } else {
@@ -1227,8 +1495,9 @@ fn walk_volume_pagination<A: AncestorEntry>(
                 }
                 continue;
             }
-            cursor = advance_to_recto(cursor, emitted_any);
+            cursor = advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages);
             let page = cursor as usize + 1;
+            positions.divider_pages.insert(anc_id, page);
             cursor += 1.0;
             emitted_any = true;
             just_emitted_divider = true;
@@ -1237,6 +1506,7 @@ fn walk_volume_pagination<A: AncestorEntry>(
                     if lvl <= toc_depth {
                         toc_preview.push(TocPreviewEntry {
                             node_id: id,
+                            added_page_id: None,
                             title: t.to_string(),
                             level: lvl,
                             page,
@@ -1248,6 +1518,7 @@ fn walk_volume_pagination<A: AncestorEntry>(
                 if level <= toc_depth {
                     toc_preview.push(TocPreviewEntry {
                         node_id: anc_id,
+                        added_page_id: None,
                         title: anc_entry.title().to_string(),
                         level,
                         page,
@@ -1256,16 +1527,28 @@ fn walk_volume_pagination<A: AncestorEntry>(
                     });
                 }
             }
+            place_added_pages_at(
+                &layout.added_pages,
+                AddedPagePosition::AfterDivider { node_id: anc_id },
+                &mut cursor,
+                &mut emitted_any,
+                &mut positions,
+                collect_toc.then_some(&mut toc_preview),
+            );
         }
         let chapter_level = (anc.len() + 1).min(3) as u8;
         active = anc;
         let same_page_continuation = idx > 0 && !just_emitted_divider;
         let flows_on = layout.chapter_start == ChapterStart::SamePage && same_page_continuation;
         cursor = match layout.chapter_start {
-            ChapterStart::Recto => advance_to_recto(cursor, emitted_any),
+            ChapterStart::Recto => {
+                advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages)
+            }
             ChapterStart::NextPage => advance_to_next_page(cursor, emitted_any),
             ChapterStart::SamePage if flows_on => cursor + flow_gap_pages,
-            ChapterStart::SamePage => advance_to_recto(cursor, emitted_any),
+            ChapterStart::SamePage => {
+                advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages)
+            }
         };
         let start_cursor = cursor;
         let start_page = start_cursor.floor() as usize + 1;
@@ -1281,6 +1564,7 @@ fn walk_volume_pagination<A: AncestorEntry>(
                 if lvl <= toc_depth {
                     toc_preview.push(TocPreviewEntry {
                         node_id: id,
+                        added_page_id: None,
                         title: t.to_string(),
                         level: lvl,
                         page: start_page,
@@ -1292,6 +1576,7 @@ fn walk_volume_pagination<A: AncestorEntry>(
             if chapter_level <= toc_depth {
                 toc_preview.push(TocPreviewEntry {
                     node_id: leaf.node_id,
+                    added_page_id: None,
                     title: leaf.title.to_string(),
                     level: chapter_level,
                     page: start_page,
@@ -1307,14 +1592,26 @@ fn walk_volume_pagination<A: AncestorEntry>(
         }
     }
 
+    place_added_pages_at(
+        &layout.added_pages,
+        AddedPagePosition::BeforeEnd,
+        &mut cursor,
+        &mut emitted_any,
+        &mut positions,
+        collect_toc.then_some(&mut toc_preview),
+    );
+
     if layout.include_end_page {
-        cursor = advance_to_recto(cursor, emitted_any) + 1.0;
+        cursor = advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages);
+        positions.end_page = Some(cursor as usize + 1);
+        cursor += 1.0;
     }
 
     PaginationWalkResult {
         estimated_pages: (cursor.ceil() as usize).max(1),
         toc_preview,
         leaf_pages,
+        positions,
     }
 }
 
@@ -1366,11 +1663,340 @@ fn estimate_volume_pagination_indexed<'a>(
         containers,
         expanded_ids: expanded,
         toc_preview: walk.toc_preview,
+        estimated_page_positions: walk.positions,
     }
 }
 
-/// TOC entries of a compiled volume with the exact page each divider and chapter starts on, from
-/// the same walk `estimate_volume_pagination` uses, so both previews list identical entries.
+fn facing_for_page(
+    page: Option<usize>,
+    total_pages: usize,
+    blank_pages: &HashSet<usize>,
+) -> BookPageFacing {
+    let Some(p) = page else {
+        return BookPageFacing::None;
+    };
+    if p <= 1 {
+        return BookPageFacing::None;
+    }
+    if p % 2 == 1 {
+        if blank_pages.contains(&(p - 1)) {
+            BookPageFacing::Blank
+        } else {
+            BookPageFacing::Text
+        }
+    } else if p + 1 > total_pages {
+        BookPageFacing::None
+    } else if blank_pages.contains(&(p + 1)) {
+        BookPageFacing::Blank
+    } else {
+        BookPageFacing::Text
+    }
+}
+
+fn node_kind_str(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::FrontMatter => "front_matter",
+        NodeKind::Part => "part",
+        NodeKind::Volume => "volume",
+        NodeKind::Book => "book",
+        NodeKind::Chapter => "chapter",
+        NodeKind::BackMatter => "back_matter",
+    }
+}
+
+/// Builds the ordered `book_pages` sequence exposed on `VolumeSettingsView` (`BP-2`):
+/// front blanks, `BeforeTitle` added pages, Title page, `AfterTitle` / `BeforeContents` added pages,
+/// read-only Contents row, `AfterContents` added pages, each printing container divider in book
+/// order (plus `AfterDivider` added pages), `BeforeEnd` added pages, End page, and trailing blanks.
+#[allow(clippy::too_many_arguments)]
+pub fn build_book_pages_sequence(
+    work: &Work,
+    vol: &PhysicalBook,
+    continued_containers: &BTreeSet<NodeId>,
+    active_plan: &SignaturePlan,
+    compiled: Option<&BookDiagnostics>,
+    estimated_positions: Option<&EstimatedBookPagePositions>,
+    total_pages: usize,
+) -> Vec<BookPageEntry> {
+    let exact = compiled.is_some();
+    let blank_pages: HashSet<usize> = match compiled {
+        Some(diag) => diag.blank_verso_pages.iter().copied().collect(),
+        None => estimated_positions
+            .map(|p| p.blank_pages.clone())
+            .unwrap_or_default(),
+    };
+    let title_page_num = match compiled {
+        Some(diag) => diag
+            .special_pages
+            .iter()
+            .find(|m| m.kind == SpecialPageKind::TitlePage)
+            .map(|m| m.page),
+        None => estimated_positions.and_then(|p| p.title_page),
+    };
+    let contents_page_num = match compiled {
+        Some(diag) => diag
+            .special_pages
+            .iter()
+            .find(|m| m.kind == SpecialPageKind::ContentsPage)
+            .map(|m| m.page),
+        None => estimated_positions.and_then(|p| p.contents_page),
+    };
+    let end_page_num = match compiled {
+        Some(diag) => diag
+            .special_pages
+            .iter()
+            .find(|m| m.kind == SpecialPageKind::EndPage)
+            .map(|m| m.page),
+        None => estimated_positions.and_then(|p| p.end_page),
+    };
+    let divider_page_nums: HashMap<NodeId, usize> = match compiled {
+        Some(diag) => diag
+            .special_pages
+            .iter()
+            .filter(|m| m.kind == SpecialPageKind::DividerPage)
+            .filter_map(|m| m.node_id.map(|id| (id, m.page)))
+            .collect(),
+        None => estimated_positions
+            .map(|p| p.divider_pages.clone())
+            .unwrap_or_default(),
+    };
+    let added_page_nums: HashMap<String, usize> = match compiled {
+        Some(diag) => diag
+            .special_pages
+            .iter()
+            .filter(|m| m.kind == SpecialPageKind::AddedPage)
+            .filter_map(|m| m.added_page_id.as_ref().map(|id| (id.clone(), m.page)))
+            .collect(),
+        None => estimated_positions
+            .map(|p| p.added_pages.clone())
+            .unwrap_or_default(),
+    };
+
+    let layout = &vol.layout;
+    let mut out: Vec<BookPageEntry> = Vec::new();
+
+    out.push(BookPageEntry {
+        key: BookPageKey::FrontBlanks,
+        title: String::new(),
+        subkind: None,
+        level: 0,
+        enabled: true,
+        has_artwork: false,
+        page: None,
+        blank_pages: Some(active_plan.leading_blank_pages),
+        flyleaves: Some(vol.imposition.front_flyleaves),
+        exact,
+        facing: BookPageFacing::None,
+        chapters_after: 0,
+        inactive_reason: None,
+    });
+
+    let push_added_slot = |out: &mut Vec<BookPageEntry>, pos: AddedPagePosition, level: u8| {
+        for page in &layout.added_pages {
+            if page.position != pos {
+                continue;
+            }
+            let page_num = page
+                .enabled
+                .then(|| added_page_nums.get(&page.id).copied())
+                .flatten();
+            out.push(BookPageEntry {
+                key: BookPageKey::AddedPage {
+                    id: page.id.clone(),
+                },
+                title: page.name.clone(),
+                subkind: Some(page.kind.as_str().to_string()),
+                level,
+                enabled: page.enabled,
+                has_artwork: page.asset_id.is_some(),
+                page: page_num,
+                blank_pages: None,
+                flyleaves: None,
+                exact,
+                facing: facing_for_page(page_num, total_pages, &blank_pages),
+                chapters_after: 0,
+                inactive_reason: None,
+            });
+        }
+    };
+
+    push_added_slot(&mut out, AddedPagePosition::BeforeTitle, 0);
+
+    let tp = layout
+        .include_title_page
+        .then_some(title_page_num)
+        .flatten();
+    out.push(BookPageEntry {
+        key: BookPageKey::TitlePage,
+        title: vol.title.clone(),
+        subkind: None,
+        level: 0,
+        enabled: layout.include_title_page,
+        has_artwork: layout.title_page_asset.is_some(),
+        page: tp,
+        blank_pages: None,
+        flyleaves: None,
+        exact,
+        facing: facing_for_page(tp, total_pages, &blank_pages),
+        chapters_after: 0,
+        inactive_reason: None,
+    });
+
+    push_added_slot(&mut out, AddedPagePosition::AfterTitle, 0);
+    push_added_slot(&mut out, AddedPagePosition::BeforeContents, 0);
+
+    let cp = vol.toc.enabled.then_some(contents_page_num).flatten();
+    out.push(BookPageEntry {
+        key: BookPageKey::ContentsPage,
+        title: vol.toc.title.clone(),
+        subkind: None,
+        level: 0,
+        enabled: vol.toc.enabled,
+        has_artwork: false,
+        page: cp,
+        blank_pages: None,
+        flyleaves: None,
+        exact,
+        facing: facing_for_page(cp, total_pages, &blank_pages),
+        chapters_after: 0,
+        inactive_reason: None,
+    });
+
+    push_added_slot(&mut out, AddedPagePosition::AfterContents, 0);
+
+    // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
+    // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
+    let node_map = work.node_map();
+    let ancestors_map = work.ancestor_containers_map();
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
+    let max_container_depth = nodes
+        .iter()
+        .map(|(_, trail)| trail.len())
+        .max()
+        .unwrap_or(0)
+        .min(2);
+
+    let mut active: &[(NodeId, &str)] = &[];
+    let mut emitted_dividers: HashSet<NodeId> = HashSet::new();
+    for (_node, trail) in &nodes {
+        let anc = &trail[..trail.len().min(max_container_depth)];
+        let common = active
+            .iter()
+            .zip(anc)
+            .take_while(|(a, b)| a.0 == b.0)
+            .count();
+        for (lvl_idx, (anc_id, title)) in anc.iter().enumerate().skip(common) {
+            if continued_containers.contains(anc_id) {
+                continue;
+            }
+            emitted_dividers.insert(*anc_id);
+            let level = (lvl_idx + 1) as u8;
+            let div_page = divider_page_nums.get(anc_id).copied();
+            let subkind = node_map
+                .get(anc_id)
+                .map(|n| node_kind_str(n.kind).to_string());
+            out.push(BookPageEntry {
+                key: BookPageKey::DividerPage { node_id: *anc_id },
+                title: (*title).to_string(),
+                subkind,
+                level,
+                enabled: true,
+                has_artwork: layout.divider_page_assets.contains_key(anc_id),
+                page: div_page,
+                blank_pages: None,
+                flyleaves: None,
+                exact,
+                facing: facing_for_page(div_page, total_pages, &blank_pages),
+                chapters_after: 0,
+                inactive_reason: None,
+            });
+            push_added_slot(
+                &mut out,
+                AddedPagePosition::AfterDivider { node_id: *anc_id },
+                level,
+            );
+        }
+        active = anc;
+        if let Some(last) = out.last_mut() {
+            last.chapters_after = last.chapters_after.saturating_add(1);
+        }
+    }
+
+    // Keep any `AfterDivider` inserts whose target divider does not print in this volume
+    // visible as explicitly inactive entries so they are never silently hidden from callers.
+    for page in &layout.added_pages {
+        if let AddedPagePosition::AfterDivider { node_id } = page.position
+            && !emitted_dividers.contains(&node_id)
+        {
+            let reason = if continued_containers.contains(&node_id) {
+                BookPageInactiveReason::DividerContinued
+            } else {
+                BookPageInactiveReason::DividerNotInVolume
+            };
+            out.push(BookPageEntry {
+                key: BookPageKey::AddedPage {
+                    id: page.id.clone(),
+                },
+                title: page.name.clone(),
+                subkind: Some(page.kind.as_str().to_string()),
+                level: 1,
+                enabled: false,
+                has_artwork: page.asset_id.is_some(),
+                page: None,
+                blank_pages: None,
+                flyleaves: None,
+                exact,
+                facing: BookPageFacing::None,
+                chapters_after: 0,
+                inactive_reason: Some(reason),
+            });
+        }
+    }
+
+    push_added_slot(&mut out, AddedPagePosition::BeforeEnd, 0);
+
+    let end_lines = crate::typeset::resolve_end_page_lines_for_work(work, vol);
+    let ep = layout.include_end_page.then_some(end_page_num).flatten();
+    out.push(BookPageEntry {
+        key: BookPageKey::EndPage,
+        title: end_lines.title,
+        subkind: None,
+        level: 0,
+        enabled: layout.include_end_page,
+        has_artwork: layout.end_page_asset.is_some(),
+        page: ep,
+        blank_pages: None,
+        flyleaves: None,
+        exact,
+        facing: facing_for_page(ep, total_pages, &blank_pages),
+        chapters_after: 0,
+        inactive_reason: None,
+    });
+
+    out.push(BookPageEntry {
+        key: BookPageKey::TrailingBlanks,
+        title: String::new(),
+        subkind: None,
+        level: 0,
+        enabled: true,
+        has_artwork: false,
+        page: None,
+        blank_pages: Some(active_plan.trailing_blank_pages),
+        flyleaves: Some(vol.imposition.back_flyleaves),
+        exact,
+        facing: BookPageFacing::None,
+        chapters_after: 0,
+        inactive_reason: None,
+    });
+
+    out
+}
+
+/// TOC entries of a compiled volume with the exact page each divider, listed added page, and
+/// chapter starts on, from the same walk `estimate_volume_pagination` uses, so both previews
+/// list identical entries.
 pub fn build_compiled_toc_preview(
     work: &Work,
     vol: &PhysicalBook,
@@ -1388,6 +2014,12 @@ pub fn build_compiled_toc_preview(
         .filter(|p| p.kind == SpecialPageKind::DividerPage)
         .filter_map(|p| p.node_id.map(|id| (id, p.page)))
         .collect();
+    let added_page_pages: HashMap<&str, usize> = diagnostics
+        .special_pages
+        .iter()
+        .filter(|p| p.kind == SpecialPageKind::AddedPage)
+        .filter_map(|p| p.added_page_id.as_deref().map(|id| (id, p.page)))
+        .collect();
     let chapter_pages: HashMap<NodeId, usize> = diagnostics
         .chapters
         .iter()
@@ -1397,6 +2029,8 @@ pub fn build_compiled_toc_preview(
         &nodes,
         vol.toc.depth,
         continued_containers,
+        &vol.layout.added_pages,
+        &added_page_pages,
         true,
         |anchor| match anchor {
             TocAnchor::Divider(id) => divider_pages.get(&id).copied(),

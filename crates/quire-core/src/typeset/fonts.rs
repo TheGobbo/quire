@@ -12,13 +12,13 @@ use zip::ZipArchive;
 use crate::diagnostics::{StructuredWarning, classify_warning};
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
-    AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec,
-    LiteraryNode, PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
+    AddedPageKind, AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline,
+    LayoutSpec, LiteraryNode, PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
     image_source_caption, is_cjk_traditionally_vertical_language, is_rtl_language,
     primary_lang_subtag,
 };
 
-use super::markup::{escape_typst_string, resolve_end_page_lines};
+use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
 
 /// Face identity tracked per `(family_lower, FontVariant, is_variable)` for tier shadowing and
 /// portable `.quire` font coverage checks.
@@ -1106,11 +1106,28 @@ pub(super) fn collect_content_warnings(
             }
         }
         if layout.include_end_page && layout.end_page_asset.is_none() {
-            let (end_title, end_sub) = resolve_end_page_lines(book);
-            scan.scan_str(&end_title, false);
-            if let Some(ref sub) = end_sub {
+            let end_lines = resolve_end_page_lines_for_work(work, book);
+            scan.scan_str(&end_lines.title, false);
+            if let Some(ref sub) = end_lines.subtitle {
                 scan.scan_str(sub, false);
             }
+        }
+    }
+    for page in &layout.added_pages {
+        if !page.enabled {
+            continue;
+        }
+        if page.kind != AddedPageKind::BlankLeaf {
+            scan.scan_str(&page.name, false);
+        }
+        if let Some(ref h) = page.heading {
+            scan.scan_str(h, false);
+        }
+        if let Some(ref b) = page.text {
+            scan.scan_str(b, false);
+        }
+        if let Some(ref s) = page.source {
+            scan.scan_str(s, false);
         }
     }
 

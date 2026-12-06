@@ -289,7 +289,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<EditTextMcpArgs>(
             "edit_text",
-            "Edit a block (`edit_block`: plain text or lossless canonical `format: \"markup\"` with `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`, plus optional semantic `align`: `inherit`|`left`|`center`|`right`; plain `text` displays footnotes as ` [...]` and edits strictly inside `[...]` preserve `<fn>`, while crossing formatting/ruby/bracket boundaries flattens them with a warning unless `format: \"markup\"` is used; editing a source caption masked by an active `caption_override` or a hidden image succeeds with a warning), delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules` limits the pass to some rules). Find/replace and smart typography also rewrite active non-empty `caption_override` entries on visible images, skip masked or hidden image captions symmetrically, and reject `caption_override` replacements exceeding the caption length limit on both dry-run and apply. Reports carry true totals (`replacements`, or `substitutions` plus `by_rule`), `by_node` counts in reading order, and `samples`: changed blocks with every change in context (`segments`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit }`; `samples_total` is how many the window selects from.",
+            "Edit a block (`edit_block`: plain text or lossless canonical `format: \"markup\"` with `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`, plus optional semantic `align`: `inherit`|`left`|`center`|`right`; plain `text` displays footnotes as ` [...]` and edits strictly inside `[...]` preserve `<fn>`, while crossing formatting/ruby/bracket boundaries flattens them with a warning unless `format: \"markup\"` is used; newlines in plain mode are rejected with `plain_newline_unsupported`; editing a source caption masked by an active `caption_override` or a hidden image succeeds with a warning), delete one or multiple boilerplate blocks (`delete_block`/`delete_blocks`), run find/replace (`dry_run`, `include_titles`, `whole_word`, `skip`, `only`), or run craft smart-typography cleanup (`dry_run: true` previews; `rules`, `skip`, `only` filter changes). Find/replace and smart typography also rewrite active non-empty `caption_override` entries on visible images, skip masked or hidden image captions symmetrically, and reject oversized block or caption replacements on both dry-run and apply. Reports carry true totals (`replacements`, or `substitutions` plus `by_rule` and `first_sample_by_rule`), `by_node` counts in reading order (`is_container` marks parent sums), and `samples`: changed blocks with every change in context (`segments` with `ordinal`/`plain_start`/`plain_end`/`marks`, `location_kind`, `count`, `rules`). Page samples per chapter with `samples: { node_id, offset, limit, block_start, block_end }`.",
         ),
         tool_def::<EmptyArgs>(
             "undo",
@@ -306,7 +306,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<ReplaceBookAssetMcpArgs>(
             "replace_book_asset",
-            "Replace an existing book illustration asset in the active EPUB project with updated PNG, JPEG, WebP, GIF, or SVG bytes (full Undo/Redo and live DPI recomputation). Over stdio pass `path` or `base64_data`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` (host `path` is disabled over HTTP).",
+            "Replace one book illustration asset (`asset_id` + input) or run a staged multi-illustration batch (`batch_action`: `stage`, `apply`, `discard`) from either a `.zip` archive or `files` list, applying matched replacements in one undo step with live DPI recomputation and `expected_state_version` guard. Over stdio pass `path` or `base64_data`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` (host `path` is disabled over HTTP).",
         ),
         tool_def::<ExportBookAssetsZipMcpArgs>(
             "export_book_assets_zip",
@@ -314,7 +314,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<SetTypographyMcpArgs>(
             "set_typography",
-            "Update a physical volume's typography and craft layout settings. Returns the full updated VolumeSettingsView. Unknown fields are strictly rejected.",
+            "Update a physical volume's typography, book pages (`added_pages`), and craft layout settings, or preview estimated page/blank impact with `dry_run: true` and optional `expected_state_version`. Returns the full updated VolumeSettingsView (or TypographyPreviewReport on dry_run). Unknown fields are strictly rejected.",
         ),
         tool_def::<SetImpositionMcpArgs>(
             "set_imposition",
@@ -326,7 +326,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<PreviewChapterMcpArgs>(
             "preview_chapter",
-            "Fast single-chapter or named special-page (`page_kind`: `title_page`, `divider_page`, `end_page`) preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
+            "Fast single-chapter or named special-page (`page_kind`: `title_page`, `divider_page`, `end_page`, or `added_page` with `added_page_id`) preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
         ),
         tool_def::<CompileBookMcpArgs>(
             "compile_book",

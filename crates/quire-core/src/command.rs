@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, StructuredWarning};
 use crate::edit::{
-    BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
-    ReplaceReport, SampleWindow, SmartRule, SmartTypographyOptions, TextFormat,
+    BlockAlignPatch, ChangeOccurrence, ChapterView, EditBlockResult, ReadChapterOptions,
+    ReplaceOptions, ReplaceReport, SampleWindow, SmartRule, SmartTypographyOptions, TextFormat,
     TypographyCleanReport,
 };
 use crate::error::SessionError;
-use crate::images::ImageDiagnostic;
+use crate::images::{
+    AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
+};
 use crate::impose::{
     ImposedResult, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec,
     preview_imposition,
@@ -20,7 +22,7 @@ use crate::impose::{
 use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
 use crate::session::{
     ImpositionPatch, NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
-    UndoReport, VolumeSettingsView,
+    TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use crate::structure::{PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate};
 use crate::trace::DiagnosticBundle;
@@ -270,6 +272,24 @@ pub struct ReplaceBookAssetCommand {
     pub volume_id: Option<u32>,
 }
 
+#[derive(Debug, Clone)]
+pub struct StageBookAssetBatchCommand {
+    pub payload: AssetBatchPayload,
+    pub volume_id: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApplyBookAssetBatchCommand {
+    pub batch_id: String,
+    pub selected_asset_ids: Option<Vec<AssetId>>,
+    pub expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DiscardBookAssetBatchCommand {
+    pub batch_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -279,6 +299,12 @@ pub struct SetTypographyArgs {
     pub volume_id: u32,
     #[serde(default)]
     pub patch: TypographyPatch,
+    /// Preview page-count, sheet, blank, and book-pages impact without mutating state (`BP-6`).
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Optional optimistic lock matching `state_version` (`StalePreview` on mismatch).
+    #[serde(default)]
+    pub expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,9 +379,12 @@ pub struct PreviewChapterArgs {
     pub allow_unassigned: bool,
     #[serde(default)]
     pub format: PreviewFormat,
-    /// Optional named special-page selector (`title_page`, `divider_page`, `end_page`).
+    /// Optional named special-page selector (`title_page`, `divider_page`, `added_page`, `end_page`).
     #[serde(default)]
     pub page_kind: Option<PreviewPageKind>,
+    /// Required when `page_kind == "added_page"`: ID of the user-added binder page to preview (`BP-5`).
+    #[serde(default)]
+    pub added_page_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -628,6 +657,12 @@ pub struct EditTextMcpArgs {
     /// Which changed items to return as samples (default: first 20 of the scope).
     #[serde(default)]
     pub samples: Option<SampleWindow>,
+    /// Specific change occurrences to exclude from `replace` or `smart_typography` (`ED-1`).
+    #[serde(default)]
+    pub skip: Option<Vec<ChangeOccurrence>>,
+    /// Apply ONLY these specific change occurrences in `replace` or `smart_typography` (`ED-1`).
+    #[serde(default)]
+    pub only: Option<Vec<ChangeOccurrence>>,
     /// Preview `replace` or `smart_typography` diffs without modifying text (default: `false`).
     #[serde(default)]
     pub dry_run: Option<bool>,
@@ -654,6 +689,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("include_titles", args.include_titles.is_some()),
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
+                        ("skip", args.skip.is_some()),
+                        ("only", args.only.is_some()),
                         ("dry_run", args.dry_run.is_some()),
                         (
                             "expected_state_version",
@@ -703,6 +740,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("include_titles", args.include_titles.is_some()),
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
+                        ("skip", args.skip.is_some()),
+                        ("only", args.only.is_some()),
                         ("dry_run", args.dry_run.is_some()),
                         (
                             "expected_state_version",
@@ -739,6 +778,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("include_titles", args.include_titles.is_some()),
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
+                        ("skip", args.skip.is_some()),
+                        ("only", args.only.is_some()),
                         ("dry_run", args.dry_run.is_some()),
                         (
                             "expected_state_version",
@@ -785,6 +826,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         include_titles: args.include_titles.unwrap_or(false),
                         whole_word: args.whole_word.unwrap_or(false),
                         samples: args.samples.unwrap_or_default(),
+                        skip: args.skip,
+                        only: args.only,
                     },
                     dry_run: args.dry_run.unwrap_or(false),
                     expected_state_version: args.expected_state_version,
@@ -812,6 +855,8 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                     options: SmartTypographyOptions {
                         rules: args.rules,
                         samples: args.samples.unwrap_or_default(),
+                        skip: args.skip,
+                        only: args.only,
                     },
                     dry_run: args.dry_run.unwrap_or(false),
                     expected_state_version: args.expected_state_version,
@@ -854,6 +899,9 @@ pub enum CoreCommand {
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
     ReplaceBookAsset(ReplaceBookAssetCommand),
+    StageBookAssetBatch(StageBookAssetBatchCommand),
+    ApplyBookAssetBatch(ApplyBookAssetBatchCommand),
+    DiscardBookAssetBatch(DiscardBookAssetBatchCommand),
     ExportBookAssetsZip,
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
@@ -902,6 +950,12 @@ pub enum CoreOutput {
         spec: ImageSpec,
     },
     BookAssetReplaced(ImageDiagnostic),
+    BookAssetBatchStaged(AssetBatchStageReport),
+    BookAssetBatchApplied(AssetBatchApplyReport),
+    BookAssetBatchDiscarded {
+        discarded: bool,
+    },
+    TypographyPreview(Box<TypographyPreviewReport>),
     BookAssetsZip {
         zip_bytes: Vec<u8>,
         asset_count: usize,
@@ -1128,6 +1182,19 @@ impl QuireSession {
                     args.volume_id,
                 )?,
             )),
+            CoreCommand::StageBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchStaged(
+                self.stage_book_asset_batch(args.payload, args.volume_id)?,
+            )),
+            CoreCommand::ApplyBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchApplied(
+                self.apply_book_asset_batch(
+                    &args.batch_id,
+                    args.selected_asset_ids.as_deref(),
+                    args.expected_state_version,
+                )?,
+            )),
+            CoreCommand::DiscardBookAssetBatch(args) => Ok(CoreOutput::BookAssetBatchDiscarded {
+                discarded: self.discard_book_asset_batch(args.batch_id.as_deref()),
+            }),
             CoreCommand::ExportBookAssetsZip => {
                 let zip_bytes = self.export_book_assets_zip()?;
                 let asset_count = self
@@ -1142,9 +1209,23 @@ impl QuireSession {
             }
             CoreCommand::SetTypography(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                Ok(CoreOutput::VolumeSettings(Box::new(
-                    self.set_typography(vid, args.patch)?,
-                )))
+                if args.dry_run {
+                    Ok(CoreOutput::TypographyPreview(Box::new(
+                        self.preview_typography_impact(
+                            vid,
+                            args.patch,
+                            args.expected_state_version,
+                        )?,
+                    )))
+                } else {
+                    Ok(CoreOutput::VolumeSettings(Box::new(
+                        self.set_typography_with_version(
+                            vid,
+                            args.patch,
+                            args.expected_state_version,
+                        )?,
+                    )))
+                }
             }
             CoreCommand::SetImposition(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
@@ -1165,7 +1246,7 @@ impl QuireSession {
             CoreCommand::PreviewChapter(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::ChapterPreview(
-                    self.preview_chapter_with_page_kind(
+                    self.preview_chapter_with_selector(
                         vid,
                         args.node_id,
                         args.max_pages,
@@ -1173,6 +1254,7 @@ impl QuireSession {
                         args.allow_unassigned,
                         args.format,
                         args.page_kind,
+                        args.added_page_id.as_deref(),
                     )?,
                 ))
             }

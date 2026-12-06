@@ -14,9 +14,9 @@ use typst::visualize::SvgImage;
 use typst::{Library, LibraryExt, World};
 
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment, ImagePlacement,
-    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming,
-    PhysicalBook, Work, image_source_caption,
+    AddedPagePosition, Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment,
+    ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
+    PageArtworkFraming, PhysicalBook, Work, image_source_caption,
 };
 
 const MM_PER_INCH: f64 = 25.4;
@@ -103,6 +103,7 @@ pub enum ImageRole {
     TitlePage,
     DividerPage,
     EndPage,
+    AddedPage,
     SceneBreak,
     DropCap,
 }
@@ -116,6 +117,10 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub node_id: Option<NodeId>,
+    /// The added page's stable ID when `role == ImageRole::AddedPage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub added_page_id: Option<String>,
     /// Reading-order literary node IDs where this book illustration is referenced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
@@ -177,6 +182,116 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub limits: Option<ImageLimits>,
+}
+
+/// Per-row outcome computed by the core during staged batch illustration replacement (`IL-R2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AssetBatchRowStatus {
+    Matched,
+    Unchanged,
+    TooLarge,
+    Unreadable,
+    Ambiguous,
+    Unmatched,
+}
+
+/// One incoming file evaluated against the book's illustrations during `stage_book_asset_batch`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchRow {
+    pub index: usize,
+    /// Sanitized display filename (control and bidi-control chars stripped, capped at 128 chars).
+    pub filename: String,
+    pub status: AssetBatchRowStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub matched_asset_id: Option<AssetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub matched_export_name: Option<String>,
+    pub size_bytes: usize,
+    /// Signed byte delta (`new_bytes - existing_bytes`) for `matched` rows, else `0`.
+    pub size_delta_bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub height_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_before: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_before: Option<DpiSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_after: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_after: Option<DpiSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub mime: Option<String>,
+}
+
+/// Summary and per-row report returned by `stage_book_asset_batch` (`IL-R2`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchStageReport {
+    pub batch_id: String,
+    pub volume_id: u32,
+    pub state_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_zip_name: Option<String>,
+    pub total_files: usize,
+    pub matched_count: usize,
+    pub unchanged_count: usize,
+    pub too_large_count: usize,
+    pub unreadable_count: usize,
+    pub ambiguous_count: usize,
+    pub unmatched_count: usize,
+    pub unmatched_omitted: usize,
+    /// Remaining project archive headroom (bytes) before applying any row in this batch.
+    pub project_headroom_bytes: i64,
+    /// Aggregate byte delta across all `matched` rows in this batch.
+    pub projected_delta_bytes: i64,
+    /// Non-zero when applying all `matched` rows would exceed the maximum project archive budget.
+    pub over_limit_bytes: usize,
+    pub rows: Vec<AssetBatchRow>,
+}
+
+/// Result returned by `apply_book_asset_batch` (`IL-R2`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchApplyReport {
+    pub replaced_count: usize,
+    pub replaced_asset_ids: Vec<AssetId>,
+    pub diagnostics: Vec<ImageDiagnostic>,
+    pub state_version: u64,
+}
+
+/// One loose file passed into `stage_book_asset_batch`.
+#[derive(Debug, Clone)]
+pub struct StagedBatchFileInput {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub mime: Option<String>,
+    /// Optional pre-read file size when a client skipped reading an oversized file (> 64 MiB).
+    pub declared_size_bytes: Option<usize>,
+}
+
+/// Input payload accepted by `stage_book_asset_batch`: either one unopened ZIP or loose files.
+#[derive(Debug, Clone)]
+pub enum AssetBatchPayload {
+    Zip {
+        filename: Option<String>,
+        bytes: Vec<u8>,
+    },
+    Files(Vec<StagedBatchFileInput>),
 }
 
 /// Validated intrinsic dimensions: exact raster pixels, or SVG viewport units.
@@ -786,9 +901,12 @@ pub fn image_mime_to_ext(mime: &str) -> &'static str {
     }
 }
 
-/// Validates image bytes and normalizes their MIME type to a canonical value matching the
-/// decoded payload (PNG, JPEG, GIF, WebP, or SVG).
-pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static str, String> {
+/// Validates image bytes, sniffs canonical MIME from content (never trusting extension/MIME
+/// alone), enforces `MAX_IMAGE_ASSET_BYTES`, and decodes intrinsic dimensions in one pass (`BP-11`).
+pub fn validate_and_decode_image_asset(
+    mime_hint: &str,
+    bytes: &[u8],
+) -> Result<(&'static str, ImageIntrinsicDims), String> {
     if bytes.is_empty() {
         return Err("empty image file (0 bytes)".into());
     }
@@ -811,13 +929,17 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
                 ));
             }
         };
-        validate_image_bytes(canonical, bytes)?;
-        return Ok(canonical);
+        let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+        return Ok((canonical, dims));
+    }
+    if looks_like_svg_bytes(bytes) {
+        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
+        return Ok(("image/svg+xml", dims));
     }
     let clean_hint = sanitize_mime_type(mime_hint, bytes);
     if clean_hint == "image/svg+xml" {
-        validate_image_bytes("image/svg+xml", bytes)?;
-        return Ok("image/svg+xml");
+        let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
+        return Ok(("image/svg+xml", dims));
     }
     if clean_hint == "application/octet-stream" {
         let looks_like_markup = std::str::from_utf8(bytes).ok().is_some_and(|s| {
@@ -826,21 +948,30 @@ pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static st
                 .starts_with('<')
         });
         if looks_like_markup {
-            validate_svg_text(bytes)?;
-            return Ok("image/svg+xml");
+            let dims = validate_image_intrinsic_dims("image/svg+xml", bytes)?;
+            return Ok(("image/svg+xml", dims));
         }
     }
-    validate_image_bytes(&clean_hint, bytes)?;
-    match clean_hint.as_str() {
-        "image/png" => Ok("image/png"),
-        "image/jpeg" | "image/jpg" => Ok("image/jpeg"),
-        "image/gif" => Ok("image/gif"),
-        "image/webp" => Ok("image/webp"),
-        "image/svg+xml" => Ok("image/svg+xml"),
-        other => Err(format!(
-            "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
-        )),
-    }
+    let canonical = match clean_hint.as_str() {
+        "image/png" => "image/png",
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        "image/svg+xml" => "image/svg+xml",
+        other => {
+            return Err(format!(
+                "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
+            ));
+        }
+    };
+    let dims = validate_image_intrinsic_dims(canonical, bytes)?;
+    Ok((canonical, dims))
+}
+
+/// Validates image bytes and normalizes their MIME type to a canonical value matching the
+/// decoded payload (PNG, JPEG, GIF, WebP, or SVG).
+pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static str, String> {
+    validate_and_decode_image_asset(mime_hint, bytes).map(|(mime, _)| mime)
 }
 
 /// Empty virtual Typst `World` used solely to parse SVGs through Typst's exact `usvg` + linked-image
@@ -928,10 +1059,6 @@ fn validate_svg_dimensions(bytes: &[u8]) -> Result<(f64, f64), String> {
     Ok(dims)
 }
 
-fn validate_svg_text(bytes: &[u8]) -> Result<(), String> {
-    validate_svg_dimensions(bytes).map(|_| ())
-}
-
 /// Validates image bytes and returns their intrinsic dimensions (exact raster pixel dimensions or
 /// SVG viewport size).
 pub fn validate_image_intrinsic_dims(
@@ -990,6 +1117,7 @@ pub fn inspect_image_with_caption(
     let base = ImageDiagnostic {
         role: ImageRole::Illustration,
         node_id: None,
+        added_page_id: None,
         used_in_node_ids: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
@@ -1320,6 +1448,7 @@ pub fn inspect_layout_artwork(
     let inspect_page = |out: &mut Vec<ImageDiagnostic>,
                         role: ImageRole,
                         node_id: Option<NodeId>,
+                        added_page_id: Option<String>,
                         asset_id: &AssetId,
                         framing: &PageArtworkFraming| {
         if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
@@ -1327,6 +1456,7 @@ pub fn inspect_layout_artwork(
             out.push(inspect_artwork(
                 role,
                 node_id,
+                added_page_id,
                 asset_id,
                 asset,
                 ImagePlacement::FullPagePlate,
@@ -1357,15 +1487,22 @@ pub fn inspect_layout_artwork(
             &mut out,
             ImageRole::TitlePage,
             None,
+            None,
             aid,
             &layout.title_page_framing,
         );
     }
 
-    if !layout.divider_page_assets.is_empty() {
+    let need_dividers = !layout.divider_page_assets.is_empty()
+        || layout.added_pages.iter().any(|p| {
+            p.enabled
+                && p.asset_id.is_some()
+                && matches!(p.position, AddedPagePosition::AfterDivider { .. })
+        });
+    let mut seen_dividers: HashSet<NodeId> = HashSet::new();
+    if need_dividers {
         let ancestors_map = work.ancestor_containers_map();
         let mut dividers: Vec<NodeId> = Vec::new();
-        let mut seen_dividers: HashSet<NodeId> = HashSet::new();
         for node in nodes {
             if let Some(ancestors) = ancestors_map.get(&node.id) {
                 for &(cid, _) in ancestors.iter().take(2) {
@@ -1382,7 +1519,14 @@ pub fn inspect_layout_artwork(
                     .divider_page_framings
                     .get(&cid)
                     .unwrap_or(&default_framing);
-                inspect_page(&mut out, ImageRole::DividerPage, Some(cid), aid, framing);
+                inspect_page(
+                    &mut out,
+                    ImageRole::DividerPage,
+                    Some(cid),
+                    None,
+                    aid,
+                    framing,
+                );
             }
         }
     }
@@ -1394,9 +1538,30 @@ pub fn inspect_layout_artwork(
             &mut out,
             ImageRole::EndPage,
             None,
+            None,
             aid,
             &layout.end_page_framing,
         );
+    }
+
+    for page in &layout.added_pages {
+        if page.enabled
+            && let Some(aid) = &page.asset_id
+        {
+            if let AddedPagePosition::AfterDivider { node_id } = page.position
+                && !seen_dividers.contains(&node_id)
+            {
+                continue;
+            }
+            inspect_page(
+                &mut out,
+                ImageRole::AddedPage,
+                None,
+                Some(page.id.clone()),
+                aid,
+                &page.framing,
+            );
+        }
     }
 
     let mut inspect = |role: ImageRole,
@@ -1406,7 +1571,7 @@ pub fn inspect_layout_artwork(
                        target: &dyn Fn(u32, u32) -> (f64, f64)| {
         if let Some(asset) = resolve_asset(asset_id, &work.assets, extra_assets) {
             out.push(inspect_artwork(
-                role, node_id, asset_id, asset, placement, None, target,
+                role, node_id, None, asset_id, asset, placement, None, target,
             ));
         }
     };
@@ -1476,9 +1641,11 @@ pub fn inspect_layout_artwork(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn inspect_artwork(
     role: ImageRole,
     node_id: Option<NodeId>,
+    added_page_id: Option<String>,
     asset_id: &AssetId,
     asset: &Asset,
     placement: ImagePlacement,
@@ -1493,6 +1660,7 @@ fn inspect_artwork(
     let base = ImageDiagnostic {
         role,
         node_id,
+        added_page_id,
         used_in_node_ids: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
@@ -1542,7 +1710,10 @@ fn inspect_artwork(
         };
         let px_200 = |mm: f64| (mm / MM_PER_INCH * 200.0).ceil();
         let advice = match role {
-            ImageRole::TitlePage | ImageRole::DividerPage | ImageRole::EndPage => format!(
+            ImageRole::TitlePage
+            | ImageRole::DividerPage
+            | ImageRole::EndPage
+            | ImageRole::AddedPage => format!(
                 "full-page artwork prints at {target_w_mm:.0} x {target_h_mm:.0} mm; use a source of at least {:.0}x{:.0} px (200+ DPI recommended)",
                 px_200(target_w_mm),
                 px_200(target_h_mm),

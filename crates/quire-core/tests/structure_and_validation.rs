@@ -1444,6 +1444,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
                 allow_unassigned: false,
                 format: PreviewFormat::Svg,
                 page_kind: Some(kind),
+                added_page_id: None,
             }))
             .expect("special page preview succeeds");
         let CoreOutput::ChapterPreview(prev) = out else {
@@ -1506,6 +1507,8 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
                 include_titles: false,
                 whole_word: true,
                 samples: SampleWindow::default(),
+                skip: None,
+                only: None,
             },
             true,
         )
@@ -1527,6 +1530,8 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
                 include_titles: false,
                 whole_word: true,
                 samples: SampleWindow::default(),
+                skip: None,
+                only: None,
             },
             dry_run: false,
             expected_state_version: Some(dry_ver),
@@ -1814,6 +1819,7 @@ fn wave1a_audit_regression_invariants() {
             allow_unassigned: false,
             format: PreviewFormat::Svg,
             page_kind: Some(PreviewPageKind::DividerPage),
+            added_page_id: None,
         }))
         .err()
         .expect("continued container in Volume 2 must not render a divider page");
@@ -1828,6 +1834,7 @@ fn wave1a_audit_regression_invariants() {
             allow_unassigned: false,
             format: PreviewFormat::Svg,
             page_kind: Some(PreviewPageKind::TitlePage),
+            added_page_id: None,
         }))
         .err()
         .expect("non-zero page_offset with page_kind must be rejected");
@@ -1875,4 +1882,1317 @@ fn wave1a_audit_regression_invariants() {
             .map(|v| v.estimated_pages)
             .collect::<Vec<_>>()
     );
+}
+
+fn tiny_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut img = image::RgbImage::new(w, h);
+    for p in img.pixels_mut() {
+        *p = image::Rgb(rgb);
+    }
+    let mut out = Vec::new();
+    let mut cur = std::io::Cursor::new(&mut out);
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut cur, image::ImageFormat::Png)
+        .expect("encode png");
+    out
+}
+
+fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut buf = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    buf
+}
+
+#[test]
+fn wave2a_illustrations_batch_replace_zip_loose_undo_headroom_and_bp11() {
+    use quire_core::error::ErrorCode;
+    use quire_core::images::{
+        AssetBatchPayload, AssetBatchRowStatus, MAX_IMAGE_ASSET_BYTES, StagedBatchFileInput,
+    };
+    use quire_core::model::{AssetId, AssetStore};
+
+    let png_a_old = tiny_png(4, 4, [20, 40, 60]);
+    let png_b_old = tiny_png(4, 4, [60, 40, 20]);
+    let png_c_old = tiny_png(4, 4, [10, 80, 10]);
+    let png_d_old = tiny_png(4, 4, [80, 10, 80]);
+
+    let mut assets = AssetStore::default();
+    assets.insert("plate-a.png", "image/png", png_a_old.clone());
+    assets.insert("plate-b.png", "image/png", png_b_old.clone());
+    assets.insert("plate-c.png", "image/png", png_c_old.clone());
+    assets.insert("plate-d.png", "image/png", png_d_old.clone());
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Illustrated Atlas".into(),
+            authors: vec!["M. Cartographer".into()],
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::Image {
+                    asset_id: AssetId("plate-a.png".into()),
+                    alt: "Plate A".into(),
+                    caption: Some("Plate A".into()),
+                },
+                Block::Image {
+                    asset_id: AssetId("plate-b.png".into()),
+                    alt: "Plate B".into(),
+                    caption: None,
+                },
+                Block::Image {
+                    asset_id: AssetId("plate-c.png".into()),
+                    alt: "Plate C".into(),
+                    caption: None,
+                },
+                Block::Image {
+                    asset_id: AssetId("plate-d.png".into()),
+                    alt: "Plate D".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+
+    let mut session = common::make_session(work, false).unwrap();
+    let imgs = session.inspect_images(1).unwrap();
+    let exp_a = imgs
+        .iter()
+        .find(|d| d.asset_id.0 == "plate-a.png")
+        .and_then(|d| d.export_name.clone())
+        .expect("export_name for plate-a");
+    let exp_b = imgs
+        .iter()
+        .find(|d| d.asset_id.0 == "plate-b.png")
+        .and_then(|d| d.export_name.clone())
+        .expect("export_name for plate-b");
+    let exp_c = imgs
+        .iter()
+        .find(|d| d.asset_id.0 == "plate-c.png")
+        .and_then(|d| d.export_name.clone())
+        .expect("export_name for plate-c");
+    let exp_d = imgs
+        .iter()
+        .find(|d| d.asset_id.0 == "plate-d.png")
+        .and_then(|d| d.export_name.clone())
+        .expect("export_name for plate-d");
+    let exp_b_stem = exp_b.rsplit_once('.').map(|(s, _)| s).unwrap_or(&exp_b);
+
+    let png_a_new = tiny_png(16, 16, [200, 10, 10]);
+    let svg_b_new =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100"/></svg>"#
+            .to_vec();
+    let extra_png = tiny_png(8, 8, [50, 50, 50]);
+
+    let zip_bytes = build_zip(&[
+        ("__MACOSX/._plate-a.png", b"junk"),
+        (".DS_Store", b"junk"),
+        ("Thumbs.db", b"junk"),
+        (&format!("exports/{exp_a}"), &png_a_new),
+        (&format!("exports/{exp_b_stem}.svg"), &svg_b_new),
+        (&format!("exports/{exp_c}"), &png_c_old),
+        (&format!("exports/{exp_d}"), b"not a valid image"),
+        ("exports/unrelated-extra.png", &extra_png),
+    ]);
+
+    // 1. Stage ZIP batch: OS metadata skipped, exact + stem extension match + unchanged + unreadable + unmatched.
+    let staged = session
+        .stage_book_asset_batch(
+            AssetBatchPayload::Zip {
+                filename: Some("plates.zip".into()),
+                bytes: zip_bytes.clone(),
+            },
+            Some(1),
+        )
+        .expect("stage zip batch");
+    assert_eq!(staged.matched_count, 2, "{staged:?}");
+    assert_eq!(staged.unchanged_count, 1, "{staged:?}");
+    assert_eq!(staged.unreadable_count, 1, "{staged:?}");
+    assert_eq!(staged.unmatched_count, 1, "{staged:?}");
+    assert_eq!(staged.over_limit_bytes, 0);
+    let row_a = staged
+        .rows
+        .iter()
+        .find(|r| r.matched_asset_id.as_ref().map(|a| a.0.as_str()) == Some("plate-a.png"))
+        .expect("row for plate-a");
+    assert_eq!(row_a.status, AssetBatchRowStatus::Matched);
+    assert!(row_a.dpi_after.unwrap() > row_a.dpi_before.unwrap());
+    let row_b = staged
+        .rows
+        .iter()
+        .find(|r| r.matched_asset_id.as_ref().map(|a| a.0.as_str()) == Some("plate-b.png"))
+        .expect("row for plate-b");
+    assert_eq!(row_b.status, AssetBatchRowStatus::Matched);
+
+    // 2. StalePreview guard when state changes before apply.
+    let stale_ver = staged.state_version;
+    session
+        .update_node(NodeId(1), Some("Chapter One".into()), None)
+        .unwrap();
+    let stale_err = session
+        .apply_book_asset_batch(&staged.batch_id, None, Some(stale_ver))
+        .expect_err("stale batch apply must fail");
+    assert_eq!(stale_err.code(), ErrorCode::StalePreview);
+
+    // 3. Re-stage and apply all matched in ONE atomic undo step.
+    let staged2 = session
+        .stage_book_asset_batch(
+            AssetBatchPayload::Zip {
+                filename: Some("plates.zip".into()),
+                bytes: zip_bytes,
+            },
+            Some(1),
+        )
+        .unwrap();
+    // Eviction: first batch_id is no longer valid after staging a new batch.
+    assert!(
+        session
+            .apply_book_asset_batch(&staged.batch_id, None, None)
+            .is_err()
+    );
+    let applied = session
+        .apply_book_asset_batch(&staged2.batch_id, None, Some(staged2.state_version))
+        .expect("apply batch");
+    assert_eq!(applied.replaced_count, 2);
+    assert_eq!(
+        session.get_asset(&AssetId("plate-a.png".into())).unwrap().1,
+        png_a_new.as_slice()
+    );
+    assert_eq!(
+        session.get_asset(&AssetId("plate-b.png".into())).unwrap().0,
+        "image/svg+xml"
+    );
+    // Single undo restores BOTH assets and their original MIME/bytes.
+    session.undo().expect("single undo reverts entire batch");
+    assert_eq!(
+        session.get_asset(&AssetId("plate-a.png".into())).unwrap().1,
+        png_a_old.as_slice()
+    );
+    assert_eq!(
+        session.get_asset(&AssetId("plate-b.png".into())).unwrap().0,
+        "image/png"
+    );
+    assert_eq!(
+        session.get_asset(&AssetId("plate-b.png".into())).unwrap().1,
+        png_b_old.as_slice()
+    );
+    // Single redo re-applies BOTH assets.
+    session.redo().expect("single redo re-applies entire batch");
+    assert_eq!(
+        session.get_asset(&AssetId("plate-a.png".into())).unwrap().1,
+        png_a_new.as_slice()
+    );
+    assert_eq!(
+        session.get_asset(&AssetId("plate-b.png".into())).unwrap().0,
+        "image/svg+xml"
+    );
+
+    // 4. Loose files: ambiguous stem collision + too_large short-circuit + discard.
+    let loose = session
+        .stage_book_asset_batch(
+            AssetBatchPayload::Files(vec![
+                StagedBatchFileInput {
+                    filename: format!("{exp_b_stem}.png"),
+                    mime: Some("image/png".into()),
+                    bytes: tiny_png(10, 10, [1, 2, 3]),
+                    declared_size_bytes: None,
+                },
+                StagedBatchFileInput {
+                    filename: format!("{exp_b_stem}.svg"),
+                    mime: Some("image/svg+xml".into()),
+                    bytes: svg_b_new.clone(),
+                    declared_size_bytes: None,
+                },
+                StagedBatchFileInput {
+                    filename: exp_a.clone(),
+                    mime: Some("image/png".into()),
+                    bytes: Vec::new(),
+                    declared_size_bytes: Some(MAX_IMAGE_ASSET_BYTES + 1),
+                },
+            ]),
+            Some(1),
+        )
+        .expect("stage loose files");
+    assert_eq!(loose.ambiguous_count, 2, "{loose:?}");
+    assert_eq!(loose.too_large_count, 1, "{loose:?}");
+    assert!(session.discard_book_asset_batch(Some(&loose.batch_id)));
+    assert!(!session.discard_book_asset_batch(Some(&loose.batch_id)));
+
+    // 5. BP-11: custom asset intake sniffs real MIME over spoofed MIME and rejects corrupt data.
+    let aid = session
+        .add_custom_asset("verso-ornament", "image/jpeg", png_a_new.clone())
+        .expect("sniffed PNG succeeds despite spoofed jpeg mime");
+    assert_eq!(session.get_asset(&aid).unwrap().0, "image/png");
+    assert!(
+        session
+            .add_custom_asset("bad-ornament", "image/png", b"corrupt".to_vec())
+            .is_err()
+    );
+
+    // 6. L4 PDF gating: batch staging fails with UnsupportedForPdf on PDF projects.
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    let mut pdf_sess = QuireSession::new();
+    pdf_sess.import_pdf(Some("sheet.pdf"), pdf_bytes).unwrap();
+    let pdf_err = pdf_sess
+        .stage_book_asset_batch(AssetBatchPayload::Files(Vec::new()), Some(1))
+        .expect_err("batch replace must be blocked on PDF");
+    assert_eq!(pdf_err.code(), ErrorCode::UnsupportedForPdf);
+}
+
+#[test]
+fn wave2a_book_pages_sequence_end_page_locales_added_pages_and_dry_run() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::command::{CoreCommand, CoreOutput, PreviewChapterArgs};
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::error::ErrorCode;
+    use quire_core::model::{
+        AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, PageArtworkFraming,
+    };
+    use quire_core::session::TypographyPatch;
+    use quire_core::structure::BookPageKey;
+    use quire_core::typeset::{PreviewFormat, PreviewPageKind};
+
+    // 1. Localized end-page defaults across supported locales (BP-3, BP-10).
+    for (lang, expected_prefix) in [
+        ("en", "End of "),
+        ("pt-BR", "Fim de "),
+        ("es", "Fin de "),
+        ("fr", "Fin de "),
+        ("de", "Ende von "),
+    ] {
+        let mut work = make_flat_work(2, 40);
+        work.metadata.language = Some(lang.into());
+        work.metadata.title = "Chronicle".into();
+        let sess = common::make_session(work, false).unwrap();
+        let view = sess.get_volume_settings(1).unwrap();
+        let end_lines = view
+            .end_page_lines
+            .as_ref()
+            .expect("end_page_lines present on EPUB volume");
+        assert!(
+            end_lines.title.starts_with(expected_prefix),
+            "lang {lang}: got {:?}",
+            end_lines.title
+        );
+    }
+
+    // 2. Structured work with Part I + Part II, TOC enabled, added pages in multiple slots,
+    //    dry-run impact preview, live AddedPage SVG preview, full compile, and .quire round-trip.
+    let mut work = make_flat_work(2, 120);
+    work.metadata.title = "Book of Crafts".into();
+    let mut sess = common::make_session(work, true).unwrap();
+    let part1 = sess
+        .group_literary(NodeKind::Part, "Part One".into(), &[NodeId(1)])
+        .unwrap();
+    let _part2 = sess
+        .group_literary(NodeKind::Part, "Part Two".into(), &[NodeId(2)])
+        .unwrap();
+    let art_id = sess
+        .add_custom_asset("frontispiece", "image/png", tiny_png(64, 96, [40, 60, 80]))
+        .unwrap();
+
+    let added = vec![
+        AddedPage {
+            id: "half-title".into(),
+            kind: AddedPageKind::HalfTitle,
+            position: AddedPagePosition::BeforeTitle,
+            starts_on: AddedPageStart::Recto,
+            name: String::new(),
+            heading: Some("Book of Crafts".into()),
+            text: None,
+            source: None,
+            asset_id: None,
+            framing: PageArtworkFraming::default(),
+            list_in_contents: false,
+            enabled: true,
+        },
+        AddedPage {
+            id: "verso-credits".into(),
+            kind: AddedPageKind::Credits,
+            position: AddedPagePosition::AfterTitle,
+            starts_on: AddedPageStart::NextPage,
+            name: "Copyright".into(),
+            heading: Some("Colophon".into()),
+            text: Some("Set in Liberation Serif.\nPrinted in the bindery.".into()),
+            source: None,
+            asset_id: None,
+            framing: PageArtworkFraming::default(),
+            list_in_contents: false,
+            enabled: true,
+        },
+        AddedPage {
+            id: "dedication-1".into(),
+            kind: AddedPageKind::Dedication,
+            position: AddedPagePosition::AfterContents,
+            starts_on: AddedPageStart::Recto,
+            name: String::new(),
+            heading: None,
+            text: Some("For the binders.".into()),
+            source: None,
+            asset_id: None,
+            framing: PageArtworkFraming::default(),
+            list_in_contents: true,
+            enabled: true,
+        },
+        AddedPage {
+            id: "epigraph-art".into(),
+            kind: AddedPageKind::Epigraph,
+            position: AddedPagePosition::AfterDivider { node_id: part1 },
+            starts_on: AddedPageStart::Recto,
+            name: "Frontispiece".into(),
+            heading: None,
+            text: Some("Craft endures.".into()),
+            source: Some("Old Proverb".into()),
+            asset_id: Some(art_id),
+            framing: PageArtworkFraming::default(),
+            list_in_contents: false,
+            enabled: true,
+        },
+        AddedPage {
+            id: "blank-before-end".into(),
+            kind: AddedPageKind::BlankLeaf,
+            position: AddedPagePosition::BeforeEnd,
+            starts_on: AddedPageStart::NextPage,
+            name: String::new(),
+            heading: None,
+            text: None,
+            source: None,
+            asset_id: None,
+            framing: PageArtworkFraming::default(),
+            list_in_contents: false,
+            enabled: true,
+        },
+    ];
+
+    let patch = TypographyPatch {
+        toc: Some(quire_core::session::TocPatch {
+            enabled: Some(true),
+            ..Default::default()
+        }),
+        include_end_page: Some(true),
+        added_pages: Some(added.clone()),
+        ..Default::default()
+    };
+
+    // Dry-run impact preview (BP-6) does not mutate state.
+    let v_before = sess.state_version();
+    let dry = sess
+        .preview_typography_impact(1, patch.clone(), Some(v_before))
+        .expect("dry run typography impact");
+    assert_eq!(sess.state_version(), v_before);
+    assert!(
+        dry.delta_pages > 0,
+        "adding 5 binder pages + TOC + end page must increase estimated pages: {dry:?}"
+    );
+    assert!(
+        dry.book_pages
+            .iter()
+            .any(|e| matches!(&e.key, BookPageKey::AddedPage { id } if id == "dedication-1"))
+    );
+    assert!(
+        dry.book_pages
+            .iter()
+            .any(|e| matches!(e.key, BookPageKey::ContentsPage))
+    );
+
+    // StalePreview guard on dry-run and apply.
+    let stale_dry = sess
+        .preview_typography_impact(1, patch.clone(), Some(v_before + 99))
+        .expect_err("stale dry run must fail");
+    assert_eq!(stale_dry.code(), ErrorCode::StalePreview);
+
+    // Apply patch and inspect VolumeSettingsView.book_pages (BP-2).
+    let settings = sess
+        .set_typography_with_version(1, patch, Some(v_before))
+        .expect("apply added pages");
+    assert_eq!(settings.layout.added_pages.len(), 5);
+    let keys: Vec<&BookPageKey> = settings.book_pages.iter().map(|e| &e.key).collect();
+    let idx_half = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::AddedPage { id } if id == "half-title"))
+        .expect("half-title in book_pages");
+    let idx_title = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::TitlePage))
+        .expect("title_page in book_pages");
+    let idx_credits = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::AddedPage { id } if id == "verso-credits"))
+        .expect("verso-credits in book_pages");
+    let idx_toc = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::ContentsPage))
+        .expect("contents_page in book_pages");
+    let idx_ded = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::AddedPage { id } if id == "dedication-1"))
+        .expect("dedication-1 in book_pages");
+    let idx_end = keys
+        .iter()
+        .position(|k| matches!(k, BookPageKey::EndPage))
+        .expect("end_page in book_pages");
+    assert!(idx_half < idx_title && idx_title < idx_credits && idx_credits < idx_toc);
+    assert!(idx_toc < idx_ded && idx_ded < idx_end);
+
+    // Preview individual AddedPage via CoreCommand::PreviewChapter.
+    let out = sess
+        .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+            volume_id: 1,
+            node_id: None,
+            max_pages: 1,
+            page_offset: 0,
+            allow_unassigned: false,
+            format: PreviewFormat::Svg,
+            page_kind: Some(PreviewPageKind::AddedPage),
+            added_page_id: Some("dedication-1".into()),
+        }))
+        .expect("preview added_page SVG");
+    let CoreOutput::ChapterPreview(prev) = out else {
+        panic!("expected ChapterPreview");
+    };
+    assert_eq!(prev.rendered_pages, 1);
+    assert!(prev.svgs[0].contains("<svg"));
+
+    // Full compile emits ContentsPage and AddedPage markers in diagnostics.special_pages.
+    let diag = sess
+        .compile_and_inspect(1)
+        .expect("compile book with added pages");
+    assert!(
+        diag.special_pages
+            .iter()
+            .any(|p| p.kind == SpecialPageKind::ContentsPage),
+        "expected ContentsPage marker: {:?}",
+        diag.special_pages
+    );
+    assert!(
+        diag.special_pages
+            .iter()
+            .any(|p| p.kind == SpecialPageKind::AddedPage
+                && p.added_page_id.as_deref() == Some("dedication-1")),
+        "expected AddedPage dedication-1 marker: {:?}",
+        diag.special_pages
+    );
+
+    // .quire archive round-trip preserves added_pages and referenced artwork.
+    let archive_bytes = export_project_archive(sess.project().unwrap()).unwrap();
+    let mut reloaded = QuireSession::new();
+    reloaded.load_project_archive(&archive_bytes).unwrap();
+    let reloaded_settings = reloaded.get_volume_settings(1).unwrap();
+    assert_eq!(reloaded_settings.layout.added_pages.len(), 5);
+    assert_eq!(reloaded_settings.layout.added_pages[0].id, "half-title");
+
+    // Validation rejects dangling AfterDivider node_id and >32 added pages.
+    let mut bad_page = added[0].clone();
+    bad_page.id = "bad-div".into();
+    bad_page.position = AddedPagePosition::AfterDivider {
+        node_id: NodeId(9999),
+    };
+    assert!(
+        sess.set_typography(
+            1,
+            TypographyPatch {
+                added_pages: Some(vec![bad_page]),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn wave2a_edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
+    use quire_core::edit::{
+        ChangeOccurrence, ReadChapterOptions, ReplaceOptions, SampleLocationKind, SampleWindow,
+        SmartRule, SmartTypographyOptions, TextFormat,
+    };
+    use quire_core::error::ErrorCode;
+    use quire_core::model::{AssetId, AssetStore, ImageSpecPatch, PlainSpanKind};
+
+    let mut assets = AssetStore::default();
+    assets.insert("fig1.png", "image/png", tiny_png(4, 4, [10, 20, 30]));
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Proofing Test".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part Alpha".into(),
+            blocks: Vec::new(),
+            children: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Alpha One".into(),
+                    blocks: vec![
+                        Block::heading(2, vec![Inline::Text("Alpha Heading".into())]),
+                        Block::paragraph(vec![
+                            Inline::Text("😀 ".into()),
+                            Inline::Text("alpha ".into()),
+                            Inline::Footnote(vec![Inline::Text("alpha note".into())]),
+                            Inline::Text(" and ".into()),
+                            Inline::Strong(vec![Inline::Text("alpha".into())]),
+                            Inline::LineBreak,
+                            Inline::Ruby {
+                                base: "漢字".into(),
+                                annotation: "かんじ".into(),
+                            },
+                        ]),
+                        Block::paragraph(vec![Inline::Text(
+                            "Wait -- \"quoted\" and 'single'...".into(),
+                        )]),
+                        Block::Image {
+                            asset_id: AssetId("fig1.png".into()),
+                            alt: "fig".into(),
+                            caption: Some("alpha source caption".into()),
+                        },
+                    ],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter Two".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Another alpha -- \"here\".".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+        }],
+        assets,
+        ..Default::default()
+    };
+
+    let mut sess = common::make_session(work, false).unwrap();
+    // Set caption_override on fig1.png to test SampleLocationKind::CaptionOverride.
+    sess.configure_image(
+        AssetId("fig1.png".into()),
+        ImageSpecPatch {
+            caption_override: Some(Some("alpha override caption".into())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. ED-7: plain_spans with exact UTF-16 offsets (after non-BMP emoji "😀" = 2 UTF-16 code units).
+    let view = sess
+        .read_chapter_with(NodeId(1), 0, 10, ReadChapterOptions::default())
+        .unwrap();
+    let p_block = &view.blocks[1];
+    let fn_span = p_block
+        .plain_spans
+        .iter()
+        .find(|s| s.kind == PlainSpanKind::Footnote)
+        .expect("footnote plain_span");
+    let lb_span = p_block
+        .plain_spans
+        .iter()
+        .find(|s| s.kind == PlainSpanKind::LineBreak)
+        .expect("line_break plain_span");
+    let ruby_span = p_block
+        .plain_spans
+        .iter()
+        .find(|s| s.kind == PlainSpanKind::Ruby)
+        .expect("ruby plain_span");
+    assert_eq!(ruby_span.annotation.as_deref(), Some("かんじ"));
+    let utf16: Vec<u16> = p_block.text.encode_utf16().collect();
+    assert_eq!(
+        String::from_utf16(&utf16[fn_span.start..fn_span.end]).unwrap(),
+        " [alpha note]"
+    );
+    assert_eq!(
+        String::from_utf16(&utf16[lb_span.start..lb_span.end]).unwrap(),
+        " "
+    );
+    assert_eq!(
+        String::from_utf16(&utf16[ruby_span.start..ruby_span.end]).unwrap(),
+        "漢字"
+    );
+
+    // 2. W1A-11: Plain newline returns ErrorCode::PlainNewlineUnsupported; markup <br/> works.
+    let nl_err = sess
+        .edit_block_with(
+            NodeId(1),
+            2,
+            Some("line1\nline2".into()),
+            TextFormat::Plain,
+            None,
+        )
+        .expect_err("plain newline must fail");
+    assert_eq!(nl_err.code(), ErrorCode::PlainNewlineUnsupported);
+
+    // 3. ED-1 + ED-2 + ED-3 + ED-12: dry-run replace with DiffMarks, UTF-16 offsets,
+    //    SampleLocationKind, block_start/block_end window, and container sums.
+    let dry = sess
+        .replace_text_with(
+            None,
+            "alpha",
+            "OMEGA",
+            &ReplaceOptions {
+                case_sensitive: false,
+                include_titles: true,
+                whole_word: true,
+                samples: SampleWindow::default(),
+                skip: None,
+                only: None,
+            },
+            true,
+        )
+        .unwrap();
+    let part_entry = dry
+        .by_node
+        .iter()
+        .find(|n| n.node_id == NodeId(10))
+        .expect("Part Alpha container sum in by_node");
+    assert!(part_entry.is_container);
+    let ch1_count = dry
+        .by_node
+        .iter()
+        .find(|n| n.node_id == NodeId(1))
+        .unwrap()
+        .count;
+    let ch2_count = dry
+        .by_node
+        .iter()
+        .find(|n| n.node_id == NodeId(2))
+        .unwrap()
+        .count;
+    // Part Alpha itself has "Alpha" in its title (1) + ch1 + ch2.
+    assert_eq!(part_entry.count, 1 + ch1_count + ch2_count);
+
+    // Check SampleLocationKind variants.
+    assert!(
+        dry.samples
+            .iter()
+            .any(|s| s.node_id == NodeId(1) && s.location_kind == SampleLocationKind::Title)
+    );
+    assert!(dry.samples.iter().any(|s| s.node_id == NodeId(1)
+        && s.block_index == Some(0)
+        && s.location_kind == SampleLocationKind::Heading));
+    assert!(dry.samples.iter().any(|s| s.node_id == NodeId(1)
+        && s.block_index == Some(3)
+        && s.location_kind == SampleLocationKind::CaptionOverride));
+    let p_sample = dry
+        .samples
+        .iter()
+        .find(|s| s.node_id == NodeId(1) && s.block_index == Some(1))
+        .expect("paragraph sample");
+    let changed_segs: Vec<_> = p_sample
+        .segments
+        .iter()
+        .filter(|s| s.after.is_some())
+        .collect();
+    assert_eq!(changed_segs.len(), 3, "{changed_segs:?}");
+    assert_eq!(
+        changed_segs.iter().map(|s| s.ordinal).collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)]
+    );
+    // Verify UTF-16 plain_start/plain_end slice back to "alpha" in the block's plain text!
+    for seg in &changed_segs {
+        let s_idx = seg.plain_start.expect("plain_start");
+        let e_idx = seg.plain_end.expect("plain_end");
+        assert_eq!(String::from_utf16(&utf16[s_idx..e_idx]).unwrap(), "alpha");
+        assert!(!seg.marks.is_empty(), "DiffMark leaf path expected");
+    }
+
+    // Block-range SampleWindow filters strictly to [1, 2).
+    let ranged = sess
+        .replace_text_with(
+            None,
+            "alpha",
+            "OMEGA",
+            &ReplaceOptions {
+                case_sensitive: false,
+                include_titles: true,
+                whole_word: true,
+                samples: SampleWindow {
+                    node_id: Some(NodeId(1)),
+                    offset: 0,
+                    limit: 20,
+                    block_start: Some(1),
+                    block_end: Some(2),
+                },
+                skip: None,
+                only: None,
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(ranged.samples.len(), 1);
+    assert_eq!(ranged.samples[0].block_index, Some(1));
+
+    // Apply ONLY occurrence #1 (the footnote match inside block 1)!
+    let single = sess
+        .replace_text_with(
+            None,
+            "alpha",
+            "OMEGA",
+            &ReplaceOptions {
+                case_sensitive: false,
+                include_titles: false,
+                whole_word: true,
+                samples: SampleWindow::default(),
+                skip: None,
+                only: Some(vec![ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(1),
+                    ordinal: 1,
+                }]),
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(single.replacements, 1);
+    let after_single = sess.read_chapter(NodeId(1), 1, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    assert!(
+        after_single.contains("alpha  [OMEGA note] and alpha"),
+        "expected ONLY footnote ordinal 1 replaced, got: {after_single:?}"
+    );
+    sess.undo().unwrap();
+
+    // 4. ED-10 caps: >4096 char replacement rejected on dry-run & apply; >512 KiB block rejected.
+    let huge_repl = "x".repeat(4097);
+    assert!(
+        sess.replace_text_with(
+            None,
+            "alpha",
+            &huge_repl,
+            &ReplaceOptions {
+                case_sensitive: false,
+                include_titles: false,
+                whole_word: false,
+                samples: SampleWindow::default(),
+                skip: None,
+                only: None,
+            },
+            true,
+        )
+        .is_err()
+    );
+    // Mutual exclusion of skip + only.
+    assert!(
+        sess.replace_text_with(
+            None,
+            "alpha",
+            "beta",
+            &ReplaceOptions {
+                case_sensitive: true,
+                include_titles: false,
+                whole_word: false,
+                samples: SampleWindow::default(),
+                skip: Some(vec![ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(1),
+                    ordinal: 0,
+                }]),
+                only: Some(vec![ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(1),
+                    ordinal: 1,
+                }]),
+            },
+            true,
+        )
+        .is_err()
+    );
+
+    // 5. ED-11 + ED-12 + ED-1 on smart_typography: first_sample_by_rule populated even with limit: 0,
+    //    container sums present, and skip excludes occurrence 0.
+    let smart_dry = sess
+        .apply_smart_typography_with(
+            None,
+            true,
+            &SmartTypographyOptions {
+                rules: None,
+                samples: SampleWindow {
+                    limit: 0,
+                    ..Default::default()
+                },
+                skip: None,
+                only: None,
+            },
+        )
+        .unwrap();
+    assert!(smart_dry.samples.is_empty());
+    assert!(
+        smart_dry
+            .first_sample_by_rule
+            .contains_key(&SmartRule::Dashes),
+        "{:?}",
+        smart_dry.first_sample_by_rule
+    );
+    assert!(
+        smart_dry
+            .first_sample_by_rule
+            .contains_key(&SmartRule::DoubleQuotes)
+    );
+    assert!(smart_dry.by_node.iter().any(|n| n.node_id == NodeId(10)
+        && n.is_container
+        && n.substitutions == smart_dry.substitutions));
+
+    // Skip occurrence 0 (the `--` dash in block 2) while applying all other smart typography in Ch 1.
+    let smart_skip = sess
+        .apply_smart_typography_with(
+            Some(&[NodeId(1)]),
+            false,
+            &SmartTypographyOptions {
+                rules: None,
+                samples: SampleWindow::default(),
+                skip: Some(vec![ChangeOccurrence {
+                    node_id: NodeId(1),
+                    block_index: Some(2),
+                    ordinal: 0,
+                }]),
+                only: None,
+            },
+        )
+        .unwrap();
+    assert!(smart_skip.substitutions >= 3);
+    let ch1_b2 = sess.read_chapter(NodeId(1), 2, 1).unwrap().blocks[0]
+        .text
+        .clone();
+    assert!(
+        ch1_b2.contains("Wait -- “quoted”"),
+        "ordinal 0 dash must be skipped while quotes curl: {ch1_b2:?}"
+    );
+}
+
+fn make_test_added_page(
+    id: &str,
+    kind: quire_core::model::AddedPageKind,
+    position: quire_core::model::AddedPagePosition,
+    name: &str,
+) -> quire_core::model::AddedPage {
+    quire_core::model::AddedPage {
+        id: id.into(),
+        kind,
+        position,
+        starts_on: kind.default_starts_on(),
+        name: name.into(),
+        heading: None,
+        text: None,
+        source: None,
+        asset_id: None,
+        framing: Default::default(),
+        list_in_contents: false,
+        enabled: true,
+    }
+}
+
+#[test]
+fn ungrouping_container_prunes_after_divider_added_pages_and_roundtrips_archive() {
+    use quire_core::model::{AddedPageKind, AddedPagePosition};
+
+    let mut sess = common::make_session(make_flat_work(3, 120), false).unwrap();
+    let part_id = sess
+        .group_literary(NodeKind::Part, "Part I".into(), &[NodeId(1), NodeId(2)])
+        .unwrap();
+
+    let mut page = make_test_added_page(
+        "after-part-1",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part_id },
+        "Interlude",
+    );
+    page.text = Some("Short interlude note.".into());
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            added_pages: Some(vec![page]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sess.get_volume_settings(1)
+            .unwrap()
+            .layout
+            .added_pages
+            .len(),
+        1
+    );
+
+    // Ungrouping the part must prune its AfterDivider added page so archive export/reload stays valid.
+    sess.ungroup_literary(part_id).unwrap();
+    assert!(
+        sess.get_volume_settings(1)
+            .unwrap()
+            .layout
+            .added_pages
+            .is_empty(),
+        "AfterDivider page targeting ungrouped container must be pruned"
+    );
+    sess.project().unwrap().validate().unwrap();
+
+    let archive = export_project_archive(sess.project().unwrap()).unwrap();
+    let mut reloaded = QuireSession::new();
+    reloaded.load_project_archive(&archive).unwrap();
+    reloaded.project().unwrap().validate().unwrap();
+
+    // Undo restores both the container and its AfterDivider added page cleanly.
+    sess.undo().unwrap();
+    assert_eq!(
+        sess.get_volume_settings(1)
+            .unwrap()
+            .layout
+            .added_pages
+            .len(),
+        1
+    );
+    sess.project().unwrap().validate().unwrap();
+}
+
+#[test]
+fn after_divider_added_page_stays_visible_when_divider_continued_or_absent_and_validates() {
+    use quire_core::model::{AddedPageKind, AddedPagePosition};
+    use quire_core::structure::{BookPageInactiveReason, BookPageKey};
+
+    let mut sess = common::make_session(make_flat_work(3, 120), false).unwrap();
+    let part1_id = sess
+        .group_literary(NodeKind::Part, "Part I".into(), &[NodeId(1), NodeId(2)])
+        .unwrap();
+    let part2_id = sess
+        .group_literary(NodeKind::Part, "Part II".into(), &[NodeId(3)])
+        .unwrap();
+
+    let mut page = make_test_added_page(
+        "part1-note",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part1_id },
+        "Part I Note",
+    );
+    page.text = Some("Context after Part I divider.".into());
+    page.list_in_contents = true;
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            added_pages: Some(vec![page.clone()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Split across Part I so Vol 2 continues Part I (divider does NOT print in Vol 2).
+    sess.set_physical_splits(vec![
+        PhysicalSplitSpec {
+            title: "Vol 1".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            include_toc: None,
+            toc: None,
+        },
+        PhysicalSplitSpec {
+            title: "Vol 2".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(2), NodeId(3)],
+            include_toc: None,
+            toc: None,
+        },
+    ])
+    .unwrap();
+
+    let v2 = sess.get_volume_settings(2).unwrap();
+    let entry = v2
+        .book_pages
+        .iter()
+        .find(|p| matches!(&p.key, BookPageKey::AddedPage { id } if id == "part1-note"))
+        .expect("inactive AfterDivider page must remain visible in book_pages");
+    assert!(!entry.enabled);
+    assert_eq!(entry.page, None);
+    assert_eq!(
+        entry.inactive_reason,
+        Some(BookPageInactiveReason::DividerContinued)
+    );
+    assert!(
+        !v2.toc_preview
+            .iter()
+            .any(|e| e.added_page_id.as_deref() == Some("part1-note")),
+        "inactive AfterDivider page must not appear in Vol 2 TOC preview"
+    );
+
+    // Newly anchoring an AfterDivider page to a continued divider on Vol 2 must be rejected.
+    let mut new_bad = make_test_added_page(
+        "brand-new-bad",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part1_id },
+        "Invalid Anchor",
+    );
+    new_bad.text = Some("Should fail.".into());
+    let err = sess
+        .set_typography(
+            2,
+            TypographyPatch {
+                added_pages: Some(vec![page.clone(), new_bad]),
+                ..Default::default()
+            },
+        )
+        .expect_err("newly targeting a continued divider must fail");
+    assert!(matches!(err, SessionError::InvalidInput(_)), "{err:?}");
+
+    // Inherited entry can still be cleanly edited or removed on Vol 2, and targeting Part II (which prints in Vol 2) succeeds.
+    let mut good_v2 = make_test_added_page(
+        "part2-note",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part2_id },
+        "Part II Note",
+    );
+    good_v2.text = Some("Valid anchor.".into());
+    sess.set_typography(
+        2,
+        TypographyPatch {
+            added_pages: Some(vec![page, good_v2]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Now re-split so Part I is completely absent from Vol 2.
+    sess.set_physical_splits(vec![
+        PhysicalSplitSpec {
+            title: "Vol 1".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(2)],
+            include_toc: None,
+            toc: None,
+        },
+        PhysicalSplitSpec {
+            title: "Vol 2".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(3)],
+            include_toc: None,
+            toc: None,
+        },
+    ])
+    .unwrap();
+    let v2_absent = sess.get_volume_settings(2).unwrap();
+    let absent_entry = v2_absent
+        .book_pages
+        .iter()
+        .find(|p| matches!(&p.key, BookPageKey::AddedPage { id } if id == "part1-note"))
+        .expect("absent AfterDivider page must remain visible in book_pages");
+    assert!(!absent_entry.enabled);
+    assert_eq!(
+        absent_entry.inactive_reason,
+        Some(BookPageInactiveReason::DividerNotInVolume)
+    );
+}
+
+#[test]
+fn toc_preview_image_diagnostics_and_missing_glyphs_cover_added_pages() {
+    use quire_core::model::{AddedPageKind, AddedPagePosition, AssetId};
+
+    let Some(mut sess) = common::make_session(make_flat_work(2, 120), true) else {
+        return;
+    };
+
+    // Tiny 2x2 solid PNG (low DPI when placed on a page).
+    let tiny_png = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 255]));
+    let mut png_bytes = Vec::new();
+    tiny_png
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let art_id = sess
+        .add_custom_asset("shared-added-art", "image/png", png_bytes)
+        .unwrap();
+    assert_eq!(art_id, AssetId("shared-added-art".into()));
+
+    let mut page_a = make_test_added_page(
+        "dedication-a",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterContents,
+        "Dedication",
+    );
+    page_a.text = Some("For all bookbinders.".into());
+    page_a.asset_id = Some(art_id.clone());
+    page_a.list_in_contents = true;
+
+    let mut page_b = make_test_added_page(
+        "colophon-b",
+        AddedPageKind::Credits,
+        AddedPagePosition::BeforeEnd,
+        "Colophon",
+    );
+    page_b.text = Some("Printed in small editions.".into());
+    page_b.asset_id = Some(art_id.clone());
+    page_b.list_in_contents = true;
+
+    let mut page_unlisted = make_test_added_page(
+        "unlisted-c",
+        AddedPageKind::Epigraph,
+        AddedPagePosition::AfterTitle,
+        "Unlisted Note",
+    );
+    page_unlisted.text = Some("Hidden from contents.".into());
+    page_unlisted.list_in_contents = false;
+
+    let mut page_blank = make_test_added_page(
+        "blank-d",
+        AddedPageKind::BlankLeaf,
+        AddedPagePosition::AfterTitle,
+        "Blank Leaf",
+    );
+    page_blank.list_in_contents = true;
+
+    let settings = sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                added_pages: Some(vec![
+                    page_a.clone(),
+                    page_b.clone(),
+                    page_unlisted,
+                    page_blank,
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // 1. Estimated toc_preview includes listed printing AddedPages and excludes unlisted/BlankLeaf.
+    let est_added: Vec<&str> = settings
+        .toc_preview
+        .iter()
+        .filter_map(|e| e.added_page_id.as_deref())
+        .collect();
+    assert_eq!(est_added, vec!["dedication-a", "colophon-b"]);
+
+    // 2. Compiled toc_preview matches compiled special_pages, and two AddedPages sharing artwork
+    //    report distinct ImageDiagnostic entries with distinct page numbers and added_page_id.
+    let diag = sess.compile_and_inspect(1).unwrap();
+    let compiled_settings = sess.get_volume_settings(1).unwrap();
+    let comp_added: Vec<(&str, usize)> = compiled_settings
+        .toc_preview
+        .iter()
+        .filter_map(|e| Some((e.added_page_id.as_deref()?, e.page)))
+        .collect();
+    assert_eq!(comp_added.len(), 2, "{comp_added:?}");
+    assert_eq!(comp_added[0].0, "dedication-a");
+    assert_eq!(comp_added[1].0, "colophon-b");
+    assert!(comp_added[0].1 < comp_added[1].1);
+
+    let art_diags: Vec<_> = diag
+        .image_warnings
+        .iter()
+        .filter(|img| img.asset_id == art_id)
+        .collect();
+    assert_eq!(
+        art_diags.len(),
+        2,
+        "expected 2 diagnostics for shared art: {art_diags:?}"
+    );
+    assert_eq!(art_diags[0].added_page_id.as_deref(), Some("dedication-a"));
+    assert_eq!(art_diags[1].added_page_id.as_deref(), Some("colophon-b"));
+    assert_eq!(art_diags[0].page, Some(comp_added[0].1));
+    assert_eq!(art_diags[1].page, Some(comp_added[1].1));
+    assert_ne!(art_diags[0].page, art_diags[1].page);
+
+    // 3. AddedPage.name is scanned for missing glyphs against loaded fonts.
+    page_a.name = "Dedication \u{4E2D}".into();
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            added_pages: Some(vec![page_a]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let glyph_diag = sess.compile_and_inspect(1).unwrap();
+    assert!(
+        glyph_diag
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing") || w.contains("U+4E2D")),
+        "expected missing-glyph warning for CJK glyph in AddedPage.name: {:?}",
+        glyph_diag.warnings
+    );
+}
+
+#[test]
+fn custom_asset_headroom_accounts_for_replacement_and_returns_project_archive_full() {
+    use quire_core::archive::MAX_ARCHIVE_TOTAL_BYTES;
+    use quire_core::error::ErrorCode;
+    use quire_core::model::{AddedPageKind, AddedPagePosition, AssetId};
+
+    let mut sess = common::make_session(make_flat_work(1, 50), false).unwrap();
+    let tiny_png = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+    let mut png_bytes = Vec::new();
+    tiny_png
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let art_id = sess
+        .add_custom_asset("existing-art", "image/png", png_bytes)
+        .unwrap();
+
+    let mut page = make_test_added_page(
+        "art-page",
+        AddedPageKind::Dedication,
+        AddedPagePosition::BeforeEnd,
+        "Plate",
+    );
+    page.asset_id = Some(art_id.clone());
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            added_pages: Some(vec![page]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Asset referenced by AddedPage must be included in referenced_custom_asset_ids.
+    assert!(
+        sess.project()
+            .unwrap()
+            .referenced_custom_asset_ids()
+            .contains(&art_id)
+    );
+
+    // Exceeding MAX_ARCHIVE_TOTAL_BYTES returns typed ErrorCode::ProjectArchiveFull.
+    let err = sess
+        .check_custom_asset_headroom(&AssetId("new-huge".into()), MAX_ARCHIVE_TOTAL_BYTES + 1)
+        .expect_err("over-cap asset must be rejected");
+    assert_eq!(err.code(), ErrorCode::ProjectArchiveFull);
+    assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
+
+    // Replacing existing referenced asset subtracts its old bytes from headroom calculation.
+    let err_same_cap = sess
+        .check_custom_asset_headroom(&art_id, MAX_ARCHIVE_TOTAL_BYTES)
+        .expect_err("still exceeds cap because project JSON + base bytes > 0");
+    assert_eq!(err_same_cap.code(), ErrorCode::ProjectArchiveFull);
+    sess.check_custom_asset_headroom(&art_id, 8192)
+        .expect("small replacement must pass headroom check");
 }

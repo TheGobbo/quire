@@ -22,6 +22,8 @@ pub enum ErrorCode {
     NothingToRedo,
     UnsupportedForPdf,
     InvalidInput,
+    PlainNewlineUnsupported,
+    ProjectArchiveFull,
     StalePreview,
     ImportFailed,
     PdfImportFailed,
@@ -44,6 +46,8 @@ impl ErrorCode {
             Self::NothingToRedo => "nothing_to_redo",
             Self::UnsupportedForPdf => "unsupported_for_pdf",
             Self::InvalidInput => "invalid_input",
+            Self::PlainNewlineUnsupported => "plain_newline_unsupported",
+            Self::ProjectArchiveFull => "project_archive_full",
             Self::StalePreview => "stale_preview",
             Self::ImportFailed => "import_failed",
             Self::PdfImportFailed => "pdf_import_failed",
@@ -118,6 +122,14 @@ pub enum SessionError {
     #[error("{0}")]
     InvalidInput(String),
     #[error(
+        "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
+    )]
+    PlainNewlineUnsupported,
+    #[error(
+        "adding or replacing artwork would exceed the {max_mib} MiB maximum project size; resize or compress the image first"
+    )]
+    ProjectArchiveFull { max_mib: usize },
+    #[error(
         "preview is out of date because the project changed (expected state_version {expected}, current {actual}); re-run the preview before applying"
     )]
     StalePreview { expected: u64, actual: u64 },
@@ -147,6 +159,8 @@ impl SessionError {
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
             Self::InvalidInput(_) => ErrorCode::InvalidInput,
+            Self::PlainNewlineUnsupported => ErrorCode::PlainNewlineUnsupported,
+            Self::ProjectArchiveFull { .. } => ErrorCode::ProjectArchiveFull,
             Self::StalePreview { .. } => ErrorCode::StalePreview,
             Self::Import(_) => ErrorCode::ImportFailed,
             Self::PdfImport(_) => ErrorCode::PdfImportFailed,
@@ -225,6 +239,8 @@ mod tests {
             ErrorCode::NothingToRedo,
             ErrorCode::UnsupportedForPdf,
             ErrorCode::InvalidInput,
+            ErrorCode::PlainNewlineUnsupported,
+            ErrorCode::ProjectArchiveFull,
             ErrorCode::StalePreview,
             ErrorCode::ImportFailed,
             ErrorCode::PdfImportFailed,
@@ -245,12 +261,14 @@ mod tests {
                 ErrorCode::NothingToRedo => 7,
                 ErrorCode::UnsupportedForPdf => 8,
                 ErrorCode::InvalidInput => 9,
-                ErrorCode::StalePreview => 10,
-                ErrorCode::ImportFailed => 11,
-                ErrorCode::PdfImportFailed => 12,
-                ErrorCode::TypesetFailed => 13,
-                ErrorCode::ImposeFailed => 14,
-                ErrorCode::ArchiveFailed => 15,
+                ErrorCode::PlainNewlineUnsupported => 10,
+                ErrorCode::ProjectArchiveFull => 11,
+                ErrorCode::StalePreview => 12,
+                ErrorCode::ImportFailed => 13,
+                ErrorCode::PdfImportFailed => 14,
+                ErrorCode::TypesetFailed => 15,
+                ErrorCode::ImposeFailed => 16,
+                ErrorCode::ArchiveFailed => 17,
             };
             assert_eq!(idx, expected_idx);
             let json_str = serde_json::to_string(&code).unwrap();

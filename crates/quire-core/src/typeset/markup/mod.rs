@@ -9,10 +9,11 @@ use crate::images::{
     compute_framed_geometry, effective_inline_box_f64, plate_frame_mm_with_caption,
 };
 use crate::model::{
-    AssetId, Block, Caption, ChapterHeadingStyle, ChapterStart, ImageAlignment, ImagePlacement,
-    ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
-    PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign, TextDirection,
-    TocStyle, Work, has_visible_text, image_source_caption, primary_lang_subtag,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
+    ChapterHeadingStyle, ChapterStart, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
+    Inline, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming, PageDirection,
+    PageNumberPosition, PhysicalBook, TextAlign, TextDirection, TocStyle, Work, has_visible_text,
+    image_source_caption, primary_lang_subtag,
 };
 
 use super::fonts::{FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars};
@@ -35,6 +36,84 @@ pub struct TitlePageLines {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub author: Option<String>,
+}
+
+/// Resolved lines printed on the auto-generated end page plus core defaults (`BP-3`, `BP-10`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct EndPageLines {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub subtitle: Option<String>,
+    /// Core default closing heading when `end_page_title` is empty (localized by book language).
+    pub default_title: String,
+    /// Core default secondary line when `end_page_title` and `end_page_subtitle` are empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub default_subtitle: Option<String>,
+}
+
+fn localized_end_of_heading(lang: Option<&str>, target: &str) -> String {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match primary.as_str() {
+        "pt" | "por" => format!("Fim de {target}"),
+        "es" | "spa" => format!("Fin de {target}"),
+        "fr" | "fra" | "fre" => format!("Fin de {target}"),
+        "de" | "deu" | "ger" => format!("Ende von {target}"),
+        "it" | "ita" => format!("Fine di {target}"),
+        "nl" | "nld" | "dut" => format!("Einde van {target}"),
+        "ja" | "jpn" => format!("{target}・完"),
+        "zh" | "zho" | "chi" => format!("{target} 完"),
+        "ko" | "kor" => format!("{target} 끝"),
+        _ => format!("End of {target}"),
+    }
+}
+
+/// Resolves both the effective printed lines AND default placeholder lines for a physical book's
+/// closing end page, localized by the work's language (`BP-3`, `BP-10`).
+pub fn resolve_end_page_lines_for_work(work: &Work, book: &PhysicalBook) -> EndPageLines {
+    let lang = work.effective_language();
+    let book_sub = book
+        .subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (default_title, default_subtitle) = match book_sub {
+        Some(sub) => (
+            localized_end_of_heading(lang, sub),
+            Some(book.title.clone()),
+        ),
+        None => (localized_end_of_heading(lang, &book.title), None),
+    };
+    let custom_title = book
+        .layout
+        .end_page_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let custom_sub = book
+        .layout
+        .end_page_subtitle
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let (title, subtitle) = if let Some(t) = custom_title {
+        (t, custom_sub)
+    } else {
+        (
+            default_title.clone(),
+            custom_sub.or_else(|| default_subtitle.clone()),
+        )
+    };
+    EndPageLines {
+        title,
+        subtitle,
+        default_title,
+        default_subtitle,
+    }
 }
 
 /// Returns the effective vertical gap (mm) emitted between chapters when `chapter_start == SamePage` (`BO-C2`).
@@ -202,6 +281,10 @@ pub(super) fn generate_typst_source_with_options(
 
 #let quire-is-plate-page(target) = quire-has-on-page(query(<quire-plate>), target)
 
+#let quire-is-title-page(target) = quire-has-on-page(query(<quire-title-page>), target)
+
+#let quire-is-added-page(target) = quire-has-on-page(query(<quire-added-page>), target)
+
 #let quire-is-divider-page(target) = quire-has-on-page(query(<quire-divider-page>), target)
 
 #let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
@@ -216,13 +299,13 @@ pub(super) fn generate_typst_source_with_options(
   header: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-divider-page(pg) or quire-is-toc-page(pg) or quire-is-chapter-open-page(pg) {{ return }}
+    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) or quire-is-toc-page(pg) or quire-is-chapter-open-page(pg) {{ return }}
     {header_body}
   }},
   footer: context {{
     let p = counter(page).get().first()
     let pg = here().page()
-    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-divider-page(pg) {{ return }}
+    if p < {min_p} or quire-is-blank-page(pg) or quire-is-plate-page(pg) or quire-is-title-page(pg) or quire-is-added-page(pg) or quire-is-divider-page(pg) {{ return }}
     {footer_body}
   }},
 )
@@ -373,20 +456,67 @@ pub(super) fn generate_typst_source_with_options(
         heading_rules = heading_rules,
     );
 
+    let mut emitted_any_body = false;
+    let emit_added_at = |out: &mut String, pos: AddedPagePosition, emitted: &mut bool| {
+        if !emit_dividers {
+            return;
+        }
+        for page in &l.added_pages {
+            if page.enabled && page.position == pos {
+                emit_added_page(out, page, *emitted, l, prepared_assets);
+                *emitted = true;
+            }
+        }
+    };
+
+    emit_added_at(
+        &mut out,
+        AddedPagePosition::BeforeTitle,
+        &mut emitted_any_body,
+    );
+
     if l.include_title_page {
+        if emitted_any_body {
+            emit_recto_break(&mut out);
+        }
         emit_title_page(&mut out, work, book, prepared_assets);
+        emitted_any_body = true;
     }
+
+    emit_added_at(
+        &mut out,
+        AddedPagePosition::AfterTitle,
+        &mut emitted_any_body,
+    );
+    emit_added_at(
+        &mut out,
+        AddedPagePosition::BeforeContents,
+        &mut emitted_any_body,
+    );
 
     if book.toc.enabled {
-        emit_recto_break(&mut out);
+        if emitted_any_body {
+            emit_recto_break(&mut out);
+        }
         out.push_str("#metadata(true) <quire-toc-start>\n");
         out.push_str("#metadata(true) <quire-chapter-top>\n");
+        let _ = writeln!(
+            out,
+            "#metadata((kind: \"contents-page\", title: \"{}\")) <quire-marker>",
+            escape_typst_string(&book.toc.title),
+        );
         emit_toc(&mut out, &book.toc, max_container_depth > 0);
         out.push_str("#metadata(true) <quire-toc-end>\n");
+        emitted_any_body = true;
     }
 
+    emit_added_at(
+        &mut out,
+        AddedPagePosition::AfterContents,
+        &mut emitted_any_body,
+    );
+
     let mut active_ancestors: &[(NodeId, &str)] = &[];
-    let mut emitted_any_body = l.include_title_page || book.toc.enabled;
     let mut prev_ended_with_plate = false;
 
     for (idx, node) in nodes.iter().enumerate() {
@@ -434,6 +564,11 @@ pub(super) fn generate_typst_source_with_options(
             emitted_any_body = true;
             prev_ended_with_plate = false;
             just_emitted_divider = true;
+            emit_added_at(
+                &mut out,
+                AddedPagePosition::AfterDivider { node_id: *anc_id },
+                &mut emitted_any_body,
+            );
         }
         let node_chapter_level = if emit_dividers {
             (ancestors.len() + 1).min(3)
@@ -457,8 +592,14 @@ pub(super) fn generate_typst_source_with_options(
         emitted_any_body = true;
     }
 
+    emit_added_at(
+        &mut out,
+        AddedPagePosition::BeforeEnd,
+        &mut emitted_any_body,
+    );
+
     if emit_dividers && l.include_end_page {
-        emit_end_page(&mut out, book, emitted_any_body, prepared_assets);
+        emit_end_page(&mut out, work, book, emitted_any_body, prepared_assets);
     }
 
     out
@@ -477,14 +618,15 @@ pub(super) fn emit_title_page(
         let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
         let _ = writeln!(
             out,
-            "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
+            "#metadata(true) <quire-title-page>\n#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
         );
     } else {
         let lines = resolve_title_page_lines(work, book);
         let author = lines.author.as_deref().unwrap_or(&book.title);
         let _ = writeln!(
             out,
-            r#"#metadata((kind: "title-page")) <quire-marker>
+            r#"#metadata(true) <quire-title-page>
+#metadata((kind: "title-page")) <quire-marker>
 #align(center + horizon)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
@@ -502,38 +644,6 @@ pub(super) fn emit_title_page(
                 .unwrap_or_default(),
             author = escape_typst_markup(author),
         );
-    }
-}
-
-pub(super) fn resolve_end_page_lines(book: &PhysicalBook) -> (String, Option<String>) {
-    let custom_title = book
-        .layout
-        .end_page_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let custom_sub = book
-        .layout
-        .end_page_subtitle
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    if let Some(t) = custom_title {
-        (t, custom_sub)
-    } else if let Some(sub) = book
-        .subtitle
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        (
-            format!("End of {sub}"),
-            custom_sub.or_else(|| Some(book.title.clone())),
-        )
-    } else {
-        (format!("End of {}", book.title), custom_sub)
     }
 }
 
@@ -585,8 +695,200 @@ pub(super) fn emit_divider_page(
     }
 }
 
+fn escape_typst_multiline(raw: &str) -> String {
+    raw.split('\n')
+        .map(escape_typst_markup)
+        .collect::<Vec<_>>()
+        .join(" \\\n    ")
+}
+
+/// Emits one user-added single-page binder insert (`BP-5`) with clean unnumbered binder styling
+/// (or full-page artwork when `page.asset_id` is configured).
+pub(super) fn emit_added_page(
+    out: &mut String,
+    page: &AddedPage,
+    after_preceding_content: bool,
+    layout: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+) {
+    if after_preceding_content {
+        match page.starts_on {
+            AddedPageStart::Recto => emit_recto_break(out),
+            AddedPageStart::NextPage => {
+                out.push_str("#pagebreak(weak: true)\n");
+            }
+        }
+    }
+    out.push_str("#metadata(true) <quire-added-page>\n");
+    out.push_str("#metadata(true) <quire-chapter-top>\n");
+    let _ = writeln!(
+        out,
+        "#metadata((kind: \"added-page\", added_id: \"{}\", title: \"{}\")) <quire-marker>",
+        escape_typst_string(&page.id),
+        escape_typst_string(&page.name),
+    );
+    let toc_extra = if page.list_in_contents && page.kind != AddedPageKind::BlankLeaf {
+        format!(
+            "hide[#heading(level: 1, outlined: true)[{}] <quire-part-heading-hidden>]",
+            escape_typst_markup(&page.name)
+        )
+    } else {
+        String::new()
+    };
+
+    if page.kind == AddedPageKind::BlankLeaf {
+        // Explicit 2-page blank leaf (recto + verso), both marked unnumbered.
+        out.push_str("#box[]\n#pagebreak()\n#metadata(true) <quire-added-page>\n#box[]\n");
+        return;
+    }
+
+    if let Some(ref aid) = page.asset_id
+        && let Some(pa) = prepared_assets.get(aid)
+    {
+        let (content, bleed) = format_page_art_content(pa, layout, &page.framing);
+        out.push_str("#metadata(true) <quire-plate>\n");
+        if toc_extra.is_empty() {
+            let _ = writeln!(out, "#quire-full-page-art([{content}], bleed: {bleed})\n");
+        } else {
+            let _ = writeln!(
+                out,
+                "#quire-full-page-art([{content}], bleed: {bleed}, extra: {toc_extra})\n"
+            );
+        }
+        return;
+    }
+
+    if !toc_extra.is_empty() {
+        let _ = writeln!(out, "#place(top + left)[#{toc_extra}]");
+    }
+
+    let heading_opt = page
+        .heading
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let text_opt = page
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let source_opt = page
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match page.kind {
+        AddedPageKind::HalfTitle => {
+            let title_str = heading_opt.or(text_opt).unwrap_or(page.name.as_str());
+            let _ = writeln!(
+                out,
+                r#"#block(width: 100%, height: 100%, breakable: false)[
+  #v(28%)
+  #align(center)[
+    #set text(hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt)
+    #text(size: 14pt, tracking: 0.04em)[{title}]
+  ]
+]
+"#,
+                title = escape_typst_multiline(title_str),
+            );
+        }
+        AddedPageKind::Dedication => {
+            let head_markup = heading_opt
+                .map(|h| {
+                    format!(
+                        "#text(size: 10pt, weight: \"semibold\")[{}]\n    #v(4mm)\n    ",
+                        escape_typst_markup(h)
+                    )
+                })
+                .unwrap_or_default();
+            let body_markup = text_opt
+                .map(|t| {
+                    format!(
+                        "#text(size: 10.5pt, style: \"italic\")[{}]",
+                        escape_typst_multiline(t)
+                    )
+                })
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                r#"#block(width: 100%, height: 100%, breakable: false)[
+  #v(28%)
+  #align(center)[
+    #set text(hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt)
+    {head_markup}{body_markup}
+  ]
+]
+"#,
+            );
+        }
+        AddedPageKind::Epigraph => {
+            let quote_markup = text_opt
+                .or(heading_opt)
+                .map(|t| {
+                    format!(
+                        "#text(size: 10pt, style: \"italic\")[{}]",
+                        escape_typst_multiline(t)
+                    )
+                })
+                .unwrap_or_default();
+            let source_markup = source_opt
+                .map(|s| {
+                    format!(
+                        "\n    #v(3mm)\n    #align(right)[#text(size: 9pt)[{}]]",
+                        escape_typst_markup(s)
+                    )
+                })
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                r#"#block(width: 100%, height: 100%, breakable: false)[
+  #v(28%)
+  #align(right)[
+    #box(width: 78%)[
+      #set text(hyphenate: false)
+      #set par(justify: false, first-line-indent: 0pt)
+      {quote_markup}{source_markup}
+    ]
+  ]
+]
+"#,
+            );
+        }
+        AddedPageKind::Credits => {
+            let head_markup = heading_opt
+                .map(|h| {
+                    format!(
+                        "#text(size: 9pt, weight: \"semibold\")[{}]\n    #v(3mm)\n    ",
+                        escape_typst_markup(h)
+                    )
+                })
+                .unwrap_or_default();
+            let body_markup = text_opt
+                .map(|t| format!("#text(size: 8.5pt)[{}]", escape_typst_multiline(t)))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                r#"#block(width: 100%, height: 100%, breakable: false)[
+  #align(bottom + left)[
+    #set text(hyphenate: false)
+    #set par(justify: false, first-line-indent: 0pt, leading: 3.5pt)
+    {head_markup}{body_markup}
+  ]
+]
+"#,
+            );
+        }
+        AddedPageKind::BlankLeaf => unreachable!(),
+    }
+}
+
 pub(super) fn emit_end_page(
     out: &mut String,
+    work: &Work,
     book: &PhysicalBook,
     after_preceding_content: bool,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
@@ -594,7 +896,9 @@ pub(super) fn emit_end_page(
     if after_preceding_content {
         emit_recto_break(out);
     }
-    let (end_title, end_sub) = resolve_end_page_lines(book);
+    let resolved = resolve_end_page_lines_for_work(work, book);
+    let end_title = resolved.title;
+    let end_sub = resolved.subtitle;
     out.push_str("#metadata(true) <quire-divider-page>\n");
     out.push_str("#metadata(true) <quire-chapter-top>\n");
     let _ = writeln!(
