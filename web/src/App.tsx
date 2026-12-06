@@ -9,6 +9,7 @@ import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
+import { CraftInspectorDock } from '@/features/inspector';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
 import { CommandPalette } from '@/features/panels/CommandPalette';
@@ -16,11 +17,10 @@ import { DownloadView } from '@/features/panels/DownloadView';
 import { EditToolPanel } from '@/features/panels/EditToolPanel';
 import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
 import { ImagesDialog } from '@/features/panels/ImagesDialog';
-import { InspectorDrawer } from '@/features/panels/InspectorDrawer';
 import { PageDesignDialog } from '@/features/panels/PageDesignDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
-import { SplitDialogs } from '@/features/panels/SplitDialogs';
+import { SplitBooksDialog } from '@/features/splits';
 import { SpotlightLayer } from '@/features/panels/SpotlightLayer';
 import { GuidedTour, TutorialConfirmDialog } from '@/features/panels/GuidedTour';
 import { StatusBar } from '@/features/panels/StatusBar';
@@ -200,6 +200,7 @@ function CanvasArea() {
           <BusyOverlay />
         </div>
         {canEditText && <EditToolPanel />}
+        <CraftInspectorDock />
       </div>
     </div>
   );
@@ -293,7 +294,7 @@ function StudioOverlays() {
     bookshelfOpen: s.bookshelfOpen,
     assetsOpen: s.assetsOpen,
     settingsOpen: s.settingsOpen,
-    splitDialogOpen: s.autoSplitRequest !== null || s.explicitSplitsOpen,
+    splitDialogOpen: s.splitEditorRequest !== null,
     signaturesDialogOpen: s.signaturesDialogOpen,
     commandPaletteOpen: s.commandPaletteOpen,
     exportPreflightOpen: s.exportPreflight !== null,
@@ -325,7 +326,7 @@ function StudioOverlays() {
       {bookshelfOpen && <BookshelfDialog />}
       {assetsOpen && <AssetsDialog />}
       {settingsOpen && <SettingsDialog />}
-      {splitDialogOpen && <SplitDialogs />}
+      {splitDialogOpen && <SplitBooksDialog />}
       {signaturesDialogOpen && <SignaturesMapDialog />}
       {commandPaletteOpen && <CommandPalette />}
       {exportPreflightOpen && <ExportPreflightDialog />}
@@ -410,7 +411,6 @@ function StudioShell() {
     canvasView,
     leftPaneOpen,
     setLeftPaneOpen,
-    inspectorOpen,
     busyLabel,
     tourStep,
     importDroppedFile,
@@ -436,7 +436,6 @@ function StudioShell() {
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
     setLeftPaneOpen: s.setLeftPaneOpen,
-    inspectorOpen: s.inspectorOpen,
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
     importDroppedFile: s.importDroppedFile,
@@ -444,8 +443,6 @@ function StudioShell() {
   }));
 
   const isMobileDrawer = useMediaQuery('(max-width: 720px)');
-  const isShortViewport = useMediaQuery('(max-height: 500px)');
-  const inspectorSplitActive = inspectorOpen && !isMobileDrawer && !isShortViewport;
   const [windowDragOver, setWindowDragOver] = useState(false);
 
   useEffect(() => {
@@ -648,41 +645,12 @@ function StudioShell() {
         <>
           <Ribbon />
 
-          {inspectorSplitActive ? (
-            <QSplitPane
-              orientation="vertical"
-              autoSaveId="quire-inspector-split-v1"
-              className={styles.verticalSplit}
-            >
-              <QSplitPanel id="workspace-main" minSize="180px">
-                <WorkspaceBody
-                  hasStructure={hasStructure}
-                  leftPaneOpen={leftPaneOpen}
-                  isMobileDrawer={isMobileDrawer}
-                  setLeftPaneOpen={setLeftPaneOpen}
-                />
-              </QSplitPanel>
-              <QSplitHandle orientation="vertical" ariaLabel={t('pane.resizeInspector')} />
-              <QSplitPanel
-                id="craft-inspector-panel"
-                defaultSize="260px"
-                minSize="120px"
-                maxSize={65}
-              >
-                <InspectorDrawer />
-              </QSplitPanel>
-            </QSplitPane>
-          ) : (
-            <>
-              <WorkspaceBody
-                hasStructure={hasStructure}
-                leftPaneOpen={leftPaneOpen}
-                isMobileDrawer={isMobileDrawer}
-                setLeftPaneOpen={setLeftPaneOpen}
-              />
-              {inspectorOpen && <InspectorDrawer />}
-            </>
-          )}
+          <WorkspaceBody
+            hasStructure={hasStructure}
+            leftPaneOpen={leftPaneOpen}
+            isMobileDrawer={isMobileDrawer}
+            setLeftPaneOpen={setLeftPaneOpen}
+          />
 
           <StatusBar />
         </>

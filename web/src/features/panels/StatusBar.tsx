@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, FileEdit, TriangleAlert } from '@/ui/icons';
+import { FileEdit, Ruler, TriangleAlert } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
@@ -21,7 +21,7 @@ export function StatusBar() {
     compileState,
     inspectorOpen,
     setInspectorOpen,
-    setInspectorTab,
+    openInspector,
     busyLabel,
     dismissedOversize,
     setDismissedOversize,
@@ -41,7 +41,7 @@ export function StatusBar() {
     compileState: s.compileState,
     inspectorOpen: s.inspectorOpen,
     setInspectorOpen: s.setInspectorOpen,
-    setInspectorTab: s.setInspectorTab,
+    openInspector: s.openInspector,
     busyLabel: s.busyLabel,
     dismissedOversize: s.dismissedOversize,
     setDismissedOversize: s.setDismissedOversize,
@@ -251,10 +251,7 @@ export function StatusBar() {
                       <button
                         type="button"
                         className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => {
-                          setInspectorTab('trailing');
-                          setInspectorOpen(true);
-                        }}
+                        onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
                       >
                         {tp('status.shortEnds', shortEnds)}
                       </button>
@@ -264,10 +261,7 @@ export function StatusBar() {
                       <button
                         type="button"
                         className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => {
-                          setInspectorTab('widows');
-                          setInspectorOpen(true);
-                        }}
+                        onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
                       >
                         {tp('status.widows', widows)}
                       </button>
@@ -311,8 +305,13 @@ export function StatusBar() {
             data-testid="status-warnings"
             data-q-tip={warningTip}
             onClick={() => {
-              setInspectorTab(engineWarnCount > 0 ? 'warnings' : 'images');
-              setInspectorOpen(true);
+              const sections: ('warnings' | 'images')[] = [];
+              if (engineWarnCount > 0) sections.push('warnings');
+              if (imageWarnCount > 0) sections.push('images');
+              openInspector({
+                sections,
+                reveal: engineWarnCount > 0 ? 'warnings' : 'images',
+              });
             }}
           >
             <TriangleAlert size={14} aria-hidden="true" />
@@ -323,9 +322,11 @@ export function StatusBar() {
           <QButton
             variant="ghost"
             size="xs"
+            active={inspectorOpen}
+            pressed={inspectorOpen}
             title={t('tip.inspector')}
             testId="status-inspector-toggle"
-            icon={inspectorOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            icon={<Ruler size={13} />}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
             {t('status.inspectorToggle')}

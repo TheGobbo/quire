@@ -75,23 +75,26 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await page.getByTestId('inspector-tab-overrides').click();
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+    const overridesHead = page.getByTestId('inspector-tab-overrides');
+    if ((await overridesHead.getAttribute('aria-expanded')) !== 'true') {
+      await overridesHead.click();
+    }
+    await expect(overridesHead).toContainText('0');
 
-    await page.getByTestId('override-leading-delta').fill('0.25');
-    await page.getByTestId('override-leading-delta').blur();
-    await page.getByTestId('override-tracking-em').fill('-0.01');
-    await page.getByTestId('override-tracking-em').blur();
-    await page.getByTestId('override-drop-cap').click();
+    await page.getByTestId('override-leading-input').fill('0.25');
+    await page.getByTestId('override-leading-input').blur();
+    await page.getByTestId('override-tracking-input').fill('-0.01');
+    await page.getByTestId('override-tracking-input').blur();
+    await page.getByTestId('override-dropcap-select').click();
     await page.getByRole('option', { name: /init-a/ }).click();
     // Chapter starts with a different letter than 'A' -> inline mismatch notice appears
-    await expect(page.getByTestId('override-opening-letter')).toBeVisible();
+    await expect(page.getByTestId('override-letter-mismatch')).toBeVisible();
     await page.getByTestId('override-apply-btn').click();
 
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(1)');
+    await expect(overridesHead).toContainText('1');
     const firstOverrideRow = page.locator('[data-testid^="override-row-"]').first();
     await expect(firstOverrideRow).toContainText('leading +0.25 pt');
-    await expect(firstOverrideRow).toContainText('tracking -0.010 em');
+    await expect(firstOverrideRow).toContainText(/tracking [-−]0\.010 em/);
     await expect(firstOverrideRow).toContainText('initial init-a');
 
     // Compile volume to verify override + per-chapter woodcut drop_cap_asset validates & compiles cleanly
@@ -123,7 +126,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Delete individual override cleanly
     await page.locator('[data-testid^="override-delete-"]').first().click();
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');
     await page.getByTestId('status-inspector-toggle').click();
 
     // 3. Group Nodes Visual Picker: enforces contiguity + one-click Fill range
@@ -161,44 +164,57 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('memory-profile-balanced').click();
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
-    // 4. Explicit Splits Visual Node Picker + author_line + gapped-split round-trip persistence (P0 regression)
-    await page.getByTestId('ribbon-explicit-splits').click();
-    await expect(page.getByTestId('explicit-splits-dialog')).toBeVisible();
-    await expect(page.getByTestId('split-author-0')).toBeVisible();
-    await page.getByTestId('split-author-0').fill('Clara Vellum, Ed.');
+    // 4. Split into Books: inline author_line + exclude Chapter 2 + split at Chapter 4 + round-trip persistence
+    await page.getByTestId('ribbon-split-books').click();
+    const splitsDialog = page.getByTestId('split-books-dialog');
+    await expect(splitsDialog).toBeVisible();
+    await page.getByTestId('split-rename-1').click();
+    const authorInput = splitsDialog.getByRole('textbox', { name: 'Author line', exact: true });
+    await expect(authorInput).toBeVisible();
+    await authorInput.fill('Clara Vellum, Ed.');
+    await authorInput.press('Enter');
 
-    // Untick Chapter 2 in Book #1 to test gapped split preservation on reopen
-    const vol1Checkboxes = page.locator('[data-testid^="split-node-0-"]');
-    await vol1Checkboxes.nth(1).click();
+    // Exclude Chapter 2 to verify gapped split preservation on reopen
+    const chapterRows = splitsDialog.locator('[data-testid^="split-node-"]');
+    const ch2Row = chapterRows.filter({ hasText: /Chapter 2/ }).first();
+    await ch2Row.locator('[data-testid^="split-toggle-"]').click();
 
-    await page.getByTestId('btn-add-split-volume').click();
-    // Newly added empty Book #2 disables Apply until chapters are assigned
-    await expect(page.getByTestId('splits-validation-error')).toBeVisible();
-    await expect(page.getByTestId('confirm-explicit-splits')).toBeDisabled();
+    // Split at Chapter 4 so Book 1 has [Ch 1, Ch 3] and Book 2 has [Ch 4]
+    const ch4Row = chapterRows.filter({ hasText: /Chapter 4/ }).first();
+    await ch4Row.locator('[data-testid^="split-here-"]').click();
+    await expect(page.getByTestId('split-book-2')).toBeVisible();
+    await expect(page.getByTestId('confirm-split-books')).toBeEnabled();
 
-    // Move Chapter 4 into Book #2 (Book #1 has gapped [Ch 1, Ch 3], Book #2 has [Ch 4])
-    const vol2Checkboxes = page.locator('[data-testid^="split-node-1-"]');
-    await vol2Checkboxes.nth(3).click();
-    await expect(page.getByTestId('splits-validation-error')).toBeHidden();
-    await expect(page.getByTestId('confirm-explicit-splits')).toBeEnabled();
+    await page.getByTestId('confirm-split-books').click();
+    await expect(splitsDialog).toBeHidden();
 
-    await page.getByTestId('confirm-explicit-splits').click();
-    await expect(page.getByTestId('explicit-splits-dialog')).toBeHidden();
-
-    // Reopen Explicit Splits and verify BOTH custom author_line AND excluded Chapter 2 stay intact!
-    await page.getByTestId('ribbon-explicit-splits').click();
-    await expect(page.getByTestId('explicit-splits-dialog')).toBeVisible();
-    await expect(page.getByTestId('split-author-0')).toHaveValue('Clara Vellum, Ed.');
-    await expect(page.locator('[data-testid^="split-node-0-"]').nth(1)).not.toBeChecked();
-    await page.getByTestId('explicit-splits-dialog').getByRole('button', { name: 'Cancel' }).click();
-
-    // P1 #7 regression: Chapter Overrides dropdown on Vol 1 only lists Vol 1 chapters (not Ch 4 from Vol 2)
-    await page.getByTestId('status-inspector-toggle').click();
-    await page.getByTestId('inspector-tab-overrides').click();
-    await page.getByTestId('override-chapter-select').click();
-    await expect(page.getByRole('option', { name: /Chapter 1/ })).toBeVisible();
-    await expect(page.getByRole('option', { name: /Chapter 4/ })).toHaveCount(0);
+    // Reopen Split into Books and verify BOTH custom author_line AND excluded Chapter 2 stay intact!
+    await page.getByTestId('ribbon-split-books').click();
+    await expect(splitsDialog).toBeVisible();
+    await page.getByTestId('split-rename-1').click();
+    await expect(splitsDialog.getByRole('textbox', { name: 'Author line', exact: true })).toHaveValue(
+      'Clara Vellum, Ed.',
+    );
     await page.keyboard.press('Escape');
+    await expect(
+      splitsDialog.locator('[data-testid^="split-node-"]').filter({ hasText: /Chapter 2/ }).first().locator('[data-testid^="split-toggle-"]'),
+    ).toHaveAttribute('aria-label', /Include Chapter 2/);
+    await splitsDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(splitsDialog).toBeHidden();
+
+    // Chapter Overrides follows the left-pane selection on Vol 1 (Chapter 1 is inside Book 1)
+    await page
+      .getByTestId('book-tree-1')
+      .locator('[data-testid^="tree-node-"]')
+      .filter({ hasText: /Chapter 1/ })
+      .first()
+      .click();
+    await page.getByTestId('status-inspector-toggle').click();
+    const overridesHead2 = page.getByTestId('inspector-tab-overrides');
+    if ((await overridesHead2.getAttribute('aria-expanded')) !== 'true') {
+      await overridesHead2.click();
+    }
+    await expect(page.getByTestId('craft-inspector')).toContainText(/Chapter 1/);
     await page.getByTestId('status-inspector-toggle').click();
 
     // Verify 2 physical volumes exist
@@ -410,31 +426,25 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('select-font-family')).toContainText('Liberation Serif');
 
-    // 2. Vertically resizable Craft Inspector via drag handle
+    // 2. Right-hand Craft Inspector dock sits beside the canvas and shares its slot with EditToolPanel
     await page.getByTestId('status-inspector-toggle').click();
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();
+    const inspBox = (await inspector.boundingBox())!;
+    const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
+    expect(inspBox.x).toBeGreaterThanOrEqual(canvasBox.x + canvasBox.width - 2);
 
-    const beforeBox = (await inspector.boundingBox())!;
-    const handle = page.getByRole('separator', { name: 'Resize Craft Inspector' });
-    await expect(handle).toBeVisible();
-    const handleBox = (await handle.boundingBox())!;
-    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y - 90, { steps: 6 });
-    await page.mouse.up();
+    // Opening Smart Typography replaces Craft Inspector in the shared right-hand workspace slot
+    await page.getByTestId('view-mode-edit').click();
+    await page.getByTestId('ribbon-tab-edit').click();
+    await page.getByTestId('ribbon-smart-typography').click();
+    await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
+    await expect(inspector).toBeHidden();
 
-    const afterBox = (await inspector.boundingBox())!;
-    expect(afterBox.height).toBeGreaterThan(beforeBox.height + 50);
-
-    // Dragging back down shrinks it cleanly and layout audit stays clean.
-    const handleBox2 = (await handle.boundingBox())!;
-    await page.mouse.move(handleBox2.x + handleBox2.width / 2, handleBox2.y + handleBox2.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(handleBox2.x + handleBox2.width / 2, handleBox2.y + 70, { steps: 6 });
-    await page.mouse.up();
-    const afterShrink = (await inspector.boundingBox())!;
-    expect(afterShrink.height).toBeLessThan(afterBox.height - 40);
+    // Reopening Craft Inspector replaces Smart Typography cleanly
+    await page.getByTestId('status-inspector-toggle').click();
+    await expect(inspector).toBeVisible();
+    await expect(page.getByTestId('smart-typography-dialog')).toHaveCount(0);
 
     const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
     expect(audit.runtimeErrors).toEqual([]);
@@ -458,33 +468,33 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await page.getByTestId('inspector-tab-trailing').click();
+    const trailingHead = page.getByTestId('inspector-tab-trailing');
+    if ((await trailingHead.getAttribute('aria-expanded')) !== 'true') {
+      await trailingHead.click();
+    }
 
     const shortBefore = Number((await studio.getAttribute('data-quire-short-trailing')) ?? '0');
     expect(shortBefore).toBeGreaterThan(0);
 
     // Raise max leading to 1.0 pt so at least one trailing page resolves cleanly.
-    const maxLeading = page
-      .getByTestId('craft-inspector')
-      .getByRole('textbox', { name: 'Max leading Δ (pt)', exact: true });
+    const maxLeading = page.getByTestId('inspector-max-leading');
     await maxLeading.fill('1');
     await maxLeading.blur();
 
-    // Preview Nudge shows structured per-chapter action list, hides duplicate toolbar Apply, and seeds Tune.
+    // Preview Nudge shows per-row outcome pills and seeds Tune inside Chapter Overrides.
     await page.getByTestId('inspector-nudge-preview').click();
     const summary = page.getByTestId('nudge-preview-summary');
-    await expect(summary).toBeVisible({ timeout: 45_000 });
-    await expect(summary).toContainText(/Dry-run:/);
-    await expect(page.getByTestId('nudge-action-list')).toBeVisible();
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+    await expect(summary).toContainText(/Dry-run:/, { timeout: 45_000 });
+    await expect(page.locator('[data-testid^="trailing-outcome-"]').first()).toBeVisible();
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');
 
     const applyPreviewed = page.getByTestId('inspector-nudge-apply-previewed');
     await expect(applyPreviewed).toBeVisible();
-    await expect(page.getByTestId('inspector-nudge-apply')).toBeHidden();
+    await expect(page.getByTestId('inspector-nudge-apply')).toHaveCount(0);
 
-    // Clicking Tune on a previewed nudge row seeds the Chapter Override editor with its suggested delta.
-    await page.locator('[data-testid^="nudge-action-tune-"]').first().click();
-    const seededLeading = await page.getByTestId('override-leading-delta').inputValue();
+    // Clicking Tune on a trailing row seeds the Chapter Override editor with its suggested delta.
+    await page.locator('[data-testid^="trailing-tune-"]').first().click();
+    const seededLeading = await page.getByTestId('override-leading-input').inputValue();
     expect(Number(seededLeading)).toBeLessThan(0);
 
     // Applying a manual override on a compiled book keeps the book compiled instead of dropping back to Preview.
@@ -492,15 +502,14 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(1)');
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('1');
 
-    // Return to Short Trailing Pages, clear the manual override (still compiled!), then run Preview -> Apply.
-    await page.getByTestId('inspector-tab-trailing').click();
-    await page.getByTestId('inspector-clear-overrides').click();
+    // Clear the manual override (still compiled!), then run Preview -> Apply.
+    await page.getByTestId('override-clear-all-btn').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
-    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('(0)');
+    await expect(page.getByTestId('inspector-tab-overrides')).toContainText('0');
 
     await page.getByTestId('inspector-nudge-preview').click();
     await expect(applyPreviewed).toBeVisible({ timeout: 45_000 });
@@ -509,7 +518,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(summary).toContainText(/Applied:/, { timeout: 45_000 });
     const shortAfter = Number((await studio.getAttribute('data-quire-short-trailing')) ?? '999');
     expect(shortAfter).toBeLessThan(shortBefore);
-    await expect(page.getByTestId('inspector-tab-overrides')).not.toContainText('(0)');
+    await expect(page.getByTestId('inspector-tab-overrides')).not.toContainText('0');
 
     // Changing body font size and recompiling invalidates the stale Applied summary cleanly.
     const sizeInput = page.getByRole('textbox', { name: 'Size (pt)', exact: true });
@@ -519,7 +528,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
     });
-    await expect(summary).toBeHidden();
+    await expect(page.getByTestId('craft-inspector')).not.toContainText(/Applied:/);
 
     // Test Print shows blank versos explicitly rather than silently skipping them.
     await page.getByTestId('craft-inspector-close').click();

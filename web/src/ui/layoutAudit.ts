@@ -80,7 +80,8 @@ const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
 const MODAL_QUERY = '[data-q-slot="dialog"]';
 /** Every modal layer in document order: dialogs, and the media lightbox that opens above one. */
 const MODAL_LAYER_QUERY = `${MODAL_QUERY}, [data-q-slot="lightbox"]`;
-const PANEL_QUERY = '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"]';
+const PANEL_QUERY =
+  '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"], [data-testid="craft-inspector"]';
 const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
 const BAR_AREAS = [
   ['top-bar', '[data-testid="top-bar"]'],

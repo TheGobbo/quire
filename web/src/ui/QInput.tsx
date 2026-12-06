@@ -15,6 +15,8 @@ export interface QInputProps {
   onEnter?: () => void;
   placeholder?: string;
   disabled?: boolean;
+  /** Marks the input invalid (`aria-invalid="true"`) when a commit is refused. */
+  invalid?: boolean;
   type?: 'text' | 'search' | 'url';
   ariaLabel?: string;
   title?: string;
@@ -31,6 +33,7 @@ export function QInput({
   onEnter,
   placeholder,
   disabled = false,
+  invalid = false,
   type = 'text',
   ariaLabel,
   title,
@@ -56,6 +59,7 @@ export function QInput({
         type={type}
         value={value}
         disabled={disabled}
+        aria-invalid={invalid ? true : undefined}
         placeholder={placeholder}
         aria-label={ariaLabel ?? label}
         data-testid={testId}
@@ -82,6 +86,7 @@ export interface QTextareaProps {
   onChange: (value: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  invalid?: boolean;
   rows?: number;
   ariaLabel?: string;
   testId?: string;
@@ -95,6 +100,7 @@ export function QTextarea({
   onChange,
   placeholder,
   disabled = false,
+  invalid = false,
   rows = 3,
   ariaLabel,
   testId,
@@ -117,6 +123,7 @@ export function QTextarea({
         id={id}
         value={value}
         disabled={disabled}
+        aria-invalid={invalid ? true : undefined}
         placeholder={placeholder}
         rows={rows}
         dir={dir}

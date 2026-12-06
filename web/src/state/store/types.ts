@@ -98,6 +98,37 @@ export interface TextDraft {
   format: TextFormat;
 }
 
+export interface InspectorNudgeMeta {
+  projectGen: number;
+  volumeId: number;
+  layoutSig: string;
+  trailingSig: string;
+  overrideSig: string;
+  totalPages: number;
+  shortCount: number;
+  totalSheets: number;
+  maxLeading: number;
+  maxTracking: number;
+}
+
+export interface InspectorNudgeState {
+  report: NudgeReport;
+  meta: InspectorNudgeMeta;
+}
+
+export interface InspectorSeedOverride {
+  nodeId: number;
+  leadingDeltaPt: number;
+  trackingEm: number;
+  token: number;
+}
+
+export interface InspectorOverrideDraft {
+  leading: number;
+  tracking: number;
+  dropCapAsset: string;
+}
+
 export interface StudioState {
   ready: boolean;
   bootProgress: BootProgress | null;
@@ -118,7 +149,23 @@ export interface StudioState {
   leftPaneTab: LeftPaneTab;
   leftPaneOpen: boolean;
   inspectorOpen: boolean;
-  inspectorTab: InspectorTabId;
+  /** Collapsible sections currently expanded in the Craft Inspector dock / phone sheet. */
+  inspectorOpenSections: InspectorTabId[];
+  /** True once the inspector has been opened in this project (preserves user's open set). */
+  inspectorHasOpened: boolean;
+  /** One-shot reveal target scrolled and focused when an opener jumps to a section. */
+  inspectorReveal: { section: InspectorTabId; token: number } | null;
+  /** Persisted nudge limits (null = use `ContractBounds` default). */
+  inspectorNudgeMaxLeading: number | null;
+  inspectorNudgeMaxTracking: number | null;
+  /** Persisted dry-run or applied nudge report with invalidation metadata. */
+  inspectorNudgeState: InspectorNudgeState | null;
+  /** One-shot override editor seed when Tune is clicked on a trailing row with a preview delta. */
+  inspectorSeedOverride: InspectorSeedOverride | null;
+  /** Unapplied per-chapter override drafts preserved across chapter switches and dock toggles. */
+  inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
+  /** True while the single-flight typography patch queue is flushing. */
+  typographyPending: boolean;
   settingsOpen: boolean;
   bookshelfOpen: boolean;
   assetsOpen: boolean;
@@ -187,9 +234,8 @@ export interface StudioState {
   structuralBusy: boolean;
   /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
   busyLabel: string | null;
-  /** Non-null while the Auto-Split dialog is open; carries an optional suggested page target. */
-  autoSplitRequest: { targetPages?: number } | null;
-  explicitSplitsOpen: boolean;
+  /** Non-null while the unified Split into Books dialog is open; carries optional suggested target. */
+  splitEditorRequest: { targetPages?: number } | null;
   /** First page of the spread shown in the Quick Chapter Preview. */
   previewSpreadPage: number;
   /** Index of the active Guided Tour step, or null when the tour is not running. */
@@ -267,6 +313,20 @@ export interface StudioActions {
   setLeftPaneOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTabId) => void;
+  openInspector: (opts?: {
+    sections?: InspectorTabId[];
+    addSections?: InspectorTabId[];
+    reveal?: InspectorTabId;
+  }) => void;
+  toggleInspectorSection: (section: InspectorTabId) => void;
+  clearInspectorReveal: () => void;
+  setInspectorNudgeLimits: (maxLeading: number | null, maxTracking: number | null) => void;
+  setInspectorNudgeState: (entry: InspectorNudgeState | null) => void;
+  seedInspectorOverride: (
+    seed: { nodeId: number; leadingDeltaPt: number; trackingEm: number } | null,
+  ) => void;
+  setInspectorOverrideDraft: (nodeId: number, draft: InspectorOverrideDraft | null) => void;
+  clearInspectorOverrideDrafts: () => void;
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
@@ -275,7 +335,10 @@ export interface StudioActions {
   setBookOptionsOpen: (open: boolean) => void;
   setImposeOptionsOpen: (open: boolean) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
-  setPageDesignTarget: (target: PageDesignTarget | null) => void;
+  setPageDesignTarget: (
+    target: PageDesignTarget | null,
+    opts?: { skipReturnToBookOptions?: boolean },
+  ) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   noteCommandPaletteSearch: () => void;
@@ -288,9 +351,8 @@ export interface StudioActions {
   setActiveSpreadPage: (page: number) => void;
   setActiveSheetIndex: (idx: number) => void;
   setPreviewSpreadPage: (page: number) => void;
-  openAutoSplit: (targetPages?: number) => void;
-  closeAutoSplit: () => void;
-  setExplicitSplitsOpen: (open: boolean) => void;
+  openSplitEditor: (targetPages?: number) => void;
+  closeSplitEditor: () => void;
   requestTutorial: () => void;
   setTutorialConfirmOpen: (open: boolean) => void;
   startTutorial: () => Promise<void>;
@@ -331,7 +393,7 @@ export interface StudioActions {
   selectNode: (
     nodeId: number,
     switchToEdit?: boolean,
-    opts?: { atEnd?: boolean },
+    opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
   ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
@@ -371,13 +433,10 @@ export interface StudioActions {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
 
-  autoSplitVolumes: (opts: {
-    targetPages: number;
-    titlePrefix?: string;
-    subtitlePattern?: string;
-    respectContainers: boolean;
-  }) => Promise<boolean>;
-  setPhysicalSplits: (specs: PhysicalSplitSpec[]) => Promise<boolean>;
+  setPhysicalSplits: (
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+  ) => Promise<boolean>;
   /**
    * Splits only the physical book that contains `nodeId` in two, starting the second at that
    * chapter (a container resolves to its first leaf). Other books, chapters beyond the tree
@@ -400,11 +459,13 @@ export interface StudioActions {
     assetId: string,
     view: 'edit' | 'spread',
     targetNodeId?: number | null,
+    page?: number | null,
   ) => Promise<void>;
   nudgeTrailingPages: (opts: {
     maxLeadingDeltaPt: number;
     maxTrackingEm: number;
     dryRun: boolean;
+    expectedStateVersion?: number;
   }) => Promise<NudgeReport | null>;
 
   refreshAssets: () => Promise<void>;

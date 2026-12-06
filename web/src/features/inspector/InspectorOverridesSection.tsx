@@ -1,0 +1,433 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChapterOverride, ChapterOverrideBounds } from '@/client/types';
+import {
+  extractOpeningLetter,
+  inferInitialLetter,
+} from '@/features/panels/inspectorWarnings';
+import { useI18n } from '@/i18n';
+import { useStudioShallow } from '@/state/studioStore';
+import { QButton, QNumberInput, QSelect } from '@/ui';
+import { Eraser, SlidersHorizontal, Trash2 } from '@/ui/icons';
+import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
+import styles from './Inspector.module.css';
+
+export interface InspectorOverridesSectionProps {
+  bounds: ChapterOverrideBounds;
+  chapterTitleById: ReadonlyMap<number, string>;
+  openingLetterById: ReadonlyMap<number, string>;
+  activeVolNodeSet: ReadonlySet<number>;
+  held: boolean;
+  holdTip: string;
+  onTuneChapter: (nodeId: number) => void;
+  resetKey: string;
+}
+
+/**
+ * Craft Inspector "Chapter Overrides" section (`Inspector` spec 2.10):
+ * - Follows left-pane `selectedNodeId` (no duplicate picker).
+ * - Fixed-height editor block + 32px note slot so the list below never jumps.
+ * - Reads leading & tracking bounds from core `ContractBounds` and opening letter from core (`CI-6`).
+ */
+export function InspectorOverridesSection({
+  bounds,
+  chapterTitleById,
+  openingLetterById,
+  activeVolNodeSet,
+  held,
+  holdTip,
+  onTuneChapter,
+  resetKey,
+}: InspectorOverridesSectionProps) {
+  const { t, formatNumber } = useI18n();
+  const {
+    selectedNodeId,
+    activeChapter,
+    volumeSettings,
+    localAssets,
+    inspectorSeedOverride,
+    inspectorOverrideDrafts,
+    seedInspectorOverride,
+    setInspectorOverrideDraft,
+    clearInspectorOverrideDrafts,
+    updateTypography,
+  } = useStudioShallow((s) => ({
+    selectedNodeId: s.selectedNodeId,
+    activeChapter: s.activeChapter,
+    volumeSettings: s.volumeSettings,
+    localAssets: s.localAssets,
+    inspectorSeedOverride: s.inspectorSeedOverride,
+    inspectorOverrideDrafts: s.inspectorOverrideDrafts,
+    seedInspectorOverride: s.seedInspectorOverride,
+    setInspectorOverrideDraft: s.setInspectorOverrideDraft,
+    clearInspectorOverrideDrafts: s.clearInspectorOverrideDrafts,
+    updateTypography: s.updateTypography,
+  }));
+
+  const chapterOverrides = useMemo(
+    () => volumeSettings?.layout.chapter_overrides ?? {},
+    [volumeSettings?.layout.chapter_overrides],
+  );
+  const initials = useMemo(() => localAssets?.initials ?? [], [localAssets?.initials]);
+
+  const activeNodeId =
+    selectedNodeId !== null &&
+    activeVolNodeSet.has(selectedNodeId) &&
+    chapterTitleById.has(selectedNodeId)
+      ? selectedNodeId
+      : null;
+
+  const savedOverride: ChapterOverride | undefined =
+    activeNodeId !== null ? chapterOverrides[String(activeNodeId)] : undefined;
+
+  const seedMatch =
+    inspectorSeedOverride && activeNodeId === inspectorSeedOverride.nodeId
+      ? inspectorSeedOverride
+      : null;
+
+  const savedDraft = activeNodeId !== null ? inspectorOverrideDrafts[activeNodeId] : undefined;
+  const activeForm = seedMatch
+    ? {
+        leading: seedMatch.leadingDeltaPt,
+        tracking: seedMatch.trackingEm,
+        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
+      }
+    : savedDraft ?? {
+        leading: savedOverride?.leading_delta_pt ?? 0,
+        tracking: savedOverride?.tracking_em ?? 0,
+        dropCapAsset: savedOverride?.drop_cap_asset ?? '__default__',
+      };
+  const { leading, tracking, dropCapAsset } = activeForm;
+  const updateDraft = (patch: Partial<typeof activeForm>) => {
+    if (activeNodeId === null) return;
+    setInspectorOverrideDraft(activeNodeId, { ...activeForm, ...patch });
+  };
+  const setLeading = (v: number) => updateDraft({ leading: v });
+  const setTracking = (v: number) => updateDraft({ tracking: v });
+  const setDropCapAsset = (v: string) => updateDraft({ dropCapAsset: v });
+
+  const [busyAction, setBusyAction] = useState<'apply' | 'reset' | 'clear' | number | null>(null);
+  const leadingWrapRef = useRef<HTMLDivElement | null>(null);
+
+  // Commit the seeded Tune values into the per-chapter draft store, focus Leading, and clear the transient seed.
+  useEffect(() => {
+    if (!seedMatch || activeNodeId === null) return;
+    const seededDropCap = savedOverride?.drop_cap_asset ?? '__default__';
+    const frame = window.requestAnimationFrame(() => {
+      setInspectorOverrideDraft(activeNodeId, {
+        leading: seedMatch.leadingDeltaPt,
+        tracking: seedMatch.trackingEm,
+        dropCapAsset: seededDropCap,
+      });
+      leadingWrapRef.current?.querySelector<HTMLInputElement>('input')?.focus();
+      seedInspectorOverride(null);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    seedMatch,
+    activeNodeId,
+    savedOverride?.drop_cap_asset,
+    setInspectorOverrideDraft,
+    seedInspectorOverride,
+  ]);
+
+  const openingLetter = useMemo(() => {
+    if (activeNodeId === null) return null;
+    const fromCore = openingLetterById.get(activeNodeId);
+    if (fromCore) return fromCore;
+    if (activeChapter?.node_id === activeNodeId) {
+      return extractOpeningLetter(activeChapter);
+    }
+    return null;
+  }, [activeNodeId, openingLetterById, activeChapter]);
+
+  const selectedAssetId = dropCapAsset === '__default__' ? null : dropCapAsset;
+  const selectedInitialLetter = selectedAssetId ? inferInitialLetter(selectedAssetId) : null;
+  const hasLetterMismatch = Boolean(
+    openingLetter && selectedInitialLetter && selectedInitialLetter !== openingLetter,
+  );
+
+  const isBusy = busyAction !== null;
+  const fieldsDisabled = isBusy || held;
+
+  const leadingRangeTip = t('inspector.overrideRangeHint', {
+    min: formatNumber(bounds.leading_delta_pt.min, 0, 2),
+    max: formatNumber(bounds.leading_delta_pt.max, 0, 2),
+    unit: t('unit.pt'),
+  });
+  const trackingRangeTip = t('inspector.overrideRangeHint', {
+    min: formatNumber(bounds.tracking_em.min, 0, 3),
+    max: formatNumber(bounds.tracking_em.max, 0, 3),
+    unit: t('unit.em'),
+  });
+
+  const handleApply = async () => {
+    if (activeNodeId === null) return;
+    const nodeId = activeNodeId;
+    setBusyAction('apply');
+    try {
+      const isDefault =
+        Math.abs(leading) < 1e-6 && Math.abs(tracking) < 1e-6 && selectedAssetId === null;
+      const ok = await updateTypography(
+        {
+          chapter_overrides: {
+            [String(nodeId)]: isDefault
+              ? null
+              : {
+                  leading_delta_pt: leading,
+                  tracking_em: tracking,
+                  drop_cap_asset: selectedAssetId,
+                },
+          },
+        },
+        true,
+        { recompileIfCompiled: true },
+      );
+      if (ok) setInspectorOverrideDraft(nodeId, null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetOne = async (nodeId: number) => {
+    setBusyAction(nodeId === activeNodeId ? 'reset' : nodeId);
+    try {
+      const ok = await updateTypography(
+        { chapter_overrides: { [String(nodeId)]: null } },
+        true,
+        { recompileIfCompiled: true },
+      );
+      if (ok) setInspectorOverrideDraft(nodeId, null);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearAll = async () => {
+    setBusyAction('clear');
+    try {
+      const ok = await updateTypography({ clear_chapter_overrides: true }, true, {
+        recompileIfCompiled: true,
+      });
+      if (ok) clearInspectorOverrideDrafts();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const overrideEntries = useMemo(
+    () =>
+      Object.entries(chapterOverrides)
+        .map(([k, ov]) => ({ nodeId: Number(k), override: ov }))
+        .filter((e) => Number.isFinite(e.nodeId)),
+    [chapterOverrides],
+  );
+
+  const dropCapOptions = useMemo(() => {
+    const ids = new Set(initials);
+    if (selectedAssetId) ids.add(selectedAssetId);
+    return [
+      { value: '__default__', label: t('inspector.overrideDefault') },
+      ...[...ids].map((id) => {
+        const letter = inferInitialLetter(id);
+        const matches = Boolean(openingLetter && letter === openingLetter);
+        return {
+          value: id,
+          label: matches
+            ? t('inspector.overrideMatches', { id, letter: openingLetter! })
+            : id,
+        };
+      }),
+    ];
+  }, [initials, selectedAssetId, openingLetter, t]);
+
+  const activeListIndex =
+    activeNodeId !== null ? overrideEntries.findIndex((e) => e.nodeId === activeNodeId) : -1;
+
+  return (
+    <>
+      {activeNodeId === null ? (
+        <div
+          className={`${styles.overrideEditor} ${styles.overrideEditorEmpty}`}
+          data-testid="override-editor-empty"
+        >
+          <p className={styles.emptyHint}>{t('inspector.overridesEmpty')}</p>
+        </div>
+      ) : (
+        <div
+          className={styles.overrideEditor}
+          data-testid={`override-editor-${activeNodeId}`}
+        >
+          <strong className={styles.overrideChapterTitle}>
+            {chapterTitleById.get(activeNodeId) ??
+              t('inspector.overrideFallbackTitle', { id: activeNodeId })}
+          </strong>
+
+          <div className={styles.fields2}>
+            <div ref={leadingWrapRef}>
+              <QNumberInput
+                label={t('inspector.overrideLeading')}
+                title={leadingRangeTip}
+                value={leading}
+                min={bounds.leading_delta_pt.min}
+                max={bounds.leading_delta_pt.max}
+                step={0.05}
+                unit={t('unit.pt')}
+                disabled={fieldsDisabled}
+                testId="override-leading-input"
+                onChange={setLeading}
+              />
+            </div>
+            <QNumberInput
+              label={t('inspector.overrideTracking')}
+              title={trackingRangeTip}
+              value={tracking}
+              min={bounds.tracking_em.min}
+              max={bounds.tracking_em.max}
+              step={0.005}
+              unit={t('unit.em')}
+              disabled={fieldsDisabled}
+              testId="override-tracking-input"
+              onChange={setTracking}
+            />
+          </div>
+
+          <QSelect
+            label={t('inspector.overrideDropCap')}
+            title={
+              openingLetter
+                ? t('inspector.overrideStartsWith', { letter: openingLetter })
+                : undefined
+            }
+            value={dropCapAsset}
+            disabled={fieldsDisabled}
+            testId="override-dropcap-select"
+            options={dropCapOptions}
+            onChange={setDropCapAsset}
+          />
+
+          <div className={styles.overrideNoteSlot}>
+            {hasLetterMismatch && selectedAssetId && openingLetter && (
+              <span
+                className={styles.overrideMismatch}
+                role="note"
+                data-testid="override-letter-mismatch"
+              >
+                {t('inspector.overrideLetterMismatch', {
+                  chapterLetter: openingLetter,
+                  assetId: selectedAssetId,
+                })}
+              </span>
+            )}
+          </div>
+
+          <div className={styles.overrideFooter}>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Eraser size={12} />}
+              busy={busyAction === 'reset'}
+              held={busyAction !== 'reset' && (isBusy || held)}
+              title={isBusy || held ? holdTip : undefined}
+              className={!savedOverride ? styles.overrideResetHidden : undefined}
+              testId="override-reset-btn"
+              onClick={() => void handleResetOne(activeNodeId)}
+            >
+              {t('common.reset')}
+            </QButton>
+            <QButton
+              variant="primary"
+              size="xs"
+              busy={busyAction === 'apply'}
+              held={busyAction !== 'apply' && (isBusy || held)}
+              reserveBusyWidth
+              title={isBusy || held ? holdTip : undefined}
+              testId="override-apply-btn"
+              onClick={() => void handleApply()}
+            >
+              {t('common.apply')}
+            </QButton>
+          </div>
+        </div>
+      )}
+
+      <CappedSectionList
+        items={overrideEntries}
+        activeIndex={activeListIndex}
+        resetKey={resetKey}
+        showMoreTestId="inspector-overrides-show-more"
+        renderRow={({ nodeId, override }) => {
+          const title =
+            chapterTitleById.get(nodeId) ?? t('inspector.overrideFallbackTitle', { id: nodeId });
+          const parts: string[] = [];
+          if (Math.abs(override.leading_delta_pt) > 1e-6) {
+            parts.push(
+              t('inspector.overrideLeadingVal', {
+                delta: formatSignedDelta(override.leading_delta_pt, 2, formatNumber),
+              }),
+            );
+          }
+          if (Math.abs(override.tracking_em) > 1e-6) {
+            parts.push(
+              t('inspector.overrideTrackingVal', {
+                delta: formatSignedDelta(override.tracking_em, 3, formatNumber),
+              }),
+            );
+          }
+          if (override.drop_cap_asset) {
+            parts.push(t('inspector.overrideInitialVal', { id: override.drop_cap_asset }));
+          }
+
+          return (
+            <InspectorRow
+              key={nodeId}
+              title={title}
+              current={activeNodeId === nodeId}
+              testId={`override-row-${nodeId}`}
+              meta={<span>{parts.join(' · ')}</span>}
+              actions={
+                <>
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    icon={<SlidersHorizontal size={13} />}
+                    ariaLabel={t('inspector.overrideTune')}
+                    title={t('inspector.overrideTune')}
+                    onClick={() => onTuneChapter(nodeId)}
+                  />
+                  <QButton
+                    variant="ghost"
+                    size="xs"
+                    icon={<Trash2 size={13} />}
+                    ariaLabel={t('inspector.removeOverrideAria', { title })}
+                    title={t('inspector.removeOverrideAria', { title })}
+                    testId={`override-delete-${nodeId}`}
+                    busy={busyAction === nodeId}
+                    held={busyAction !== nodeId && (isBusy || held)}
+                    onClick={() => void handleResetOne(nodeId)}
+                  />
+                </>
+              }
+            />
+          );
+        }}
+      />
+
+      {overrideEntries.length > 0 && (
+        <div className={styles.clearAllRow}>
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<Eraser size={12} />}
+            busy={busyAction === 'clear'}
+            held={busyAction !== 'clear' && (isBusy || held)}
+            title={isBusy || held ? holdTip : undefined}
+            testId="override-clear-all-btn"
+            onClick={() => void handleClearAll()}
+          >
+            {t('inspector.clearOverrides')}
+          </QButton>
+        </div>
+      )}
+    </>
+  );
+}

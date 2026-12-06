@@ -1,0 +1,139 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '@/i18n';
+import styles from './Inspector.module.css';
+
+export const INSPECTOR_PAGE_STEP = 50;
+
+/** Formats a signed typographic delta with typographic minus (`−`) for Inspector rows. */
+export function formatSignedDelta(
+  val: number,
+  decimals: number,
+  formatNumber: (n: number, minDecimals?: number, maxDecimals?: number) => string,
+): string {
+  const sign = val > 0 ? '+' : val < 0 ? '−' : '';
+  return `${sign}${formatNumber(Math.abs(val), decimals, decimals)}`;
+}
+
+export interface InspectorRowProps {
+  title?: string;
+  capitalizeTitle?: boolean;
+  /** Fixed 88px outcome slot on the title line (Short Trailing Pages). */
+  outcomeSlot?: React.ReactNode;
+  meta?: React.ReactNode;
+  quote?: string;
+  actions?: React.ReactNode;
+  current?: boolean;
+  testId?: string;
+}
+
+/** Shared Craft Inspector finding row (`Inspector` spec 2.9). */
+export function InspectorRow({
+  title,
+  capitalizeTitle = false,
+  outcomeSlot,
+  meta,
+  quote,
+  actions,
+  current = false,
+  testId,
+}: InspectorRowProps) {
+  return (
+    <div
+      className={styles.row}
+      aria-current={current ? 'true' : undefined}
+      data-testid={testId}
+    >
+      <div className={styles.rowMain}>
+        {title && (
+          <div className={styles.rowHead}>
+            <strong
+              className={`${styles.rowTitle} ${capitalizeTitle ? styles.rowTitleCap : ''}`}
+            >
+              {title}
+            </strong>
+            {outcomeSlot !== undefined && (
+              <span className={styles.rowOutcomeSlot}>{outcomeSlot}</span>
+            )}
+          </div>
+        )}
+        {meta && <div className={styles.rowMeta}>{meta}</div>}
+        {quote && <div className={styles.rowQuote}>{`“${quote}”`}</div>}
+      </div>
+      {actions && <div className={styles.rowActions}>{actions}</div>}
+    </div>
+  );
+}
+
+export interface CappedSectionListProps<T> {
+  items: readonly T[];
+  /** Index of the currently highlighted item (auto-expands enough pages to mount it). */
+  activeIndex?: number;
+  /** Key prefix that resets the page cap when the underlying book/section changes. */
+  resetKey: string;
+  renderRow: (item: T, index: number) => React.ReactNode;
+  showMoreTestId?: string;
+}
+
+/**
+ * Mounts at most 50 rows initially and grows in steps of 50 via "Show more" so 3,000-row compiles
+ * stay instant while supporting variable-height rows (`Inspector` spec 2.9).
+ */
+export function CappedSectionList<T>({
+  items,
+  activeIndex = -1,
+  resetKey,
+  renderRow,
+  showMoreTestId,
+}: CappedSectionListProps<T>) {
+  const { t, formatNumber } = useI18n();
+  const [pageState, setPageState] = useState({ resetKey, limit: INSPECTOR_PAGE_STEP });
+  const pendingFocusIdxRef = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const limit = pageState.resetKey === resetKey ? pageState.limit : INSPECTOR_PAGE_STEP;
+  const effectiveLimit =
+    activeIndex >= limit
+      ? Math.ceil((activeIndex + 1) / INSPECTOR_PAGE_STEP) * INSPECTOR_PAGE_STEP
+      : limit;
+
+  useEffect(() => {
+    const idx = pendingFocusIdxRef.current;
+    if (idx === null) return;
+    pendingFocusIdxRef.current = null;
+    const rowEl = listRef.current?.children.item(idx);
+    if (rowEl instanceof HTMLElement) {
+      const focusable = rowEl.querySelector<HTMLElement>(
+        'button, [tabindex="0"], a, input, select',
+      );
+      focusable?.focus();
+    }
+  }, [limit]);
+
+  const shown = items.slice(0, effectiveLimit);
+  const remaining = items.length - shown.length;
+
+  return (
+    <>
+      <div ref={listRef} className={styles.cappedList}>
+        {shown.map((item, idx) => renderRow(item, idx))}
+      </div>
+      {remaining > 0 && (
+        <button
+          type="button"
+          className={styles.showMoreBtn}
+          data-testid={showMoreTestId}
+          onClick={() => {
+            pendingFocusIdxRef.current = shown.length;
+            setPageState({
+              resetKey,
+              limit: Math.max(limit, effectiveLimit) + INSPECTOR_PAGE_STEP,
+            });
+          }}
+        >
+          <span>{t('edit.showMore')}</span>
+          <span className={styles.showMoreLeft}>{formatNumber(remaining, 0)}</span>
+        </button>
+      )}
+    </>
+  );
+}

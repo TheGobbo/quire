@@ -126,16 +126,14 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
     const bookDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookDialog).toBeVisible();
 
-    const headingText = page
-      .locator('[data-testid="book-options-preview"] svg [data-link="chapterHeading"] text')
-      .first();
-    const yBefore = Number(await headingText.getAttribute('y'));
+    const openingGroup = page.getByTestId('book-preview-opening-group');
+    const shiftBefore = Number(await openingGroup.getAttribute('data-shift-y'));
     const topSpace = page.getByTestId('input-chapter-top-space');
     await topSpace.fill('40');
     await topSpace.press('Enter');
     await expect
-      .poll(async () => Number(await headingText.getAttribute('y')))
-      .toBeGreaterThan(yBefore);
+      .poll(async () => Number(await openingGroup.getAttribute('data-shift-y')))
+      .toBeGreaterThan(shiftBefore);
 
     // Switch to Body tab and confirm toggling Running Headers visibly removes/adds the header SVG group.
     await page.getByTestId('book-preview-body').click();
@@ -166,21 +164,19 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       150,
     );
 
-    // Anti-flicker CSS contract: `[data-stale] > svg` must delay dimming (>= 300ms) so fast replies
-    // never flash dimmed. Probe the real stage element's computed transition-delay under `data-stale`.
-    const staleDelayMs = await stage.evaluate((el) => {
+    // Anti-flicker zero-dim contract (D9): `aria-busy="true"` on the stage never dims or drops
+    // contrast of `> svg` (pending indicator is a delayed corner spinner, not opacity fade).
+    const busyOpacity = await stage.evaluate((el) => {
       const svg = el.querySelector<SVGSVGElement>(':scope > svg');
       if (!svg) return -1;
-      const hadStale = el.hasAttribute('data-stale');
-      el.setAttribute('data-stale', '');
-      const rawDelay = window.getComputedStyle(svg).transitionDelay;
-      if (!hadStale) el.removeAttribute('data-stale');
-      const sec = Number.parseFloat(rawDelay);
-      return Number.isNaN(sec) ? 0 : sec * 1000;
+      const prev = el.getAttribute('aria-busy');
+      el.setAttribute('aria-busy', 'true');
+      const op = Number.parseFloat(window.getComputedStyle(svg).opacity);
+      if (prev === null) el.removeAttribute('aria-busy');
+      else el.setAttribute('aria-busy', prev);
+      return Number.isNaN(op) ? -1 : op;
     });
-    expect(staleDelayMs, '[data-stale] > svg must hold off dimming for fast replies').toBeGreaterThanOrEqual(
-      300,
-    );
+    expect(busyOpacity, 'aria-busy stage must never dim the figure SVG').toBeGreaterThanOrEqual(0.99);
 
     // Causality + live fast-reply opacity check on the real figure SVG.
     const sheetFace = page.getByTestId('impose-preview-sheet-face');

@@ -1174,12 +1174,13 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
 
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
-    // One click opens the split dialog with a suggested target, applying it clears the guidance.
-    await page.getByTestId('oversize-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
-    const target = Number(await page.getByTestId('auto-split-target-pages').inputValue());
+    // One click opens Split into Books with a suggested target; suggesting & applying clears the guidance.
+    await page.getByTestId('oversize-split-books').click();
+    await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+    const target = Number(await page.getByTestId('split-target-pages').inputValue());
     expect(target).toBeGreaterThan(260);
-    await page.getByTestId('confirm-auto-split').click();
+    await page.getByTestId('split-suggest').click();
+    await page.getByTestId('confirm-split-books').click();
     await expect(guidance).toBeHidden({ timeout: 60_000 });
     await page.getByTestId('left-tab-physical').click();
     await expect(page.getByTestId('volume-card-2')).toBeVisible();

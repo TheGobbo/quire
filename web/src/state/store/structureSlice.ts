@@ -18,7 +18,6 @@ import type {
 
 export type StructureSliceActions = Pick<
   StudioActions,
-  | 'autoSplitVolumes'
   | 'setPhysicalSplits'
   | 'splitVolumeAtNode'
   | 'excludeBoilerplate'
@@ -37,36 +36,14 @@ export function createStructureSlice(
   internals: StoreInternals,
 ): StructureSliceActions {
   return {
-    autoSplitVolumes: async (opts: {
-      targetPages: number;
-      titlePrefix?: string;
-      subtitlePattern?: string;
-      respectContainers: boolean;
-    }): Promise<boolean> => {
-      // One backend call, one undo slot: the literary tree is never regrouped from here.
+    setPhysicalSplits: async (
+      specs: PhysicalSplitSpec[],
+      opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+    ): Promise<boolean> => {
       const ok = await h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          const vols = await client.autoSplitVolumes(opts);
-          if (gen !== get().projectGen) return false;
-          h.recordUndoScope('auto_split_volumes', []);
-          const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
-          if (!refreshed) return false;
-          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
-          h.pushToast('ok', deps.i18n.tp('toast.autoSplit', vols.length));
-          return true;
-        },
-        deps.i18n.t('busy.autoSplit'),
-        'structural',
-      );
-      return ok === true;
-    },
-
-    setPhysicalSplits: async (specs: PhysicalSplitSpec[]): Promise<boolean> => {
-      const ok = await h.runAction(
-        async (client) => {
-          const gen = get().projectGen;
-          const vols = await client.setPhysicalSplits(specs);
+          const vols = await client.setPhysicalSplits(specs, opts);
           if (gen !== get().projectGen) return false;
           h.recordUndoScope('set_physical_splits', []);
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);

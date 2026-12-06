@@ -1,0 +1,188 @@
+import React from 'react';
+import { QSegmentedControl, type QSegmentedOption } from './QToggles';
+import { PREVIEW_SPINNER_DELAY_MS, useDelayedPending } from './useDelayedPending';
+import styles from './ui.module.css';
+
+export { PREVIEW_SPINNER_DELAY_MS };
+
+export interface QPendingSpinnerProps {
+  /** True while an async preview or dry-run reply is in flight. */
+  pending: boolean;
+  /** Accessible label for the spinner status region. */
+  label?: string;
+  /** Visual density: `chip` (framed 24px chip for stages) or `compact` (inline 11px spinner). */
+  variant?: 'chip' | 'compact';
+  testId?: string;
+  className?: string;
+}
+
+/**
+ * Shared delayed pending spinner (`DA-10`): waits `PREVIEW_SPINNER_DELAY_MS` (400ms) before
+ * appearing so fast replies never flicker, and uses the single shared `q-spin` animation.
+ */
+export function QPendingSpinner({
+  pending,
+  label,
+  variant = 'chip',
+  testId,
+  className,
+}: QPendingSpinnerProps) {
+  const showSpinner = useDelayedPending(pending);
+  if (!showSpinner) return null;
+
+  if (variant === 'compact') {
+    return (
+      <span
+        className={`${styles.previewSpinnerCompactWrap} ${className ?? ''}`}
+        role={label ? 'status' : undefined}
+        aria-label={label}
+        data-testid={testId}
+      >
+        <span className={styles.previewSpinnerCompact} aria-hidden="true" />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`${styles.previewSpinnerChip} ${className ?? ''}`}
+      role="status"
+      aria-label={label}
+      data-testid={testId}
+    >
+      <span className={styles.previewSpinner} aria-hidden="true" />
+    </span>
+  );
+}
+
+export interface QPreviewStageViewSwitch<T extends string = string> {
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly QSegmentedOption<T>[];
+  ariaLabel: string;
+  testId?: string;
+  /** Option value whose item gets the dashed off-view link outline while hovered on another view. */
+  linkedValue?: T | null;
+}
+
+export interface QPreviewStageProps<TView extends string = string> {
+  /** Optional view switcher rendered at the start of the header row. */
+  viewSwitch?: QPreviewStageViewSwitch<TView>;
+  /** Optional custom content at the start of the header row (when not using `viewSwitch`). */
+  headerStart?: React.ReactNode;
+  /** Optional tools at the end of the header row (e.g. "Not to scale" chip, collapse button). */
+  headerEnd?: React.ReactNode;
+  /**
+   * True while a preview reply is in flight. Sets `aria-busy="true"` immediately and shows a
+   * corner spinner after 400ms with zero dimming or contrast drop.
+   */
+  pending?: boolean;
+  /** Accessible label for the pending spinner region. */
+  pendingLabel?: string;
+  /** Corner inside the stage where the delayed spinner renders. */
+  spinnerCorner?: 'top-end' | 'bottom-end';
+  /** Optional reserved status/reason/warning slot under the stage so layout never jumps. */
+  reasonSlot?: React.ReactNode;
+  /** Hide the stage body (e.g. collapsed preview on compact phones). */
+  collapsed?: boolean;
+  /** Mark the pane with `data-agent-watch=""` (default true) so `auditLayout` flags overlaps. */
+  agentWatch?: boolean;
+  testId?: string;
+  stageTestId?: string;
+  className?: string;
+  stageClassName?: string;
+  /** Event handlers placed on the stage container (e.g. `stageHandlers` from `usePreviewLinks`). */
+  stageProps?: React.HTMLAttributes<HTMLDivElement>;
+  children: React.ReactNode;
+}
+
+/**
+ * Shared fixed-height, non-shifting preview stage (`DA-10`):
+ * - `data-agent-watch=""` so `auditLayout()` guards against overlays covering the preview.
+ * - `aria-busy="true"` immediately while pending, with a 400ms delayed corner spinner and zero
+ *   dimming/opacity drop on the figure.
+ * - Optional view switcher, end tools ("Not to scale"), and reserved reason slot.
+ */
+export function QPreviewStage<TView extends string = string>({
+  viewSwitch,
+  headerStart,
+  headerEnd,
+  pending = false,
+  pendingLabel,
+  spinnerCorner = 'top-end',
+  reasonSlot,
+  collapsed = false,
+  agentWatch = true,
+  testId,
+  stageTestId,
+  className,
+  stageClassName,
+  stageProps,
+  children,
+}: QPreviewStageProps<TView>) {
+  const showSpinner = useDelayedPending(pending);
+
+  const hasHeader = Boolean(viewSwitch || headerStart || headerEnd);
+
+  return (
+    <div
+      className={`${styles.previewPane} ${className ?? ''}`}
+      data-testid={testId}
+      data-q-slot="preview-pane"
+      data-collapsed={collapsed ? 'true' : undefined}
+      data-agent-watch={agentWatch ? '' : undefined}
+    >
+      {hasHeader && (
+        <div className={styles.previewRow}>
+          <div className={styles.previewRowStart}>
+            {viewSwitch ? (
+              <QSegmentedControl
+                value={viewSwitch.value}
+                onChange={viewSwitch.onChange}
+                options={viewSwitch.options}
+                ariaLabel={viewSwitch.ariaLabel}
+                testId={viewSwitch.testId}
+                linkedValue={viewSwitch.linkedValue}
+                labels="fit"
+              />
+            ) : (
+              headerStart
+            )}
+          </div>
+          {headerEnd && <div className={styles.previewTools}>{headerEnd}</div>}
+        </div>
+      )}
+      {!collapsed && (
+        <div
+          {...stageProps}
+          className={`${styles.previewStage} ${stageClassName ?? ''}`}
+          data-testid={stageTestId}
+          data-q-slot="preview-stage"
+          aria-busy={pending ? true : undefined}
+        >
+          {children}
+          <div
+            className={`${styles.previewCorner} ${
+              spinnerCorner === 'bottom-end' ? styles.previewCornerBottom : ''
+            }`}
+            aria-hidden={!showSpinner ? 'true' : undefined}
+          >
+            {showSpinner && (
+              <span
+                className={styles.previewSpinnerChip}
+                role="status"
+                aria-label={pendingLabel}
+                data-testid="preview-pending-spinner"
+              >
+                <span className={styles.previewSpinner} aria-hidden="true" />
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+      {!collapsed && reasonSlot !== undefined && (
+        <div className={styles.previewReasonSlot}>{reasonSlot}</div>
+      )}
+    </div>
+  );
+}

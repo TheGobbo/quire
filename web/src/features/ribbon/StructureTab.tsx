@@ -1,4 +1,4 @@
-import { BookMarked, EyeOff, FolderPlus, FolderMinus, Pencil, Scissors, Split } from '@/ui/icons';
+import { BookMarked, EyeOff, FolderPlus, FolderMinus, Pencil, Split } from '@/ui/icons';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { NodeKind, NodeSummary } from '@/client/types';
 import {
@@ -104,8 +104,7 @@ export function StructureTab() {
     structuralBusy,
     selectedNodeId,
     splitVolumeAtNode,
-    openAutoSplit,
-    setExplicitSplitsOpen,
+    openSplitEditor,
     organizeGroup,
     ungroupLiterary,
     updateNode,
@@ -117,8 +116,7 @@ export function StructureTab() {
     structuralBusy: s.structuralBusy,
     selectedNodeId: s.selectedNodeId,
     splitVolumeAtNode: s.splitVolumeAtNode,
-    openAutoSplit: s.openAutoSplit,
-    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+    openSplitEditor: s.openSplitEditor,
     organizeGroup: s.organizeGroup,
     ungroupLiterary: s.ungroupLiterary,
     updateNode: s.updateNode,
@@ -286,20 +284,11 @@ export function StructureTab() {
           <QButton
             variant="ribbon"
             icon={<Split size={17} />}
-            title={t('tip.autoSplit')}
-            disabled={!hasProject || structuralBusy}
-            testId="ribbon-auto-split"
-            onClick={() => openAutoSplit()}
-          >
-            {t('structure.autoSplit')}
-          </QButton>
-          <QButton
-            variant="ribbon"
-            icon={<Scissors size={17} />}
-            title={t('tip.editSplits')}
-            disabled={!hasProject || structuralBusy}
-            testId="ribbon-explicit-splits"
-            onClick={() => setExplicitSplitsOpen(true)}
+            title={structuralBusy ? t('busy.splits') : t('tip.editSplits')}
+            disabled={!hasProject}
+            held={hasProject && structuralBusy}
+            testId="ribbon-split-books"
+            onClick={() => openSplitEditor()}
           >
             {t('structure.editSplits')}
           </QButton>

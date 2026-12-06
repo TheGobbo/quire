@@ -29,8 +29,7 @@ export function ExportPreflightDialog() {
     isPdfProject,
     confirmExportPreflight,
     cancelExportPreflight,
-    setInspectorTab,
-    setInspectorOpen,
+    openInspector,
   } = useStudioShallow((s) => ({
     exportPreflight: s.exportPreflight,
     structure: s.structure,
@@ -42,8 +41,7 @@ export function ExportPreflightDialog() {
     isPdfProject: s.isPdfProject,
     confirmExportPreflight: s.confirmExportPreflight,
     cancelExportPreflight: s.cancelExportPreflight,
-    setInspectorTab: s.setInspectorTab,
-    setInspectorOpen: s.setInspectorOpen,
+    openInspector: s.openInspector,
   }));
 
   if (!exportPreflight) return null;
@@ -97,14 +95,12 @@ export function ExportPreflightDialog() {
   const shownItems = summaryItems.slice(0, 5);
   const overflowCount = summaryItems.length - shownItems.length;
 
-  const firstTab: InspectorTabId =
-    warnCount > 0
-      ? 'warnings'
-      : imageCount > 0
-        ? 'images'
-        : shortCount > 0
-          ? 'trailing'
-          : 'widows';
+  const listedSections: InspectorTabId[] = [];
+  if (warnCount > 0) listedSections.push('warnings');
+  if (imageCount > 0) listedSections.push('images');
+  if (shortCount > 0) listedSections.push('trailing');
+  if (widowCount > 0) listedSections.push('widows');
+  const firstTab: InspectorTabId = listedSections[0] ?? 'warnings';
 
   return (
     <QDialog
@@ -124,8 +120,10 @@ export function ExportPreflightDialog() {
             testId="preflight-inspect"
             onClick={() => {
               cancelExportPreflight();
-              setInspectorTab(firstTab);
-              setInspectorOpen(true);
+              openInspector({
+                sections: listedSections.length > 0 ? listedSections : [firstTab],
+                reveal: firstTab,
+              });
             }}
           >
             {t('preflight.inspect')}

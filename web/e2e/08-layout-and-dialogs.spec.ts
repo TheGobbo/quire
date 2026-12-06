@@ -186,15 +186,18 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // 3. Returning from Impose to Typeset leaves the Sheets view & edits stay in fast preview (no surprise full recompile)
-    // Auto-split first so Vol 1 is quick (~100 pp) for fast compile/impose toggle verification
+    // Split first so Vol 1 is quick (~100 pp) for fast compile/impose toggle verification
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    await page.getByTestId('auto-split-target-pages').fill('80');
-    await page.getByTestId('confirm-auto-split').click();
+    await page.getByTestId('ribbon-split-books').click();
+    await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+    await page.getByTestId('split-target-pages').fill('80');
+    await page.getByTestId('split-target-pages').blur();
+    await page.getByTestId('split-suggest').click();
+    await page.getByTestId('confirm-split-books').click();
     // The dialog closes once the split succeeds; the split ends by resetting compiled output,
     // so wait for it to finish before compiling.
-    await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 30_000 });
-    await expect(studio).toHaveAttribute('data-quire-last-toast', /Auto-split into/, {
+    await expect(page.getByTestId('split-books-dialog')).toBeHidden({ timeout: 30_000 });
+    await expect(studio).toHaveAttribute('data-quire-last-toast', /Updated \d+ book/, {
       timeout: 30_000,
     });
     await expect(studio).toHaveAttribute('data-quire-busy', '');
@@ -475,18 +478,15 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await bookOptions.getByRole('button', { name: 'Close' }).last().click();
     await expect(bookOptions).toBeHidden();
 
-    // 2. Auto Split: target pages (step={16}, integer) keeps 100 (not 104), rounds typed decimals,
-    //    and flags out-of-range typed text (clamped to max != initial) as dirty before blur.
+    // 2. Split into Books: target pages (step={16}, integer) clamps 9999 -> 1200, keeps 100 (not 104),
+    //    and rounds typed decimals cleanly.
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    const autoSplit = page.getByTestId('auto-split-dialog');
-    await expect(autoSplit).toBeVisible();
-    const targetPages = page.getByTestId('auto-split-target-pages');
+    await page.getByTestId('ribbon-split-books').click();
+    const splitDialog = page.getByTestId('split-books-dialog');
+    await expect(splitDialog).toBeVisible();
+    const targetPages = page.getByTestId('split-target-pages');
     await targetPages.fill('9999');
-    await expect(targetPages).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(autoSplit.getByTestId('dialog-dirty-guard')).toBeVisible();
-    await autoSplit.getByTestId('dialog-dirty-keep').click();
+    await targetPages.blur();
     await expect(targetPages).toHaveValue('1200');
     // Editing a 4-digit value with Backspace never leaves an ambiguous grouping separator.
     await targetPages.focus();
@@ -501,8 +501,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await targetPages.fill('100.6');
     await targetPages.blur();
     await expect(targetPages).toHaveValue('101');
-    await autoSplit.getByRole('button', { name: 'Cancel' }).click();
-    await discardFromGuard(autoSplit);
+    await splitDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(splitDialog).toBeHidden();
 
     // 3. Impose Options: caliper (step={0.005}) keeps 0.108 and 0.107 (never snaps to 0.11 or 0.105).
     await page.getByTestId('ribbon-tab-impose').click();
@@ -556,7 +556,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   test('Apply/Save dialogs ask before discarding unsaved edits on every exit, and close at once when clean', async ({
     page,
   }) => {
-    const studio = await openStudio(page, { width: 1366, height: 860 });
+    await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
     // Page Design (hybrid): Close, Escape, and the header dismiss all ask; Apply text enables only when dirty.
@@ -691,36 +691,26 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await discardFromGuard(group);
     await expect(page.getByTestId('left-pane')).not.toContainText('Draft Part');
 
-    // Auto Split: a page count still being typed counts as an edit.
-    await page.getByTestId('ribbon-auto-split').click();
-    const autoSplit = page.getByTestId('auto-split-dialog');
-    await expect(autoSplit).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(autoSplit, 'an untouched form closes at once').toBeHidden();
-    await page.getByTestId('ribbon-auto-split').click();
-    const targetPages = page.getByTestId('auto-split-target-pages');
-    await targetPages.fill('88');
-    await expect(targetPages).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expectGuardKeeps(page, autoSplit, targetPages, '88');
-    // Keep editing returns focus to the field that had it.
-    await expect(targetPages).toBeFocused();
-    await page.keyboard.press('Escape');
-    await discardFromGuard(autoSplit);
-    await expect(studio).not.toHaveAttribute('data-quire-last-toast', /Auto-split into/);
-
-    // Explicit Splits: a book title edit asks on Cancel.
-    await page.getByTestId('ribbon-explicit-splits').click();
-    const splits = page.getByTestId('explicit-splits-dialog');
+    // Split into Books: untouched closes at once; renaming a book triggers the dirty guard on Cancel/Escape.
+    await page.getByTestId('ribbon-split-books').click();
+    const splits = page.getByTestId('split-books-dialog');
     await expect(splits).toBeVisible();
-    const splitTitle = page.getByTestId('split-title-0');
+    await page.keyboard.press('Escape');
+    await expect(splits, 'an untouched form closes at once').toBeHidden();
+    await page.getByTestId('ribbon-split-books').click();
+    await expect(splits).toBeVisible();
+    await page.getByTestId('split-rename-1').click();
+    const splitTitle = splits.getByRole('textbox', { name: 'Book title', exact: true });
     await splitTitle.fill('Draft Book');
+    await splitTitle.press('Enter');
     await splits.getByRole('button', { name: 'Cancel' }).click();
-    await expectGuardKeeps(page, splits, splitTitle, 'Draft Book');
+    await expect(splits.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await splits.getByTestId('dialog-dirty-keep').click();
+    await expect(splits).toBeVisible();
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await discardFromGuard(splits);
-    await page.getByTestId('ribbon-explicit-splits').click();
-    await expect(splitTitle).not.toHaveValue('Draft Book');
+    await page.getByTestId('ribbon-split-books').click();
+    await expect(page.getByTestId('split-book-1')).not.toContainText('Draft Book');
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
   });
@@ -845,9 +835,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
 
-    await page.getByTestId('inspector-tab-images').click();
+    const imagesHead = page.getByTestId('inspector-tab-images');
+    if ((await imagesHead.getAttribute('aria-expanded')) !== 'true') await imagesHead.click();
     await expectZeroContrast('studio + inspector (image dpi)');
-    await page.getByTestId('inspector-tab-warnings').click();
+    const warningsHead = page.getByTestId('inspector-tab-warnings');
+    if ((await warningsHead.getAttribute('aria-expanded')) !== 'true') await warningsHead.click();
     await expectZeroContrast('studio + inspector (layout & binding)');
     await page.getByTestId('craft-inspector-close').click();
     await expect(page.getByTestId('craft-inspector')).toBeHidden();
@@ -901,12 +893,12 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await signatures.getByRole('button', { name: 'Close' }).click();
     await expect(signatures).toBeHidden();
 
-    // 7. Explicit Splits and Group Nodes dialogs (selected picker rows + word counts).
+    // 7. Split into Books and Group Nodes dialogs (volume bar + chapter rows + word counts).
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-explicit-splits').click();
-    const splits = page.getByTestId('explicit-splits-dialog');
+    await page.getByTestId('ribbon-split-books').click();
+    const splits = page.getByTestId('split-books-dialog');
     await expect(splits).toBeVisible();
-    await expectZeroContrast('explicit splits dialog');
+    await expectZeroContrast('split into books dialog');
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
 

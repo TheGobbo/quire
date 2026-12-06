@@ -1,4 +1,4 @@
-import { X } from './icons';
+import { ChevronRight, X } from './icons';
 import React, { useLayoutEffect, useRef } from 'react';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
@@ -6,26 +6,36 @@ import styles from './ui.module.css';
 
 export type QBadgeTone = 'neutral' | 'accent' | 'ok' | 'warn' | 'danger';
 
+export interface QBadgeProps {
+  children: React.ReactNode;
+  tone?: QBadgeTone;
+  className?: string;
+  testId?: string;
+  /** Hover/focus tip, shown by the global tip layer like `QButton`'s. */
+  title?: string;
+  /** Make tip-carrying badges keyboard focusable (`role="note"`, `tabIndex={0}`). */
+  focusable?: boolean;
+  ariaLabel?: string;
+}
+
 export function QBadge({
   children,
   tone = 'neutral',
   className,
   testId,
   title,
-}: {
-  children: React.ReactNode;
-  tone?: QBadgeTone;
-  className?: string;
-  testId?: string;
-  /** Hover tip, shown by the global tip layer like `QButton`'s. */
-  title?: string;
-}) {
+  focusable = false,
+  ariaLabel,
+}: QBadgeProps) {
   return (
     <span
       data-testid={testId}
       data-q-slot="badge"
       data-q-tip={title || undefined}
-      className={`${styles.badge} ${styles[`badge-${tone}`]} ${className ?? ''}`}
+      role={focusable ? 'note' : undefined}
+      tabIndex={focusable ? 0 : undefined}
+      aria-label={ariaLabel}
+      className={`${styles.badge} ${styles[`badge-${tone}`]} ${focusable ? styles.badgeFocusable : ''} ${className ?? ''}`}
     >
       {children}
     </span>
@@ -37,8 +47,12 @@ export function QSeparator() {
 }
 
 export interface QSectionHeadingProps {
-  children: React.ReactNode;
+  children?: React.ReactNode;
+  /** Plain-text label alternative to `children` for uniform heading composition. */
+  label?: React.ReactNode;
   icon?: React.ReactNode;
+  /** Optional trailing badge or metadata pill placed at the end of the heading row. */
+  badge?: React.ReactNode;
   /** S2 ruled dialog section header: draws a trailing hairline rule across the row. */
   ruled?: boolean;
   as?: 'h2' | 'h3' | 'h4';
@@ -47,12 +61,14 @@ export interface QSectionHeadingProps {
 }
 
 /**
- * Dialog and panel section header in Quire's serif typography, with an optional leading icon and
- * trailing hairline rule (`ruled` for S2 option sections).
+ * Dialog and panel section header in Quire's serif typography, with an optional leading icon,
+ * trailing badge, and trailing hairline rule (`ruled` for S2 option sections).
  */
 export function QSectionHeading({
   children,
+  label,
   icon,
+  badge,
   ruled = false,
   as = 'h3',
   className,
@@ -67,8 +83,80 @@ export function QSectionHeading({
       className={`${styles.sectionHeading} ${className ?? ''}`}
     >
       {icon}
-      {children}
+      {label ?? children}
+      {badge && <span className={styles.sectionHeadingBadge}>{badge}</span>}
     </Tag>
+  );
+}
+
+export interface QCollapsibleSectionProps {
+  id: string;
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  /** Accessible name on the toggle button (e.g. "Image DPI, 4"). Defaults to `title`. */
+  ariaLabel?: string;
+  /** Fixed 32px right-aligned count slot content (a `QBadge` or empty). */
+  countSlot?: React.ReactNode;
+  headRef?: React.Ref<HTMLButtonElement>;
+  headTestId?: string;
+  bodyTestId?: string;
+  className?: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Shared sticky collapsible panel section (`DA-10`), used by the Craft Inspector dock, phone
+ * inspector sheet, and grouped right-hand panels.
+ */
+export function QCollapsibleSection({
+  id,
+  title,
+  open,
+  onToggle,
+  ariaLabel,
+  countSlot,
+  headRef,
+  headTestId,
+  bodyTestId,
+  className,
+  children,
+}: QCollapsibleSectionProps) {
+  const bodyId = `q-panel-section-${id}`;
+  return (
+    <section className={`${styles.panelSection} ${className ?? ''}`} data-q-slot="panel-section">
+      <button
+        ref={headRef}
+        type="button"
+        className={styles.panelSectionHead}
+        aria-expanded={open}
+        aria-controls={bodyId}
+        aria-label={ariaLabel ?? title}
+        data-testid={headTestId}
+        data-q-slot="panel-section-head"
+        onClick={onToggle}
+      >
+        <ChevronRight
+          size={13}
+          aria-hidden="true"
+          className={`${styles.panelSectionChevron} ${open ? styles.panelSectionChevronOpen : ''}`}
+        />
+        <span className={styles.panelSectionTitle}>{title}</span>
+        <span className={styles.panelSectionCount} aria-hidden="true">
+          {countSlot}
+        </span>
+      </button>
+      {open && (
+        <div
+          id={bodyId}
+          className={styles.panelSectionBody}
+          data-testid={bodyTestId}
+          data-q-slot="panel-section-body"
+        >
+          {children}
+        </div>
+      )}
+    </section>
   );
 }
 

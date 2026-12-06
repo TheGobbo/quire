@@ -206,27 +206,15 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   await bookOptions.locator('[data-q-dialog-dismiss]').click();
   await expect(bookOptions).toBeHidden();
 
-  // Vertical Craft Inspector split handle: 1px hairline paints its focus ring on the 9px ::before hit area.
+  // Craft Inspector right-hand dock section headers keep unclipped focus rings.
   await page.getByTestId('status-inspector-toggle').click();
-  const splitHandle = page.getByRole('separator', { name: 'Resize Craft Inspector' });
-  await expect(splitHandle).toBeVisible();
-  await splitHandle.focus();
-  await page.keyboard.press('Shift');
-  const handleBefore = await splitHandle.evaluate((el) => {
-    const cs = getComputedStyle(el, '::before');
-    return {
-      boxShadow: cs.boxShadow,
-      height: parseFloat(cs.height) || 0,
-      focusVisible: el.matches(':focus-visible'),
-    };
-  });
-  expect(handleBefore.focusVisible, 'split handle activates :focus-visible on Shift').toBe(true);
-  expect(handleBefore.boxShadow, 'vertical split handle paints inset focus ring on ::before').not.toBe(
-    'none',
+  await expect(page.getByTestId('craft-inspector')).toBeVisible();
+  await expectUnclippedFocusRing(
+    page,
+    page.getByTestId('inspector-tab-warnings'),
+    'Craft Inspector section header',
   );
-  expect(handleBefore.height, 'vertical split handle ::before hit area is tall enough to show ring').toBeGreaterThanOrEqual(
-    8,
-  );
+  await page.getByTestId('craft-inspector-close').click();
 });
 
 test('focus-visible rings never clip on the sheet orientation pair and the Impose preview tools', async ({
@@ -289,11 +277,15 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
     ).not.toBe(ribbonPrimary.backgroundColor);
     expect(ribbonPrimary.outlineOffset, `ribbonPrimary (${theme}): inset outline`).toBeLessThan(0);
 
-    // Check a standard .btn-primary in a dialog footer (Auto-Split's commit action).
+    // Check a standard .btn-primary in a dialog footer (Split into Books commit action).
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    const splitDialog = page.getByTestId('auto-split-dialog');
+    await page.getByTestId('ribbon-split-books').click();
+    const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
+    await page.getByTestId('split-target-pages').fill('24');
+    await page.getByTestId('split-target-pages').blur();
+    await page.getByTestId('split-suggest').click();
+    await expect(page.getByTestId('confirm-split-books')).toBeEnabled();
     const footerPrimary = await expectUnclippedFocusRing(
       page,
       splitDialog.locator('[data-q-dialog-footer] [data-q-variant="primary"]').last(),
@@ -306,6 +298,9 @@ test('primary buttons paint a distinct inset focus outline in both light and dar
     expect(footerPrimary.outlineOffset, `dialog footer primary (${theme}): inset outline`).toBeLessThan(0);
 
     await splitDialog.locator('[data-q-dialog-dismiss]').click();
+    if (await splitDialog.getByTestId('dialog-dirty-discard').isVisible()) {
+      await splitDialog.getByTestId('dialog-dirty-discard').click();
+    }
     await expect(splitDialog).toBeHidden();
     await page.getByTestId('ribbon-tab-typeset').click();
 

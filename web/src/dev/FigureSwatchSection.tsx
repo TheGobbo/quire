@@ -373,7 +373,7 @@ export function FigureSwatchSection() {
             ref={stageRef}
             className={optStyles.bookOptPreviewStage}
             data-tab={view}
-            data-stale={stale ? '' : undefined}
+            aria-busy={stale ? true : undefined}
             data-testid="ks-figure-stage"
             {...stageHandlers}
           >
@@ -615,7 +615,7 @@ export function FigureSwatchSection() {
           </QButton>
         </div>
         <span ref={motionStatusRef} className={styles.motionStatus} data-testid="ks-motion-status">
-          Ready · opacity 1.00 (stale dims to 0.65 after 400 ms delay + 150 ms fade)
+          Ready · opacity 1.00 (pending keeps full contrast, corner spinner after 400 ms)
         </span>
       </div>
     </section>

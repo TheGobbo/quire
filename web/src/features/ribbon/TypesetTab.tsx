@@ -13,7 +13,7 @@ import {
   QToolbarGroup,
   QToolbarSeparator,
 } from '@/ui';
-import { BookOptionsDialog } from './BookOptionsDialog';
+import { BookOptionsDialog } from '@/features/bookOptions';
 
 const TRIM_PRESETS = [
   { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },

@@ -1,0 +1,128 @@
+/* Book Options: 2-column layout, linked control tint, reason slots, and flat-paper preview */
+
+.linkField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  border-radius: var(--q-radius-sm);
+  transition: background-color 120ms ease;
+}
+
+.linkFieldRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.linkFieldActive {
+  background: var(--q-accent-subtle);
+  box-shadow: 0 0 0 3px var(--q-accent-subtle);
+}
+
+.fieldReason {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  font-size: var(--q-text-xs);
+  line-height: 1.35;
+  color: var(--q-ink-muted);
+  cursor: help;
+  width: fit-content;
+  border-radius: var(--q-radius-xs);
+}
+
+.fieldReason:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+.fieldReasonCellTop {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: flex-start;
+  padding-block-start: 2px;
+  min-width: 0;
+}
+
+.fieldReasonCellBottom {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+  padding-block-end: 4px;
+  min-width: 0;
+}
+
+.fieldError {
+  font-size: var(--q-text-xs);
+  line-height: 1.35;
+  color: var(--q-danger);
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.artworkCountHint {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
+.notToScaleChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+  cursor: help;
+}
+
+.notToScaleChip:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+.previewSvg {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.previewSvg [data-link] {
+  cursor: pointer;
+}
+
+.previewGlide {
+  transition: transform 250ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .previewGlide {
+    transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .fieldReason {
+    min-height: 36px;
+  }
+  .notToScaleChip {
+    min-height: 36px;
+  }
+}

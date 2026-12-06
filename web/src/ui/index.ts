@@ -12,7 +12,26 @@ export {
   type VerticalScrollEdges,
 } from './useVerticalScrollEdges';
 export { matchesMedia, useMediaQuery } from './useMediaQuery';
-export { findPreviewLink, previewLinkAttrs, usePreviewLinks } from './usePreviewLinks';
+export {
+  findPreviewLink,
+  isPreviewLinkActive,
+  previewLinkAttrs,
+  usePreviewLinks,
+  type UsePreviewLinksOptions,
+} from './usePreviewLinks';
+export {
+  DRAG_HIT_TARGET_PX,
+  useDragFrame,
+  type DragMoveContext,
+  type DragStartContext,
+  type UseDragFrameOptions,
+  type UseDragFrameResult,
+} from './useDragFrame';
+export {
+  useSingleFlightDryRun,
+  type SingleFlightDryRunOptions,
+  type SingleFlightDryRunState,
+} from './useSingleFlightDryRun';
 export { useTopLayer } from './topLayer';
 export { QInput, QTextarea, type QInputProps, type QTextareaProps } from './QInput';
 export { QNumberInput, type QNumberInputProps } from './QNumberInput';
@@ -30,11 +49,23 @@ export {
   type QScrollCueProps,
 } from './QOverlays';
 export {
+  PREVIEW_SPINNER_DELAY_MS,
+  QPendingSpinner,
+  QPreviewStage,
+  type QPendingSpinnerProps,
+  type QPreviewStageProps,
+  type QPreviewStageViewSwitch,
+} from './QPreviewStage';
+export { useDelayedPending } from './useDelayedPending';
+export {
   QBadge,
+  QCollapsibleSection,
   QSectionHeading,
   QSeparator,
   QToastStack,
+  type QBadgeProps,
   type QBadgeTone,
+  type QCollapsibleSectionProps,
   type QSectionHeadingProps,
   type ToastNotice,
 } from './QPrimitives';
@@ -62,4 +93,8 @@ export {
 } from './QToggles';
 export { QToolbar, QToolbarGroup, QToolbarSeparator } from './QToolbar';
 export { QTree, QTreeItem, type QTreeItemProps, type QTreeProps } from './QTree';
-export { QWindowedList, type QWindowedListProps } from './QWindowedList';
+export {
+  QWindowedList,
+  type QWindowedListHandle,
+  type QWindowedListProps,
+} from './QWindowedList';

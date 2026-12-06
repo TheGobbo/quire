@@ -52,10 +52,8 @@ export function CommandPalette() {
     setAssetsOpen,
     setBookshelfOpen,
     setSettingsOpen,
-    setInspectorOpen,
-    setInspectorTab,
-    openAutoSplit,
-    setExplicitSplitsOpen,
+    openInspector,
+    openSplitEditor,
     requestTutorial,
     compileActiveVolume,
     imposeActiveVolume,
@@ -82,10 +80,8 @@ export function CommandPalette() {
     setAssetsOpen: s.setAssetsOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     setSettingsOpen: s.setSettingsOpen,
-    setInspectorOpen: s.setInspectorOpen,
-    setInspectorTab: s.setInspectorTab,
-    openAutoSplit: s.openAutoSplit,
-    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+    openInspector: s.openInspector,
+    openSplitEditor: s.openSplitEditor,
     requestTutorial: s.requestTutorial,
     compileActiveVolume: s.compileActiveVolume,
     imposeActiveVolume: s.imposeActiveVolume,
@@ -562,24 +558,14 @@ export function CommandPalette() {
 
       // Structure
       {
-        id: 'auto-split',
-        label: t('palette.cmd.autoSplit.label'),
-        group: gStructure,
-        hint: t('palette.cmd.autoSplit.hint'),
-        keywords: 'auto split volumes books thick oversize multi book',
-        requiresBook: true,
-        requiresCapability: 'can_split_volumes',
-        run: () => openAutoSplit(),
-      },
-      {
-        id: 'explicit-splits',
+        id: 'split-books',
         label: t('palette.cmd.explicitSplits.label'),
         group: gStructure,
         hint: t('palette.cmd.explicitSplits.hint'),
-        keywords: 'explicit splits manual volumes books chapters',
+        keywords: 'split books volumes auto explicit manual thick oversize multi book chapters',
         requiresBook: true,
         requiresCapability: 'can_split_volumes',
-        run: () => setExplicitSplitsOpen(true),
+        run: () => openSplitEditor(),
       },
       {
         id: 'rename-node',
@@ -629,10 +615,7 @@ export function CommandPalette() {
         keywords: 'chapter override leading tracking drop cap initial nudge fine tune',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => {
-          setInspectorTab('overrides');
-          setInspectorOpen(true);
-        },
+        run: () => openInspector({ addSections: ['overrides'], reveal: 'overrides' }),
       },
       {
         id: 'bookshelf',
@@ -649,10 +632,7 @@ export function CommandPalette() {
         hint: t('palette.cmd.inspector.hint'),
         keywords: 'craft inspector health report widows orphans short pages warnings dpi',
         requiresBook: true,
-        run: () => {
-          setInspectorTab('warnings');
-          setInspectorOpen(true);
-        },
+        run: () => openInspector(),
       },
       {
         id: 'tutorial',
@@ -690,13 +670,11 @@ export function CommandPalette() {
     setRightToolPanel,
     setImagesModalOpen,
     setCanvasView,
-    openAutoSplit,
-    setExplicitSplitsOpen,
+    openSplitEditor,
     requestExportPdf,
     setAssetsOpen,
     setBookshelfOpen,
-    setInspectorTab,
-    setInspectorOpen,
+    openInspector,
     requestTutorial,
     toggleTheme,
     setSettingsOpen,

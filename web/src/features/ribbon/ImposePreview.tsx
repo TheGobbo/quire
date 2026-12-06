@@ -283,7 +283,7 @@ export function ImposePreview(props: ImposePreviewProps) {
         data-testid="impose-preview-stage"
         data-tab={tab}
         data-view={tab === 'creep' ? creepView : undefined}
-        data-stale={stale ? '' : undefined}
+        aria-busy={stale ? true : undefined}
         onPointerOver={(e) => props.onLinkHover(linkOf(e.target))}
         onPointerLeave={() => props.onLinkHover(null)}
         onClick={(e) => {

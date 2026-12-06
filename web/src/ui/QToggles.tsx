@@ -181,6 +181,12 @@ export interface QSegmentedControlProps<T extends string = string> {
   onChange: (value: T) => void;
   options: readonly QSegmentedOption<T>[];
   ariaLabel: string;
+  /** Optional visible field label rendered above the segmented control. */
+  label?: string;
+  /** Optional hover/focus tip on the field wrapper (used when `label` is set). */
+  title?: string;
+  /** Option value highlighted with the dashed off-view preview-link outline. */
+  linkedValue?: T | null;
   disabled?: boolean;
   testId?: string;
   labels?: QSegmentedLabels;
@@ -191,6 +197,9 @@ export function QSegmentedControl<T extends string = string>({
   onChange,
   options,
   ariaLabel,
+  label,
+  title,
+  linkedValue,
   disabled = false,
   testId,
   labels = 'show',
@@ -283,6 +292,7 @@ export function QSegmentedControl<T extends string = string>({
             data-testid={opt.testId}
             data-q-slot="segmented-item"
             data-has-icon={opt.icon ? '' : undefined}
+            data-linked-offview={linkedValue === opt.value ? '' : undefined}
             aria-label={nameFromLabel ? opt.label : undefined}
             data-q-tip={tip}
             className={styles.segItem}
@@ -304,11 +314,19 @@ export function QSegmentedControl<T extends string = string>({
     </SegmentedControl>
   );
 
-  return fit ? (
+  const body = fit ? (
     <span ref={wrapperRef} className={styles.segFit}>
       {control}
     </span>
   ) : (
     control
+  );
+
+  if (!label) return body;
+  return (
+    <div className={styles.field} data-q-slot="segmented-field" data-q-tip={title || undefined}>
+      <span className={styles.fieldLabel}>{label}</span>
+      {body}
+    </div>
   );
 }

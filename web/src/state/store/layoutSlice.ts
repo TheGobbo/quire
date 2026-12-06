@@ -116,6 +116,7 @@ export function createLayoutSlice(
       }
 
       rt.typoInFlight = true;
+      set({ typographyPending: true });
       let lastConfirmedGen = callGen;
       const confirmed = new Map<number, VolumeSettingsView>();
       try {
@@ -271,6 +272,7 @@ export function createLayoutSlice(
       } finally {
         rt.typoInFlight = false;
         rt.typoInFlightGen = null;
+        set({ typographyPending: false });
         const waiters = rt.typoWaiters.splice(0);
         for (const w of waiters) w();
       }
@@ -441,6 +443,7 @@ export function createLayoutSlice(
       maxLeadingDeltaPt: number;
       maxTrackingEm: number;
       dryRun: boolean;
+      expectedStateVersion?: number;
     }) => {
       await h.waitForPendingPatches();
       const gen = get().projectGen;

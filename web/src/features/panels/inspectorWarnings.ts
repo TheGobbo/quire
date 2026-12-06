@@ -212,7 +212,7 @@ export interface EngineWarningSources {
  * Surface scopes are intentional:
  * - `StatusBar` passes core book/compile/impose warnings (oversize uses its dedicated banner and
  *   `status-oversize` pill; excluded-chapter notes follow only the active tree selection).
- * - `InspectorDrawer` adds those contextual UI notes via `extra`.
+ * - `InspectorBody` adds those contextual UI notes via `extra`.
  * - `ExportPreflightDialog` checks print-export readiness (`diagnostics`, plus `volumeSettings` and
  *   `imposedOutput` only for Imposed Sheets; import-only structure warnings are omitted).
  */

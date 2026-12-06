@@ -694,8 +694,13 @@ export function createEditorSlice(
       );
     },
 
-    selectNode: async (nodeId: number, switchToEdit = false, opts?: { atEnd?: boolean }) => {
+    selectNode: async (
+      nodeId: number,
+      switchToEdit = false,
+      opts?: { atEnd?: boolean; stayOnCanvas?: boolean },
+    ) => {
       set({ selectedNodeId: nodeId, pendingTextScrollBlock: null });
+      if (opts?.stayOnCanvas && !switchToEdit) return;
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
       const targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
@@ -1295,6 +1300,7 @@ export function createEditorSlice(
       assetId: string,
       view: 'edit' | 'spread',
       explicitTargetNodeId?: number | null,
+      page?: number | null,
     ) => {
       const initial = get();
       if (!initial.structure || initial.isPdfProject) return;
@@ -1329,6 +1335,12 @@ export function createEditorSlice(
 
       if (view === 'spread') {
         get().switchCanvasView('spread', { syncPosition: false });
+        const compiled = Boolean(get().compiledPdfBytes && get().diagnostics);
+        if (compiled && typeof page === 'number' && page > 0) {
+          set({ selectedNodeId: resolvedNodeId });
+          get().setActiveSpreadPage(page);
+          return;
+        }
         await get().selectNode(resolvedNodeId, false);
         return;
       }

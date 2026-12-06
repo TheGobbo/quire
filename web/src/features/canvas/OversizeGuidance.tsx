@@ -18,6 +18,22 @@ export interface OversizeInfo {
   maxPages: number;
 }
 
+/** Shared target-pages calculation used by both the canvas banner and the Craft Inspector. */
+export function computeOversizeSplitTarget(
+  info: Pick<OversizeInfo, 'words' | 'pages' | 'maxWords' | 'maxPages'>,
+): { count: number; targetPages: number; ratio: number } {
+  const wordRatio = info.words / info.maxWords;
+  const pageRatio = info.pages / info.maxPages;
+  const wordsBound = wordRatio > pageRatio && info.words > info.maxWords;
+  const ratio = Math.max(wordRatio, pageRatio);
+  const count = Math.max(
+    2,
+    Math.ceil(info.pages / COMFORTABLE_VOLUME_PAGES),
+    wordsBound ? Math.ceil(info.words / Math.max(1, info.maxWords * 0.85)) : 2,
+  );
+  return { count, targetPages: Math.ceil(info.pages / count), ratio };
+}
+
 /** Size check for the active physical volume against the single-compile limits. */
 export function useOversizeInfo(): OversizeInfo | null {
   const {
@@ -149,16 +165,16 @@ export function OversizeGuidance() {
   const {
     structure,
     activeVolumeId,
-    openAutoSplit,
-    setExplicitSplitsOpen,
+    openSplitEditor,
+    structuralBusy,
     setSettingsOpen,
     dismissedOversize,
     setDismissedOversize,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
-    openAutoSplit: s.openAutoSplit,
-    setExplicitSplitsOpen: s.setExplicitSplitsOpen,
+    openSplitEditor: s.openSplitEditor,
+    structuralBusy: s.structuralBusy,
     setSettingsOpen: s.setSettingsOpen,
     dismissedOversize: s.dismissedOversize,
     setDismissedOversize: s.setDismissedOversize,
@@ -168,17 +184,7 @@ export function OversizeGuidance() {
   if (structure?.source_kind === 'pdf') return <SourceTurnGuidance />;
   if (!info || dismissedOversize === info.key) return null;
   const { words, pages, maxWords, maxPages } = info;
-
-  const wordRatio = words / maxWords;
-  const pageRatio = pages / maxPages;
-  const wordsBound = wordRatio > pageRatio && words > maxWords;
-  const ratio = Math.max(wordRatio, pageRatio);
-  const count = Math.max(
-    2,
-    Math.ceil(pages / COMFORTABLE_VOLUME_PAGES),
-    wordsBound ? Math.ceil(words / Math.max(1, maxWords * 0.85)) : 2,
-  );
-  const perVolume = Math.ceil(pages / count);
+  const { count, targetPages: perVolume, ratio } = computeOversizeSplitTarget(info);
   const fillPct = Math.min(1, ratio / METER_SPAN) * 100;
   const limitPct = 100 / METER_SPAN;
 
@@ -214,20 +220,16 @@ export function OversizeGuidance() {
           variant="primary"
           size="xs"
           icon={<Split />}
-          title={t('oversize.autoSplitTip', { pages: formatNumber(perVolume, 0) })}
-          testId="oversize-auto-split"
-          onClick={() => openAutoSplit(perVolume)}
+          held={structuralBusy}
+          title={
+            structuralBusy
+              ? t('busy.splits')
+              : t('oversize.autoSplitTip', { pages: formatNumber(perVolume, 0) })
+          }
+          testId="oversize-split-books"
+          onClick={() => openSplitEditor(perVolume)}
         >
-          {t('oversize.autoSplit')}
-        </QButton>
-        <QButton
-          variant="ghost"
-          size="xs"
-          title={t('oversize.editSplitsTip')}
-          testId="oversize-edit-splits"
-          onClick={() => setExplicitSplitsOpen(true)}
-        >
-          {t('oversize.editSplits')}
+          {t('structure.editSplits')}
         </QButton>
         <QButton
           variant="ghost"

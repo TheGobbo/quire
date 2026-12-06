@@ -90,12 +90,15 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
 
-    // 6. Auto-Split Physical Volumes
+    // 6. Split Physical Volumes in unified Split into Books editor
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    await page.getByTestId('auto-split-target-pages').fill('24');
-    await page.getByTestId('confirm-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeHidden();
+    await page.getByTestId('ribbon-split-books').click();
+    const splitDialog = page.getByTestId('split-books-dialog');
+    await expect(splitDialog).toBeVisible();
+    await splitDialog.locator('[data-testid^="split-here-"]').first().click();
+    await expect(page.getByTestId('split-book-2')).toBeVisible();
+    await page.getByTestId('confirm-split-books').click();
+    await expect(splitDialog).toBeHidden();
 
     // 7. Impose Sheets (front + back), Bookbinder-JS parity (Quarto, Sewing, Manual Duplex, Per-Sig PDF), & Calibration Sheet
     await page.getByTestId('ribbon-tab-impose').click();

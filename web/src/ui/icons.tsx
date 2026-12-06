@@ -495,6 +495,14 @@ export const Link2 = makeIcon(
     <line x1="8" x2="16" y1="12" y2="12" />
   </>,
 );
+/** Two converging streams joining into one: merge a physical book into the previous book. */
+export const Merge = makeIcon(
+  <>
+    <path d="m8 6 4-4 4 4" />
+    <path d="M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22" />
+    <path d="m20 22-5-5" />
+  </>,
+);
 export const Package = makeIcon(
   <>
     <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />

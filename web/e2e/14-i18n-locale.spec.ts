@@ -438,7 +438,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(innerField.getByRole('button', { name: 'Aumentar Interna' })).toBeVisible();
     await expect(innerField.getByRole('button', { name: 'Diminuir Interna' })).toBeVisible();
 
-    // Book Options: QDialog dismiss aria-label and translated TOC style chip ("Clássico", not "classic").
+    // Book Options: QDialog dismiss aria-label and translated TOC style ("Clássico", not "classic").
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOpts = page.getByTestId('typeset-craft-dialog');
     await expect(bookOpts).toBeVisible();
@@ -448,8 +448,9 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     if ((await tocSwitch.getAttribute('aria-checked')) !== 'true') {
       await tocSwitch.click();
     }
+    await expect(page.getByTestId('select-toc-style')).toContainText('Clássico');
     const bookPreview = page.getByTestId('book-options-preview');
-    await expect(bookPreview).toContainText('Clássico');
+    await expect(bookPreview).toContainText('Fora de escala');
     await expect(bookPreview).not.toContainText(/\bclassic\b/);
     await bookOptsDismiss.click();
     await expect(bookOpts).toBeHidden();

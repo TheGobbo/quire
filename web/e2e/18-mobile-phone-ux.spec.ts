@@ -234,15 +234,13 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.keyboard.press('Escape');
     await expect(tourBar).toHaveAttribute('data-quire-tour-step', '7', { timeout: 10_000 });
 
-    // Step 8 stays compact (full-width body row) and Craft Inspector tab list shows scroll-end fade.
+    // Step 8 stays compact (full-width body row) and Craft Inspector renders its collapsible sections cleanly.
     await page.getByTestId('tour-next').click();
     await expect(tourBar).toHaveAttribute('data-quire-tour-step', '8');
     expect((await tourBar.boundingBox())!.height).toBeLessThanOrEqual(136);
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await expect(
-      page.locator('[data-testid="craft-inspector"] [data-q-slot="tabs-list"]'),
-    ).toHaveAttribute('data-scroll-end', '');
+    await expect(page.getByTestId('inspector-tab-warnings')).toBeVisible();
     await page.getByTestId('craft-inspector-close').click();
 
     // Verify StatusBar warning pill stays single-line (M4).

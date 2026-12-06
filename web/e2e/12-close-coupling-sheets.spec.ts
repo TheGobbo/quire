@@ -224,11 +224,13 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const folders = page.locator('[data-testid^="book-folder-"]:not([data-testid^="book-folder-toggle-"])');
 
     const autoSplit = async (targetPages: string) => {
-      await page.getByTestId('ribbon-auto-split').click();
-      await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
-      await page.getByTestId('auto-split-target-pages').fill(targetPages);
-      await page.getByTestId('confirm-auto-split').click();
-      await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 30_000 });
+      await page.getByTestId('ribbon-split-books').click();
+      await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+      await page.getByTestId('split-target-pages').fill(targetPages);
+      await page.getByTestId('split-target-pages').blur();
+      await page.getByTestId('split-suggest').click();
+      await page.getByTestId('confirm-split-books').click();
+      await expect(page.getByTestId('split-books-dialog')).toBeHidden({ timeout: 30_000 });
     };
     const expectLastBookHasChapters = async (moreThan: number) => {
       await expect
@@ -258,26 +260,16 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await autoSplit('150');
     await expectLastBookHasChapters(afterFirst);
 
-    // Edit Splits opens with only the first book expanded: only that card mounts its chapter
-    // rows, and the list renders the rows in view, not all 230.
-    await page.getByTestId('ribbon-explicit-splits').click();
-    const splitsDialog = page.getByTestId('explicit-splits-dialog');
-    await expect(page.getByTestId('split-card-1')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('split-card-toggle-0')).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByTestId('split-card-toggle-1')).toHaveAttribute('aria-expanded', 'false');
-    await expect(page.getByTestId('split-picker-0')).toBeVisible();
-    await expect(page.getByTestId('split-picker-1')).toHaveCount(0);
-    const rowsOf = (idx: number) => splitsDialog.locator(`[data-testid^="split-node-${idx}-"]`);
-    await expect(rowsOf(0).first()).toBeVisible();
-    expect(await rowsOf(0).count()).toBeLessThan(100);
-    await expect(rowsOf(1)).toHaveCount(0);
-
-    // Expanding another book collapses the first and mounts only the new card's rows.
-    await page.getByTestId('split-card-toggle-1').click();
-    await expect(page.getByTestId('split-card-toggle-1')).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByTestId('split-card-toggle-0')).toHaveAttribute('aria-expanded', 'false');
-    await expect(rowsOf(1).first()).toBeVisible();
-    await expect(rowsOf(0)).toHaveCount(0);
+    // Split into Books renders the volume bar and a windowed list that mounts only visible rows
+    // (well under 100 DOM nodes for 230 chapters), with collapsible book headers.
+    await page.getByTestId('ribbon-split-books').click();
+    const splitsDialog = page.getByTestId('split-books-dialog');
+    await expect(splitsDialog).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId('split-volume-bar')).toBeVisible();
+    await expect(page.getByTestId('split-book-1')).toBeVisible({ timeout: 30_000 });
+    const mountedRows = splitsDialog.locator('[data-testid^="split-node-"]');
+    await expect(mountedRows.first()).toBeVisible();
+    expect(await mountedRows.count()).toBeLessThan(100);
     await splitsDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(splitsDialog).toBeHidden();
   });

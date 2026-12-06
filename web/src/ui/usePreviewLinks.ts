@@ -21,38 +21,55 @@ export function previewLinkAttrs<T extends string>(link: T, target = false) {
 }
 
 /**
- * Bidirectional hover, focus, and click binding between a dialog's controls and its live preview:
- * hovering a control or preview part highlights the matching link; keyboard focus highlights it
- * without sticking after pointer clicks; clicking a preview part scrolls to and focuses the
- * `[data-link-target]` field that controls it.
+ * Checks whether `linked` matches either the primary `link` or any key in `extra`
+ * (used for figure parts that carry `data-link-accent` secondary links).
+ */
+export function isPreviewLinkActive<T extends string>(
+  linked: T | null,
+  link: T,
+  extra?: readonly T[],
+): boolean {
+  if (!linked) return false;
+  if (linked === link) return true;
+  return Boolean(extra?.includes(linked));
+}
+
+export interface UsePreviewLinksOptions<T extends string> {
+  /**
+   * Called whenever a control gains focus (keyboard focus, touch tap, or clicking a figure part).
+   * Never called on pointer hover, so callers can switch views on focus without hover flicker.
+   */
+  onFocusLink?: (link: T) => void;
+  /**
+   * Optional hook invoked right before `activateLink` locates `[data-link-target]` (e.g. to switch
+   * tabs before scrolling to a control on another tab).
+   */
+  onBeforeActivate?: (link: T) => void;
+}
+
+/**
+ * Bidirectional hover, focus, and click binding between a dialog's controls and its live preview
+ * (`BO-W1` / `DA-10`):
+ * - Hovering a control or preview part highlights the matching link (`hoverLink`).
+ * - Focusing a control (keyboard Tab, touch tap, or clicking a figure part) keeps `focusLink`
+ *   active and notifies `onFocusLink` so view-switching follows focus without hover flicker.
+ * - Clicking or tapping a preview part scrolls to and focuses the `[data-link-target]` field.
  */
 export function usePreviewLinks<T extends string>(
   validLinks: readonly T[],
   controlsEl: HTMLElement | null,
+  options?: UsePreviewLinksOptions<T>,
 ) {
   const [hoverLink, setHoverLink] = useState<T | null>(null);
   const [focusLink, setFocusLink] = useState<T | null>(null);
-  const modalityRef = useRef<'keyboard' | 'pointer'>('keyboard');
+  const optionsRef = useRef(options);
+  useEffect(() => {
+    optionsRef.current = options;
+  });
   const linked = hoverLink ?? focusLink;
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Tab' || e.key.startsWith('Arrow')) {
-        modalityRef.current = 'keyboard';
-      }
-    };
-    const onPointerDown = () => {
-      modalityRef.current = 'pointer';
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('pointerdown', onPointerDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('pointerdown', onPointerDown, true);
-    };
-  }, []);
-
   const activateLink = (link: T) => {
+    optionsRef.current?.onBeforeActivate?.(link);
     const field = controlsEl?.querySelector(`[data-link="${link}"][data-link-target]`);
     const control = [...(field?.querySelectorAll<HTMLElement>('input, button, [tabindex]') ?? [])].find(
       (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0,
@@ -66,23 +83,20 @@ export function usePreviewLinks<T extends string>(
       behavior: reduce ? 'auto' : 'smooth',
       container,
     });
-    modalityRef.current = 'keyboard';
     control.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
     // Explicitly apply focusLink in case `control` was already DOM-focused (so `onFocus` did not re-fire).
     setFocusLink(link);
+    optionsRef.current?.onFocusLink?.(link);
   };
 
   const controlsHandlers = {
-    onPointerDown: () => {
-      modalityRef.current = 'pointer';
-      setFocusLink(null);
-    },
+    onPointerDown: () => {},
     onPointerOver: (e: PointerEvent) => setHoverLink(findPreviewLink(e.target, validLinks)),
     onPointerLeave: () => setHoverLink(null),
     onFocus: (e: FocusEvent) => {
-      setFocusLink(
-        modalityRef.current === 'keyboard' ? findPreviewLink(e.target, validLinks) : null,
-      );
+      const next = findPreviewLink(e.target, validLinks);
+      setFocusLink(next);
+      if (next) optionsRef.current?.onFocusLink?.(next);
     },
     onBlur: () => setFocusLink(null),
   };
@@ -98,6 +112,8 @@ export function usePreviewLinks<T extends string>(
 
   return {
     linked,
+    hoverLink,
+    focusLink,
     setHoverLink,
     linkAttrs: previewLinkAttrs<T>,
     activateLink,

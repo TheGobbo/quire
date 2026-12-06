@@ -18,6 +18,13 @@ export interface QButtonProps {
   disabled?: boolean;
   /** Long-running command in flight: shows a spinner and stays legible while disabled. */
   busy?: boolean;
+  /**
+   * Temporarily held while another mutation runs: disabled (`aria-disabled`), focusable for its
+   * reason tip, and stays at full contrast (never dims).
+   */
+  held?: boolean;
+  /** Reserve the spinner slot width while idle so going busy never shifts neighboring controls. */
+  reserveBusyWidth?: boolean;
   type?: 'button' | 'submit' | 'reset';
   href?: string;
   title?: string;
@@ -38,6 +45,8 @@ export function QButton({
   pressed,
   disabled = false,
   busy = false,
+  held = false,
+  reserveBusyWidth = false,
   type = 'button',
   href,
   title,
@@ -61,7 +70,7 @@ export function QButton({
     .filter(Boolean)
     .join(' ');
 
-  const isDisabled = disabled || busy;
+  const isDisabled = disabled || busy || held;
 
   // One root in every state: a button that turns busy or disabled under the pointer stays the
   // same node, so it keeps keyboard focus and its tip suppression (aria-disabled, still hoverable).
@@ -72,6 +81,7 @@ export function QButton({
       disabled={isDisabled}
       focusableWhenDisabled
       aria-busy={busy ? true : undefined}
+      data-q-held={held && !busy ? '' : undefined}
       data-q-tip={title || undefined}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
@@ -83,7 +93,13 @@ export function QButton({
       className={cls}
       onClick={onClick ? () => onClick() : undefined}
     >
-      {busy ? <span className={styles.btnSpinner} aria-hidden="true" /> : icon}
+      {busy ? (
+        <span className={styles.btnSpinner} aria-hidden="true" />
+      ) : icon ? (
+        icon
+      ) : reserveBusyWidth ? (
+        <span className={styles.btnSpinnerReserve} aria-hidden="true" />
+      ) : null}
       {isRibbon && children !== undefined ? (
         <span className={styles.ribbonLabel} data-q-slot="ribbon-label">
           {children}

@@ -126,7 +126,7 @@ describe('isMaxOnStepGrid', () => {
     expect(isMaxOnStepGrid(0.04, 0.4, 0.005)).toBe(true);
     expect(isMaxOnStepGrid(-25, 25, 0.25)).toBe(true);
     expect(isMaxOnStepGrid(undefined, 100, 5)).toBe(true);
-    // SplitDialogs target pages: min=24, max=1200, step=16 -> maxOnGrid is 1192 !== 1200.
+    // SplitsBody target pages: min=24, max=1200, step=16 -> maxOnGrid is 1192 !== 1200.
     expect(isMaxOnStepGrid(24, 1200, 16)).toBe(false);
     expect(isMaxOnStepGrid(0, 15, 2)).toBe(false);
   });

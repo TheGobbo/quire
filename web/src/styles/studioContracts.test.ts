@@ -234,7 +234,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/GuidedTour.tsx': 'Guided tour completion/confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
     'features/panels/SignaturesMapDialog.tsx': 'Instant-apply signature layout inspection dialog',
-    'features/ribbon/BookOptionsDialog.tsx': 'Instant-apply debounced typography dialog (flushes on close)',
+    'features/bookOptions/BookOptionsDialog.tsx': 'Instant-apply commit-on-blur typography dialog (flushes on close)',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.
@@ -243,7 +243,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/PageArtworkPreview.tsx': 'Cancels an active pointer drag-pan on Escape inside PageDesignDialog',
     'features/panels/SpotlightLayer.tsx': 'Dismisses ephemeral spotlight beacon overlay on Escape',
     'ui/HoverTipLayer.tsx': 'Clears transient hover tooltip on any keypress',
-    'ui/usePreviewLinks.ts': 'Passive keyboard-vs-pointer focus modality tracker',
+    'ui/useDragFrame.ts': 'Cancels an active direct-manipulation drag on Escape before enclosing modal handles Escape',
   };
 
   it('requires every <QDialog> file to call useDirtyState/useDirtyGuard or be in the non-draft allowlist', () => {

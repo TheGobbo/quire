@@ -142,11 +142,13 @@ test.describe('Pass 2 — Sliding Preview, Exclusion, Keep-with-Next, Auto-Split
       '[data-testid^="book-folder-"]:not([data-testid^="book-folder-toggle-"])',
     );
     const autoSplit = async (targetPages: string) => {
-      await page.getByTestId('ribbon-auto-split').click();
-      await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
-      await page.getByTestId('auto-split-target-pages').fill(targetPages);
-      await page.getByTestId('confirm-auto-split').click();
-      await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 20_000 });
+      await page.getByTestId('ribbon-split-books').click();
+      await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+      await page.getByTestId('split-target-pages').fill(targetPages);
+      await page.getByTestId('split-target-pages').blur();
+      await page.getByTestId('split-suggest').click();
+      await page.getByTestId('confirm-split-books').click();
+      await expect(page.getByTestId('split-books-dialog')).toBeHidden({ timeout: 20_000 });
     };
     const expectFoldersMatchVolumes = async (moreThan: number) => {
       await expect

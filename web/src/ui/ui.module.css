@@ -170,14 +170,27 @@
   cursor: progress;
 }
 
+/* Temporarily held while another mutation runs: stays at full contrast, cursor signals wait/hold. */
+.btn[data-q-held] {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .btnSpinner {
   display: inline-block;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   border: 2px solid currentColor;
   border-inline-end-color: transparent;
   animation: q-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.btnSpinnerReserve {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
 }
 
@@ -781,6 +794,11 @@
   box-shadow: var(--q-shadow-sm);
 }
 
+.segItem[data-linked-offview] {
+  outline: 1.5px dashed var(--q-guide-nonprint-bench);
+  outline-offset: 1px;
+}
+
 .segItem > [data-q-slot='segmented-icon'] {
   display: inline-flex;
   align-items: center;
@@ -1373,11 +1391,11 @@
   justify-content: center;
   padding-block-end: 5px;
   pointer-events: none;
-  background: linear-gradient(to bottom, transparent, var(--q-bg-surface) 80%);
+  background: linear-gradient(to bottom, transparent, var(--q-bg-surface) 40%);
 }
 
 .scrollCueSubtle {
-  background: linear-gradient(to bottom, transparent, var(--q-bg-surface-subtle) 80%);
+  background: linear-gradient(to bottom, transparent, var(--q-bg-surface-subtle) 40%);
 }
 
 .scrollCuePill {
@@ -1947,6 +1965,217 @@
   .toolbarScroll {
     width: 28px;
   }
+
+  .switchRow,
+  .checkboxRow {
+    min-height: 36px;
+  }
+
+  .toolbar .switchRow,
+  .toolbar .checkboxRow {
+    min-height: 28px;
+  }
+
+  .panelSectionHead {
+    min-height: 44px;
+  }
+
+  .previewRow {
+    min-height: 40px;
+  }
+
+  .badgeFocusable {
+    min-height: 36px;
+    padding-inline: 8px;
+  }
+}
+
+/* Focusable tip-carrying badges & section heading badge slot */
+.badgeFocusable {
+  cursor: help;
+}
+
+.badgeFocusable:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+.sectionHeadingBadge {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Shared collapsible panel section (Craft Inspector dock, phone sheet, tool panels) */
+.panelSection {
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.panelSectionHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--q-bg-chrome);
+  color: var(--q-ink-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+
+.panelSectionHead:hover {
+  background: var(--q-bg-hover);
+}
+
+.panelSectionHead:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
+}
+
+.panelSectionChevron {
+  flex-shrink: 0;
+  color: var(--q-ink-muted);
+  transition: transform 120ms ease;
+}
+
+.panelSectionChevronOpen {
+  transform: rotate(90deg);
+}
+
+.panelSectionTitle {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panelSectionCount {
+  width: 32px;
+  flex-shrink: 0;
+  display: inline-flex;
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.panelSectionBody {
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--q-bg-surface);
+}
+
+/* Shared fixed-height preview stage (QPreviewStage) */
+.previewPane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.previewRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  flex-shrink: 0;
+}
+
+.previewRowStart {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.previewTools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.previewStage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.previewCorner {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  z-index: 2;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.previewCornerBottom {
+  inset-block-start: auto;
+  inset-block-end: 4px;
+}
+
+.previewSpinnerChip {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.previewSpinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--q-accent);
+  border-inline-end-color: transparent;
+  animation: q-spin 0.8s linear infinite;
+}
+
+.previewSpinnerCompactWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.previewSpinnerCompact {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--q-accent);
+  border-inline-end-color: transparent;
+  animation: q-spin 0.8s linear infinite;
+}
+
+.previewReasonSlot {
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .toast-ok {

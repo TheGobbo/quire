@@ -78,28 +78,9 @@
   justify-content: center;
 }
 
-/* A preview still waiting for the engine dims its figure, not the controls over it. The dim waits
-   out the round trip of a live edit (a held stepper re-queries on every step), so only a slow
-   answer shows it; the figure returns to full strength at once. */
-.bookOptPreviewStage[data-stale] > svg {
-  opacity: 0.65;
-  transition: opacity 150ms ease-out 400ms;
-}
-
 /* A linked figure part takes the user to its field on click. */
-.bookOptPreviewStage [data-link],
-.bookOptPreviewPane [data-q-preview-chips] [data-link] {
+.bookOptPreviewStage [data-link] {
   cursor: pointer;
-}
-
-.bookOptPreviewPane [data-q-preview-chips] [data-link] {
-  display: inline-flex;
-  border-radius: var(--q-radius-sm);
-}
-
-.bookOptPreviewPane [data-q-preview-chips] [data-link][data-linked] {
-  outline: 1.5px dashed var(--q-guide-nonprint-bench);
-  outline-offset: 1px;
 }
 
 /* Impose & Sewing Options: tabs, then the figure tools, on one row that never wraps. When the
@@ -172,41 +153,6 @@
 /* A form field linked to figure parts (`data-link`): hovering or focusing it accents those parts. */
 .linkField {
   display: contents;
-}
-
-.bookOptPreviewHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  flex-shrink: 0;
-}
-
-.bookOptPreviewTitle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.bookOptPreviewLabel {
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--q-ink-muted);
-}
-
-.bookOptSvgLarge {
-  width: 100%;
-  height: 100%;
-  max-height: 100%;
-  max-width: 100%;
-  object-fit: contain;
-  display: block;
-  border-radius: var(--q-radius-sm);
-  filter: var(--q-shadow-paper-drop);
 }
 
 /* Impose & Sewing Options: preview figures draw their own paper, so only the sheet rect takes a soft drop. */
@@ -331,9 +277,7 @@
   .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewStage,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptCaption,
   .bookOptPreviewPane[data-collapsed='true'] .bookOptNote,
-  .bookOptPreviewPane[data-collapsed='true'] .sheetLegend,
-  .bookOptPreviewPane[data-collapsed='true'] > [data-q-preview-chips],
-  .bookOptPreviewPane[data-collapsed='true'] .bookOptPreviewHeader > :not(.bookOptPreviewTitle):not(.bookOptPreviewToggle) {
+  .bookOptPreviewPane[data-collapsed='true'] .sheetLegend {
     display: none;
   }
 
@@ -390,44 +334,10 @@
     min-width: 0;
   }
 
-  .bookOptPreviewStage {
+  .bookOptPreviewStage,
+  .bookOptPreviewPane > [data-q-slot='preview-stage'] {
     flex: 0 0 auto;
     height: 116px;
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips] {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding: 3px;
-    margin-block: -3px;
-    scrollbar-width: none;
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips][data-scroll-start] {
-    --q-chips-fade-start: 16px;
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips][data-scroll-end] {
-    --q-chips-fade-end: 16px;
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips]:is([data-scroll-start], [data-scroll-end]) {
-    --q-chips-fade-dir: to right;
-    mask-image: linear-gradient(
-      var(--q-chips-fade-dir),
-      transparent,
-      black var(--q-chips-fade-start, 0px),
-      black calc(100% - var(--q-chips-fade-end, 0px)),
-      transparent
-    );
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips]:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
-    --q-chips-fade-dir: to left;
-  }
-
-  .bookOptPreviewPane > [data-q-preview-chips]::-webkit-scrollbar {
-    display: none;
   }
 
   .bookOptControlsWrap {
@@ -445,7 +355,8 @@
 }
 
 @media (max-width: 900px) and (min-height: 680px) {
-  .bookOptPreviewStage {
+  .bookOptPreviewStage,
+  .bookOptPreviewPane > [data-q-slot='preview-stage'] {
     height: 132px;
   }
 
@@ -466,11 +377,5 @@
   .bookOptLayout:has(> .bookOptPreviewPane:not([data-collapsed='true'])) .bookOptControls {
     flex: none;
     overflow: visible;
-  }
-}
-
-@media (max-width: 600px) {
-  .bookOptPreviewHeader > :not(.bookOptPreviewTitle):not(.bookOptPreviewToggle) {
-    order: 1;
   }
 }

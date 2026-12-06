@@ -17,6 +17,7 @@ import { FigureSwatchSection } from './FigureSwatchSection';
 import { IconDictionarySection } from './IconDictionarySection';
 import styles from './KitchenSink.module.css';
 import { PatternsAndBehaviorSection } from './PatternsAndBehaviorSection';
+import { SharedKitSection } from './SharedKitSection';
 import { TokenMatrixSection } from './TokenMatrixSection';
 
 export function KitchenSinkApp() {
@@ -109,6 +110,9 @@ export function KitchenSinkApp() {
               <a className={styles.navLink} href="#patterns">
                 Patterns &amp; Lab
               </a>
+              <a className={styles.navLink} href="#shared-kit">
+                Shared Kit
+              </a>
               <a className={styles.navLink} href="#icons">
                 Icons
               </a>
@@ -185,6 +189,7 @@ export function KitchenSinkApp() {
         <main className={styles.main}>
           <TokenMatrixSection />
           <PatternsAndBehaviorSection onRaiseToast={raiseToast} />
+          <SharedKitSection />
           <IconDictionarySection />
           <FigureSwatchSection />
         </main>

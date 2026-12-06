@@ -19,7 +19,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
             }
           }),
       ),
-      autoSplitVolumes: vi.fn(
+      setPhysicalSplits: vi.fn(
         () =>
           new Promise<VolumeEstimate[]>((resolve) => {
             releaseSplit = () => resolve(makeEpubReport().volumes);
@@ -46,11 +46,8 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await selectPromise;
     expect(store.getState().busyLabel).toBeNull();
 
-    // Auto-split sets structuralBusy + structuralBusyLabel + busyLabel.
-    const splitPromise = store.getState().autoSplitVolumes({
-      targetPages: 250,
-      respectContainers: true,
-    });
+    // Physical splits set structuralBusy + structuralBusyLabel + busyLabel.
+    const splitPromise = store.getState().setPhysicalSplits([{ title: 'Book 1', node_ids: [1, 2] }]);
     expect(store.getState().structuralBusy).toBe(true);
     expect(store.getState().structuralBusyLabel).not.toBeNull();
     expect(store.getState().busyLabel).toBe(store.getState().structuralBusyLabel);
@@ -308,14 +305,6 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await store.getState().importEpub(makeFile('struct.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     expect(
-      await store.getState().autoSplitVolumes({ targetPages: 200, respectContainers: true }),
-    ).toBe(true);
-    vi.mocked(mockClient.autoSplitVolumes).mockRejectedValueOnce(new Error('split failed'));
-    expect(
-      await store.getState().autoSplitVolumes({ targetPages: 200, respectContainers: true }),
-    ).toBe(false);
-
-    expect(
       await store.getState().setPhysicalSplits([{ title: 'Vol 1', node_ids: [1, 2] }]),
     ).toBe(true);
     vi.mocked(mockClient.setPhysicalSplits).mockRejectedValueOnce(new Error('invalid splits'));
@@ -358,8 +347,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     store.getState().setRibbonTab('impose');
     store.setState({
       pageDesignTarget: { kind: 'title_page' },
-      autoSplitRequest: { targetPages: 240 },
-      explicitSplitsOpen: true,
+      splitEditorRequest: { targetPages: 240 },
       exportPreflight: { kind: 'reading' },
     });
     const genBefore = store.getState().projectGen;
@@ -371,10 +359,22 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().canvasView).toBe('imposed');
     expect(store.getState().ribbonTab).toBe('impose');
     expect(store.getState().pageDesignTarget).toBeNull();
-    expect(store.getState().autoSplitRequest).toBeNull();
-    expect(store.getState().explicitSplitsOpen).toBe(false);
+    expect(store.getState().splitEditorRequest).toBeNull();
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().lastError).toBe('network offline');
+
+    // Shared right-hand workspace slot: opening Craft Inspector closes EditToolPanel and vice versa.
+    store.getState().setRightToolPanel('find');
+    expect(store.getState().rightToolPanel).toBe('find');
+    expect(store.getState().inspectorOpen).toBe(false);
+
+    store.getState().openInspector();
+    expect(store.getState().inspectorOpen).toBe(true);
+    expect(store.getState().rightToolPanel).toBeNull();
+
+    store.getState().setRightToolPanel('smart');
+    expect(store.getState().rightToolPanel).toBe('smart');
+    expect(store.getState().inspectorOpen).toBe(false);
 
     handle.dispose();
   });

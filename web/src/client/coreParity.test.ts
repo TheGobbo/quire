@@ -13,8 +13,7 @@ import {
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { IMAGE_RESET_DEFAULTS } from '@/features/panels/ImagesDialog';
-import { DEFAULT_TARGET_PAGES } from '@/features/panels/SplitDialogs';
-import { BOOK_OPTIONS_DEFAULTS } from '@/features/ribbon/BookOptionsDialog';
+import { BOOK_OPTIONS_ENUM_DEFAULTS } from '@/features/bookOptions';
 import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/ImposeOptionsDialog';
 import { markDash, markInk } from '@/features/ribbon/ImposePreview';
 import { frameAt } from '@/features/ribbon/imposePreviewStage';
@@ -236,35 +235,26 @@ describe('quire-core mirror parity', () => {
     expect(layoutDefault).toContain('text_direction: TextDirection::Ltr');
     expect(layoutDefault).toContain('page_number_position: PageNumberPosition::BottomCenter');
     expect(layoutDefault).toContain(
-      `scene_break_glyph: "${BOOK_OPTIONS_DEFAULTS.scene_break_glyph}".to_string()`,
+      `scene_break_glyph: "${BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_glyph}".to_string()`,
     );
     expect(layoutDefault).toContain('scene_break_asset: None');
     expect(layoutDefault).toContain('drop_cap: DropCapStyle::None');
-    expect(layoutDefault).toContain(`running_headers: ${BOOK_OPTIONS_DEFAULTS.running_headers}`);
+    expect(layoutDefault).toContain(`running_headers: ${BOOK_OPTIONS_ENUM_DEFAULTS.running_headers}`);
     expect(layoutDefault).toContain(
-      `include_title_page: ${BOOK_OPTIONS_DEFAULTS.include_title_page}`,
+      `include_title_page: ${BOOK_OPTIONS_ENUM_DEFAULTS.include_title_page}`,
     );
     expect(layoutDefault).toContain(
-      `include_end_page: ${BOOK_OPTIONS_DEFAULTS.include_end_page}`,
-    );
-    expect(layoutRust).toContain(
-      `fn default_chapter_top_space() -> f64 {\n    ${BOOK_OPTIONS_DEFAULTS.chapter_top_space_mm}.0`,
-    );
-    expect(layoutRust).toContain(
-      `fn default_chapter_break_space() -> f64 {\n    ${BOOK_OPTIONS_DEFAULTS.chapter_break_space_mm}.0`,
-    );
-    expect(layoutRust).toContain(
-      `fn default_scene_break_height_mm() -> f64 {\n    ${BOOK_OPTIONS_DEFAULTS.scene_break_height_mm}.0`,
+      `include_end_page: ${BOOK_OPTIONS_ENUM_DEFAULTS.include_end_page}`,
     );
 
     const tocDefault = layoutRust.slice(
       layoutRust.indexOf('impl Default for TocConfig'),
       layoutRust.indexOf('impl TocConfig'),
     );
-    expect(tocDefault).toContain(`enabled: ${BOOK_OPTIONS_DEFAULTS.toc.enabled}`);
+    expect(tocDefault).toContain(`enabled: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.enabled}`);
     expect(tocDefault).toContain('style: TocStyle::Classic');
-    expect(tocDefault).toContain(`depth: ${BOOK_OPTIONS_DEFAULTS.toc.depth}`);
-    expect(layoutRust).toContain(`"${BOOK_OPTIONS_DEFAULTS.toc.title}".to_string()`);
+    expect(tocDefault).toContain(`depth: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.depth}`);
+    expect(layoutRust).toContain(`"${BOOK_OPTIONS_ENUM_DEFAULTS.toc.title}".to_string()`);
 
     const imageDefault = layoutRust.slice(
       layoutRust.indexOf('impl Default for ImageSpec'),
@@ -402,11 +392,15 @@ describe('quire-core mirror parity', () => {
     expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9\\u00B9\\u00B2\\u00B3]');
   });
 
-  it('matches SplitDialogs DEFAULT_TARGET_PAGES, ImposePreview marks, and back-side CTM against quire-core', () => {
-    const commandRust = readRust('crates/quire-core/src/command.rs');
-    const targetMatch = /target_pages:\s*args\.target_pages\.unwrap_or\((\d+)\)/.exec(commandRust);
-    expect(targetMatch).not.toBeNull();
-    expect(DEFAULT_TARGET_PAGES).toBe(Number(targetMatch![1]));
+  it('matches ImposePreview marks, back-side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
+    const markupRust = readRust('crates/quire-core/src/typeset/markup/mod.rs');
+    const bookPreviewSrc = readRust('web/src/features/bookOptions/BookOptionsPreview.tsx');
+    expect(bookPreviewSrc).toContain('// mirrors crates/quire-core/src/typeset/markup/mod.rs');
+    // Declared mirrors (BO-C2): chapter-opening header suppression, top-outer folio -> bottom-center,
+    // and dotted TOC leaders for Classic & Compact (none for Clean).
+    expect(markupRust).toContain('TocStyle::Clean');
+    expect(markupRust).toContain('PageNumberPosition::TopOuter');
+    expect(markupRust).toContain('running_headers');
 
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
     expect(impRust).toContain('Self::Black => 0.0');
@@ -525,31 +519,70 @@ describe('quire-core mirror parity', () => {
       expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
     }
 
-    // BookOptionsDialog.tsx bounds vs LayoutSpec::validate()
-    assertWithin(
-      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-chapter-top-space'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.chapter_top_space_mm\)/),
-      'chapter_top_space_mm',
+    // Wave 1B ContractBounds: Book Options, Craft Inspector, and Split into Books read numeric
+    // min/max directly from ContractBounds instead of duplicating literals.
+    const assertReadsContractBound = (relPath: string, testId: string, boundExpr: string) => {
+      const src = readRust(relPath);
+      const idx = src.indexOf(testId);
+      expect(idx, `${relPath} missing ${testId}`).toBeGreaterThan(-1);
+      const windowStart = Math.max(0, src.lastIndexOf('<Q', idx));
+      const slice = src.slice(windowStart, idx + 80);
+      expect(slice, `${relPath} ${testId} should bind min from ${boundExpr}`).toContain(
+        `min={${boundExpr}.min}`,
+      );
+      expect(slice, `${relPath} ${testId} should bind max from ${boundExpr}`).toContain(
+        `max={${boundExpr}.max}`,
+      );
+    };
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-chapter-top-space',
+      'bounds.chapter_top_space_mm',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-chapter-break-space'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.chapter_break_space_mm\)/),
-      'chapter_break_space_mm',
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-chapter-break-space',
+      'bounds.chapter_break_space_mm',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-scene-break-height'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.scene_break_height_mm\)/),
-      'scene_break_height_mm',
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-scene-break-height',
+      'bounds.scene_break_height_mm',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-drop-cap-lines'),
-      parseRange(layoutRust, /schemars\(range\(min = (\d+), max = (\d+)\)\)\)\]\s*\n\s*lines: u8/),
-      'drop_cap.lines',
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-drop-cap-lines',
+      'bounds.drop_cap_lines',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/BookOptionsDialog.tsx', 'input-drop-cap-gap'),
-      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*gap_mm: f64/),
-      'drop_cap.gap_mm',
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-drop-cap-gap',
+      'bounds.drop_cap_gap_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/inspector/InspectorTrailingSection.tsx',
+      'inspector-max-leading',
+      'bounds.max_leading_delta_pt',
+    );
+    assertReadsContractBound(
+      'web/src/features/inspector/InspectorTrailingSection.tsx',
+      'inspector-max-tracking',
+      'bounds.max_tracking_em',
+    );
+    assertReadsContractBound(
+      'web/src/features/inspector/InspectorOverridesSection.tsx',
+      'override-leading-input',
+      'bounds.leading_delta_pt',
+    );
+    assertReadsContractBound(
+      'web/src/features/inspector/InspectorOverridesSection.tsx',
+      'override-tracking-input',
+      'bounds.tracking_em',
+    );
+    assertReadsContractBound(
+      'web/src/features/splits/SplitsBody.tsx',
+      'split-target-pages',
+      'targetBounds',
     );
 
     // SheetControls.tsx + ImposeOptionsDialog.tsx + ImposeDraftFields.tsx vs ImpositionSpec::validate()

@@ -81,7 +81,10 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     // Craft Inspector → Warnings still lists the excluded chapter warning after dismissal
     await page.getByTestId('status-inspector-toggle').click();
-    await page.getByTestId('inspector-tab-warnings').click();
+    const warningsHead = page.getByTestId('inspector-tab-warnings');
+    if ((await warningsHead.getAttribute('aria-expanded')) !== 'true') {
+      await warningsHead.click();
+    }
     await expect(page.getByTestId('craft-inspector')).toContainText(/excluded from printed books/i);
     await page.getByTestId('status-inspector-toggle').click();
 
@@ -110,13 +113,15 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       'The Grand Bindery Chronicle',
     );
 
-    // 1. Auto-Split the chronicle into physical books (~120 pp each): one sidebar folder per book
+    // 1. Split the chronicle into physical books (~120 pp each): one sidebar folder per book
     await page.getByTestId('ribbon-tab-structure').click();
-    await page.getByTestId('ribbon-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeVisible();
-    await page.getByTestId('auto-split-target-pages').fill('120');
-    await page.getByTestId('confirm-auto-split').click();
-    await expect(page.getByTestId('auto-split-dialog')).toBeHidden({ timeout: 20_000 });
+    await page.getByTestId('ribbon-split-books').click();
+    await expect(page.getByTestId('split-books-dialog')).toBeVisible();
+    await page.getByTestId('split-target-pages').fill('120');
+    await page.getByTestId('split-target-pages').blur();
+    await page.getByTestId('split-suggest').click();
+    await page.getByTestId('confirm-split-books').click();
+    await expect(page.getByTestId('split-books-dialog')).toBeHidden({ timeout: 20_000 });
     await expect(page.getByTestId('book-folder-1')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('book-folder-2')).toBeVisible();
 
@@ -408,7 +413,10 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     await expect(page.getByTestId('status-warnings')).toBeVisible({ timeout: 10_000 });
     await page.getByTestId('status-warnings').click();
-    await page.getByTestId('inspector-tab-images').click();
+    const imgHead = page.getByTestId('inspector-tab-images');
+    if ((await imgHead.getAttribute('aria-expanded')) !== 'true') {
+      await imgHead.click();
+    }
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toContainText('Title page');
     await expect(inspector).toContainText('16 DPI');
@@ -450,7 +458,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('btn-more-typeset-options').click();
     await page.getByTestId('switch-toc-enabled').click();
     const preview = page.getByTestId('book-options-preview');
-    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Estimated');
+    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Not to scale');
     await expect(preview).toContainText('~5');
     await expect(preview).toContainText('~9');
     await expect(preview).toContainText('~13');
@@ -465,7 +473,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
 
     await page.getByTestId('btn-more-typeset-options').click();
     await page.getByTestId('book-preview-toc').click();
-    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveCount(0);
+    await expect(page.getByTestId('book-options-preview-fidelity')).toHaveText('Not to scale');
     await expect(preview).not.toContainText('~5');
     await expect(preview).toContainText('5');
     await expect(preview).toContainText('9');
@@ -496,27 +504,28 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await statusWarnings.click();
     const inspector = page.getByTestId('craft-inspector');
     await expect(inspector).toBeVisible();
-    const imagesTab = page.getByTestId('inspector-tab-images');
-    const warningsTab = page.getByTestId('inspector-tab-warnings');
-    await expect(imagesTab).toHaveAttribute('aria-selected', 'true');
-    await expect(imagesTab).toHaveText(`Image DPI (${expectedCount})`);
-    await expect(warningsTab).toHaveText('Layout & Binding (0)');
+    const imagesHead = page.getByTestId('inspector-tab-images');
+    const warningsHead = page.getByTestId('inspector-tab-warnings');
+    await expect(imagesHead).toHaveAttribute('aria-expanded', 'true');
+    await expect(imagesHead).toContainText(`Image DPI`);
+    await expect(imagesHead).toContainText(String(expectedCount));
+    await expect(warningsHead).toHaveText('Layout & Binding');
 
-    // Inspector Image DPI rows use the unified 200+ DPI threshold copy, never 300 DPI.
-    await expect(inspector).toContainText('150 DPI');
-    await expect(inspector).toContainText('200+ DPI recommended');
+    // Inspector Image DPI rows use the unified 200+ DPI threshold copy on hover/focus, never 300 DPI.
+    const dpiBadge = inspector.getByText('150 DPI').first();
+    await expect(dpiBadge).toBeVisible();
+    await dpiBadge.hover();
+    await expect(page.getByTestId('hover-tooltip')).toContainText('200+ DPI recommended', {
+      timeout: 2_000,
+    });
+    await expect(page.getByTestId('hover-tooltip')).not.toContainText('300 DPI');
     await expect(inspector).not.toContainText('300 DPI');
 
-    // Layout & Binding (0) shows a clear handoff to Image DPI instead of a contradictory "No warnings."
-    await warningsTab.click();
+    // Expanding Layout & Binding (0) shows its clear empty note right below Image DPI in the dock.
+    if ((await warningsHead.getAttribute('aria-expanded')) !== 'true') {
+      await warningsHead.click();
+    }
     await expect(inspector).toContainText(/No layout or binding warnings\./);
-    await expect(inspector).toContainText(
-      new RegExp(`${expectedCount} image DPI warning.*Image DPI`),
-    );
-    const gotoImages = page.getByTestId('inspector-goto-images');
-    await expect(gotoImages).toBeVisible();
-    await gotoImages.click();
-    await expect(imagesTab).toHaveAttribute('aria-selected', 'true');
     await page.getByTestId('craft-inspector-close').click();
 
     // Illustrations Studio uses the exact same 200+ DPI threshold copy.
@@ -873,15 +882,15 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: true })).toBe(true);
     await expect(topSpace).toHaveValue('0');
 
-    // In same_page mode, chapterTopSpace is unlinked and chapterBreakSpace owns the chapterSpacing link.
+    // In same_page mode, chapterSink shows its inline note and inlineGap becomes enabled and linked.
     await page.getByTestId('select-chapter-start').click();
     await page.getByRole('option', { name: /Same page/i }).click();
-    await topSpace.hover();
-    await expect(previewStage).toHaveCount(0);
+    await expect(page.getByTestId('book-opt-reason-sink')).toBeVisible();
+    await expect(page.getByTestId('input-chapter-break-space')).toBeEnabled();
     await page.getByTestId('input-chapter-break-space').hover();
-    await expect(previewStage).toHaveAttribute('data-active-link', 'chapterSpacing');
+    await expect(previewStage).toHaveAttribute('data-active-link', 'inlineGap');
     await page
-      .locator('[data-testid="book-options-preview"] svg [data-link="chapterSpacing"]')
+      .locator('[data-testid="book-options-preview"] svg [data-link="inlineGap"]')
       .first()
       .click();
     await expect(page.getByTestId('input-chapter-break-space')).toBeFocused();

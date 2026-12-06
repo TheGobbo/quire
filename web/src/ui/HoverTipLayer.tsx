@@ -92,6 +92,7 @@ export function HoverTipLayer() {
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
     let suppressClickUntil = 0;
+    let lastModality: 'keyboard' | 'pointer' = 'pointer';
     // Where the mouse last moved. A pointerover at this same spot comes from layout moving an
     // element under a still pointer (a tab that widens on click), not from the user.
     let lastX = Number.NaN;
@@ -234,6 +235,7 @@ export function HoverTipLayer() {
     };
 
     const onPointerDown = (e: PointerEvent) => {
+      lastModality = 'pointer';
       if (e.pointerType === 'touch') {
         clear();
         const el = findTipTarget(e.target);
@@ -284,7 +286,37 @@ export function HoverTipLayer() {
       const target = e.target instanceof Element ? e.target : null;
       if (hasActiveFloatingControl() || target?.closest(FLOATING_MENU_ANCESTOR_SELECTORS)) {
         clear();
+        return;
       }
+      if (lastModality !== 'keyboard') return;
+      const el = findTipTarget(target);
+      if (!el || !el.getAttribute('data-q-tip')?.trim()) {
+        clear();
+        return;
+      }
+      clear();
+      showFor(el, false);
+    };
+
+    const onFocusOut = (e: FocusEvent) => {
+      if (!activeTarget) return;
+      const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (related && activeTarget.contains(related)) return;
+      clear();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Tab' ||
+        e.key.startsWith('Arrow') ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === 'PageUp' ||
+        e.key === 'PageDown'
+      ) {
+        lastModality = 'keyboard';
+      }
+      clear();
     };
 
     const observer =
@@ -307,13 +339,14 @@ export function HoverTipLayer() {
     document.addEventListener('pointerout', onOut, true);
     document.addEventListener('pointermove', onMove, true);
     document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('pointerup', onPointerUpOrCancel, true);
     window.addEventListener('pointercancel', onPointerUpOrCancel, true);
     window.addEventListener('click', onClick, true);
     window.addEventListener('contextmenu', onContextMenu, true);
     window.addEventListener('scroll', clear, true);
-    window.addEventListener('keydown', clear, true);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('blur', clear);
     return () => {
       clear();
@@ -323,13 +356,14 @@ export function HoverTipLayer() {
       document.removeEventListener('pointerout', onOut, true);
       document.removeEventListener('pointermove', onMove, true);
       document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('pointerup', onPointerUpOrCancel, true);
       window.removeEventListener('pointercancel', onPointerUpOrCancel, true);
       window.removeEventListener('click', onClick, true);
       window.removeEventListener('contextmenu', onContextMenu, true);
       window.removeEventListener('scroll', clear, true);
-      window.removeEventListener('keydown', clear, true);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('blur', clear);
     };
   }, []);

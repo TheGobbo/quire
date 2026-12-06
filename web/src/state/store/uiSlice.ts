@@ -41,6 +41,14 @@ export type UiSliceActions = Pick<
   | 'setLeftPaneOpen'
   | 'setInspectorOpen'
   | 'setInspectorTab'
+  | 'openInspector'
+  | 'toggleInspectorSection'
+  | 'clearInspectorReveal'
+  | 'setInspectorNudgeLimits'
+  | 'setInspectorNudgeState'
+  | 'seedInspectorOverride'
+  | 'setInspectorOverrideDraft'
+  | 'clearInspectorOverrideDrafts'
   | 'setSettingsOpen'
   | 'setBookshelfOpen'
   | 'setAssetsOpen'
@@ -58,9 +66,8 @@ export type UiSliceActions = Pick<
   | 'setActiveSpreadPage'
   | 'setActiveSheetIndex'
   | 'setPreviewSpreadPage'
-  | 'openAutoSplit'
-  | 'closeAutoSplit'
-  | 'setExplicitSplitsOpen'
+  | 'openSplitEditor'
+  | 'closeSplitEditor'
   | 'setTutorialConfirmOpen'
   | 'setTourStep'
   | 'setDismissedOversize'
@@ -218,8 +225,113 @@ export function createUiSlice(
 
     setLeftPaneTab: (tab: LeftPaneTab) => set({ leftPaneTab: tab }),
     setLeftPaneOpen: (open: boolean) => set({ leftPaneOpen: open }),
-    setInspectorOpen: (open: boolean) => set({ inspectorOpen: open }),
-    setInspectorTab: (tab: InspectorTabId) => set({ inspectorTab: tab }),
+    setInspectorOpen: (open: boolean) => {
+      if (open) {
+        get().openInspector();
+        return;
+      }
+      set({ inspectorOpen: false });
+    },
+    setInspectorTab: (tab: InspectorTabId) => {
+      set((s) => {
+        const has = s.inspectorOpenSections.includes(tab);
+        const nextSections = has ? s.inspectorOpenSections : [...s.inspectorOpenSections, tab];
+        return {
+          inspectorOpenSections: nextSections,
+          inspectorReveal: { section: tab, token: (s.inspectorReveal?.token ?? 0) + 1 },
+        };
+      });
+    },
+    openInspector: (opts) => {
+      set((s) => {
+        const isPdf = s.isPdfProject;
+        let nextSections = s.inspectorOpenSections;
+        let reveal: InspectorTabId | undefined = opts?.reveal;
+
+        if (isPdf) {
+          nextSections = ['warnings'];
+          reveal = 'warnings';
+        } else if (opts?.sections) {
+          nextSections = [...new Set(opts.sections)];
+          reveal = reveal ?? nextSections[0];
+        } else if (opts?.addSections) {
+          nextSections = [...new Set([...s.inspectorOpenSections, ...opts.addSections])];
+          reveal = reveal ?? opts.addSections[0];
+        } else if (!s.inspectorHasOpened) {
+          const initial: InspectorTabId[] = [];
+          const diag = s.diagnostics;
+          if (diag) {
+            if (diag.short_trailing_pages.length > 0) initial.push('trailing');
+            if (diag.widows_and_orphans.length > 0) initial.push('widows');
+            if (diag.image_warnings.length > 0) initial.push('images');
+            if (diag.warnings.length > 0) initial.push('warnings');
+          } else {
+            const imgCount =
+              s.images.filter((i) => i.severity !== 'ok').length +
+              (s.volumeSettings?.artwork_diagnostics ?? []).filter((i) => i.severity !== 'ok').length;
+            if (imgCount > 0) initial.push('images');
+            const warnCount =
+              (s.structure?.import_warnings?.length ?? 0) +
+              (s.structure?.warnings?.length ?? 0) +
+              (s.volumeSettings?.warnings?.length ?? 0);
+            if (warnCount > 0) initial.push('warnings');
+          }
+          nextSections = initial;
+          reveal = reveal ?? initial[0];
+        }
+
+        const nextReveal = reveal
+          ? { section: reveal, token: (s.inspectorReveal?.token ?? 0) + 1 }
+          : s.inspectorReveal;
+        return {
+          inspectorOpen: true,
+          rightToolPanel: null,
+          inspectorHasOpened: true,
+          inspectorOpenSections: nextSections,
+          inspectorReveal: nextReveal,
+        };
+      });
+    },
+    toggleInspectorSection: (section: InspectorTabId) => {
+      set((s) => {
+        const has = s.inspectorOpenSections.includes(section);
+        const nextSections = has
+          ? s.inspectorOpenSections.filter((id) => id !== section)
+          : [...s.inspectorOpenSections, section];
+        return {
+          inspectorOpenSections: nextSections,
+        };
+      });
+    },
+    clearInspectorReveal: () => set({ inspectorReveal: null }),
+    setInspectorNudgeLimits: (maxLeading, maxTracking) =>
+      set({
+        inspectorNudgeMaxLeading: maxLeading,
+        inspectorNudgeMaxTracking: maxTracking,
+      }),
+    setInspectorNudgeState: (entry) => set({ inspectorNudgeState: entry }),
+    seedInspectorOverride: (seed) =>
+      set((s) => ({
+        inspectorSeedOverride: seed
+          ? { ...seed, token: (s.inspectorSeedOverride?.token ?? 0) + 1 }
+          : null,
+      })),
+    setInspectorOverrideDraft: (nodeId, draft) =>
+      set((s) => {
+        if (draft === null) {
+          if (!(nodeId in s.inspectorOverrideDrafts)) return s;
+          const next = { ...s.inspectorOverrideDrafts };
+          delete next[nodeId];
+          return { inspectorOverrideDrafts: next };
+        }
+        return {
+          inspectorOverrideDrafts: {
+            ...s.inspectorOverrideDrafts,
+            [nodeId]: draft,
+          },
+        };
+      }),
+    clearInspectorOverrideDrafts: () => set({ inspectorOverrideDrafts: {} }),
     setSettingsOpen: (open: boolean) => set({ settingsOpen: open }),
     setBookshelfOpen: (open: boolean) => set({ bookshelfOpen: open }),
     setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
@@ -352,11 +464,14 @@ export function createUiSlice(
       }
     },
 
-    setPageDesignTarget: (target: PageDesignTarget | null) => {
+    setPageDesignTarget: (
+      target: PageDesignTarget | null,
+      opts?: { skipReturnToBookOptions?: boolean },
+    ) => {
       const prev = get().pageDesignTarget;
       set({ pageDesignTarget: target });
       if (prev === null || target !== null) return;
-      if (prev.returnToBookOptions) {
+      if (prev.returnToBookOptions && !opts?.skipReturnToBookOptions) {
         // Book Options flushes the deferred preview refresh when it closes itself.
         get().setBookOptionsOpen(true);
         return;
@@ -368,7 +483,11 @@ export function createUiSlice(
       }
     },
 
-    setRightToolPanel: (panel: RightToolPanel) => set({ rightToolPanel: panel }),
+    setRightToolPanel: (panel: RightToolPanel) =>
+      set((s) => ({
+        rightToolPanel: panel,
+        inspectorOpen: panel !== null ? false : s.inspectorOpen,
+      })),
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
     noteCommandPaletteSearch: () => {
       if (!get().sawCommandPaletteSearch) set({ sawCommandPaletteSearch: true });
@@ -407,9 +526,11 @@ export function createUiSlice(
       rt.lastNavSource = 'spread';
       set({ previewSpreadPage: page });
     },
-    openAutoSplit: (targetPages?: number) => set({ autoSplitRequest: { targetPages } }),
-    closeAutoSplit: () => set({ autoSplitRequest: null }),
-    setExplicitSplitsOpen: (open: boolean) => set({ explicitSplitsOpen: open }),
+    openSplitEditor: (targetPages?: number) => {
+      if (!get().capabilities.can_split_volumes) return;
+      set({ splitEditorRequest: { targetPages } });
+    },
+    closeSplitEditor: () => set({ splitEditorRequest: null }),
     setTutorialConfirmOpen: (open: boolean) => set({ tutorialConfirmOpen: open }),
     setTourStep: (step: number | null) => set({ tourStep: step }),
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
