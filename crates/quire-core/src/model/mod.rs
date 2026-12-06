@@ -22,10 +22,10 @@ pub use imposition::{
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingStyle,
-    ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation,
-    ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, PageArtworkFit,
-    PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingOrnamentPosition,
+    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS,
+    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
     SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
 pub use work::{
@@ -446,8 +446,8 @@ impl Project {
         refs
     }
 
-    /// Returns the lowercased set of font families referenced by any volume's body typography
-    /// or typographic drop cap.
+    /// Returns the lowercased set of font families referenced by any volume's body typography,
+    /// chapter heading font, or typographic drop cap.
     pub fn referenced_font_families(&self) -> HashSet<String> {
         let mut fams = HashSet::new();
         if self.is_pdf() {
@@ -457,6 +457,12 @@ impl Project {
             let body = vol.layout.font_family.trim();
             if !body.is_empty() {
                 fams.insert(body.to_lowercase());
+            }
+            if let Some(ref heading_font) = vol.layout.chapter_heading_font {
+                let trimmed = heading_font.trim();
+                if !trimmed.is_empty() {
+                    fams.insert(trimmed.to_lowercase());
+                }
             }
             if let DropCapStyle::Typographic {
                 font_family: Some(ref dc_font),

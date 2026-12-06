@@ -327,7 +327,7 @@ fn archive_embeds_only_referenced_user_fonts_and_assets_and_rejects_unsafe_paths
 
     // System/bundled fonts registered via `add_font_bytes` must NEVER be embedded in `.quire`.
     let mut s_sys = QuireSession::new();
-    s_sys.add_font_bytes(font_bytes);
+    s_sys.add_font_bytes(font_bytes.clone());
     s_sys.load_project_archive(&initial_archive).unwrap();
     let sys_exported = s_sys.export_project_archive().unwrap();
     let sys_inspected = import_project_archive(&sys_exported).unwrap();
@@ -335,6 +335,72 @@ fn archive_embeds_only_referenced_user_fonts_and_assets_and_rejects_unsafe_paths
         sys_inspected.custom_fonts.is_empty(),
         "system/bundled fonts must NOT be embedded in .quire archives"
     );
+
+    // Chapter heading craft hooks (`chapter_heading_font` + `chapter_heading_ornament_*`) must
+    // also embed their referenced user font (even when NOT used as body font) and ornament asset
+    // in `.quire` archives and survive full reload into a fresh session.
+    {
+        use quire_core::model::ChapterHeadingOrnamentPosition;
+        let mut s_ch = QuireSession::new();
+        s_ch.add_user_font_bytes("HeadingDisplay.ttf", font_bytes.clone());
+        let heading_family = user_family.clone();
+        s_ch.load_project_archive(&initial_archive).unwrap();
+        s_ch.add_custom_asset("heading-flourish", "image/svg+xml", svg_used.to_vec())
+            .unwrap();
+        s_ch.set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("DifferentBodyFont".into()),
+                chapter_heading_font: Some(Some(heading_family.clone())),
+                chapter_heading_ornament_asset: Some(Some(AssetId("heading-flourish".into()))),
+                chapter_heading_ornament_position: Some(ChapterHeadingOrnamentPosition::Above),
+                chapter_heading_ornament_height_mm: Some(11.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ch_archive = s_ch.export_project_archive().unwrap();
+        let ch_inspected = import_project_archive(&ch_archive).unwrap();
+        assert!(
+            ch_inspected
+                .custom_assets
+                .get(&AssetId("heading-flourish".into()))
+                .is_some(),
+            "referenced chapter_heading_ornament_asset must be embedded in archive"
+        );
+        assert!(
+            ch_inspected
+                .custom_fonts
+                .get(&AssetId("HeadingDisplay.ttf".into()))
+                .is_some(),
+            "referenced chapter_heading_font user font must be embedded in archive"
+        );
+        let mut s_reloaded = QuireSession::new();
+        s_reloaded.load_project_archive(&ch_archive).unwrap();
+        let reloaded_layout = s_reloaded.get_volume_settings(1).unwrap().layout;
+        assert_eq!(
+            reloaded_layout.chapter_heading_font.as_deref(),
+            Some(heading_family.as_str())
+        );
+        assert_eq!(
+            reloaded_layout.chapter_heading_ornament_asset,
+            Some(AssetId("heading-flourish".into()))
+        );
+        assert_eq!(
+            reloaded_layout.chapter_heading_ornament_position,
+            ChapterHeadingOrnamentPosition::Above
+        );
+        assert_eq!(reloaded_layout.chapter_heading_ornament_height_mm, 11.5);
+        let reloaded_diag = s_reloaded.compile_and_inspect(1).unwrap();
+        assert!(
+            !reloaded_diag.structured_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(quire_core::diagnostics::WarningDetail::ChapterHeadingFontFallback { .. })
+            )),
+            "reloaded archive must compile with zero chapter_heading_font fallback warnings: {:?}",
+            reloaded_diag.warnings
+        );
+    }
 
     // Duplicate NodeId in work tree must be rejected on archive load.
     let dup_work = Work {

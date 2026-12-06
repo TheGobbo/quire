@@ -29,14 +29,14 @@ use quire_core::impose::{
     SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, ChapterHeadingStyle,
-    ChapterOverride, ChapterOverrideBounds, ChapterStart, ContractBounds, DropCapStyle, EditBounds,
-    ImageAlignment, ImageBounds, ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch,
-    ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds,
-    NumericBound, PageArtworkBounds, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
-    PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo, PlainInlineSpan,
-    PlainSpanKind, ProjectCapabilities, SourceKind, SourceWritingMode, TextAlign, TextDirection,
-    TocConfig, TocStyle,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterOverride, ChapterOverrideBounds,
+    ChapterStart, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImpositionBounds, Inline, IntBound,
+    LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound, PageArtworkBounds,
+    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
+    PageNumberPosition, PdfSourceInfo, PlainInlineSpan, PlainSpanKind, ProjectCapabilities,
+    SourceKind, SourceWritingMode, TextAlign, TextDirection, TocConfig, TocStyle,
 };
 use quire_core::session::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
@@ -98,6 +98,7 @@ fn render_core_ts() -> String {
     export_decl::<SourceWritingMode>(&cfg, &mut out);
     export_decl::<ChapterStart>(&cfg, &mut out);
     export_decl::<ChapterHeadingStyle>(&cfg, &mut out);
+    export_decl::<ChapterHeadingOrnamentPosition>(&cfg, &mut out);
     export_decl::<PageNumberPosition>(&cfg, &mut out);
     export_decl::<TocStyle>(&cfg, &mut out);
     export_decl::<TocConfig>(&cfg, &mut out);

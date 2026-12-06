@@ -104,6 +104,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImagesModalOpen,
     setPageDesignTarget,
     setAssetsOpen,
+    setBookOptionsOpen,
     showImageInView,
     setRibbonTab,
     setRibbonSheetOpen,
@@ -150,6 +151,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImagesModalOpen: s.setImagesModalOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     setAssetsOpen: s.setAssetsOpen,
+    setBookOptionsOpen: s.setBookOptionsOpen,
     showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
     setRibbonSheetOpen: s.setRibbonSheetOpen,
@@ -493,6 +495,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           setPageDesignTarget({ kind: 'title_page' });
         }
         return;
+      case 'chapter_heading_ornament':
+        setBookOptionsOpen(true);
+        return;
       case 'scene_break':
         setAssetsOpen(true);
         return;
@@ -794,7 +799,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     img.role === 'divider_page' ||
                     img.role === 'end_page' ? (
                       <PageFrame size={13} />
-                    ) : img.role === 'scene_break' ? (
+                    ) : img.role === 'scene_break' || img.role === 'chapter_heading_ornament' ? (
                       <Fleuron size={13} />
                     ) : img.role === 'drop_cap' ? (
                       <SlidersHorizontal size={13} />
@@ -806,17 +811,21 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     img.role === 'divider_page' ||
                     img.role === 'end_page'
                       ? t('pageDesign.dialogTitle')
-                      : img.role === 'scene_break'
-                        ? t('inspector.actFontsOrnaments')
-                        : img.role === 'drop_cap'
-                          ? t('inspector.overrideTune')
-                          : t('images.openGallery');
+                      : img.role === 'chapter_heading_ornament'
+                        ? t('typeset.bookOptions')
+                        : img.role === 'scene_break'
+                          ? t('inspector.actFontsOrnaments')
+                          : img.role === 'drop_cap'
+                            ? t('inspector.overrideTune')
+                            : t('images.openGallery');
                   const actionTip =
                     img.role === 'title_page' ||
                     img.role === 'divider_page' ||
                     img.role === 'end_page'
                       ? t('tip.bookPages')
-                      : actionAria;
+                      : img.role === 'chapter_heading_ornament'
+                        ? t('tip.bookOptions')
+                        : actionAria;
 
                   return (
                     <InspectorRow

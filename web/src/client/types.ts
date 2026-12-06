@@ -57,6 +57,7 @@ export type {
   BookPageKey,
   BreakIssueKind,
   ChangeOccurrence,
+  ChapterHeadingOrnamentPosition,
   ChapterHeadingStyle,
   ChapterMetrics,
   ChapterOverride,

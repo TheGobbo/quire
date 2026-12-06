@@ -10,8 +10,8 @@ use crate::model::bounds::{
     NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM,
 };
 use crate::model::{
-    AddedPagePosition, Block, ChapterStart, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
-    PhysicalBook, ProjectSource, format_f64_compact,
+    AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
+    PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, unassigned_non_boilerplate_nodes,
@@ -136,6 +136,22 @@ fn apply_typography_patch(
     }
     if let Some(v) = patch.chapter_heading_style {
         next.layout.chapter_heading_style = v;
+    }
+    if let Some(v) = patch.chapter_heading_font {
+        next.layout.chapter_heading_font =
+            v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = patch.chapter_heading_ornament_asset {
+        next.layout.chapter_heading_ornament_asset = v.and_then(|aid| {
+            let trimmed = aid.0.trim().to_string();
+            (!trimmed.is_empty()).then_some(AssetId(trimmed))
+        });
+    }
+    if let Some(v) = patch.chapter_heading_ornament_position {
+        next.layout.chapter_heading_ornament_position = v;
+    }
+    if let Some(v) = patch.chapter_heading_ornament_height_mm {
+        next.layout.chapter_heading_ornament_height_mm = v;
     }
     if let Some(v) = patch.include_title_page {
         next.layout.include_title_page = v;

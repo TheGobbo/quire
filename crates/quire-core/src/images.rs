@@ -13,6 +13,9 @@ use typst::utils::LazyHash;
 use typst::visualize::SvgImage;
 use typst::{Library, LibraryExt, World};
 
+use crate::model::bounds::{
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, AssetStore, Block, Caption, DropCapStyle, ImageAlignment,
     ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
@@ -93,7 +96,8 @@ pub enum DpiSeverity {
 }
 
 /// Where an inspected image prints: a chapter illustration, or one of the book's layout artwork
-/// slots (custom title, divider and end pages, scene-break ornament, woodcut drop-cap initial).
+/// slots (custom title, divider and end pages, chapter-heading or scene-break ornament, woodcut
+/// drop-cap initial).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +108,7 @@ pub enum ImageRole {
     DividerPage,
     EndPage,
     AddedPage,
+    ChapterHeadingOrnament,
     SceneBreak,
     DropCap,
 }
@@ -1576,6 +1581,21 @@ pub fn inspect_layout_artwork(
         }
     };
 
+    if let Some(aid) = &layout.chapter_heading_ornament_asset {
+        let box_w = body_width_mm(layout);
+        let box_h = layout.chapter_heading_ornament_height_mm.clamp(
+            CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+            CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
+        );
+        inspect(
+            ImageRole::ChapterHeadingOrnament,
+            None,
+            aid,
+            ImagePlacement::Inline,
+            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
+        );
+    }
+
     if let Some(aid) = &layout.scene_break_asset {
         let box_w = body_width_mm(layout);
         let box_h = layout.scene_break_height_mm.clamp(4.0, 35.0);
@@ -1718,7 +1738,7 @@ fn inspect_artwork(
                 px_200(target_w_mm),
                 px_200(target_h_mm),
             ),
-            ImageRole::SceneBreak => format!(
+            ImageRole::SceneBreak | ImageRole::ChapterHeadingOrnament => format!(
                 "ornament prints {target_h_mm:.1} mm tall (200+ DPI recommended); lower the ornament height or use a higher-res source"
             ),
             ImageRole::DropCap if node_id.is_none() => format!(

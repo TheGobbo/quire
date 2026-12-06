@@ -378,6 +378,118 @@ fn boundary_validation_and_tampered_archive_rejection() {
     assert_eq!(keep_img.caption_override, None);
     let clear_sb: TypographyPatch = serde_json::from_str(r#"{"scene_break_asset": null}"#).unwrap();
     assert_eq!(clear_sb.scene_break_asset, Some(None));
+    let clear_ch_hooks: TypographyPatch = serde_json::from_str(
+        r#"{"chapter_heading_font": null, "chapter_heading_ornament_asset": null}"#,
+    )
+    .unwrap();
+    assert_eq!(clear_ch_hooks.chapter_heading_font, Some(None));
+    assert_eq!(clear_ch_hooks.chapter_heading_ornament_asset, Some(None));
+    let keep_ch_hooks: TypographyPatch = serde_json::from_str(r#"{}"#).unwrap();
+    assert_eq!(keep_ch_hooks.chapter_heading_font, None);
+    assert_eq!(keep_ch_hooks.chapter_heading_ornament_asset, None);
+
+    // Chapter heading craft-hook validation, trimming, bounds, and layout_artwork_assets parity.
+    {
+        use quire_core::model::{AssetId, ChapterHeadingOrnamentPosition, LayoutSpec};
+        let def = LayoutSpec::default();
+        assert_eq!(def.chapter_heading_font, None);
+        assert_eq!(def.chapter_heading_ornament_asset, None);
+        assert_eq!(
+            def.chapter_heading_ornament_position,
+            ChapterHeadingOrnamentPosition::Below
+        );
+        assert_eq!(def.chapter_heading_ornament_height_mm, 8.0);
+
+        let mut bad_font = LayoutSpec {
+            chapter_heading_font: Some("Bad\0Font".into()),
+            ..LayoutSpec::default()
+        };
+        assert!(bad_font.validate(None, None).is_err());
+        bad_font.chapter_heading_font = Some("A".repeat(161));
+        assert!(bad_font.validate(None, None).is_err());
+        bad_font.chapter_heading_font = Some("A".repeat(160));
+        assert!(bad_font.validate(None, None).is_ok());
+
+        for bad_h in [2.99, 30.01, f64::NAN, f64::INFINITY] {
+            let l = LayoutSpec {
+                chapter_heading_ornament_height_mm: bad_h,
+                ..LayoutSpec::default()
+            };
+            assert!(l.validate(None, None).is_err(), "height {bad_h} must fail");
+        }
+        let mut with_orn = LayoutSpec {
+            chapter_heading_ornament_asset: Some(AssetId("missing-orn".into())),
+            chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Above,
+            chapter_heading_ornament_height_mm: 12.0,
+            ..LayoutSpec::default()
+        };
+        assert!(
+            with_orn
+                .layout_artwork_assets()
+                .contains(&&AssetId("missing-orn".into()))
+        );
+        let empty_store = AssetStore::default();
+        assert!(
+            with_orn
+                .validate(Some(&empty_store), Some(&empty_store))
+                .is_err()
+        );
+        let round_json = serde_json::to_string(&with_orn).unwrap();
+        let round_parsed: LayoutSpec = serde_json::from_str(&round_json).unwrap();
+        assert_eq!(round_parsed, with_orn);
+
+        // Session patch trims font & asset and normalizes empty strings to None.
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><path d="M0 5 H20"/></svg>"#;
+        session
+            .add_custom_asset("ch-orn", "image/svg+xml", svg.to_vec())
+            .unwrap();
+        let set_view = session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_heading_font: Some(Some("  DejaVu Serif  ".into())),
+                    chapter_heading_ornament_asset: Some(Some(AssetId("  ch-orn  ".into()))),
+                    chapter_heading_ornament_position: Some(ChapterHeadingOrnamentPosition::Above),
+                    chapter_heading_ornament_height_mm: Some(14.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            set_view.layout.chapter_heading_font.as_deref(),
+            Some("DejaVu Serif")
+        );
+        assert_eq!(
+            set_view.layout.chapter_heading_ornament_asset,
+            Some(AssetId("ch-orn".into()))
+        );
+        assert_eq!(
+            set_view.layout.chapter_heading_ornament_position,
+            ChapterHeadingOrnamentPosition::Above
+        );
+        assert_eq!(set_view.layout.chapter_heading_ornament_height_mm, 14.0);
+
+        let cleared_view = session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_heading_font: Some(Some("   ".into())),
+                    chapter_heading_ornament_asset: Some(Some(AssetId("   ".into()))),
+                    chapter_heading_ornament_position: Some(ChapterHeadingOrnamentPosition::Below),
+                    chapter_heading_ornament_height_mm: Some(8.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared_view.layout.chapter_heading_font, None);
+        assert_eq!(cleared_view.layout.chapter_heading_ornament_asset, None);
+        with_orn.chapter_heading_ornament_asset = None;
+        assert!(
+            with_orn
+                .validate(Some(&empty_store), Some(&empty_store))
+                .is_ok()
+        );
+    }
 
     // chapter_overrides merges partial patches (omitted fields stay intact), drops no-op entries,
     // and rejects unknown node IDs; empty typography patch does not burn undo slots.

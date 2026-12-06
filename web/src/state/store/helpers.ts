@@ -482,6 +482,18 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_style !== undefined) {
     nextLayout.chapter_heading_style = patch.chapter_heading_style;
   }
+  if (patch.chapter_heading_font !== undefined) {
+    nextLayout.chapter_heading_font = patch.chapter_heading_font?.trim() || null;
+  }
+  if (patch.chapter_heading_ornament_asset !== undefined) {
+    nextLayout.chapter_heading_ornament_asset = patch.chapter_heading_ornament_asset;
+  }
+  if (patch.chapter_heading_ornament_position !== undefined) {
+    nextLayout.chapter_heading_ornament_position = patch.chapter_heading_ornament_position;
+  }
+  if (patch.chapter_heading_ornament_height_mm !== undefined) {
+    nextLayout.chapter_heading_ornament_height_mm = patch.chapter_heading_ornament_height_mm;
+  }
   if (patch.include_title_page !== undefined) {
     nextLayout.include_title_page = patch.include_title_page;
   }

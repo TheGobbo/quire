@@ -325,6 +325,7 @@ const IMAGE_ROLE_KEYS = {
   divider_page: 'images.roleDividerPage',
   end_page: 'images.roleEndPage',
   added_page: 'images.roleAddedPage',
+  chapter_heading_ornament: 'images.roleChapterHeadingOrnament',
   scene_break: 'images.roleSceneBreak',
   drop_cap: 'images.roleDropCap',
 } as const satisfies Record<Exclude<ImageRole, 'illustration'>, string>;
@@ -383,6 +384,7 @@ export function imageWarningHint(
     case 'end_page':
       return framedHint();
     case 'scene_break':
+    case 'chapter_heading_ornament':
       return t('assets.ornamentDpiTip', { dpi });
     case 'drop_cap':
       return t('assets.initialDpiTip', { dpi });

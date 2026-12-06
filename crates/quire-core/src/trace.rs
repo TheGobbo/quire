@@ -81,6 +81,10 @@ pub struct LayoutDiagnosticSummary {
     pub running_headers: bool,
     pub page_number_position: PageNumberPosition,
     pub has_scene_break_asset: bool,
+    #[serde(default)]
+    pub has_chapter_heading_font: bool,
+    #[serde(default)]
+    pub has_chapter_heading_ornament_asset: bool,
     pub drop_cap_kind: String,
     pub chapter_override_count: usize,
 }
@@ -116,6 +120,8 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             running_headers: l.running_headers,
             page_number_position: l.page_number_position,
             has_scene_break_asset: l.scene_break_asset.is_some(),
+            has_chapter_heading_font: l.chapter_heading_font.is_some(),
+            has_chapter_heading_ornament_asset: l.chapter_heading_ornament_asset.is_some(),
             drop_cap_kind,
             chapter_override_count: l.chapter_overrides.len(),
         }

@@ -2,21 +2,28 @@ mod assets;
 mod drop_cap;
 mod inlines;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::images::{
-    compute_framed_geometry, effective_inline_box_f64, plate_frame_mm_with_caption,
+    body_width_mm, compute_framed_geometry, effective_inline_box_f64, fit_contain_f64,
+    plate_frame_mm_with_caption,
+};
+use crate::model::bounds::{
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
-    ChapterHeadingStyle, ChapterStart, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
-    Inline, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming, PageDirection,
-    PageNumberPosition, PhysicalBook, TextAlign, TextDirection, TocStyle, Work, has_visible_text,
-    image_source_caption, primary_lang_subtag,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart, ImageAlignment,
+    ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
+    PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign,
+    TextDirection, TocStyle, Work, has_visible_text, image_source_caption, primary_lang_subtag,
 };
 
-use super::fonts::{FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars};
+use super::fonts::{
+    FontRegistry, build_font_list_expr, build_heading_font_list_expr, collect_cjk_ext_b_chars,
+    is_cursive_joining_char,
+};
 pub use assets::PreparedAsset;
 pub(super) use assets::{
     collect_book_needed_assets, collect_needed_assets, prepare_virtual_assets,
@@ -141,6 +148,55 @@ pub fn resolve_title_page_lines(work: &Work, book: &PhysicalBook) -> TitlePageLi
 use inlines::emit_inlines;
 pub(super) use inlines::{escape_typst_markup, escape_typst_string};
 
+/// Returns `true` when any printed heading in `book` (enabled TOC title, expanded volume
+/// chapters, or their printed top-2 ancestor containers) contains a cursive-joining script
+/// character that would break letter joining under positive Typst `tracking`.
+fn volume_has_cursive_heading(work: &Work, book: &PhysicalBook) -> bool {
+    if book.toc.enabled && book.toc.title.chars().any(is_cursive_joining_char) {
+        return true;
+    }
+    if book.node_ids.is_empty() {
+        return false;
+    }
+    let selected: HashSet<NodeId> = book.node_ids.iter().copied().collect();
+    fn walk(
+        nodes: &[LiteraryNode],
+        selected: &HashSet<NodeId>,
+        in_selected: bool,
+        depth: usize,
+        ancestor_cursive: bool,
+    ) -> bool {
+        for node in nodes {
+            let now_selected = in_selected || selected.contains(&node.id);
+            let is_leaf = !node.blocks.is_empty() || node.children.is_empty();
+            let node_cursive = node.title.chars().any(is_cursive_joining_char);
+            if now_selected && is_leaf && (ancestor_cursive || node_cursive) {
+                return true;
+            }
+            if !node.children.is_empty() {
+                let child_anc_cursive = ancestor_cursive || (depth < 2 && node_cursive);
+                if walk(
+                    &node.children,
+                    selected,
+                    now_selected,
+                    depth + 1,
+                    child_anc_cursive,
+                ) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    walk(&work.tree, &selected, false, 0, false)
+}
+
+/// Computes the volume-wide zero-heading-tracking decision once from the full volume so
+/// single-chapter and divider previews match full-book compilation identically.
+pub(super) fn volume_zero_heading_tracking(work: &Work, book: &PhysicalBook) -> bool {
+    book.layout.text_direction == TextDirection::Rtl || volume_has_cursive_heading(work, book)
+}
+
 /// Generates clean, self-contained Typst markup (zero external Typst packages).
 pub fn generate_typst_source(
     work: &Work,
@@ -149,6 +205,10 @@ pub fn generate_typst_source(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> String {
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book)
+        || nodes
+            .iter()
+            .any(|n| n.title.chars().any(is_cursive_joining_char));
     generate_typst_source_with_options(
         work,
         book,
@@ -158,6 +218,7 @@ pub fn generate_typst_source(
         true,
         None,
         &BTreeSet::new(),
+        zero_heading_tracking,
     )
 }
 
@@ -171,6 +232,7 @@ pub(super) fn generate_typst_source_with_options(
     emit_dividers: bool,
     fonts: Option<&FontRegistry>,
     continued_containers: &BTreeSet<NodeId>,
+    zero_heading_tracking: bool,
 ) -> String {
     let l = &book.layout;
     let mut out = String::with_capacity(64 * 1024);
@@ -202,7 +264,6 @@ pub(super) fn generate_typst_source_with_options(
 
     let header_body = build_header_snippet(l, header_left, &book.title);
     let footer_body = build_footer_snippet(l);
-    let heading_rules = build_heading_rules(l);
 
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
@@ -223,6 +284,26 @@ pub(super) fn generate_typst_source_with_options(
         work.effective_language(),
         fonts,
         &ext_b_chars,
+    );
+    let heading_font_expr = l
+        .chapter_heading_font
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|hf| {
+            build_heading_font_list_expr(
+                hf,
+                l.font_family.trim(),
+                work.effective_language(),
+                fonts,
+                &ext_b_chars,
+            )
+        });
+    let heading_rules = build_heading_rules(
+        l,
+        prepared_assets,
+        heading_font_expr.as_deref(),
+        zero_heading_tracking,
     );
 
     let _ = writeln!(
@@ -1096,47 +1177,118 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
     }
 }
 
-pub(super) fn build_heading_rules(l: &LayoutSpec) -> String {
+pub(super) fn build_heading_rules(
+    l: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    heading_font_expr: Option<&str>,
+    zero_heading_tracking: bool,
+) -> String {
     // Disambiguate Part/Volume/Book divider pages (`<quire-part-heading>`) from fresh-page
     // chapter headings (`<quire-chapter-heading>`) and mid-page same_page continuation headings
     // (`<quire-chapter-heading-flow>`). Folding `chapter_top_space_mm` into the fresh-page heading
     // block's top inset with `sticky: false` prevents a tall unbreakable opening illustration from
     // pushing the chapter heading off its odd recto page while leaving a blank `#v(...)` behind.
     let top_sink = l.chapter_top_space_mm.max(0.0);
+    let font_arg = heading_font_expr
+        .map(|expr| format!("font: {expr}, "))
+        .unwrap_or_default();
+    let ornament_markup: Option<String> = l
+        .chapter_heading_ornament_asset
+        .as_ref()
+        .and_then(|aid| prepared_assets.get(aid))
+        .map(|pa| {
+            let escaped = escape_typst_string(&pa.vpath);
+            let height_mm = l.chapter_heading_ornament_height_mm.clamp(
+                CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+                CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
+            );
+            let body_w_mm = body_width_mm(l);
+            // `prepare_virtual_assets` always populates `intrinsic_size`; synthetic dim-less
+            // assets in tests fall back to a 1:1 square so every ornament stays a uniform block `#image`.
+            let (aspect_w, aspect_h) = pa.aspect_dims().unwrap_or((1.0, 1.0));
+            let (draw_w_mm, draw_h_mm) = fit_contain_f64(aspect_w, aspect_h, body_w_mm, height_mm);
+            format!(
+                "#image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\")"
+            )
+        });
+
+    let align_kw = match l.chapter_heading_style {
+        ChapterHeadingStyle::Left => "start",
+        ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "center",
+    };
+    let below_mm = match l.chapter_heading_style {
+        ChapterHeadingStyle::Left => "7mm",
+        ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "8mm",
+    };
+    let weight = match l.chapter_heading_style {
+        ChapterHeadingStyle::Left => "semibold",
+        ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "regular",
+    };
+    let chapter_tracking = if zero_heading_tracking {
+        "0pt"
+    } else {
+        match l.chapter_heading_style {
+            ChapterHeadingStyle::Centered => "0.04em",
+            ChapterHeadingStyle::Left => "0.02em",
+            ChapterHeadingStyle::Ornamental => "0.05em",
+        }
+    };
+    let part_tracking = if zero_heading_tracking {
+        "0pt"
+    } else {
+        "0.06em"
+    };
+    let toc_tracking = if zero_heading_tracking {
+        "0pt"
+    } else {
+        "0.04em"
+    };
+
+    let title_elem = format!(
+        "#text({font_arg}size: 15pt, weight: \"{weight}\", tracking: {chapter_tracking})[#it.body]"
+    );
+    let show_ornamental_rule = l.chapter_heading_style == ChapterHeadingStyle::Ornamental
+        && !(ornament_markup.is_some()
+            && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below);
+    let mut chapter_parts = Vec::with_capacity(3);
+    if let Some(ref orn) = ornament_markup
+        && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Above
+    {
+        chapter_parts.push(orn.clone());
+    }
+    chapter_parts.push(title_elem);
+    if let Some(ref orn) = ornament_markup
+        && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below
+    {
+        chapter_parts.push(orn.clone());
+    }
+    if show_ornamental_rule {
+        chapter_parts.push("#line(length: 28mm, stroke: 0.45pt)".to_string());
+    }
+    let aligned_content = if chapter_parts.len() == 1 {
+        format!("#align({align_kw})[{}]", chapter_parts[0])
+    } else {
+        format!(
+            "#align({align_kw})[\n        {}\n      ]",
+            chapter_parts.join("\n        #v(2.5mm)\n        ")
+        )
+    };
+
     let chapter_inner = |is_flow: bool| -> String {
         let sticky = if is_flow { "true" } else { "false" };
+        let breakable_part = if is_flow { ", breakable: false" } else { "" };
         let inset_part = if !is_flow && top_sink > 0.01 {
             format!(", inset: (top: {top_sink:.2}mm)")
         } else {
             String::new()
         };
-        match l.chapter_heading_style {
-            ChapterHeadingStyle::Centered => format!(
-                r#"block(above: 0pt, below: 8mm, width: 100%, sticky: {sticky}{inset_part})[
+        format!(
+            r#"block(above: 0pt, below: {below_mm}, width: 100%, sticky: {sticky}{breakable_part}{inset_part})[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
-      #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
+      {aligned_content}
     ]"#
-            ),
-            ChapterHeadingStyle::Left => format!(
-                r#"block(above: 0pt, below: 7mm, width: 100%, sticky: {sticky}{inset_part})[
-      #set text(hyphenate: false)
-      #set par(justify: false, first-line-indent: 0pt)
-      #align(start)[#text(size: 15pt, weight: "semibold", tracking: 0.02em)[#it.body]]
-    ]"#
-            ),
-            ChapterHeadingStyle::Ornamental => format!(
-                r#"block(above: 0pt, below: 8mm, width: 100%, sticky: {sticky}{inset_part})[
-      #set text(hyphenate: false)
-      #set par(justify: false, first-line-indent: 0pt)
-      #align(center)[
-        #text(size: 15pt, weight: "regular", tracking: 0.05em)[#it.body]
-        #v(2.5mm)
-        #line(length: 28mm, stroke: 0.45pt)
-      ]
-    ]"#
-            ),
-        }
+        )
     };
     let chapter_fresh = chapter_inner(false);
     let chapter_flow = chapter_inner(true);
@@ -1151,7 +1303,7 @@ pub(super) fn build_heading_rules(l: &LayoutSpec) -> String {
       #align(center + horizon)[
         #set text(hyphenate: false)
         #set par(justify: false, first-line-indent: 0pt)
-        #text(size: sz, weight: "regular", tracking: 0.06em)[#it.body]
+        #text({font_arg}size: sz, weight: "regular", tracking: {part_tracking})[#it.body]
         #v(4mm)
         #line(length: 34mm, stroke: 0.5pt)
       ]
@@ -1165,7 +1317,7 @@ pub(super) fn build_heading_rules(l: &LayoutSpec) -> String {
 #show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
-  #align(center)[#text(size: 15pt, weight: "regular", tracking: 0.04em)[#it.body]]
+  #align(center)[#text({font_arg}size: 15pt, weight: "regular", tracking: {toc_tracking})[#it.body]]
 ]
 "#
     );

@@ -11,10 +11,10 @@ use crate::impose::{
     SewingMarksMode, SignaturePlan, SourceRotation,
 };
 use crate::model::{
-    AddedPage, AssetId, ChapterHeadingStyle, ChapterStart, ContractBounds, DropCapStyle,
-    LayoutSpec, NodeId, NodeKind, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
-    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig,
-    TocStyle,
+    AddedPage, AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart,
+    ContractBounds, DropCapStyle, LayoutSpec, NodeId, NodeKind, PageArtworkFramingPatch,
+    PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceKind,
+    SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -250,6 +250,21 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 120.0)))]
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
+    /// Optional display font family for chapter headings, dividers, and Contents title (`null` matches body font).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub chapter_heading_font: Option<Option<String>>,
+    /// Optional custom ornament image asset printed above or below chapter headings (`null` clears).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub chapter_heading_ornament_asset: Option<Option<AssetId>>,
+    /// Placement of `chapter_heading_ornament_asset` relative to chapter headings (`"above"` or `"below"`).
+    pub chapter_heading_ornament_position: Option<ChapterHeadingOrnamentPosition>,
+    /// Height in mm for custom chapter-heading ornament image (`3..=30`; default `8`).
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 30.0)))]
+    pub chapter_heading_ornament_height_mm: Option<f64>,
     pub include_title_page: Option<bool>,
     pub justify: Option<bool>,
     pub hyphenate: Option<bool>,

@@ -191,6 +191,9 @@ pub(in crate::typeset) fn collect_book_needed_assets(
             ids.insert(aid.clone());
         }
     }
+    if let Some(ref orn) = layout.chapter_heading_ornament_asset {
+        ids.insert(orn.clone());
+    }
     if let Some(ref orn) = layout.scene_break_asset {
         ids.insert(orn.clone());
     }
@@ -218,6 +221,9 @@ pub(in crate::typeset) fn collect_needed_assets(
     layout: &LayoutSpec,
 ) -> HashSet<AssetId> {
     let mut ids = HashSet::new();
+    if let Some(ref orn) = layout.chapter_heading_ornament_asset {
+        ids.insert(orn.clone());
+    }
     if let Some(ref orn) = layout.scene_break_asset {
         ids.insert(orn.clone());
     }

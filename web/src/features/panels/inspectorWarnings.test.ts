@@ -150,7 +150,14 @@ describe('inspectorWarnings', () => {
   it('imageRoleLabel names layout artwork and leaves illustrations unlabeled', () => {
     expect(imageRoleLabel('illustration', t)).toBeNull();
     expect(imageRoleLabel(undefined, t)).toBeNull();
-    for (const role of ['title_page', 'divider_page', 'end_page', 'scene_break', 'drop_cap'] as const) {
+    for (const role of [
+      'title_page',
+      'divider_page',
+      'end_page',
+      'chapter_heading_ornament',
+      'scene_break',
+      'drop_cap',
+    ] as const) {
       const label = imageRoleLabel(role, t);
       expect(label).toBeTruthy();
       expect(label).not.toMatch(/^images\./);
@@ -468,6 +475,17 @@ describe('inspectorWarnings', () => {
         }),
         expect200: true,
         expectKey: (tr) => tr('images.dpiHintLowFixed'),
+      },
+      {
+        name: 'chapter-heading ornament',
+        diag: makeTestImageDiagnostic({
+          role: 'chapter_heading_ornament',
+          placement: 'inline',
+          severity: 'critical',
+          effective_dpi: 84.2,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 84 }),
       },
       {
         name: 'scene-break ornament',

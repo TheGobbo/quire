@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { makeTestVolumeSettings } from '@/state/store/testFixtures';
-import { buildUnlinkPatch, groupFontFiles, removesFontFamily } from './AssetsDialog';
+import { makeTestImageDiagnostic, makeTestVolumeSettings } from '@/state/store/testFixtures';
+import {
+  buildUnlinkPatch,
+  describeOrnamentUsage,
+  groupFontFiles,
+  removesFontFamily,
+} from './AssetsDialog';
 
 const LOADED = ['Liberation Serif', 'EB Garamond', 'Times New Roman', 'Family A', 'Family B'];
 
@@ -57,18 +62,74 @@ describe('buildUnlinkPatch', () => {
     const book2 = {
       ...base,
       font_family: 'EB Garamond',
+      chapter_heading_font: 'EB Garamond',
       drop_cap: { mode: 'typographic' as const, lines: 3, gap_mm: 1.5, font_family: 'EB Garamond' },
       scene_break_asset: 'fleuron',
+      chapter_heading_ornament_asset: 'fleuron',
     };
     const unsets = (_ids: readonly string[], fam: string | null | undefined) =>
       fam === 'EB Garamond';
     expect(buildUnlinkPatch('fonts', ['EBGaramond.ttf'], book2, unsets)).toEqual({
       font_family: 'Liberation Serif',
+      chapter_heading_font: null,
       drop_cap: { mode: 'typographic', lines: 3, gap_mm: 1.5, font_family: null },
     });
     expect(buildUnlinkPatch('ornaments', ['fleuron'], book2, unsets)).toEqual({
       scene_break_asset: null,
+      chapter_heading_ornament_asset: null,
     });
     expect(buildUnlinkPatch('ornaments', ['other'], book2, unsets)).toBeNull();
+  });
+});
+
+describe('describeOrnamentUsage', () => {
+  it('shows the chapter-heading ornament badge for heading-only ornaments and picks worst DPI', () => {
+    const base = makeTestVolumeSettings().layout;
+    const headingOnly = {
+      ...base,
+      scene_break_asset: null,
+      chapter_heading_ornament_asset: 'flourish',
+    };
+    const headingWarn = makeTestImageDiagnostic({
+      asset_id: 'flourish',
+      role: 'chapter_heading_ornament',
+      severity: 'critical',
+      effective_dpi: 80,
+    });
+    const sceneWarn = makeTestImageDiagnostic({
+      asset_id: 'flourish',
+      role: 'scene_break',
+      severity: 'low',
+      effective_dpi: 150,
+    });
+
+    expect(describeOrnamentUsage('flourish', headingOnly, [headingWarn], true)).toEqual({
+      isUsedSceneBreak: false,
+      isUsedHeading: true,
+      showHeadingBadge: true,
+      dpiWarning: headingWarn,
+    });
+    // Non-typeset (PDF) projects never display heading/scene-break usage badges.
+    expect(describeOrnamentUsage('flourish', headingOnly, [headingWarn], false)).toEqual({
+      isUsedSceneBreak: false,
+      isUsedHeading: false,
+      showHeadingBadge: false,
+      dpiWarning: null,
+    });
+    // When used in both roles, keeps the heading badge and surfaces the lower effective DPI.
+    const bothRoles = { ...headingOnly, scene_break_asset: 'flourish' };
+    expect(describeOrnamentUsage('flourish', bothRoles, [sceneWarn, headingWarn], true)).toEqual({
+      isUsedSceneBreak: true,
+      isUsedHeading: true,
+      showHeadingBadge: true,
+      dpiWarning: headingWarn,
+    });
+    // Unused ornaments stay unmarked.
+    expect(describeOrnamentUsage('unused', headingOnly, [headingWarn], true)).toEqual({
+      isUsedSceneBreak: false,
+      isUsedHeading: false,
+      showHeadingBadge: false,
+      dpiWarning: null,
+    });
   });
 });

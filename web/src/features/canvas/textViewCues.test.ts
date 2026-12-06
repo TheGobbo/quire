@@ -91,6 +91,21 @@ describe('Browser WASM CJK fallback hint', () => {
     // Mixed-script warnings with >6 distinct missing glyphs may truncate CJK out of `samples`.
     expect(hasCjkMissingGlyphWarning([cappedNonCjkSamplesWarning])).toBe(true);
     expect(hasCjkMissingGlyphWarning([{ code: 'general', message: '漢字' }])).toBe(false);
+    expect(
+      hasCjkMissingGlyphWarning([
+        {
+          code: 'general',
+          message:
+            "chapter-heading font 'Cinzel' lacks 2 distinct character(s) used in headings (e.g. '漢' (U+6F22)); those glyphs fall back to the body font",
+          detail: {
+            kind: 'chapter_heading_font_missing_glyphs',
+            font_family: 'Cinzel',
+            count: 2,
+            samples: "'漢' (U+6F22)",
+          },
+        },
+      ]),
+    ).toBe(false);
     expect(hasCjkMissingGlyphWarning([])).toBe(false);
   });
 

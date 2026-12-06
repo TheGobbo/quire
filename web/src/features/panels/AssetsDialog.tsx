@@ -37,6 +37,42 @@ function artworkWarning(
   return worst;
 }
 
+export interface OrnamentRowUsage {
+  isUsedSceneBreak: boolean;
+  isUsedHeading: boolean;
+  showHeadingBadge: boolean;
+  dpiWarning: ImageDiagnostic | null;
+}
+
+/** Summarizes how an ornament library asset is used in the active volume layout. */
+export function describeOrnamentUsage(
+  id: string,
+  layout: Pick<LayoutSpec, 'scene_break_asset' | 'chapter_heading_ornament_asset'> | null | undefined,
+  artworkDiagnostics: ImageDiagnostic[] | null | undefined,
+  canTypeset: boolean,
+): OrnamentRowUsage {
+  const isUsedSceneBreak = Boolean(canTypeset && layout?.scene_break_asset === id);
+  const isUsedHeading = Boolean(canTypeset && layout?.chapter_heading_ornament_asset === id);
+  const sceneBreakDpi = isUsedSceneBreak
+    ? artworkWarning(artworkDiagnostics, 'scene_break', id)
+    : null;
+  const headingDpi = isUsedHeading
+    ? artworkWarning(artworkDiagnostics, 'chapter_heading_ornament', id)
+    : null;
+  const dpiWarning =
+    sceneBreakDpi && headingDpi
+      ? (headingDpi.effective_dpi ?? 0) < (sceneBreakDpi.effective_dpi ?? 0)
+        ? headingDpi
+        : sceneBreakDpi
+      : (sceneBreakDpi ?? headingDpi);
+  return {
+    isUsedSceneBreak,
+    isUsedHeading,
+    showHeadingBadge: isUsedHeading,
+    dpiWarning,
+  };
+}
+
 function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
   const { t } = useI18n();
   const tip = imageWarningHint(diagnostic, t) ?? dpiSeverityLabel(diagnostic.severity, t);
@@ -161,6 +197,9 @@ export function buildUnlinkPatch(
     if (fontRemovalUnsets(assetIds, layout.font_family)) {
       patch.font_family = DEFAULT_FONT_FAMILY;
     }
+    if (fontRemovalUnsets(assetIds, layout.chapter_heading_font)) {
+      patch.chapter_heading_font = null;
+    }
     if (
       layout.drop_cap.mode === 'typographic' &&
       fontRemovalUnsets(assetIds, layout.drop_cap.font_family)
@@ -168,12 +207,16 @@ export function buildUnlinkPatch(
       patch.drop_cap = { ...layout.drop_cap, font_family: null };
     }
   }
-  if (
-    category === 'ornaments' &&
-    layout.scene_break_asset &&
-    assetIds.includes(layout.scene_break_asset)
-  ) {
-    patch.scene_break_asset = null;
+  if (category === 'ornaments') {
+    if (layout.scene_break_asset && assetIds.includes(layout.scene_break_asset)) {
+      patch.scene_break_asset = null;
+    }
+    if (
+      layout.chapter_heading_ornament_asset &&
+      assetIds.includes(layout.chapter_heading_ornament_asset)
+    ) {
+      patch.chapter_heading_ornament_asset = null;
+    }
   }
   if (category === 'initials') {
     if (layout.drop_cap.mode === 'woodcut_images') {
@@ -298,7 +341,6 @@ export function AssetsDialog() {
   const isNative = runtime?.mode === 'local_native';
   const canRemove = Boolean(client?.removeLocalAsset);
   const canTypeset = Boolean(structure?.capabilities.can_typeset);
-  const activeOrnament = volumeSettings?.layout.scene_break_asset ?? null;
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
   const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
 
@@ -333,6 +375,9 @@ export function AssetsDialog() {
       if (fontRemovalUnsets(assetIds, layout.font_family)) {
         uses.push(t('assets.usageBodyFont'));
       }
+      if (fontRemovalUnsets(assetIds, layout.chapter_heading_font)) {
+        uses.push(t('assets.usageHeadingFont'));
+      }
       if (
         layout.drop_cap.mode === 'typographic' &&
         fontRemovalUnsets(assetIds, layout.drop_cap.font_family)
@@ -340,12 +385,16 @@ export function AssetsDialog() {
         uses.push(t('assets.usageDropCapFont'));
       }
     }
-    if (
-      category === 'ornaments' &&
-      layout.scene_break_asset &&
-      assetIds.includes(layout.scene_break_asset)
-    ) {
-      uses.push(t('assets.usageSceneBreak'));
+    if (category === 'ornaments') {
+      if (layout.scene_break_asset && assetIds.includes(layout.scene_break_asset)) {
+        uses.push(t('assets.usageSceneBreak'));
+      }
+      if (
+        layout.chapter_heading_ornament_asset &&
+        assetIds.includes(layout.chapter_heading_ornament_asset)
+      ) {
+        uses.push(t('assets.usageHeadingOrnament'));
+      }
     }
     if (category === 'initials') {
       if (layout.drop_cap.mode === 'woodcut_images') {
@@ -934,15 +983,21 @@ export function AssetsDialog() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {ornaments.map((id) => {
-                  const isUsed = activeOrnament === id;
-                  const dpiWarning = isUsed
-                    ? artworkWarning(artworkDiagnostics, 'scene_break', id)
-                    : null;
+                  const {
+                    isUsedSceneBreak: isUsed,
+                    showHeadingBadge,
+                    dpiWarning,
+                  } = describeOrnamentUsage(id, volumeSettings?.layout, artworkDiagnostics, canTypeset);
                   return (
                     <div key={id} className={styles.diagRow}>
-                      <div className={styles.ribbonRow}>
+                      <div className={styles.ribbonRow} style={{ flexWrap: 'wrap' }}>
                         <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
                         <code>{id}</code>
+                        {showHeadingBadge && (
+                          <QBadge tone="accent" testId={`assets-ornament-heading-badge-${id}`}>
+                            {t('images.roleChapterHeadingOrnament')}
+                          </QBadge>
+                        )}
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
                       <div className={styles.ribbonRow}>
@@ -979,6 +1034,7 @@ export function AssetsDialog() {
                             variant="ghost"
                             size="xs"
                             ariaLabel={t('assets.removeOrnamentAria', { id })}
+                            testId={`remove-ornament-${id}`}
                             icon={<Trash2 size={12} />}
                             onClick={() => void requestRemoveAsset('ornaments', [id], id)}
                           />

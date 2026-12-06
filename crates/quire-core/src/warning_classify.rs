@@ -97,6 +97,14 @@ pub enum WarningDetail {
         requested_font: String,
         loaded_fonts: String,
     },
+    ChapterHeadingFontFallback {
+        requested_font: String,
+    },
+    ChapterHeadingFontMissingGlyphs {
+        font_family: String,
+        count: usize,
+        samples: String,
+    },
     DropCapFontFallback {
         requested_font: String,
     },
@@ -508,6 +516,34 @@ impl StructuredWarning {
         }
     }
 
+    pub(crate) fn chapter_heading_font_fallback(requested_font: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "requested chapter-heading font '{requested_font}' is not loaded; Typst fell back to the body font"
+            ),
+            detail: Some(WarningDetail::ChapterHeadingFontFallback { requested_font }),
+        }
+    }
+
+    pub(crate) fn chapter_heading_font_missing_glyphs(
+        font_family: String,
+        count: usize,
+        samples: String,
+    ) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "chapter-heading font '{font_family}' lacks {count} distinct character(s) used in headings (e.g. {samples}); those glyphs fall back to the body font"
+            ),
+            detail: Some(WarningDetail::ChapterHeadingFontMissingGlyphs {
+                font_family,
+                count,
+                samples,
+            }),
+        }
+    }
+
     pub(crate) fn drop_cap_font_fallback(requested_font: String) -> Self {
         Self {
             code: WarningCode::General,
@@ -554,6 +590,9 @@ impl StructuredWarning {
         reason: &str,
     ) -> Self {
         let message = match role {
+            ImageRole::ChapterHeadingOrnament => format!(
+                "unreadable chapter_heading_ornament_asset '{asset_id}' ({reason}); fell back to plain chapter heading"
+            ),
             ImageRole::SceneBreak => format!(
                 "unreadable scene_break_asset '{asset_id}' ({reason}); fell back to text scene break"
             ),
@@ -1314,6 +1353,28 @@ fn parse_static_index(raw: &str) -> Option<WarningDetail> {
 }
 
 fn parse_font_fallback(raw: &str) -> Option<WarningDetail> {
+    if let Some(rest) = raw.strip_prefix("requested chapter-heading font '")
+        && let Some(font) = rest.strip_suffix("' is not loaded; Typst fell back to the body font")
+    {
+        return Some(WarningDetail::ChapterHeadingFontFallback {
+            requested_font: font.to_string(),
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("chapter-heading font '")
+        && let Some((font_family, after_font)) = rest.split_once("' lacks ")
+        && let Some((count, after_count)) = parse_leading_usize(after_font)
+        && let Some(after_phrase) =
+            after_count.strip_prefix(" distinct character(s) used in headings")
+    {
+        let samples = between(after_phrase, "(e.g. ", "); those glyphs fall back")
+            .unwrap_or("")
+            .to_string();
+        return Some(WarningDetail::ChapterHeadingFontMissingGlyphs {
+            font_family: font_family.to_string(),
+            count,
+            samples,
+        });
+    }
     if let Some(rest) = raw.strip_prefix("requested drop-cap font '")
         && let Some(font) = rest.strip_suffix("' is not loaded; Typst fell back to another font")
     {
@@ -1636,6 +1697,14 @@ fn parse_vertical_writing_fallback(raw: &str) -> Option<WarningDetail> {
 }
 
 fn parse_unreadable_layout_asset(raw: &str) -> Option<WarningDetail> {
+    if let Some(rest) = raw.strip_prefix("unreadable chapter_heading_ornament_asset '") {
+        let idx = rest.rfind("' (")?;
+        return Some(WarningDetail::UnreadableLayoutAsset {
+            role: ImageRole::ChapterHeadingOrnament,
+            asset_id: rest[..idx].to_string(),
+            letter: None,
+        });
+    }
     if let Some(rest) = raw.strip_prefix("unreadable scene_break_asset '") {
         let idx = rest.rfind("' (")?;
         return Some(WarningDetail::UnreadableLayoutAsset {
@@ -2132,6 +2201,28 @@ mod tests {
         // 5. Real font, layout-asset, and direction warnings from typeset/fonts.rs (M5)
         let font_cases: &[(&str, WarningDetail)] = &[
             (
+                "requested chapter-heading font 'Cinzel' is not loaded; Typst fell back to the body font",
+                WarningDetail::ChapterHeadingFontFallback {
+                    requested_font: "Cinzel".into(),
+                },
+            ),
+            (
+                "chapter-heading font 'Cinzel' lacks 2 distinct character(s) used in headings (e.g. '★' (U+2605), '✦' (U+2726)); those glyphs fall back to the body font",
+                WarningDetail::ChapterHeadingFontMissingGlyphs {
+                    font_family: "Cinzel".into(),
+                    count: 2,
+                    samples: "'★' (U+2605), '✦' (U+2726)".into(),
+                },
+            ),
+            (
+                "unreadable chapter_heading_ornament_asset 'ch-flourish' (bad png); fell back to plain chapter heading",
+                WarningDetail::UnreadableLayoutAsset {
+                    role: ImageRole::ChapterHeadingOrnament,
+                    asset_id: "ch-flourish".into(),
+                    letter: None,
+                },
+            ),
+            (
                 "requested drop-cap font 'Cinzel' is not loaded; Typst fell back to another font",
                 WarningDetail::DropCapFontFallback {
                     requested_font: "Cinzel".into(),
@@ -2256,6 +2347,24 @@ mod tests {
                 210.0,
                 105.35,
                 148.0,
+            ),
+            StructuredWarning::chapter_heading_font_fallback("Cinzel".into()),
+            StructuredWarning::chapter_heading_font_missing_glyphs(
+                "Liberation Serif".into(),
+                2,
+                "'★' (U+2605), '✦' (U+2726)".into(),
+            ),
+            StructuredWarning::chapter_heading_font_missing_glyphs(
+                "Liberation Serif".into(),
+                1,
+                String::new(),
+            ),
+            StructuredWarning::unreadable_layout_asset(
+                ImageRole::ChapterHeadingOrnament,
+                "ch-flourish".into(),
+                None,
+                None,
+                "bad png",
             ),
         ];
         for emitted in direct_parity_cases {

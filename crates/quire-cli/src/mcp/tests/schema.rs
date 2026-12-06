@@ -252,6 +252,7 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
         ("indent_em", 0.0, 10.0),
         ("chapter_break_space_mm", 0.0, 100.0),
         ("chapter_top_space_mm", 0.0, 120.0),
+        ("chapter_heading_ornament_height_mm", 3.0, 30.0),
         ("scene_break_height_mm", 4.0, 35.0),
     ] {
         assert_bounds(
@@ -453,6 +454,9 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }),
         ("chapter_top_space_mm", 0.5, |l, v| {
             l.chapter_top_space_mm = v
+        }),
+        ("chapter_heading_ornament_height_mm", 0.5, |l, v| {
+            l.chapter_heading_ornament_height_mm = v
         }),
         ("scene_break_height_mm", 0.5, |l, v| {
             l.scene_break_height_mm = v

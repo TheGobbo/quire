@@ -737,3 +737,116 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    let (tmp, host) = temp_mcp_host("heading-hooks");
+    let mut srv = McpServer::with_host(host, false);
+
+    let tools = crate::mcp::schema::tool_definitions();
+    let set_typo = tools
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|t| t["name"] == "set_typography")
+        .expect("set_typography tool");
+    let patch_props = &set_typo["inputSchema"]["properties"]["patch"]["properties"];
+    assert!(patch_props.get("chapter_heading_font").is_some());
+    assert!(patch_props.get("chapter_heading_ornament_asset").is_some());
+    assert!(
+        patch_props
+            .get("chapter_heading_ornament_position")
+            .is_some()
+    );
+    assert!(
+        patch_props
+            .get("chapter_heading_ornament_height_mm")
+            .is_some()
+    );
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Heading Hooks MCP".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Opening paragraph for heading hooks MCP test.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><path d="M0 5 H40"/></svg>"#;
+    srv.session
+        .add_custom_asset("mcp-flourish", "image/svg+xml", svg.to_vec())
+        .unwrap();
+
+    let updated = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({
+                "volume_id": 1,
+                "patch": {
+                    "chapter_heading_font": "DejaVu Serif",
+                    "chapter_heading_ornament_asset": "mcp-flourish",
+                    "chapter_heading_ornament_position": "above",
+                    "chapter_heading_ornament_height_mm": 11.5
+                }
+            }),
+            None,
+        )
+        .expect("set chapter heading hooks");
+    assert_eq!(updated["layout"]["chapter_heading_font"], "DejaVu Serif");
+    assert_eq!(
+        updated["layout"]["chapter_heading_ornament_asset"],
+        "mcp-flourish"
+    );
+    assert_eq!(
+        updated["layout"]["chapter_heading_ornament_position"],
+        "above"
+    );
+    assert_eq!(
+        updated["layout"]["chapter_heading_ornament_height_mm"],
+        11.5
+    );
+
+    let cleared = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({
+                "volume_id": 1,
+                "patch": {
+                    "chapter_heading_font": null,
+                    "chapter_heading_ornament_asset": null
+                }
+            }),
+            None,
+        )
+        .expect("clear chapter heading hooks");
+    assert!(
+        cleared["layout"].get("chapter_heading_font").is_none()
+            || cleared["layout"]["chapter_heading_font"].is_null()
+    );
+    assert!(
+        cleared["layout"]
+            .get("chapter_heading_ornament_asset")
+            .is_none()
+            || cleared["layout"]["chapter_heading_ornament_asset"].is_null()
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

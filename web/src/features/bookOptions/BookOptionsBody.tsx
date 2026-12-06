@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type {
+  ChapterHeadingOrnamentPosition,
   ChapterHeadingStyle,
   ChapterStart,
   PageDirection,
@@ -9,11 +10,16 @@ import type {
   TocStyle,
 } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
-import { inferInitialLetter } from '@/features/panels/inspectorWarnings';
+import {
+  dpiSeverityLabel,
+  imageWarningHint,
+  inferInitialLetter,
+} from '@/features/panels/inspectorWarnings';
 import optStyles from '@/features/ribbon/OptionsDialog.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  QBadge,
   QButton,
   QInput,
   QNumberInput,
@@ -254,6 +260,17 @@ export function BookOptionsBody({ fontFamilies, bodyRef, onClose }: BookOptionsB
   const hasOrnaments =
     (localAssets?.ornaments.length ?? 0) > 0 || Boolean(layout.scene_break_asset);
   const hasOrnamentSelected = Boolean(layout.scene_break_asset);
+  const hasHeadingOrnaments =
+    (localAssets?.ornaments.length ?? 0) > 0 || Boolean(layout.chapter_heading_ornament_asset);
+  const hasHeadingOrnamentSelected = Boolean(layout.chapter_heading_ornament_asset);
+  const headingOrnamentDpi = layout.chapter_heading_ornament_asset
+    ? (volumeSettings?.artwork_diagnostics?.find(
+        (d) =>
+          d.role === 'chapter_heading_ornament' &&
+          d.asset_id === layout.chapter_heading_ornament_asset &&
+          d.severity !== 'ok',
+      ) ?? null)
+    : null;
 
   const showR3 = toc.enabled && stableMaxTocLevel > 0 && stableMaxTocLevel < toc.depth;
 
@@ -302,6 +319,167 @@ export function BookOptionsBody({ fontFamilies, bodyRef, onClose }: BookOptionsB
                   ]}
                 />
               </div>
+
+              <div {...linkProps('chapterHeading')}>
+                <QSelect
+                  label={t('bookOpt.headingFont')}
+                  title={t('bookOpt.headingFontHint')}
+                  testId="select-heading-font"
+                  value={layout.chapter_heading_font ?? '__body__'}
+                  onChange={(val) => {
+                    void updateTypography({
+                      chapter_heading_font: val === '__body__' ? null : val,
+                    });
+                  }}
+                  options={[
+                    { value: '__body__', label: t('bookOpt.matchBodyFont') },
+                    ...fontFamilies.map((f) => ({ value: f, label: f })),
+                    ...(layout.chapter_heading_font &&
+                    !fontFamilies.includes(layout.chapter_heading_font)
+                      ? [{ value: layout.chapter_heading_font, label: layout.chapter_heading_font }]
+                      : []),
+                  ]}
+                />
+              </div>
+
+              <div className={styles.fieldReasonCellBottom}>
+                <span
+                  className={styles.fieldReason}
+                  role="note"
+                  tabIndex={0}
+                  data-q-tip={t('bookOpt.headingFontNoPreviewTip')}
+                  data-testid="book-opt-reason-heading-font"
+                >
+                  {t('bookOpt.headingFontNoPreview')}
+                </span>
+              </div>
+
+              <div {...linkProps('chapterHeadingOrnament', true)}>
+                <QSelect
+                  label={t('bookOpt.headingOrnament')}
+                  title={t('bookOpt.headingOrnamentHint')}
+                  disabled={!hasHeadingOrnaments}
+                  testId="select-heading-ornament"
+                  value={layout.chapter_heading_ornament_asset ?? '__none__'}
+                  onChange={(val) => {
+                    setPreviewMode('chapter');
+                    void updateTypography({
+                      chapter_heading_ornament_asset: val === '__none__' ? null : val,
+                    });
+                  }}
+                  options={[
+                    { value: '__none__', label: t('bookOpt.headingOrnamentNone') },
+                    ...(localAssets?.ornaments ?? []).map((id) => ({ value: id, label: id })),
+                    ...(layout.chapter_heading_ornament_asset &&
+                    !(localAssets?.ornaments ?? []).includes(layout.chapter_heading_ornament_asset)
+                      ? [
+                          {
+                            value: layout.chapter_heading_ornament_asset,
+                            label: layout.chapter_heading_ornament_asset,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              </div>
+
+              <div className={styles.fieldReasonCellBottom}>
+                {!hasHeadingOrnaments ? (
+                  <QButton
+                    variant="secondary"
+                    size="sm"
+                    icon={<Palette size={13} />}
+                    title={t('bookOpt.addOrnamentInAssetsTip')}
+                    testId="book-options-add-heading-ornament"
+                    onClick={() => {
+                      void flushAllTextDrafts();
+                      onClose?.();
+                      setAssetsOpen(true, { returnToBookOptions: true });
+                    }}
+                  >
+                    {t('bookOpt.addOrnamentInAssets')}
+                  </QButton>
+                ) : headingOrnamentDpi ? (
+                  <QBadge
+                    tone={headingOrnamentDpi.severity === 'critical' ? 'danger' : 'warn'}
+                    focusable
+                    title={
+                      imageWarningHint(headingOrnamentDpi, t) ??
+                      dpiSeverityLabel(headingOrnamentDpi.severity, t)
+                    }
+                    testId="book-opt-heading-ornament-dpi"
+                  >
+                    {headingOrnamentDpi.effective_dpi != null
+                      ? t('images.dpiValue', { dpi: Math.floor(headingOrnamentDpi.effective_dpi) })
+                      : dpiSeverityLabel(headingOrnamentDpi.severity, t)}
+                  </QBadge>
+                ) : !hasHeadingOrnamentSelected ? (
+                  <span
+                    className={styles.fieldReason}
+                    role="note"
+                    data-testid="book-opt-reason-heading-ornament"
+                  >
+                    {t('bookOpt.headingOrnamentPickReason')}
+                  </span>
+                ) : layout.chapter_heading_style === 'ornamental' &&
+                  layout.chapter_heading_ornament_position === 'below' ? (
+                  <span
+                    className={styles.fieldReason}
+                    role="note"
+                    tabIndex={0}
+                    data-q-tip={t('bookOpt.headingOrnamentReplacesRuleTip')}
+                    data-testid="book-opt-reason-heading-ornament-rule"
+                  >
+                    {t('bookOpt.headingOrnamentReplacesRule')}
+                  </span>
+                ) : null}
+              </div>
+
+              {hasHeadingOrnaments && (
+                <>
+                  <div {...linkProps('chapterHeadingOrnament')}>
+                    <QSelect<ChapterHeadingOrnamentPosition>
+                      label={t('bookOpt.headingOrnamentPosition')}
+                      title={t('bookOpt.headingOrnamentPositionHint')}
+                      disabled={!hasHeadingOrnamentSelected}
+                      testId="select-heading-ornament-position"
+                      value={layout.chapter_heading_ornament_position}
+                      onChange={(chapter_heading_ornament_position) => {
+                        setPreviewMode('chapter');
+                        void updateTypography({ chapter_heading_ornament_position });
+                      }}
+                      options={[
+                        { value: 'above', label: t('bookOpt.headingOrnamentAbove') },
+                        { value: 'below', label: t('bookOpt.headingOrnamentBelow') },
+                      ]}
+                    />
+                  </div>
+
+                  <div {...linkProps('chapterHeadingOrnament')}>
+                    <QNumberInput
+                      label={t('bookOpt.headingOrnamentHeight')}
+                      title={t('bookOpt.headingOrnamentHeightHint', {
+                        min: bounds.chapter_heading_ornament_height_mm.min,
+                        max: bounds.chapter_heading_ornament_height_mm.max,
+                      })}
+                      value={
+                        layout.chapter_heading_ornament_height_mm ??
+                        bounds.chapter_heading_ornament_height_mm.default
+                      }
+                      min={bounds.chapter_heading_ornament_height_mm.min}
+                      max={bounds.chapter_heading_ornament_height_mm.max}
+                      step={1}
+                      disabled={!hasHeadingOrnamentSelected}
+                      unit={t('unit.mm')}
+                      testId="input-heading-ornament-height"
+                      onChange={(chapter_heading_ornament_height_mm) => {
+                        setPreviewMode('chapter');
+                        void updateTypography({ chapter_heading_ornament_height_mm });
+                      }}
+                    />
+                  </div>
+                </>
+              )}
 
               <div {...linkProps('binding', true)}>
                 <QSelect<PageDirection>

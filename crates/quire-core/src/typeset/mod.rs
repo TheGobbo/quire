@@ -26,7 +26,9 @@ pub use fonts::{
     ExtractedFontFile, FontRegistry, FontZipExtraction, SystemFontEntry, extract_fonts_from_zip,
     font_face_embedding_permitted, font_family_names, has_sfnt_fvar_table, is_zip_bytes,
 };
-use fonts::{QuireWorld, collect_content_warnings, collect_divider_warnings};
+use fonts::{
+    QuireWorld, collect_content_warnings, collect_divider_warnings, is_cursive_joining_char,
+};
 pub use markup::{
     EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
@@ -35,6 +37,7 @@ pub use markup::{
 use markup::{
     collect_book_needed_assets, collect_needed_assets, emit_added_page, emit_divider_page,
     emit_end_page, emit_title_page, generate_typst_source_with_options, prepare_virtual_assets,
+    volume_zero_heading_tracking,
 };
 
 /// Named special-page selector accepted by `preview_chapter` (`BP-1`, `BP-5` / Book Pages).
@@ -406,6 +409,8 @@ pub fn preview_chapter_window(
     );
 
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
+    let zero_heading_tracking =
+        volume_zero_heading_tracking(work, book) || node.title.chars().any(is_cursive_joining_char);
     let markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -415,6 +420,7 @@ pub fn preview_chapter_window(
         false,
         Some(fonts),
         &BTreeSet::new(),
+        zero_heading_tracking,
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -585,6 +591,8 @@ pub fn preview_divider_page(
     );
 
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book)
+        || container.title.chars().any(is_cursive_joining_char);
     let mut markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -594,6 +602,7 @@ pub fn preview_divider_page(
         false,
         Some(fonts),
         &BTreeSet::new(),
+        zero_heading_tracking,
     );
     emit_divider_page(
         &mut markup,
@@ -747,6 +756,7 @@ pub fn preview_special_page(
         Some(&needed),
     );
 
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book);
     let mut markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -756,6 +766,7 @@ pub fn preview_special_page(
         false,
         Some(fonts),
         &BTreeSet::new(),
+        zero_heading_tracking,
     );
     let title = match kind {
         PreviewPageKind::TitlePage => {
@@ -913,6 +924,7 @@ pub fn preview_added_page(
         Some(&needed),
     );
 
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book);
     let mut markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -922,6 +934,7 @@ pub fn preview_added_page(
         false,
         Some(fonts),
         &BTreeSet::new(),
+        zero_heading_tracking,
     );
     emit_added_page(&mut markup, page, false, &book.layout, &prepared_assets);
 
@@ -1134,6 +1147,7 @@ pub fn compile_document_with_options(
         Some(&needed_assets),
     );
 
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book);
     let markup = generate_typst_source_with_options(
         work,
         book,
@@ -1143,6 +1157,7 @@ pub fn compile_document_with_options(
         true,
         Some(fonts),
         continued_containers,
+        zero_heading_tracking,
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -2068,5 +2083,110 @@ mod tests {
         let remapped =
             remap_keep_with_next_indices(&BTreeSet::from([1, target_block, 549]), slice_start, 25);
         assert_eq!(remapped, BTreeSet::from([5]));
+    }
+
+    #[test]
+    fn volume_zero_heading_tracking_scopes_to_volume_and_matches_preview_markup() {
+        use crate::model::{LayoutSpec, NodeKind, WorkMetadata};
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Two Volume Mixed".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(10),
+                    kind: NodeKind::Part,
+                    title: "Part One".into(),
+                    blocks: Vec::new(),
+                    children: vec![
+                        LiteraryNode {
+                            id: NodeId(1),
+                            kind: NodeKind::Chapter,
+                            title: "الفصل الأول".into(),
+                            blocks: vec![Block::paragraph(vec![Inline::Text("A.".into())])],
+                            children: Vec::new(),
+                        },
+                        LiteraryNode {
+                            id: NodeId(2),
+                            kind: NodeKind::Chapter,
+                            title: "Chapter Two".into(),
+                            blocks: vec![Block::paragraph(vec![Inline::Text("B.".into())])],
+                            children: Vec::new(),
+                        },
+                    ],
+                },
+                LiteraryNode {
+                    id: NodeId(20),
+                    kind: NodeKind::Part,
+                    title: "Part Two".into(),
+                    blocks: Vec::new(),
+                    children: vec![LiteraryNode {
+                        id: NodeId(3),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter Three".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text("C.".into())])],
+                        children: Vec::new(),
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+        let vol1 = PhysicalBook {
+            id: 1,
+            title: "Volume 1".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(2)],
+            toc: Default::default(),
+            layout: LayoutSpec::default(),
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: 0.105,
+        };
+        let vol2 = PhysicalBook {
+            id: 2,
+            title: "Volume 2".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(3)],
+            toc: Default::default(),
+            layout: LayoutSpec::default(),
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: 0.105,
+        };
+
+        assert!(
+            volume_zero_heading_tracking(&work, &vol1),
+            "vol1 contains an Arabic chapter so volume-wide tracking must be zero"
+        );
+        assert!(
+            !volume_zero_heading_tracking(&work, &vol2),
+            "vol2 has only Latin headings and must keep positive tracking"
+        );
+
+        let latin_ch2 = &work.tree[0].children[1];
+        let preview_markup = generate_typst_source_with_options(
+            &work,
+            &vol1,
+            &[latin_ch2],
+            &HashMap::new(),
+            &BTreeMap::new(),
+            false,
+            None,
+            &BTreeSet::new(),
+            volume_zero_heading_tracking(&work, &vol1),
+        );
+        let rules_start = preview_markup
+            .find("#show heading.where(outlined: true):")
+            .unwrap();
+        let rules_end = preview_markup
+            .find("#show heading.where(level: 2, outlined: false):")
+            .unwrap();
+        let rules = &preview_markup[rules_start..rules_end];
+        assert!(
+            rules.contains("tracking: 0pt") && !rules.contains("tracking: 0.0"),
+            "single-chapter preview of Latin Ch2 in mixed-script vol1 must emit tracking: 0pt:\n{rules}"
+        );
     }
 }

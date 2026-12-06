@@ -11,6 +11,7 @@ export type BookPreviewTab = 'chapter' | 'body' | 'pages';
 export type BookPreviewLink =
   | 'chapterStart'
   | 'chapterHeading'
+  | 'chapterHeadingOrnament'
   | 'binding'
   | 'textFlow'
   | 'pageNumbers'
@@ -29,6 +30,7 @@ export type BookPreviewLink =
 export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
   'chapterStart',
   'chapterHeading',
+  'chapterHeadingOrnament',
   'binding',
   'textFlow',
   'pageNumbers',
@@ -52,6 +54,9 @@ export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
 export const BOOK_OPTIONS_ENUM_DEFAULTS = {
   chapter_start: 'recto',
   chapter_heading_style: 'centered',
+  chapter_heading_font: null,
+  chapter_heading_ornament_asset: null,
+  chapter_heading_ornament_position: 'below',
   page_direction: 'ltr',
   text_direction: 'ltr',
   page_number_position: 'bottom_center',
@@ -78,6 +83,7 @@ export function buildBookOptionsResetPatch(
     ...BOOK_OPTIONS_ENUM_DEFAULTS,
     chapter_top_space_mm: bounds.chapter_top_space_mm.default,
     chapter_break_space_mm: bounds.chapter_break_space_mm.default,
+    chapter_heading_ornament_height_mm: bounds.chapter_heading_ornament_height_mm.default,
     scene_break_height_mm: bounds.scene_break_height_mm.default,
     toc: {
       ...BOOK_OPTIONS_ENUM_DEFAULTS.toc,
@@ -102,6 +108,7 @@ export function viewForBookLink(
       return currentMode === 'pages' && !tocEnabled ? 'chapter' : null;
     case 'chapterStart':
     case 'chapterHeading':
+    case 'chapterHeadingOrnament':
     case 'chapterSink':
     case 'inlineGap':
     case 'dropCap':
@@ -202,7 +209,10 @@ export function wrapTitleLines(text: string, maxChars = 14, maxLines = 3): strin
 /** Maps a Command Palette spotlight selector inside Book Options to its preview link key. */
 export function linkForBookOptionsSelector(selector: string): BookPreviewLink | null {
   if (selector.includes('select-chapter-start')) return 'chapterStart';
-  if (selector.includes('select-heading-style')) return 'chapterHeading';
+  if (selector.includes('select-heading-style') || selector.includes('select-heading-font')) {
+    return 'chapterHeading';
+  }
+  if (selector.includes('heading-ornament')) return 'chapterHeadingOrnament';
   if (selector.includes('select-page-direction')) return 'binding';
   if (selector.includes('select-text-direction')) return 'textFlow';
   if (selector.includes('select-page-number-position')) return 'pageNumbers';

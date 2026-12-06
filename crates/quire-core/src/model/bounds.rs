@@ -48,6 +48,10 @@ pub const CHAPTER_BREAK_SPACE_DEFAULT_MM: f64 = 12.0;
 /// Minimum vertical gap (mm) emitted before a same-page continuation chapter.
 pub const CHAPTER_BREAK_SPACE_FLOOR_MM: f64 = 2.0;
 
+pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM: f64 = 3.0;
+pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM: f64 = 30.0;
+pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM: f64 = 8.0;
+
 pub const SCENE_BREAK_HEIGHT_MIN_MM: f64 = 4.0;
 pub const SCENE_BREAK_HEIGHT_MAX_MM: f64 = 35.0;
 pub const SCENE_BREAK_HEIGHT_DEFAULT_MM: f64 = 10.0;
@@ -184,6 +188,7 @@ pub struct LayoutBounds {
     pub indent_em: NumericBound,
     pub chapter_top_space_mm: NumericBound,
     pub chapter_break_space_mm: NumericBound,
+    pub chapter_heading_ornament_height_mm: NumericBound,
     pub scene_break_height_mm: NumericBound,
     pub drop_cap_lines: IntBound,
     pub drop_cap_gap_mm: NumericBound,
@@ -353,6 +358,11 @@ impl ContractBounds {
                     min: CHAPTER_BREAK_SPACE_MIN_MM,
                     max: CHAPTER_BREAK_SPACE_MAX_MM,
                     default: CHAPTER_BREAK_SPACE_DEFAULT_MM,
+                },
+                chapter_heading_ornament_height_mm: NumericBound {
+                    min: CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+                    max: CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
+                    default: CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM,
                 },
                 scene_break_height_mm: NumericBound {
                     min: SCENE_BREAK_HEIGHT_MIN_MM,
@@ -579,6 +589,10 @@ mod tests {
             layout.chapter_break_space_mm
         );
         assert_eq!(
+            b.layout.chapter_heading_ornament_height_mm.default,
+            layout.chapter_heading_ornament_height_mm
+        );
+        assert_eq!(
             b.layout.scene_break_height_mm.default,
             layout.scene_break_height_mm
         );
@@ -775,6 +789,12 @@ mod tests {
             LayoutSpec::default(),
             |l, v| l.chapter_break_space_mm = v,
             "chapter_break_space_mm",
+        );
+        check_layout_f64(
+            b.layout.chapter_heading_ornament_height_mm,
+            LayoutSpec::default(),
+            |l, v| l.chapter_heading_ornament_height_mm = v,
+            "chapter_heading_ornament_height_mm",
         );
         check_layout_f64(
             b.layout.scene_break_height_mm,

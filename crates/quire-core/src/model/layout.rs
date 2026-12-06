@@ -3,12 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{
-    CHAPTER_OVERRIDE_LEADING_MAX_PT, CHAPTER_OVERRIDE_LEADING_MIN_PT,
-    CHAPTER_OVERRIDE_TRACKING_MAX_EM, CHAPTER_OVERRIDE_TRACKING_MIN_EM, DROP_CAP_GAP_DEFAULT_MM,
-    DROP_CAP_GAP_MAX_MM, DROP_CAP_GAP_MIN_MM, DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX,
-    DROP_CAP_LINES_MIN, IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN, IMAGE_CONTRAST_MAX,
-    IMAGE_CONTRAST_MIN, IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN, IMAGE_WIDTH_DEFAULT_PCT,
-    IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM,
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM, CHAPTER_OVERRIDE_LEADING_MAX_PT,
+    CHAPTER_OVERRIDE_LEADING_MIN_PT, CHAPTER_OVERRIDE_TRACKING_MAX_EM,
+    CHAPTER_OVERRIDE_TRACKING_MIN_EM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_GAP_MAX_MM,
+    DROP_CAP_GAP_MIN_MM, DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX, DROP_CAP_LINES_MIN,
+    IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN, IMAGE_CONTRAST_MAX, IMAGE_CONTRAST_MIN,
+    IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN, IMAGE_WIDTH_DEFAULT_PCT, IMAGE_WIDTH_MAX_PCT,
+    IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM,
     MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
     MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, PAGE_ARTWORK_ZOOM_MAX,
     PAGE_ARTWORK_ZOOM_MIN, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX, TOC_DEPTH_MIN,
@@ -79,6 +81,17 @@ pub enum ChapterHeadingStyle {
     Left,
     /// Centered chapter title accented with a crisp horizontal rule underneath.
     Ornamental,
+}
+
+/// Vertical placement of a custom chapter-heading ornament relative to the chapter title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterHeadingOrnamentPosition {
+    Above,
+    #[default]
+    Below,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -568,6 +581,10 @@ fn default_scene_break_height_mm() -> f64 {
     10.0
 }
 
+fn default_chapter_heading_ornament_height_mm() -> f64 {
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM
+}
+
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
 /// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
 pub(crate) fn deserialize_double_option<'de, T, D>(
@@ -991,6 +1008,22 @@ pub struct LayoutSpec {
     pub chapter_top_space_mm: f64,
     #[serde(default)]
     pub chapter_heading_style: ChapterHeadingStyle,
+    /// Optional display font family for chapter headings, dividers, and Contents title;
+    /// `None` uses `font_family`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_heading_font: Option<String>,
+    /// Optional custom ornament image asset printed above or below chapter headings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_heading_ornament_asset: Option<AssetId>,
+    /// Vertical placement of `chapter_heading_ornament_asset` relative to chapter titles (`above` or `below`).
+    #[serde(default)]
+    pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
+    /// Target height in mm for custom chapter-heading ornament images (default `8.0`, range `3.0..=30.0`).
+    #[serde(default = "default_chapter_heading_ornament_height_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 30.0)))]
+    pub chapter_heading_ornament_height_mm: f64,
     #[serde(default = "default_true")]
     pub include_title_page: bool,
     #[serde(default = "default_true")]
@@ -1070,11 +1103,14 @@ impl LayoutSpec {
             .chain(self.added_pages.iter().filter_map(|p| p.asset_id.as_ref()))
     }
 
-    /// All assets assigned to layout chrome roles (full-page artwork, scene-break ornaments,
-    /// woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a book image inline must
-    /// never suppress its use in any of these layout roles.
+    /// All assets assigned to layout chrome roles (full-page artwork, heading and scene-break
+    /// ornaments, woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a book image
+    /// inline must never suppress its use in any of these layout roles.
     pub fn layout_artwork_assets(&self) -> Vec<&AssetId> {
         let mut ids: Vec<&AssetId> = self.page_artwork_assets().collect();
+        if let Some(ref orn) = self.chapter_heading_ornament_asset {
+            ids.push(orn);
+        }
         if let Some(ref sb) = self.scene_break_asset {
             ids.push(sb);
         }
@@ -1178,6 +1214,18 @@ impl LayoutSpec {
             ));
         }
         validate_text_field(&self.font_family, "font_family", 160)?;
+        if let Some(ref heading_font) = self.chapter_heading_font {
+            validate_text_field(heading_font, "chapter_heading_font", 160)?;
+        }
+        if !self.chapter_heading_ornament_height_mm.is_finite()
+            || !(CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM..=CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM)
+                .contains(&self.chapter_heading_ornament_height_mm)
+        {
+            return Err(format!(
+                "chapter_heading_ornament_height_mm must be between 3 and 30 mm (got {})",
+                format_f64_compact(self.chapter_heading_ornament_height_mm)
+            ));
+        }
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         if !self.scene_break_height_mm.is_finite()
             || !(4.0..=35.0).contains(&self.scene_break_height_mm)
@@ -1220,6 +1268,15 @@ impl LayoutSpec {
             work_assets.is_some_and(|s| s.get(aid).is_some())
                 || custom_assets.is_some_and(|s| s.get(aid).is_some())
         };
+        if let Some(ref aid) = self.chapter_heading_ornament_asset
+            && (work_assets.is_some() || custom_assets.is_some())
+            && !asset_exists(aid)
+        {
+            return Err(format!(
+                "chapter_heading_ornament_asset '{}' not found in project",
+                aid.0
+            ));
+        }
         if let Some(ref aid) = self.scene_break_asset
             && (work_assets.is_some() || custom_assets.is_some())
             && !asset_exists(aid)
@@ -1364,6 +1421,10 @@ impl Default for LayoutSpec {
             chapter_break_space_mm: default_chapter_break_space(),
             chapter_top_space_mm: default_chapter_top_space(),
             chapter_heading_style: ChapterHeadingStyle::Centered,
+            chapter_heading_font: None,
+            chapter_heading_ornament_asset: None,
+            chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below,
+            chapter_heading_ornament_height_mm: default_chapter_heading_ornament_height_mm(),
             include_title_page: true,
             justify: true,
             hyphenate: true,

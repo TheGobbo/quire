@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type {
   ContractBounds,
   LayoutSpec,
@@ -122,6 +122,33 @@ export function BookOptionsPreview({
   const isCollapsed = narrowPreview && collapsed;
 
   const ornamentUrl = useAssetObjectUrl(layout.scene_break_asset ?? null, 'ornaments');
+  const headingOrnamentUrl = useAssetObjectUrl(
+    layout.chapter_heading_ornament_asset ?? null,
+    'ornaments',
+  );
+  const [headingOrnMeta, setHeadingOrnMeta] = useState<{ url: string; ratio: number } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!headingOrnamentUrl) return;
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (cancelled) return;
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setHeadingOrnMeta({
+          url: headingOrnamentUrl,
+          ratio: img.naturalWidth / img.naturalHeight,
+        });
+      }
+    };
+    img.src = headingOrnamentUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [headingOrnamentUrl]);
+  const headingOrnAspect =
+    headingOrnMeta && headingOrnMeta.url === headingOrnamentUrl ? headingOrnMeta.ratio : null;
   const titleArtUrl = useAssetObjectUrl(layout.title_page_asset ?? null, 'pages');
   const endArtUrl = useAssetObjectUrl(layout.end_page_asset ?? null, 'pages');
 
@@ -288,20 +315,79 @@ export function BookOptionsPreview({
     const activeBandLink: BookPreviewLink = isSamePage ? 'inlineGap' : 'chapterSink';
     const bandLinked = isPreviewLinkActive(linked, activeBandLink);
     const headingLinked = isPreviewLinkActive(linked, 'chapterHeading', [activeBandLink]);
+    const headingOrnLinked = isPreviewLinkActive(linked, 'chapterHeadingOrnament', [
+      activeBandLink,
+    ]);
     const bodyLinked = isPreviewLinkActive(linked, activeBandLink);
     const dropCapLinked = isPreviewLinkActive(linked, 'dropCap');
     const textFlowLinked = isPreviewLinkActive(linked, 'textFlow');
 
-    const headingGapMm = layout.chapter_heading_style === 'ornamental' ? 12 : 8;
-    const headingW = Math.min(HEADING_W_MM, openingTA.w - 4);
-    const headingXMm =
-      layout.chapter_heading_style === 'left'
-        ? rtlText
-          ? openingTA.w - headingW
-          : 0
-        : (openingTA.w - headingW) / 2;
+    const hasHeadingOrnament = Boolean(layout.chapter_heading_ornament_asset);
+    const headingOrnPos = layout.chapter_heading_ornament_position ?? 'below';
+    const headingOrnH = hasHeadingOrnament
+      ? Math.min(
+          bounds.chapter_heading_ornament_height_mm.max,
+          Math.max(
+            bounds.chapter_heading_ornament_height_mm.min,
+            layout.chapter_heading_ornament_height_mm ??
+              bounds.chapter_heading_ornament_height_mm.default,
+          ),
+        )
+      : 0;
+    const headingOrnGapMm = 2.5;
+    const showOrnamentalRule =
+      layout.chapter_heading_style === 'ornamental' &&
+      !(hasHeadingOrnament && headingOrnPos === 'below');
 
-    const bodyTopMm = HEADING_H_MM + headingGapMm;
+    const isLeftHeading = layout.chapter_heading_style === 'left';
+    const headingW = Math.min(HEADING_W_MM, openingTA.w - 4);
+    const headingXMm = isLeftHeading
+      ? rtlText
+        ? openingTA.w - headingW
+        : 0
+      : (openingTA.w - headingW) / 2;
+    const ornMaxWMm = Math.max(16, openingTA.w - 4);
+    // Fit ornament aspect ratio inside (ornMaxWMm x headingOrnH), mirroring Typst fit_contain_f64.
+    // Computing exact box width ensures SVG blobs (whose inner preserveAspectRatio defaults to
+    // xMidYMid) align flush start under Left heading style and keep the hover highlight tight.
+    let ornDrawWMm = ornMaxWMm;
+    let ornDrawHMm = headingOrnH;
+    if (hasHeadingOrnament && headingOrnAspect && headingOrnAspect > 0) {
+      const wAtH = headingOrnH * headingOrnAspect;
+      if (wAtH <= ornMaxWMm) {
+        ornDrawWMm = wAtH;
+        ornDrawHMm = headingOrnH;
+      } else {
+        ornDrawWMm = ornMaxWMm;
+        ornDrawHMm = ornMaxWMm / headingOrnAspect;
+      }
+    }
+    const titleYMm =
+      hasHeadingOrnament && headingOrnPos === 'above' ? ornDrawHMm + headingOrnGapMm : 0;
+    const ornYMm = headingOrnPos === 'above' ? 0 : HEADING_H_MM + headingOrnGapMm;
+    const ruleYMm = titleYMm + HEADING_H_MM + 3;
+    const bodyTopMm = hasHeadingOrnament
+      ? headingOrnPos === 'above'
+        ? titleYMm + HEADING_H_MM + (showOrnamentalRule ? 12 : 8)
+        : ornYMm + ornDrawHMm + 8
+      : HEADING_H_MM + (showOrnamentalRule ? 12 : 8);
+
+    const ornBoxXMm = isLeftHeading
+      ? rtlText
+        ? openingTA.w - ornDrawWMm
+        : 0
+      : (openingTA.w - ornDrawWMm) / 2;
+    const ornPreserveAspect = isLeftHeading
+      ? rtlText
+        ? 'xMaxYMid meet'
+        : 'xMinYMid meet'
+      : 'xMidYMid meet';
+    const ornPlaceholderW = Math.min(36, ornMaxWMm);
+    const ornPlaceholderXMm = isLeftHeading
+      ? rtlText
+        ? openingTA.w - ornPlaceholderW
+        : 0
+      : (openingTA.w - ornPlaceholderW) / 2;
     const taBox = {
       x: sx(openingTA.x),
       y: sy(openingTA.y),
@@ -468,12 +554,66 @@ export function BookOptionsPreview({
             data-testid="book-preview-opening-group"
             data-shift-y={Math.round(shiftMm * s * 100) / 100}
           >
+            {/* Chapter heading ornament (above or below title) */}
+            {hasHeadingOrnament && (
+              <g
+                data-link="chapterHeadingOrnament"
+                data-testid="book-preview-heading-ornament"
+                data-position={headingOrnPos}
+                data-align={isLeftHeading ? (rtlText ? 'end' : 'start') : 'center'}
+              >
+                {headingOrnamentUrl ? (
+                  <image
+                    href={headingOrnamentUrl}
+                    x={sx(openingTA.x + ornBoxXMm)}
+                    y={sy(openingTA.y + ornYMm)}
+                    width={ornDrawWMm * s}
+                    height={ornDrawHMm * s}
+                    preserveAspectRatio={ornPreserveAspect}
+                    data-testid="book-preview-heading-ornament-img"
+                  />
+                ) : (
+                  <DottedBlock
+                    r={{
+                      x: sx(openingTA.x + ornPlaceholderXMm),
+                      y: sy(openingTA.y + ornYMm),
+                      w: ornPlaceholderW * s,
+                      h: ornDrawHMm * s,
+                    }}
+                    stroke={headingOrnLinked ? PAPER_ACCENT : PAGE_INK_2}
+                  />
+                )}
+                {headingOrnLinked && (
+                  <rect
+                    x={sx(openingTA.x + (headingOrnamentUrl ? ornBoxXMm : ornPlaceholderXMm)) - 2}
+                    y={sy(openingTA.y + ornYMm) - 2}
+                    width={(headingOrnamentUrl ? ornDrawWMm : ornPlaceholderW) * s + 4}
+                    height={Math.max(10, ornDrawHMm * s + 4)}
+                    fill="none"
+                    stroke={PAPER_ACCENT}
+                    strokeWidth={1.4}
+                    strokeDasharray="3 2"
+                  />
+                )}
+                <HitArea
+                  r={{
+                    x: sx(openingTA.x + (headingOrnamentUrl ? ornBoxXMm : ornPlaceholderXMm)),
+                    y: sy(openingTA.y + ornYMm),
+                    w: (headingOrnamentUrl ? ornDrawWMm : ornPlaceholderW) * s,
+                    h: Math.max(10, ornDrawHMm * s),
+                  }}
+                  band={6}
+                  inside
+                />
+              </g>
+            )}
+
             {/* Heading box */}
-            <g data-link="chapterHeading">
+            <g data-link="chapterHeading" data-testid="book-preview-chapter-heading">
               <SolidBlock
                 r={{
                   x: sx(openingTA.x + headingXMm),
-                  y: sy(openingTA.y),
+                  y: sy(openingTA.y + titleYMm),
                   w: headingW * s,
                   h: HEADING_H_MM * s,
                 }}
@@ -481,7 +621,7 @@ export function BookOptionsPreview({
               />
               <text
                 x={sx(openingTA.x + headingXMm + headingW / 2)}
-                y={sy(openingTA.y + HEADING_H_MM / 2)}
+                y={sy(openingTA.y + titleYMm + HEADING_H_MM / 2)}
                 textAnchor="middle"
                 dominantBaseline="central"
                 fontFamily={LABEL_FONT}
@@ -491,24 +631,25 @@ export function BookOptionsPreview({
               >
                 {firstChapterTitle}
               </text>
-              {layout.chapter_heading_style === 'ornamental' && (
+              {showOrnamentalRule && (
                 <line
                   x1={sx(openingTA.x + openingTA.w / 2 - ORNAMENT_RULE_W_MM / 2)}
-                  y1={sy(openingTA.y + HEADING_H_MM + 3)}
+                  y1={sy(openingTA.y + ruleYMm)}
                   x2={sx(openingTA.x + openingTA.w / 2 + ORNAMENT_RULE_W_MM / 2)}
-                  y2={sy(openingTA.y + HEADING_H_MM + 3)}
+                  y2={sy(openingTA.y + ruleYMm)}
                   stroke={headingLinked ? PAPER_ACCENT : PAGE_INK}
                   strokeWidth={1.2}
+                  data-testid="book-preview-heading-rule"
                 />
               )}
               <HitArea
                 r={{
                   x: sx(openingTA.x + headingXMm),
-                  y: sy(openingTA.y),
+                  y: sy(openingTA.y + titleYMm),
                   w: headingW * s,
-                  h: (HEADING_H_MM + (layout.chapter_heading_style === 'ornamental' ? 6 : 0)) * s,
+                  h: (HEADING_H_MM + (showOrnamentalRule ? 6 : 0)) * s,
                 }}
-                band={8}
+                band={6}
                 inside
               />
             </g>

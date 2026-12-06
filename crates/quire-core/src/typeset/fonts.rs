@@ -759,6 +759,55 @@ impl MissingGlyphTracker {
     }
 }
 
+struct HeadingGlyphTracker<'a> {
+    font_family: &'a str,
+    checked_chars: HashSet<char>,
+    missing_chars: Vec<char>,
+    missing_total: usize,
+}
+
+impl<'a> HeadingGlyphTracker<'a> {
+    fn new(font_family: &'a str) -> Self {
+        Self {
+            font_family,
+            checked_chars: HashSet::with_capacity(64),
+            missing_chars: Vec::new(),
+            missing_total: 0,
+        }
+    }
+
+    fn scan_str(&mut self, fonts: &FontRegistry, s: &str) {
+        for ch in s.chars() {
+            if !is_ignorable_glyph_char(ch)
+                && self.checked_chars.insert(ch)
+                && !fonts.family_has_glyph(self.font_family, ch)
+            {
+                self.missing_total += 1;
+                if self.missing_chars.len() < 6 {
+                    self.missing_chars.push(ch);
+                }
+            }
+        }
+    }
+
+    fn into_warning(self) -> Option<StructuredWarning> {
+        if self.missing_total == 0 {
+            return None;
+        }
+        let samples: String = self
+            .missing_chars
+            .iter()
+            .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(StructuredWarning::chapter_heading_font_missing_glyphs(
+            self.font_family.to_string(),
+            self.missing_total,
+            samples,
+        ))
+    }
+}
+
 fn push_missing_body_font_warning(
     fonts: &FontRegistry,
     layout: &LayoutSpec,
@@ -794,6 +843,25 @@ pub(super) fn collect_divider_warnings(
         ));
     }
     push_missing_body_font_warning(fonts, layout, &mut out);
+    if !layout.divider_page_assets.contains_key(&container.id)
+        && let Some(hf) = layout
+            .chapter_heading_font
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        if !fonts.has_family(hf) {
+            out.push(StructuredWarning::chapter_heading_font_fallback(
+                hf.to_string(),
+            ));
+        } else {
+            let mut heading_glyphs = HeadingGlyphTracker::new(hf);
+            heading_glyphs.scan_str(fonts, &container.title);
+            if let Some(warning) = heading_glyphs.into_warning() {
+                out.push(warning);
+            }
+        }
+    }
     let mut missing_glyphs = MissingGlyphTracker::new(container.title.len());
     missing_glyphs.scan_str(fonts, &container.title);
     if let Some(warning) = missing_glyphs.into_warning() {
@@ -825,6 +893,17 @@ pub(super) fn collect_content_warnings(
         .map(|w| classify_warning(w))
         .collect();
 
+    if let Some(ref orn_id) = layout.chapter_heading_ornament_asset
+        && let Some(reason) = bad_assets.get(orn_id)
+    {
+        out.push(StructuredWarning::unreadable_layout_asset(
+            ImageRole::ChapterHeadingOrnament,
+            orn_id.0.clone(),
+            None,
+            None,
+            reason,
+        ));
+    }
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -892,6 +971,21 @@ pub(super) fn collect_content_warnings(
     }
     let body_family = layout.font_family.trim();
     let has_body_family = push_missing_body_font_warning(fonts, layout, &mut out);
+    let mut heading_glyphs: Option<HeadingGlyphTracker<'_>> = None;
+    if let Some(hf) = layout
+        .chapter_heading_font
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !fonts.has_family(hf) {
+            out.push(StructuredWarning::chapter_heading_font_fallback(
+                hf.to_string(),
+            ));
+        } else {
+            heading_glyphs = Some(HeadingGlyphTracker::new(hf));
+        }
+    }
     if let DropCapStyle::Typographic {
         font_family: Some(ref dc_font),
         ..
@@ -1092,15 +1186,23 @@ pub(super) fn collect_content_warnings(
     }
     if book.toc.enabled {
         scan.scan_str(&book.toc.title, false);
+        if let Some(ref mut hg) = heading_glyphs {
+            hg.scan_str(fonts, &book.toc.title);
+        }
     }
     if emit_dividers {
         let ancestors_map = work.ancestor_containers_map();
         let mut seen_dividers = HashSet::new();
         for node in nodes {
             if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for &(_, anc) in ancestors.iter().take(2) {
-                    if seen_dividers.insert(anc) {
+                for &(anc_id, anc) in ancestors.iter().take(2) {
+                    if seen_dividers.insert((anc_id, anc)) {
                         scan.scan_str(anc, false);
+                        if !layout.divider_page_assets.contains_key(&anc_id)
+                            && let Some(ref mut hg) = heading_glyphs
+                        {
+                            hg.scan_str(fonts, anc);
+                        }
                     }
                 }
             }
@@ -1134,6 +1236,9 @@ pub(super) fn collect_content_warnings(
     let mut skipped_cursive_drop_cap = false;
     for node in nodes {
         scan.scan_str(&node.title, false);
+        if let Some(ref mut hg) = heading_glyphs {
+            hg.scan_str(fonts, &node.title);
+        }
         scan.scan_blocks(&node.title, &node.blocks);
         let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
             || layout
@@ -1218,6 +1323,9 @@ pub(super) fn collect_content_warnings(
             true,
         ));
     }
+    if let Some(warning) = heading_glyphs.and_then(HeadingGlyphTracker::into_warning) {
+        out.push(warning);
+    }
     if let Some(warning) = scan.missing_glyphs.into_warning() {
         out.push(warning);
     }
@@ -1231,10 +1339,36 @@ pub(super) fn build_font_list_expr(
     fonts: Option<&FontRegistry>,
     ext_b_chars: &[char],
 ) -> String {
+    build_font_list_expr_with_primaries(&[primary], effective_lang, fonts, ext_b_chars)
+}
+
+pub(super) fn build_heading_font_list_expr(
+    heading_primary: &str,
+    body_primary: &str,
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+) -> String {
+    build_font_list_expr_with_primaries(
+        &[heading_primary, body_primary],
+        effective_lang,
+        fonts,
+        ext_b_chars,
+    )
+}
+
+fn build_font_list_expr_with_primaries(
+    primaries: &[&str],
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+) -> String {
     let mut families: Vec<String> = Vec::new();
-    let trimmed = primary.trim();
-    if !trimmed.is_empty() {
-        families.push(trimmed.to_string());
+    for raw in primaries {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !families.iter().any(|f| f.eq_ignore_ascii_case(trimmed)) {
+            families.push(trimmed.to_string());
+        }
     }
 
     if let Some(reg) = fonts {
@@ -1338,7 +1472,7 @@ pub(super) fn build_font_list_expr(
         // already cover that script, and stop after the first matching fallback family so
         // competing variants (e.g. Looped/Sans Thai) never override an explicit Serif choice.
         if let Some((sample_ch, candidates)) = script_fallback
-            && (trimmed.is_empty() || !reg.family_has_glyph(trimmed, sample_ch))
+            && (families.is_empty() || !families.iter().any(|f| reg.family_has_glyph(f, sample_ch)))
         {
             for &cand in candidates {
                 if push_if_loaded(&mut families, cand) {
@@ -1408,7 +1542,11 @@ pub(super) fn build_font_list_expr(
     }
 
     if families.len() <= 1 {
-        let sole = families.first().map(String::as_str).unwrap_or(trimmed);
+        let sole = families
+            .first()
+            .map(String::as_str)
+            .or_else(|| primaries.first().map(|s| s.trim()))
+            .unwrap_or("");
         format!("\"{}\"", escape_typst_string(sole))
     } else {
         let joined: Vec<String> = families

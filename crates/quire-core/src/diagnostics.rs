@@ -454,6 +454,9 @@ pub fn analyze_document(
                         .added_page_id
                         .as_deref()
                         .and_then(|id| added_page_nums.get(id).copied()),
+                    crate::images::ImageRole::ChapterHeadingOrnament => {
+                        chapters.first().map(|c| c.start_page)
+                    }
                     crate::images::ImageRole::SceneBreak
                     | crate::images::ImageRole::Illustration => {
                         image_first_page.get(&diag.asset_id).copied()

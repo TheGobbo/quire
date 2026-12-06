@@ -51,7 +51,7 @@ const STRUCTURE_VALIDATION_RE =
   /duplicate node_id|unknown node_id|duplicate physical volume|at least one physical volume|empty node_ids|zero content nodes|chapter_overrides|divider_page_assets|keep_with_next_blocks|must not reference literary|already assigned/i;
 
 const SETTINGS_VALIDATION_RE =
-  /trim[_ ]width|trim[_ ]height|margin_|horizontal margins|vertical margins|font_size|leading_pt|indent_em|chapter_break|chapter_top|scene_break|paper_caliper|sheet_width|sheet_height|sheet_margin|creep|page_range|custom_signatures|sheets_per_signature|sewing_marks|toc\.depth|page dimensions|page_count|must be between|must be finite/i;
+  /trim[_ ]width|trim[_ ]height|margin_|horizontal margins|vertical margins|font_size|leading_pt|indent_em|chapter_break|chapter_top|chapter_heading_font|chapter_heading_ornament|scene_break|paper_caliper|sheet_width|sheet_height|sheet_margin|creep|page_range|custom_signatures|sheets_per_signature|sewing_marks|toc\.depth|page dimensions|page_count|must be between|must be finite/i;
 
 export function parseOversizeError(raw: string): OversizeDetails | null {
   const m = OVERSIZE_RE.exec(raw);
@@ -92,6 +92,8 @@ function stripToolHints(raw: string, t: Translate): string {
     .replace(/\bfont_size_pt\b/g, t('errors.field.fontSize'))
     .replace(/\bindent_em\b/g, t('errors.field.indent'))
     .replace(/\bchapter_top_space_mm\b/g, t('typeset.chapterTopSpace'))
+    .replace(/\bchapter_heading_font\b/g, t('bookOpt.headingFont'))
+    .replace(/\bchapter_heading_ornament_height_mm\b/g, t('bookOpt.headingOrnamentHeight'))
     .replace(/\bpaper_caliper_mm\b/g, t('impose.caliper'))
     .replace(/\bcreep_mm\b/g, t('impose.creep'))
     // `creep_excessive` names the effective creep, which is not always `creep_mm`.
@@ -604,6 +606,8 @@ function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
       return t('images.roleEndPage');
     case 'added_page':
       return t('images.roleAddedPage');
+    case 'chapter_heading_ornament':
+      return t('images.roleChapterHeadingOrnament');
     case 'scene_break':
       return t('images.roleSceneBreak');
     case 'drop_cap':
@@ -664,6 +668,19 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         font: detail.requested_font,
         loaded: detail.loaded_fonts,
       });
+    case 'chapter_heading_font_fallback':
+      return t('warn.chapterHeadingFontFallback', { font: detail.requested_font });
+    case 'chapter_heading_font_missing_glyphs':
+      return detail.samples
+        ? tp('warn.chapterHeadingFontMissingGlyphs', detail.count, {
+            font: detail.font_family,
+            count: fi(detail.count),
+            samples: detail.samples,
+          })
+        : tp('warn.chapterHeadingFontMissingGlyphsGeneric', detail.count, {
+            font: detail.font_family,
+            count: fi(detail.count),
+          });
     case 'drop_cap_font_fallback':
       return t('warn.dropCapFontFallback', { font: detail.requested_font });
     case 'drop_cap_cursive_skipped':

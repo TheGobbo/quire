@@ -232,6 +232,11 @@ describe('quire-core mirror parity', () => {
     expect(layoutDefault).toContain(`font_family: "${DEFAULT_FONT_FAMILY}".to_string()`);
     expect(layoutDefault).toContain('chapter_start: ChapterStart::Recto');
     expect(layoutDefault).toContain('chapter_heading_style: ChapterHeadingStyle::Centered');
+    expect(layoutDefault).toContain('chapter_heading_font: None');
+    expect(layoutDefault).toContain('chapter_heading_ornament_asset: None');
+    expect(layoutDefault).toContain(
+      'chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below',
+    );
     expect(layoutDefault).toContain('page_direction: PageDirection::Ltr');
     expect(layoutDefault).toContain('text_direction: TextDirection::Ltr');
     expect(layoutDefault).toContain('page_number_position: PageNumberPosition::BottomCenter');
@@ -545,6 +550,11 @@ describe('quire-core mirror parity', () => {
       'web/src/features/bookOptions/BookOptionsBody.tsx',
       'input-chapter-break-space',
       'bounds.chapter_break_space_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'input-heading-ornament-height',
+      'bounds.chapter_heading_ornament_height_mm',
     );
     assertReadsContractBound(
       'web/src/features/bookOptions/BookOptionsBody.tsx',
