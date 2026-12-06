@@ -8,6 +8,7 @@ import {
 import { pickIllustrationTargetNodeId, shortAssetName } from '@/features/panels/assetNames';
 import {
   activeImageWarnings,
+  buildImportReport,
   collectEngineWarnings,
   imageRoleLabel,
   imageWarningHint,
@@ -20,6 +21,7 @@ import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
+  Copy,
   Fleuron,
   Image as ImageIcon,
   PageFrame,
@@ -112,6 +114,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     pulseSpotlight,
     openSplitEditor,
     toggleNodeExcluded,
+    pushToast,
   } = useStudioShallow((s) => ({
     projectGen: s.projectGen,
     structure: s.structure,
@@ -159,6 +162,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
     toggleNodeExcluded: s.toggleNodeExcluded,
+    pushToast: s.pushToast,
   }));
 
   const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null);
@@ -172,7 +176,43 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const stateCardRef = useRef<HTMLDivElement | null>(null);
   const restoredScrollRef = useRef(false);
   const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | null>(null);
+  const [importReportCopied, setImportReportCopied] = useState(false);
+  const importCopyTimerRef = useRef<number | null>(null);
   const wasUncompiledRef = useRef(!diagnostics);
+
+  useEffect(() => {
+    return () => {
+      if (importCopyTimerRef.current !== null) {
+        window.clearTimeout(importCopyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const hasImportWarnings = Boolean(
+    !isPdfProject &&
+      structure &&
+      ((structure.structured_import_warnings?.length ?? 0) > 0 ||
+        (structure.import_warnings?.length ?? 0) > 0),
+  );
+
+  const handleCopyImportReport = useCallback(async () => {
+    if (!structure || isPdfProject) return;
+    const report = buildImportReport(structure, i18n);
+    try {
+      await navigator.clipboard.writeText(report);
+      setImportReportCopied(true);
+      pushToast('ok', t('toast.importReportCopied'));
+      if (importCopyTimerRef.current !== null) {
+        window.clearTimeout(importCopyTimerRef.current);
+      }
+      importCopyTimerRef.current = window.setTimeout(() => {
+        setImportReportCopied(false);
+        importCopyTimerRef.current = null;
+      }, 1800);
+    } catch {
+      pushToast('warn', t('settings.clipboardUnavailable'));
+    }
+  }, [structure, isPdfProject, i18n, pushToast, t]);
 
   useLayoutEffect(() => {
     const el = scrollerRef.current;
@@ -939,6 +979,19 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           headTestId="inspector-tab-warnings"
           bodyTestId="inspector-section-warnings"
         >
+          {hasImportWarnings && (
+            <div className={styles.importReportBar}>
+              <QButton
+                variant="secondary"
+                size="xs"
+                icon={importReportCopied ? <Check size={13} /> : <Copy size={13} />}
+                testId="inspector-copy-import-report"
+                onClick={() => void handleCopyImportReport()}
+              >
+                {importReportCopied ? t('common.copied') : t('inspector.copyImportReport')}
+              </QButton>
+            </div>
+          )}
           {allWarnings.length === 0 ? (
             <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>
           ) : (

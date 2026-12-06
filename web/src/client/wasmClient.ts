@@ -337,9 +337,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.rawCall<T>(method, args, transfer);
   }
 
-  importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+  importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
-    return this.call('importEpub', [filename, copy], [copy.buffer]);
+    return this.call('importManuscript', [filename, copy], [copy.buffer]);
   }
 
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {

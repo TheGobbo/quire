@@ -1,9 +1,25 @@
+pub mod budget;
+pub mod markdown;
+pub mod plaintext;
 pub mod postprocess;
+pub mod zip_io;
+
+pub use markdown::MarkdownImporter;
+pub use plaintext::PlainTextImporter;
 
 use thiserror::Error;
 
 use crate::model::Work;
 use crate::pdf::is_pdf_bytes;
+
+use budget::{ImportContentBudget, ImportWarningLog};
+use zip_io::{
+    MAX_IMPORT_ZIP_ENTRIES, ZipBudget, ZipContainerKind, ZipSniffError, decode_utf16_units,
+    has_zip_magic, is_decodable_text_bytes, sniff_zip_container,
+};
+
+/// OLE2 Compound File Binary Format signature (legacy Word `.doc`, Excel `.xls`, etc.).
+const OLE2_MAGIC: &[u8; 4] = &[0xD0, 0xCF, 0x11, 0xE0];
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -18,12 +34,54 @@ pub enum ImportError {
     Parse(String),
 }
 
-/// Format-agnostic importer contract for literary sources (EPUB, Markdown, DOCX, etc.).
-/// `quire-core` has zero dependency on EPUB or any other format-specific crate.
+/// Shared budgets, optional filename hint, and typed warning log threaded through every importer
+/// (`OD-13`). Enables single-file imports and multi-file series combines to enforce one aggregate
+/// content budget and one aggregate ZIP inflate budget.
+pub struct ImportContext<'a> {
+    pub filename: Option<&'a str>,
+    pub content_budget: &'a mut ImportContentBudget,
+    pub zip_budget: &'a mut ZipBudget,
+    pub warnings: &'a mut ImportWarningLog,
+}
+
+/// Format-agnostic importer contract for literary sources (EPUB, HTML, Markdown, Plain Text, etc.).
 pub trait Importer: Send + Sync {
     fn format_id(&self) -> &'static str;
+
+    /// Lowercased file extensions handled by this importer (without leading `.`).
+    /// Defaults to empty, in which case `ImporterRegistry` matches `format_id()`.
+    fn extensions(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     fn can_import(&self, filename: &str, head: &[u8]) -> bool;
-    fn import(&self, bytes: &[u8]) -> Result<Work, ImportError>;
+
+    /// Parses `bytes` under the caller's shared budgets and writes diagnostics into
+    /// `ctx.warnings` (so multi-file combine can attribute and aggregate warnings across
+    /// files without double-attaching).
+    fn import_with_context(
+        &self,
+        bytes: &[u8],
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError>;
+
+    /// Convenience single-file entrypoint. Always drains `ctx.warnings` onto the returned `Work`
+    /// (`structured_import_warnings` and legacy `import_warnings`) so direct `import()` callers
+    /// never lose warnings.
+    fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
+        let mut content_budget = ImportContentBudget::new();
+        let mut zip_budget = ZipBudget::new();
+        let mut warnings = ImportWarningLog::new();
+        let mut ctx = ImportContext {
+            filename: None,
+            content_budget: &mut content_budget,
+            zip_budget: &mut zip_budget,
+            warnings: &mut warnings,
+        };
+        let mut work = self.import_with_context(bytes, &mut ctx)?;
+        work.attach_import_warnings(warnings);
+        Ok(work)
+    }
 }
 
 /// Outcome of sniffing raw source bytes against [`ImporterRegistry`].
@@ -43,8 +101,8 @@ pub struct SniffRejection {
 
 /// Registry of pluggable literary [`Importer`]s paired with built-in pre-typeset PDF support.
 ///
-/// Adapters (`quire-wasm`, `quire-cli`) register format crates once (e.g. `EpubImporter`) and
-/// delegate format sniffing and dispatch to this single source of truth.
+/// Adapters (`quire-wasm`, `quire-cli`) register format crates once and delegate format sniffing
+/// and dispatch to this single source of truth.
 #[derive(Default)]
 pub struct ImporterRegistry {
     importers: Vec<Box<dyn Importer>>,
@@ -66,6 +124,12 @@ impl ImporterRegistry {
         self.importers.push(Box::new(importer));
     }
 
+    /// Registers `quire-core`'s built-in text importers (`MarkdownImporter` and `PlainTextImporter`).
+    pub fn with_builtin_text_importers(self) -> Self {
+        self.with_importer(MarkdownImporter)
+            .with_importer(PlainTextImporter)
+    }
+
     /// Format IDs supported by this registry (registered literary formats plus built-in `"pdf"`).
     pub fn supported_formats(&self) -> Vec<&'static str> {
         let mut out: Vec<&'static str> = self.importers.iter().map(|i| i.format_id()).collect();
@@ -73,41 +137,57 @@ impl ImporterRegistry {
         out
     }
 
+    fn importer_matches_ext(imp: &dyn Importer, ext: &str) -> bool {
+        let exts = imp.extensions();
+        if exts.is_empty() {
+            imp.format_id().eq_ignore_ascii_case(ext)
+        } else {
+            exts.iter().any(|e| e.eq_ignore_ascii_case(ext))
+        }
+    }
+
+    fn find_by_format_id(&self, format_id: &str) -> Option<&dyn Importer> {
+        self.importers
+            .iter()
+            .find(|imp| imp.format_id().eq_ignore_ascii_case(format_id))
+            .map(|imp| imp.as_ref())
+    }
+
+    fn find_by_extension(&self, ext: &str) -> Option<&dyn Importer> {
+        self.importers
+            .iter()
+            .find(|imp| Self::importer_matches_ext(imp.as_ref(), ext))
+            .map(|imp| imp.as_ref())
+    }
+
     /// Returns the lowercased extension only when it names a format known to Quire (`"pdf"`,
-    /// `"quire"`, or any registered literary importer's `format_id`). Dotted names without a
-    /// known extension (e.g. `"Report v1.2"`, `"Dr. Jekyll"`, `"scan.bin"`, `"archive.tar.gz"`)
-    /// return `None` so sniffing falls back to magic bytes.
+    /// `"quire"`, explicitly handled unsupported containers `"doc"`, `"docm"`, `"docx"`, `"odt"`,
+    /// or any registered literary importer's extension). Dotted names without a known extension
+    /// (e.g. `"Report v1.2"`, `"Dr. Jekyll"`, `"scan.bin"`, `"archive.tar.gz"`) return `None` so
+    /// sniffing falls back to unambiguous magic bytes.
     fn declared_extension(&self, filename: &str) -> Option<String> {
         let ext = file_extension_lower(filename)?;
-        let is_known = ext == "pdf"
-            || ext == "quire"
-            || self
-                .importers
-                .iter()
-                .any(|imp| imp.format_id().eq_ignore_ascii_case(&ext));
+        let is_known = matches!(
+            ext.as_str(),
+            "pdf" | "quire" | "doc" | "docm" | "docx" | "odt"
+        ) || self
+            .importers
+            .iter()
+            .any(|imp| Self::importer_matches_ext(imp.as_ref(), &ext));
         is_known.then_some(ext)
     }
 
-    /// Finds the first registered literary importer matching `filename` (or a default
-    /// `book.<format_id>` probe when `filename` is `None` or has no declared Quire format
-    /// extension, e.g. anonymous `base64_data` or `"Report v1.2"`) and the leading magic bytes
-    /// `head`.
-    pub fn find_literary_importer(
-        &self,
-        filename: Option<&str>,
-        head: &[u8],
-    ) -> Option<&dyn Importer> {
-        let has_declared_ext = filename.and_then(|n| self.declared_extension(n)).is_some();
-        self.importers
-            .iter()
-            .find(|imp| match filename {
-                Some(name) if has_declared_ext => imp.can_import(name, head),
-                _ => {
-                    let probe = format!("book.{}", imp.format_id());
-                    imp.can_import(&probe, head)
-                }
-            })
-            .map(|imp| imp.as_ref())
+    fn format_list(&self) -> String {
+        let formats = self.supported_formats();
+        format_extension_list(&formats)
+    }
+
+    fn manuscript_convert_hint(&self) -> &'static str {
+        if self.find_by_format_id("docx").is_some() {
+            ".docx, .epub, .html, or .md"
+        } else {
+            ".epub, .html, or .md"
+        }
     }
 
     /// Sniffs `bytes` (and optional `filename`) into either a pre-typeset PDF or a registered
@@ -120,6 +200,7 @@ impl ImporterRegistry {
         let ext = filename.and_then(|n| self.declared_extension(n));
         let filename_display = filename.unwrap_or("uploaded file");
 
+        // 1. Explicit `.quire` extension is always a project archive, never a source book.
         if ext.as_deref() == Some("quire") {
             return Err(SniffRejection {
                 op: "import_source",
@@ -131,47 +212,344 @@ impl ImporterRegistry {
             });
         }
 
-        if is_pdf_bytes(bytes) && matches!(ext.as_deref(), None | Some("pdf")) {
-            return Ok(SniffedSource::Pdf);
-        }
-        let head = &bytes[..bytes.len().min(64)];
-        if let Some(imp) = self.find_literary_importer(filename, head) {
-            return Ok(SniffedSource::Literary(imp));
+        // 2. Explicit macro-enabled `.docm` rejection.
+        if ext.as_deref() == Some("docm") {
+            let hint = self.manuscript_convert_hint();
+            return Err(SniffRejection {
+                op: "import_source",
+                trace_message: "macro-enabled .docm files are not supported for security"
+                    .to_string(),
+                user_message: format!(
+                    "unsupported source format for '{filename_display}': macro-enabled .docm files are not supported for security; export as {hint} first"
+                ),
+            });
         }
 
-        let (op, trace_message, user_message) = if ext.as_deref() == Some("pdf") {
-            (
-                "import_pdf",
-                "source file named .pdf is not a valid PDF document".to_string(),
-                format!("file '{filename_display}' is named .pdf but is not a valid PDF document"),
-            )
-        } else if ext.as_deref() == Some("epub") {
-            (
-                "import_source",
-                "source file named .epub is not a valid ZIP/EPUB archive".to_string(),
-                format!(
-                    "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
+        // 3. Explicit legacy binary `.doc` (extension or OLE2 magic).
+        let is_ole2 = bytes.len() >= 4 && &bytes[..4] == OLE2_MAGIC;
+        if ext.as_deref() == Some("doc") || is_ole2 {
+            let hint = self.manuscript_convert_hint();
+            return Err(SniffRejection {
+                op: "import_source",
+                trace_message: "legacy binary .doc format is not supported".to_string(),
+                user_message: format!(
+                    "unsupported source format for '{filename_display}': legacy binary .doc format is not supported; save as {hint} first"
                 ),
-            )
+            });
+        }
+
+        // 4. Explicit `.odt` extension rejection.
+        if ext.as_deref() == Some("odt") {
+            return Err(SniffRejection {
+                op: "import_source",
+                trace_message: "OpenDocument (.odt) format is not supported directly".to_string(),
+                user_message: format!(
+                    "unsupported source format for '{filename_display}': OpenDocument (.odt) files are not supported directly; export as .epub, .html, or .md first"
+                ),
+            });
+        }
+
+        // 5. PDF: explicit `.pdf` or anonymous/unrecognized extension with PDF magic.
+        if ext.as_deref() == Some("pdf") {
+            if is_pdf_bytes(bytes) {
+                return Ok(SniffedSource::Pdf);
+            }
+            return Err(SniffRejection {
+                op: "import_pdf",
+                trace_message: "source file named .pdf is not a valid PDF document".to_string(),
+                user_message: format!(
+                    "file '{filename_display}' is named .pdf but is not a valid PDF document"
+                ),
+            });
+        }
+        if ext.is_none() && is_pdf_bytes(bytes) {
+            return Ok(SniffedSource::Pdf);
+        }
+
+        // 6. ZIP containers (strict constant-memory EOCD pre-check + zero-decompression CD scan).
+        let ext_is_zip_format = matches!(ext.as_deref(), Some("epub" | "docx"));
+        if has_zip_magic(bytes) || ext_is_zip_format {
+            match sniff_zip_container(bytes) {
+                Ok(ZipContainerKind::QuireArchive) => {
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message: "source ZIP is a .quire project archive, not a source book"
+                            .to_string(),
+                        user_message: format!(
+                            "file '{filename_display}' is a .quire project archive and cannot be imported as a source book; open it as a project archive instead"
+                        ),
+                    });
+                }
+                Ok(ZipContainerKind::OpenDocument) => {
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message: "OpenDocument (.odt) archive is not supported directly"
+                            .to_string(),
+                        user_message: format!(
+                            "unsupported source format for '{filename_display}': OpenDocument (.odt) files are not supported directly; export as .epub, .html, or .md first"
+                        ),
+                    });
+                }
+                Ok(ZipContainerKind::Epub) => {
+                    if matches!(ext.as_deref(), None | Some("epub"))
+                        && let Some(imp) = self.find_by_format_id("epub")
+                    {
+                        return Ok(SniffedSource::Literary(imp));
+                    }
+                    if ext.as_deref() == Some("docx") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .docx is an EPUB archive, not a Word document"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .docx but is an EPUB archive; rename it to .epub"
+                            ),
+                        });
+                    }
+                }
+                Ok(ZipContainerKind::Docx) => {
+                    if matches!(ext.as_deref(), None | Some("docx")) {
+                        if let Some(imp) = self.find_by_format_id("docx") {
+                            return Ok(SniffedSource::Literary(imp));
+                        }
+                        let list = self.format_list();
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message: "Word (.docx) importer is not registered in this build"
+                                .to_string(),
+                            user_message: format!(
+                                "unsupported source format for '{filename_display}': Word (.docx) import is not enabled in this build (supports {list}); export as .epub, .html, or .md first"
+                            ),
+                        });
+                    }
+                    if ext.as_deref() == Some("epub") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .epub is a Word (.docx) archive, not an EPUB"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
+                            ),
+                        });
+                    }
+                }
+                Ok(ZipContainerKind::OtherZip) => {
+                    if ext.as_deref() == Some("epub") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .epub is not a valid ZIP/EPUB archive"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
+                            ),
+                        });
+                    }
+                    if ext.as_deref() == Some("docx") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .docx is not a valid Word (.docx) archive"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
+                            ),
+                        });
+                    }
+                    let list = self.format_list();
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message: format!("unsupported source format (supports {list})"),
+                        user_message: format!(
+                            "unsupported source format for '{filename_display}' (supports {list})"
+                        ),
+                    });
+                }
+                Err(ZipSniffError::TooManyEntries(count)) => {
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message: format!(
+                            "ZIP archive exceeds import content limit ({count} ZIP entries; maximum {MAX_IMPORT_ZIP_ENTRIES})"
+                        ),
+                        user_message: format!(
+                            "file '{filename_display}' exceeds import content limit ({count} ZIP entries; maximum {MAX_IMPORT_ZIP_ENTRIES}); split or simplify the archive first"
+                        ),
+                    });
+                }
+                Err(ZipSniffError::PathTooLong) => {
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message:
+                            "ZIP archive exceeds import content limit (archive entry path too long)"
+                                .to_string(),
+                        user_message: format!(
+                            "file '{filename_display}' exceeds import content limit (archive entry path too long); simplify or repack the archive first"
+                        ),
+                    });
+                }
+                Err(ZipSniffError::Malformed | ZipSniffError::NotZip) => {
+                    if ext.as_deref() == Some("epub") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .epub is not a valid ZIP/EPUB archive"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
+                            ),
+                        });
+                    }
+                    if ext.as_deref() == Some("docx") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message:
+                                "source file named .docx is not a valid Word (.docx) archive"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
+                            ),
+                        });
+                    }
+                    let list = self.format_list();
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        trace_message: format!("unsupported source format (supports {list})"),
+                        user_message: format!(
+                            "unsupported source format for '{filename_display}' (supports {list})"
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 7. Declared text / markup extensions (`.html`, `.xhtml`, `.htm`, `.md`, `.markdown`, `.txt`,
+        //    or any custom registered non-ZIP importer).
+        if let Some(ref declared) = ext {
+            if let Some(imp) = self.find_by_extension(declared) {
+                if matches!(
+                    declared.as_str(),
+                    "html" | "xhtml" | "htm" | "md" | "markdown" | "txt"
+                ) {
+                    if bytes.is_empty() {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message: format!(
+                                "source file named .{declared} is empty (0 bytes)"
+                            ),
+                            user_message: format!(
+                                "file '{filename_display}' is named .{declared} and is empty (0 bytes)"
+                            ),
+                        });
+                    }
+                    if !is_decodable_text_bytes(bytes) || is_pdf_bytes(bytes) {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            trace_message: format!(
+                                "source file named .{declared} is not valid UTF-8 or UTF-16 text"
+                            ),
+                            user_message: format!(
+                                "file '{filename_display}' is named .{declared} but is not valid UTF-8 or UTF-16 text (binary or legacy-encoded files are not supported)"
+                            ),
+                        });
+                    }
+                    return Ok(SniffedSource::Literary(imp));
+                }
+                let head = &bytes[..bytes.len().min(64)];
+                if let Some(name) = filename
+                    && imp.can_import(name, head)
+                {
+                    return Ok(SniffedSource::Literary(imp));
+                }
+            }
         } else {
-            let exts: Vec<String> = self
-                .supported_formats()
-                .into_iter()
-                .map(|id| format!(".{id}"))
-                .collect();
-            let list = exts.join(" and ");
-            (
-                "import_source",
-                format!("unsupported source format (supports {list})"),
-                format!("unsupported source format for '{filename_display}' (supports {list})"),
-            )
-        };
+            // 8. Anonymous / unrecognized extension: sniff ONLY unambiguous markup signatures
+            //    (HTML/XHTML). Never guess `.md` or `.txt` from anonymous bytes!
+            if looks_like_html_bytes(bytes)
+                && let Some(imp) = self.find_by_format_id("html")
+            {
+                return Ok(SniffedSource::Literary(imp));
+            }
+        }
+
+        let list = self.format_list();
         Err(SniffRejection {
-            op,
-            trace_message,
-            user_message,
+            op: "import_source",
+            trace_message: format!("unsupported source format (supports {list})"),
+            user_message: format!(
+                "unsupported source format for '{filename_display}' (supports {list})"
+            ),
         })
     }
+}
+
+fn format_extension_list(formats: &[&str]) -> String {
+    let exts: Vec<String> = formats.iter().map(|id| format!(".{id}")).collect();
+    match exts.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} or {second}"),
+        [head @ .., last] => format!("{}, or {last}", head.join(", ")),
+    }
+}
+
+/// Returns `true` when `bytes` decodes cleanly as UTF-8 or UTF-16 text and opens with an
+/// unambiguous HTML or XHTML document signature (`<!doctype html`, `<html`, or `<?xml` + `<html`).
+pub fn looks_like_html_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty()
+        || has_zip_magic(bytes)
+        || is_pdf_bytes(bytes)
+        || (bytes.len() >= 4 && &bytes[..4] == OLE2_MAGIC)
+        || !is_decodable_text_bytes(bytes)
+    {
+        return false;
+    }
+    let decoded = if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let sample = &body[..body.len().min(4096) & !1];
+        String::from_utf16_lossy(&decode_utf16_units(sample, false))
+    } else if let Some(body) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let sample = &body[..body.len().min(4096) & !1];
+        String::from_utf16_lossy(&decode_utf16_units(sample, true))
+    } else {
+        let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        let mut end = body.len().min(4096);
+        while end > 0 && std::str::from_utf8(&body[..end]).is_err() {
+            end -= 1;
+        }
+        std::str::from_utf8(&body[..end]).unwrap_or("").to_string()
+    };
+
+    let trimmed = decoded.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+    let prefix: String = trimmed.chars().take(512).collect();
+    let lower = prefix.to_ascii_lowercase();
+    if lower.starts_with("<!doctype html") {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("<html")
+        && rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        && rest.contains('>')
+    {
+        return true;
+    }
+    if lower.starts_with("<?xml") {
+        let wide: String = trimmed.chars().take(2048).collect();
+        let wide_low = wide.to_ascii_lowercase();
+        if let Some(idx) = wide_low.find("<html") {
+            let after = &wide_low[idx + 5..];
+            if after
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_whitespace() || c == '>')
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn file_extension_lower(filename: &str) -> Option<String> {
@@ -187,6 +565,8 @@ fn file_extension_lower(filename: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
 
     struct StubEpubImporter;
 
@@ -195,20 +575,57 @@ mod tests {
             "epub"
         }
 
+        fn extensions(&self) -> &'static [&'static str] {
+            &["epub"]
+        }
+
         fn can_import(&self, filename: &str, head: &[u8]) -> bool {
             head.starts_with(b"PK\x03\x04") && filename.to_ascii_lowercase().ends_with(".epub")
         }
 
-        fn import(&self, _bytes: &[u8]) -> Result<Work, ImportError> {
+        fn import_with_context(
+            &self,
+            _bytes: &[u8],
+            _ctx: &mut ImportContext<'_>,
+        ) -> Result<Work, ImportError> {
             Ok(Work::default())
         }
+    }
+
+    fn make_zip(entries: &[(&str, &[u8], zip::CompressionMethod)]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            for (name, data, method) in entries {
+                let opts = SimpleFileOptions::default().compression_method(*method);
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn stub_epub_bytes() -> Vec<u8> {
+        make_zip(&[
+            (
+                "mimetype",
+                b"application/epub+zip",
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "META-INF/container.xml",
+                b"<container/>",
+                zip::CompressionMethod::Deflated,
+            ),
+        ])
     }
 
     #[test]
     fn sniff_is_symmetric_between_pdf_epub_and_quire_extensions() {
         let reg = ImporterRegistry::new().with_importer(StubEpubImporter);
         let pdf = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF";
-        let epub = b"PK\x03\x04\x14\x00\x00\x00mimetypeapplication/epub+zip";
+        let epub = stub_epub_bytes();
 
         // Matching extension or anonymous / extensionless uploads sniff by magic bytes.
         assert!(matches!(
@@ -229,19 +646,20 @@ mod tests {
             Ok(SniffedSource::Pdf)
         ));
         assert!(matches!(
-            reg.sniff(Some("book.epub"), epub),
+            reg.sniff(Some("book.epub"), &epub),
             Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
         ));
         assert!(matches!(
-            reg.sniff(None, epub),
+            reg.sniff(None, &epub),
             Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
         ));
         assert!(matches!(
-            reg.sniff(Some("uploaded"), epub),
+            reg.sniff(Some("uploaded"), &epub),
             Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
         ));
 
-        // Dotted names without a declared Quire extension (.pdf / .epub / .quire) sniff by magic bytes.
+        // Dotted names without a declared Quire extension sniff by unambiguous magic bytes
+        // and NEVER guess plain text.
         for dotted in ["Report v1.2", "Dr. Jekyll", "scan.bin", "archive.tar.gz"] {
             assert!(
                 matches!(reg.sniff(Some(dotted), pdf), Ok(SniffedSource::Pdf)),
@@ -249,7 +667,7 @@ mod tests {
             );
             assert!(
                 matches!(
-                    reg.sniff(Some(dotted), epub),
+                    reg.sniff(Some(dotted), &epub),
                     Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
                 ),
                 "dotted EPUB name {dotted:?} must sniff as EPUB"
@@ -275,7 +693,7 @@ mod tests {
         );
         assert!(!pdf_as_epub.trace_message.contains("fake"));
 
-        let epub_as_pdf = match reg.sniff(Some("fake.pdf"), epub) {
+        let epub_as_pdf = match reg.sniff(Some("fake.pdf"), &epub) {
             Err(rej) => rej,
             Ok(_) => panic!("EPUB renamed .pdf must be rejected"),
         };
@@ -287,7 +705,8 @@ mod tests {
         );
         assert!(!epub_as_pdf.trace_message.contains("fake"));
 
-        // `.quire` archives are always refused on source import regardless of payload bytes.
+        // `.quire` archives are always refused on source import regardless of payload bytes,
+        // and a `.quire` ZIP renamed or uploaded without `.quire` extension is also refused.
         for payload in [pdf.as_slice(), epub.as_slice(), b"garbage".as_slice()] {
             let as_quire = match reg.sniff(Some("fake.quire"), payload) {
                 Err(rej) => rej,
@@ -298,22 +717,136 @@ mod tests {
             assert!(!as_quire.user_message.contains("load_project_archive"));
             assert!(!as_quire.trace_message.contains("fake"));
         }
+        let quire_zip = make_zip(&[("project.json", b"{}", zip::CompressionMethod::Stored)]);
+        let hidden_quire = match reg.sniff(Some("disguised.epub"), &quire_zip) {
+            Err(rej) => rej,
+            Ok(_) => panic!(".quire ZIP renamed .epub must be rejected"),
+        };
+        assert!(hidden_quire.user_message.contains("project archive"));
 
-        // Unrecognized extensions (e.g. .txt) sniff by magic bytes symmetrically and reject
-        // non-matching payloads with a privacy-safe trace message.
+        // Unrecognized extensions (when no .txt importer is registered) sniff by magic bytes.
         assert!(matches!(
             reg.sniff(Some("notes.txt"), pdf),
             Ok(SniffedSource::Pdf)
         ));
         assert!(matches!(
-            reg.sniff(Some("notes.txt"), epub),
+            reg.sniff(Some("notes.txt"), &epub),
             Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
         ));
         let bad_txt = match reg.sniff(Some("notes.txt"), b"just plain text") {
             Err(rej) => rej,
-            Ok(_) => panic!("plain text notes.txt must be rejected"),
+            Ok(_) => panic!("plain text notes.txt must be rejected without txt importer"),
         };
         assert!(bad_txt.user_message.contains("unsupported source format"));
         assert!(!bad_txt.trace_message.contains("notes.txt"));
+    }
+
+    #[test]
+    fn sniff_rejects_ole2_doc_docm_odt_and_formats_oxford_comma_list() {
+        let reg = ImporterRegistry::new().with_importer(StubEpubImporter);
+
+        let ole2 = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        let err_doc = reg.sniff(Some("draft.doc"), &ole2).err().unwrap();
+        assert!(err_doc.user_message.contains("legacy binary .doc"));
+        assert!(
+            !err_doc.user_message.contains(".docx"),
+            "must not recommend .docx when DocxImporter is not registered: {}",
+            err_doc.user_message
+        );
+        let err_doc_renamed = reg.sniff(Some("draft.docx"), &ole2).err().unwrap();
+        assert!(err_doc_renamed.user_message.contains("legacy binary .doc"));
+
+        let err_docm = reg.sniff(Some("macros.docm"), b"PK\x03\x04").err().unwrap();
+        assert!(err_docm.user_message.contains("macro-enabled .docm"));
+        assert!(
+            !err_docm.user_message.contains(".docx"),
+            "must not recommend .docx when DocxImporter is not registered: {}",
+            err_docm.user_message
+        );
+
+        let odt = make_zip(&[
+            (
+                "mimetype",
+                b"application/vnd.oasis.opendocument.text",
+                zip::CompressionMethod::Stored,
+            ),
+            (
+                "content.xml",
+                b"<office:document-content/>",
+                zip::CompressionMethod::Deflated,
+            ),
+        ]);
+        let err_odt = reg.sniff(Some("book.odt"), &odt).err().unwrap();
+        assert!(err_odt.user_message.contains("OpenDocument (.odt)"));
+        let err_odt_anon = reg.sniff(None, &odt).err().unwrap();
+        assert!(err_odt_anon.user_message.contains("OpenDocument (.odt)"));
+
+        assert_eq!(format_extension_list(&["epub", "pdf"]), ".epub or .pdf");
+        assert_eq!(
+            format_extension_list(&["epub", "html", "md", "txt", "pdf"]),
+            ".epub, .html, .md, .txt, or .pdf"
+        );
+
+        // Even with Markdown and PlainText registered, anonymous or unrecognized dotted names
+        // (like "Report v1.2") must NEVER guess `.md` or `.txt`.
+        let full_text_reg = ImporterRegistry::new()
+            .with_importer(StubEpubImporter)
+            .with_builtin_text_importers();
+        for anon in [None, Some("Report v1.2"), Some("scan.bin")] {
+            let err = full_text_reg
+                .sniff(anon, b"# Heading\n\nPlain prose.")
+                .err()
+                .expect("anonymous/dotted name must not guess markdown or plaintext");
+            assert!(err.user_message.contains("unsupported source format"));
+        }
+        // Valid UTF-8 and UTF-16 BOM `.md` and `.txt` dispatch cleanly; binary fails loud.
+        assert!(matches!(
+            full_text_reg.sniff(Some("story.md"), b"# Ch 1\n\nHi"),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "md"
+        ));
+        assert!(matches!(
+            full_text_reg.sniff(Some("story.markdown"), b"# Ch 1\n\nHi"),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "md"
+        ));
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in "Hello world".encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert!(matches!(
+            full_text_reg.sniff(Some("notes.txt"), &utf16),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "txt"
+        ));
+        let bad_bin = full_text_reg
+            .sniff(Some("corrupt.txt"), b"hello\0world")
+            .err()
+            .expect("NUL bytes in .txt must fail loud");
+        assert!(bad_bin.user_message.contains("UTF-8 or UTF-16"));
+
+        // Empty 0-byte `.md` reports empty (0 bytes) rather than invalid text encoding (W4C-13).
+        let empty_md = full_text_reg
+            .sniff(Some("empty.md"), b"")
+            .err()
+            .expect("0-byte .md must fail loud");
+        assert!(
+            empty_md.user_message.contains("empty (0 bytes)"),
+            "expected empty file error, got: {}",
+            empty_md.user_message
+        );
+        assert!(!empty_md.user_message.contains("UTF-8"));
+
+        // Valid EPUB with trailing NUL / CRLF / padding bytes sniffs cleanly (W4C-04).
+        let base_epub = stub_epub_bytes();
+        for suffix in [vec![0u8; 1], b"\r\n".to_vec(), vec![0u8; 512]] {
+            let mut padded = base_epub.clone();
+            padded.extend_from_slice(&suffix);
+            assert!(
+                matches!(
+                    full_text_reg.sniff(Some("padded.epub"), &padded),
+                    Ok(SniffedSource::Literary(i)) if i.format_id() == "epub"
+                ),
+                "EPUB with {} trailing bytes must sniff as EPUB",
+                suffix.len()
+            );
+        }
     }
 }

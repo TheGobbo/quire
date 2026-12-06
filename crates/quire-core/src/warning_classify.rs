@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageRole;
-use crate::model::ImpositionFormat;
+use crate::model::{ImpositionFormat, SourceFormat};
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
 /// so the Studio UI and MCP agents can route fixes and i18n without fragile English regexes.
@@ -57,6 +57,19 @@ pub enum PageRangeErrorKind {
 pub enum SystemFontSkipReason {
     RestrictedLicense,
     TooLarge,
+}
+
+/// Structural chapter-splitting rule selected during manuscript import (`Wave 4C`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ImportSplitRule {
+    SingleChapter,
+    MarkdownPartsAndChapters,
+    MarkdownH1Chapters,
+    MarkdownH2Chapters,
+    PlainTextHashHeadings,
+    HtmlHeadings,
 }
 
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
@@ -236,13 +249,47 @@ pub enum WarningDetail {
     EpubMalformedDataImage {
         path: String,
     },
-    EpubRemoteImageOmitted {
+    #[serde(alias = "epub_remote_image_omitted")]
+    ImportRemoteImageOmitted {
         path: String,
         url: String,
     },
-    EpubMissingImage {
+    #[serde(alias = "epub_missing_image")]
+    ImportMissingImage {
         path: String,
         image_path: String,
+    },
+    MarkdownLocalImageOmitted {
+        path: String,
+    },
+    MarkdownLinksStripped {
+        count: usize,
+    },
+    MarkdownNestedListsFlattened {
+        count: usize,
+    },
+    MarkdownCodeBlocksFlattened {
+        count: usize,
+    },
+    MarkdownStrikethroughFlattened {
+        count: usize,
+    },
+    MarkdownUnresolvedFootnote {
+        label: String,
+    },
+    MarkdownMalformedFrontmatter,
+    MarkdownComplexTableTruncated {
+        original_columns: usize,
+        max_columns: usize,
+    },
+    ImportNoHeadingsSingleChapter {
+        format: SourceFormat,
+    },
+    ImportStructureSummary {
+        format: SourceFormat,
+        split_rule: ImportSplitRule,
+        part_count: usize,
+        chapter_count: usize,
     },
     EpubRemoteSpineItemOmitted {
         idref: String,
@@ -324,6 +371,9 @@ pub struct StructuredWarning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub detail: Option<WarningDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_file: Option<String>,
 }
 
 fn round1(v: f64) -> f64 {
@@ -340,20 +390,232 @@ fn round2(v: f64) -> f64 {
 /// `(code, message, detail)` once at the source instead of formatting English prose and
 /// re-parsing it back through `classify_warning`.
 impl StructuredWarning {
-    pub(crate) fn general(message: String) -> Self {
+    pub fn new(code: WarningCode, message: String, detail: Option<WarningDetail>) -> Self {
         Self {
-            code: WarningCode::General,
+            code,
             message,
-            detail: None,
+            detail,
+            source_file: None,
         }
     }
 
+    pub fn with_source_file(mut self, source_file: Option<String>) -> Self {
+        self.source_file = source_file;
+        self
+    }
+
+    pub(crate) fn general(message: String) -> Self {
+        Self::new(WarningCode::General, message, None)
+    }
+
     pub(crate) fn trim_marks_suppressed() -> Self {
-        Self {
-            code: WarningCode::TrimMarksSuppressed,
-            message: "trim_marks is enabled, but source pages fill the sheet cell with < 2.5 mm margin so corner trim marks were omitted (no trim allowance on full-bleed sheets)".into(),
-            detail: Some(WarningDetail::TrimMarksSuppressed),
-        }
+        Self::new(
+            WarningCode::TrimMarksSuppressed,
+            "trim_marks is enabled, but source pages fill the sheet cell with < 2.5 mm margin so corner trim marks were omitted (no trim allowance on full-bleed sheets)".into(),
+            Some(WarningDetail::TrimMarksSuppressed),
+        )
+    }
+
+    pub fn import_malformed_data_image(path: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{path}: unsupported or malformed data: URI image was omitted"),
+            Some(WarningDetail::EpubMalformedDataImage { path }),
+        )
+    }
+
+    pub fn import_remote_image_omitted(path: String, url: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{path}: remote image '{url}' is not fetched offline and was omitted"),
+            Some(WarningDetail::ImportRemoteImageOmitted { path, url }),
+        )
+    }
+
+    pub fn import_missing_image(path: String, image_path: String, in_epub_archive: bool) -> Self {
+        let message = if in_epub_archive {
+            format!("{path}: missing image '{image_path}' not found in EPUB archive")
+        } else {
+            format!("{path}: missing image '{image_path}' not found in source file")
+        };
+        Self::new(
+            WarningCode::General,
+            message,
+            Some(WarningDetail::ImportMissingImage { path, image_path }),
+        )
+    }
+
+    pub fn import_warnings_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("... and {count} additional import warning(s) omitted"),
+            Some(WarningDetail::EpubWarningsOmitted { count }),
+        )
+    }
+
+    pub fn markdown_local_image_omitted(path: String) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "local image '{path}' is not loaded from disk; embed images as data URIs, package as .epub, or replace images in the project"
+            ),
+            Some(WarningDetail::MarkdownLocalImageOmitted { path }),
+        )
+    }
+
+    pub fn markdown_links_stripped(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} external link URL(s) stripped (visible link text kept for print)"),
+            Some(WarningDetail::MarkdownLinksStripped { count }),
+        )
+    }
+
+    pub fn markdown_nested_lists_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} nested list item(s) flattened to a single list level"),
+            Some(WarningDetail::MarkdownNestedListsFlattened { count }),
+        )
+    }
+
+    pub fn markdown_code_blocks_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} fenced code block(s) imported as blockquotes"),
+            Some(WarningDetail::MarkdownCodeBlocksFlattened { count }),
+        )
+    }
+
+    pub fn markdown_strikethrough_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} strikethrough span(s) imported as plain text"),
+            Some(WarningDetail::MarkdownStrikethroughFlattened { count }),
+        )
+    }
+
+    pub fn markdown_unresolved_footnote(label: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("unresolved footnote reference '[^{label}]' kept as literal text"),
+            Some(WarningDetail::MarkdownUnresolvedFootnote { label }),
+        )
+    }
+
+    pub fn markdown_malformed_frontmatter() -> Self {
+        Self::new(
+            WarningCode::General,
+            "malformed YAML frontmatter was skipped".into(),
+            Some(WarningDetail::MarkdownMalformedFrontmatter),
+        )
+    }
+
+    pub fn markdown_complex_table_truncated(original_columns: usize, max_columns: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "Markdown table with {original_columns} columns was truncated to {max_columns} columns for print"
+            ),
+            Some(WarningDetail::MarkdownComplexTableTruncated {
+                original_columns,
+                max_columns,
+            }),
+        )
+    }
+
+    pub fn import_title_truncated(original_len: usize, max_len: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "manuscript title was overly long ({original_len} chars) and was truncated to {max_len} characters for safe typesetting"
+            ),
+            Some(WarningDetail::EpubTitleTruncated {
+                original_len,
+                max_len,
+            }),
+        )
+    }
+
+    pub fn import_vertical_writing_fallback(right_bound: bool, source_label: &str) -> Self {
+        let message = if right_bound {
+            format!(
+                "{source_label} declares vertical-rl (tategaki) writing mode with right-bound page progression; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally with right-bound pages (page_direction: 'rtl')"
+            )
+        } else {
+            format!(
+                "{source_label} declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)"
+            )
+        };
+        Self::new(
+            WarningCode::VerticalWritingFallback,
+            message,
+            Some(WarningDetail::VerticalWritingFallback { right_bound }),
+        )
+    }
+
+    pub fn import_no_headings_single_chapter(format: SourceFormat) -> Self {
+        let message = match format {
+            SourceFormat::PlainText => {
+                "imported as 1 chapter because no '# ' headings were found; start chapter titles with '# ' on their own line to split chapters automatically"
+            }
+            SourceFormat::Markdown => {
+                "imported as 1 chapter because no Markdown headings ('#' or '##') were found; add '#' headings to split chapters automatically"
+            }
+            SourceFormat::Html => {
+                "imported as 1 chapter because no chapter headings were found; add <h1> or <h2> chapter headings to split chapters automatically"
+            }
+            SourceFormat::Docx => {
+                "imported as 1 chapter because no heading styles were found; apply Heading 1 styles to split chapters automatically"
+            }
+            _ => "imported as 1 chapter because no explicit chapter headings were found",
+        };
+        Self::new(
+            WarningCode::General,
+            message.into(),
+            Some(WarningDetail::ImportNoHeadingsSingleChapter { format }),
+        )
+    }
+
+    pub fn import_structure_summary(
+        format: SourceFormat,
+        split_rule: ImportSplitRule,
+        part_count: usize,
+        chapter_count: usize,
+    ) -> Self {
+        let fmt_label = match format {
+            SourceFormat::Epub => "EPUB",
+            SourceFormat::Docx => "DOCX",
+            SourceFormat::Markdown => "Markdown",
+            SourceFormat::PlainText => "Plain Text",
+            SourceFormat::Html => "HTML",
+            SourceFormat::Combined => "Combined",
+        };
+        let rule_label = match split_rule {
+            ImportSplitRule::SingleChapter => "single chapter",
+            ImportSplitRule::MarkdownPartsAndChapters => "# Parts, ## Chapters",
+            ImportSplitRule::MarkdownH1Chapters => "# headings",
+            ImportSplitRule::MarkdownH2Chapters => "## headings",
+            ImportSplitRule::PlainTextHashHeadings => "# headings",
+            ImportSplitRule::HtmlHeadings => "HTML headings",
+        };
+        let message = if part_count > 0 {
+            format!(
+                "imported {fmt_label} ({rule_label}): {part_count} part(s), {chapter_count} chapter(s)"
+            )
+        } else {
+            format!("imported {fmt_label} ({rule_label}): {chapter_count} chapter(s)")
+        };
+        Self::new(
+            WarningCode::General,
+            message,
+            Some(WarningDetail::ImportStructureSummary {
+                format,
+                split_rule,
+                part_count,
+                chapter_count,
+            }),
+        )
     }
 
     pub(crate) fn pages_scaled_down_layout(
@@ -383,6 +645,7 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: None,
             }),
+            source_file: None,
         }
     }
 
@@ -413,6 +676,7 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: None,
             }),
+            source_file: None,
         }
     }
 
@@ -445,6 +709,7 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: Some(scale_percent),
             }),
+            source_file: None,
         }
     }
 
@@ -461,6 +726,7 @@ impl StructuredWarning {
                 spine_mm,
                 recommended_mm,
             }),
+            source_file: None,
         }
     }
 
@@ -487,6 +753,7 @@ impl StructuredWarning {
                 bottom_mm,
                 min_mm,
             }),
+            source_file: None,
         }
     }
 
@@ -500,6 +767,7 @@ impl StructuredWarning {
                 distinct_count,
                 samples,
             }),
+            source_file: None,
         }
     }
 
@@ -513,6 +781,7 @@ impl StructuredWarning {
                 requested_font,
                 loaded_fonts,
             }),
+            source_file: None,
         }
     }
 
@@ -523,6 +792,7 @@ impl StructuredWarning {
                 "requested chapter-heading font '{requested_font}' is not loaded; Typst fell back to the body font"
             ),
             detail: Some(WarningDetail::ChapterHeadingFontFallback { requested_font }),
+            source_file: None,
         }
     }
 
@@ -541,6 +811,7 @@ impl StructuredWarning {
                 count,
                 samples,
             }),
+            source_file: None,
         }
     }
 
@@ -551,6 +822,7 @@ impl StructuredWarning {
                 "requested drop-cap font '{requested_font}' is not loaded; Typst fell back to another font"
             ),
             detail: Some(WarningDetail::DropCapFontFallback { requested_font }),
+            source_file: None,
         }
     }
 
@@ -559,6 +831,7 @@ impl StructuredWarning {
             code: WarningCode::General,
             message: "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment".into(),
             detail: Some(WarningDetail::DropCapCursiveSkipped),
+            source_file: None,
         }
     }
 
@@ -579,6 +852,7 @@ impl StructuredWarning {
                 font_family,
                 italic,
             }),
+            source_file: None,
         }
     }
 
@@ -629,6 +903,7 @@ impl StructuredWarning {
                 asset_id,
                 letter,
             }),
+            source_file: None,
         }
     }
 
@@ -643,6 +918,7 @@ impl StructuredWarning {
                 creep_mm,
                 margin_inner_mm,
             }),
+            source_file: None,
         }
     }
 
@@ -658,6 +934,7 @@ impl StructuredWarning {
                 duplicate_count,
                 sample_pages,
             }),
+            source_file: None,
         }
     }
 
@@ -670,6 +947,7 @@ impl StructuredWarning {
             code: WarningCode::PageRangeInvalid,
             message,
             detail: Some(WarningDetail::PageRangeInvalid { reason, limit }),
+            source_file: None,
         }
     }
 
@@ -683,6 +961,7 @@ impl StructuredWarning {
                 requested_sheets,
                 needed_sheets,
             }),
+            source_file: None,
         }
     }
 
@@ -703,6 +982,7 @@ impl StructuredWarning {
                 extra_blank_pages,
                 needed_sheets,
             }),
+            source_file: None,
         }
     }
 
@@ -715,6 +995,7 @@ impl StructuredWarning {
             detail: Some(WarningDetail::LeadingBlanksVersoStart {
                 leading_blank_pages,
             }),
+            source_file: None,
         }
     }
 
@@ -749,6 +1030,7 @@ impl StructuredWarning {
                 page_w_mm,
                 page_h_mm,
             }),
+            source_file: None,
         }
     }
 
@@ -770,6 +1052,7 @@ impl StructuredWarning {
                 limit_mm,
                 is_pdf,
             }),
+            source_file: None,
         }
     }
 
@@ -783,6 +1066,7 @@ impl StructuredWarning {
                 signatures,
                 threshold,
             }),
+            source_file: None,
         }
     }
 
@@ -793,6 +1077,7 @@ impl StructuredWarning {
                 "node {node_id} ('{title}') appears to contain static page numbers from the source edition that will not match newly typeset pages; exclude it or update entries manually"
             ),
             detail: Some(WarningDetail::StaticIndexPages { node_id, title }),
+            source_file: None,
         }
     }
 
@@ -825,6 +1110,7 @@ impl StructuredWarning {
                 side,
                 snippet,
             }),
+            source_file: None,
         }
     }
 
@@ -835,6 +1121,7 @@ impl StructuredWarning {
                 "… and {additional_pages} more page(s) with line overflows (showing first {max_reported})"
             ),
             detail: Some(WarningDetail::LineOverflowSummary { additional_pages }),
+            source_file: None,
         }
     }
 
@@ -850,6 +1137,7 @@ impl StructuredWarning {
                 page,
                 missing_pages,
             }),
+            source_file: None,
         }
     }
 
@@ -860,6 +1148,7 @@ impl StructuredWarning {
                 "source PDF page {page} has {count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
             ),
             detail: Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
+            source_file: None,
         }
     }
 
@@ -870,6 +1159,7 @@ impl StructuredWarning {
                 "source PDF page {page} contained {count} undecodable content stream(s) that were skipped"
             ),
             detail: Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
+            source_file: None,
         }
     }
 
@@ -887,6 +1177,7 @@ impl StructuredWarning {
                 if page_rtl { "rtl" } else { "ltr" },
             ),
             detail: Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
+            source_file: None,
         }
     }
 
@@ -897,6 +1188,7 @@ impl StructuredWarning {
                 "book language '{lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
             ),
             detail: Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
+            source_file: None,
         }
     }
 
@@ -922,6 +1214,7 @@ impl StructuredWarning {
                 rtl_letters,
                 ltr_letters,
             }),
+            source_file: None,
         }
     }
 
@@ -935,6 +1228,7 @@ impl StructuredWarning {
             code: WarningCode::General,
             message,
             detail: Some(WarningDetail::TextPageDirectionMismatch { rtl_text }),
+            source_file: None,
         }
     }
 
@@ -945,6 +1239,7 @@ impl StructuredWarning {
                 "book language '{lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
             ),
             detail: Some(WarningDetail::BookCjkDefaultLtr { lang }),
+            source_file: None,
         }
     }
 
@@ -955,6 +1250,7 @@ impl StructuredWarning {
                 "plate caption for '{asset_id}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim"
             ),
             detail: Some(WarningDetail::PlateCaptionLong { asset_id }),
+            source_file: None,
         }
     }
 
@@ -968,6 +1264,7 @@ impl StructuredWarning {
                 asset_id,
                 chapter_title,
             }),
+            source_file: None,
         }
     }
 
@@ -978,6 +1275,7 @@ impl StructuredWarning {
                 "vector SVG '{asset_id}' ignores grayscale/levels raster settings and will print in its original SVG colors"
             ),
             detail: Some(WarningDetail::SvgIgnoresRasterSettings { asset_id }),
+            source_file: None,
         }
     }
 
@@ -990,6 +1288,7 @@ impl StructuredWarning {
                 sample.join(", ")
             ),
             detail: Some(WarningDetail::UnassignedChapters { count }),
+            source_file: None,
         }
     }
 
@@ -1003,6 +1302,7 @@ impl StructuredWarning {
                 before_count,
                 after_count,
             }),
+            source_file: None,
         }
     }
 
@@ -1019,6 +1319,7 @@ impl StructuredWarning {
             code: WarningCode::General,
             message,
             detail: Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
+            source_file: None,
         }
     }
 
@@ -1039,6 +1340,7 @@ impl StructuredWarning {
                 target_pages,
                 volume_count,
             }),
+            source_file: None,
         }
     }
 
@@ -1057,6 +1359,7 @@ impl StructuredWarning {
                 estimated_pages,
                 target_pages,
             }),
+            source_file: None,
         }
     }
 
@@ -1079,6 +1382,7 @@ impl StructuredWarning {
                 max_pages,
                 max_words,
             }),
+            source_file: None,
         }
     }
 }
@@ -1158,6 +1462,7 @@ pub fn classify_warning(raw: &str) -> StructuredWarning {
         code,
         message: raw.to_string(),
         detail,
+        source_file: None,
     }
 }
 
@@ -1300,15 +1605,17 @@ fn parse_path_led_epub_warning(raw: &str) -> Option<WarningDetail> {
     if let Some((path, rest)) = raw.split_once(": remote image '")
         && let Some(url) = rest.strip_suffix("' is not fetched offline and was omitted")
     {
-        return Some(WarningDetail::EpubRemoteImageOmitted {
+        return Some(WarningDetail::ImportRemoteImageOmitted {
             path: path.to_string(),
             url: url.to_string(),
         });
     }
     if let Some((path, rest)) = raw.split_once(": missing image '")
-        && let Some(image_path) = rest.strip_suffix("' not found in EPUB archive")
+        && let Some(image_path) = rest
+            .strip_suffix("' not found in EPUB archive")
+            .or_else(|| rest.strip_suffix("' not found in source file"))
     {
-        return Some(WarningDetail::EpubMissingImage {
+        return Some(WarningDetail::ImportMissingImage {
             path: path.to_string(),
             image_path: image_path.to_string(),
         });
@@ -1688,7 +1995,10 @@ fn parse_collation_marks_dense(raw: &str) -> Option<WarningDetail> {
 }
 
 fn parse_vertical_writing_fallback(raw: &str) -> Option<WarningDetail> {
-    if raw.starts_with("EPUB declares vertical-rl (tategaki) writing mode") {
+    if raw.starts_with("EPUB declares vertical-rl (tategaki) writing mode")
+        || raw.starts_with("HTML file declares vertical-rl (tategaki) writing mode")
+        || raw.starts_with("manuscript declares vertical-rl (tategaki) writing mode")
+    {
         return Some(WarningDetail::VerticalWritingFallback {
             right_bound: raw.contains("with right-bound page progression"),
         });
@@ -1853,7 +2163,9 @@ fn parse_general_detail(raw: &str) -> Option<WarningDetail> {
     ) {
         return Some(WarningDetail::EpubRtlDirectionConflict);
     }
-    if let Some(rest) = raw.strip_prefix("EPUB metadata title was overly long (")
+    if let Some(rest) = raw
+        .strip_prefix("EPUB metadata title was overly long (")
+        .or_else(|| raw.strip_prefix("manuscript title was overly long ("))
         && let Some((original_len, after_orig)) = parse_leading_usize(rest)
         && let Some(after_trunc) = after_orig.strip_prefix(" chars) and was truncated to ")
         && let Some((max_len, _)) = parse_leading_usize(after_trunc)
@@ -1967,7 +2279,7 @@ mod tests {
             (
                 "trim_marks is enabled, bad.xhtml: missing image 'fig.png' not found in EPUB archive",
                 WarningCode::General,
-                WarningDetail::EpubMissingImage {
+                WarningDetail::ImportMissingImage {
                     path: "trim_marks is enabled, bad.xhtml".into(),
                     image_path: "fig.png".into(),
                 },
@@ -2106,6 +2418,7 @@ mod tests {
                 detail: Some(WarningDetail::LeadingBlanksVersoStart {
                     leading_blank_pages: 3,
                 }),
+                source_file: None,
             }
         );
 
@@ -2382,5 +2695,136 @@ mod tests {
             "negative zero leaked into message: {}",
             neg_zero.message
         );
+    }
+
+    #[test]
+    fn import_image_warning_details_preserve_legacy_epub_wire_aliases() {
+        let legacy_remote: WarningDetail = serde_json::from_str(
+            r#"{"kind":"epub_remote_image_omitted","path":"ch1.xhtml","url":"https://example.test/a.png"}"#,
+        )
+        .expect("legacy epub_remote_image_omitted alias must deserialize");
+        assert_eq!(
+            legacy_remote,
+            WarningDetail::ImportRemoteImageOmitted {
+                path: "ch1.xhtml".into(),
+                url: "https://example.test/a.png".into(),
+            }
+        );
+        let wire_remote = serde_json::to_string(&legacy_remote).unwrap();
+        assert!(wire_remote.contains(r#""kind":"import_remote_image_omitted""#));
+
+        let legacy_missing: WarningDetail = serde_json::from_str(
+            r#"{"kind":"epub_missing_image","path":"ch1.xhtml","image_path":"img/a.png"}"#,
+        )
+        .expect("legacy epub_missing_image alias must deserialize");
+        assert_eq!(
+            legacy_missing,
+            WarningDetail::ImportMissingImage {
+                path: "ch1.xhtml".into(),
+                image_path: "img/a.png".into(),
+            }
+        );
+        let wire_missing = serde_json::to_string(&legacy_missing).unwrap();
+        assert!(wire_missing.contains(r#""kind":"import_missing_image""#));
+
+        // Core diagnostic prose must never name a UI surface (W4C-16).
+        let local_img = StructuredWarning::markdown_local_image_omitted("plate.png".into());
+        assert!(!local_img.message.contains("Illustrations Studio"));
+
+        // Mirror parity test: every import-emitted `WarningDetail` variant must round-trip cleanly
+        // through `Work`'s zero-Value/zero-Content lenient deserializer (`model/work.rs`).
+        let all_import_details = vec![
+            WarningDetail::EpubDrmDetected,
+            WarningDetail::EpubDuplicateArchiveEntry {
+                entry: "OEBPS/ch1.xhtml".into(),
+            },
+            WarningDetail::EpubLegacyEncoding {
+                path: "ch1.xhtml".into(),
+            },
+            WarningDetail::EpubDuplicateSpineItem { idref: "c1".into() },
+            WarningDetail::EpubMissingSpineFile {
+                path: "missing.xhtml".into(),
+            },
+            WarningDetail::EpubLanguageMismatch {
+                opf_lang: "en".into(),
+                xhtml_lang: "fr".into(),
+            },
+            WarningDetail::EpubRtlDirectionConflict,
+            WarningDetail::EpubTitleTruncated {
+                original_len: 600,
+                max_len: 500,
+            },
+            WarningDetail::EpubUnrecognizedDirection {
+                value: "sideways".into(),
+            },
+            WarningDetail::EpubUnrecognizedWritingMode {
+                value: "vertical-lr".into(),
+            },
+            WarningDetail::EpubMalformedDataImage {
+                path: "ch1.md".into(),
+            },
+            WarningDetail::ImportRemoteImageOmitted {
+                path: "ch1.md".into(),
+                url: "https://example.test/a.png".into(),
+            },
+            WarningDetail::ImportMissingImage {
+                path: "ch1.html".into(),
+                image_path: "./img.png".into(),
+            },
+            WarningDetail::MarkdownLocalImageOmitted {
+                path: "./plate.png".into(),
+            },
+            WarningDetail::MarkdownLinksStripped { count: 4 },
+            WarningDetail::MarkdownNestedListsFlattened { count: 2 },
+            WarningDetail::MarkdownCodeBlocksFlattened { count: 1 },
+            WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
+            WarningDetail::MarkdownUnresolvedFootnote {
+                label: "fn1".into(),
+            },
+            WarningDetail::MarkdownMalformedFrontmatter,
+            WarningDetail::MarkdownComplexTableTruncated {
+                original_columns: 100,
+                max_columns: 64,
+            },
+            WarningDetail::ImportNoHeadingsSingleChapter {
+                format: SourceFormat::Html,
+            },
+            WarningDetail::ImportStructureSummary {
+                format: SourceFormat::Markdown,
+                split_rule: ImportSplitRule::MarkdownPartsAndChapters,
+                part_count: 2,
+                chapter_count: 8,
+            },
+            WarningDetail::EpubRemoteSpineItemOmitted {
+                idref: "ext".into(),
+                url: "https://example.test/ext.xhtml".into(),
+            },
+            WarningDetail::EpubComplexCssBudgetReached {
+                path: "ch1.xhtml".into(),
+            },
+            WarningDetail::EpubCssRuleLimitReached {
+                path: "style.css".into(),
+            },
+            WarningDetail::EpubWarningsOmitted { count: 12 },
+            WarningDetail::VerticalWritingFallback { right_bound: true },
+        ];
+        let mut work = crate::model::Work::default();
+        for (idx, det) in all_import_details.iter().enumerate() {
+            work.structured_import_warnings.push(StructuredWarning::new(
+                WarningCode::General,
+                format!("warn {idx}"),
+                Some(det.clone()),
+            ));
+        }
+        let json = serde_json::to_string(&work).unwrap();
+        let roundtripped: crate::model::Work = serde_json::from_str(&json).unwrap();
+        let got: Vec<Option<WarningDetail>> = roundtripped
+            .structured_import_warnings
+            .into_iter()
+            .map(|w| w.detail)
+            .collect();
+        let expected: Vec<Option<WarningDetail>> =
+            all_import_details.into_iter().map(Some).collect();
+        assert_eq!(got, expected);
     }
 }

@@ -11,6 +11,7 @@ import {
 } from '@/ui/icons';
 import { type RefObject } from 'react';
 import { useI18n } from '@/i18n';
+import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 
@@ -44,7 +45,7 @@ export function FileImportInputs({
       <input
         ref={epubRef}
         type="file"
-        accept=".epub,application/epub+zip"
+        accept={MANUSCRIPT_ACCEPT}
         tabIndex={-1}
         aria-label={t('file.importEpub')}
         className="q-sr-only"

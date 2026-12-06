@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::warning_classify::{ImportSplitRule, StructuredWarning, WarningCode, WarningDetail};
+
 use super::layout::{PageDirection, SourceWritingMode};
 
 /// Stable identifier for a node in the literary hierarchy.
@@ -568,12 +570,737 @@ impl LiteraryNode {
     }
 }
 
+/// Origin literary format of a [`Work`]. Stored inside `Work` (not on top-level `.quire`
+/// `ImportManifest`) so `SourceKind` stays binary (`epub` | `pdf`) on the wire (`OD-7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFormat {
+    Epub,
+    Docx,
+    Markdown,
+    PlainText,
+    Html,
+    Combined,
+}
+
+fn skip_seq<'de, A: serde::de::SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn skip_map<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map
+        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+        .is_some()
+    {}
+    Ok(())
+}
+
+fn deserialize_lenient_source_format<'de, D>(
+    deserializer: D,
+) -> Result<Option<SourceFormat>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(LenientOptString::deserialize(deserializer)?
+        .0
+        .and_then(|s| {
+            SourceFormat::deserialize(
+                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&s),
+            )
+            .ok()
+        }))
+}
+
+struct LenientOptString(Option<String>);
+
+impl<'de> Deserialize<'de> for LenientOptString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientOptString;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LenientOptString(Some(v.to_string())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LenientOptString(Some(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(LenientOptString(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_seq(seq)?;
+                Ok(LenientOptString(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_map(map)?;
+                Ok(LenientOptString(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LenientOptUsize(Option<usize>);
+
+impl<'de> Deserialize<'de> for LenientOptUsize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientOptUsize;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional non-negative integer")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(usize::try_from(v).ok()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(usize::try_from(v).ok()))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_seq(seq)?;
+                Ok(LenientOptUsize(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_map(map)?;
+                Ok(LenientOptUsize(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct LenientOptBool(Option<bool>);
+
+impl<'de> Deserialize<'de> for LenientOptBool {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientOptBool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional boolean")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(Some(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(LenientOptBool(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_seq(seq)?;
+                Ok(LenientOptBool(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_map(map)?;
+                Ok(LenientOptBool(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// Zero-`serde_json::Value` and zero-`serde::Content` streaming deserializer for import
+/// `WarningDetail` payloads stored inside `Work.structured_import_warnings`.
+///
+/// Unknown future variants or mismatched field types deserialize cleanly to `None` without
+/// pulling the 60+-variant internally-tagged `WarningDetail::deserialize` into `quire-wasm` (`L8`).
+// mirrors crates/quire-core/src/warning_classify.rs (import WarningDetail variants)
+struct LenientImportWarningDetail(Option<WarningDetail>);
+
+impl<'de> Deserialize<'de> for LenientImportWarningDetail {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum Field {
+            Kind,
+            Entry,
+            Path,
+            Idref,
+            OpfLang,
+            XhtmlLang,
+            OriginalLen,
+            MaxLen,
+            Value,
+            Url,
+            ImagePath,
+            Count,
+            Label,
+            OriginalColumns,
+            MaxColumns,
+            Format,
+            SplitRule,
+            PartCount,
+            ChapterCount,
+            RightBound,
+            Other,
+        }
+
+        impl<'de> Deserialize<'de> for Field {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct Fv;
+                impl serde::de::Visitor<'_> for Fv {
+                    type Value = Field;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a warning detail field name")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "kind" => Field::Kind,
+                            "entry" => Field::Entry,
+                            "path" => Field::Path,
+                            "idref" => Field::Idref,
+                            "opf_lang" => Field::OpfLang,
+                            "xhtml_lang" => Field::XhtmlLang,
+                            "original_len" => Field::OriginalLen,
+                            "max_len" => Field::MaxLen,
+                            "value" => Field::Value,
+                            "url" => Field::Url,
+                            "image_path" => Field::ImagePath,
+                            "count" => Field::Count,
+                            "label" => Field::Label,
+                            "original_columns" => Field::OriginalColumns,
+                            "max_columns" => Field::MaxColumns,
+                            "format" => Field::Format,
+                            "split_rule" => Field::SplitRule,
+                            "part_count" => Field::PartCount,
+                            "chapter_count" => Field::ChapterCount,
+                            "right_bound" => Field::RightBound,
+                            _ => Field::Other,
+                        })
+                    }
+                }
+                d.deserialize_identifier(Fv)
+            }
+        }
+
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientImportWarningDetail;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional warning detail object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut kind: Option<String> = None;
+                let mut entry: Option<String> = None;
+                let mut path: Option<String> = None;
+                let mut idref: Option<String> = None;
+                let mut opf_lang: Option<String> = None;
+                let mut xhtml_lang: Option<String> = None;
+                let mut original_len: Option<usize> = None;
+                let mut max_len: Option<usize> = None;
+                let mut value: Option<String> = None;
+                let mut url: Option<String> = None;
+                let mut image_path: Option<String> = None;
+                let mut count: Option<usize> = None;
+                let mut label: Option<String> = None;
+                let mut original_columns: Option<usize> = None;
+                let mut max_columns: Option<usize> = None;
+                let mut format: Option<SourceFormat> = None;
+                let mut split_rule: Option<ImportSplitRule> = None;
+                let mut part_count: Option<usize> = None;
+                let mut chapter_count: Option<usize> = None;
+                let mut right_bound: Option<bool> = None;
+
+                while let Some(field) = map.next_key::<Field>()? {
+                    match field {
+                        Field::Kind => kind = map.next_value::<LenientOptString>()?.0,
+                        Field::Entry => entry = map.next_value::<LenientOptString>()?.0,
+                        Field::Path => path = map.next_value::<LenientOptString>()?.0,
+                        Field::Idref => idref = map.next_value::<LenientOptString>()?.0,
+                        Field::OpfLang => opf_lang = map.next_value::<LenientOptString>()?.0,
+                        Field::XhtmlLang => xhtml_lang = map.next_value::<LenientOptString>()?.0,
+                        Field::OriginalLen => {
+                            original_len = map.next_value::<LenientOptUsize>()?.0;
+                        }
+                        Field::MaxLen => max_len = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Value => value = map.next_value::<LenientOptString>()?.0,
+                        Field::Url => url = map.next_value::<LenientOptString>()?.0,
+                        Field::ImagePath => image_path = map.next_value::<LenientOptString>()?.0,
+                        Field::Count => count = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Label => label = map.next_value::<LenientOptString>()?.0,
+                        Field::OriginalColumns => {
+                            original_columns = map.next_value::<LenientOptUsize>()?.0;
+                        }
+                        Field::MaxColumns => max_columns = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Format => {
+                            format = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                                SourceFormat::deserialize(serde::de::value::StrDeserializer::<
+                                    serde::de::value::Error,
+                                >::new(&s))
+                                .ok()
+                            });
+                        }
+                        Field::SplitRule => {
+                            split_rule = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                                ImportSplitRule::deserialize(serde::de::value::StrDeserializer::<
+                                    serde::de::value::Error,
+                                >::new(
+                                    &s
+                                ))
+                                .ok()
+                            });
+                        }
+                        Field::PartCount => part_count = map.next_value::<LenientOptUsize>()?.0,
+                        Field::ChapterCount => {
+                            chapter_count = map.next_value::<LenientOptUsize>()?.0;
+                        }
+                        Field::RightBound => right_bound = map.next_value::<LenientOptBool>()?.0,
+                        Field::Other => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let detail = match kind.as_deref() {
+                    Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
+                    Some("epub_duplicate_archive_entry") => {
+                        entry.map(|entry| WarningDetail::EpubDuplicateArchiveEntry { entry })
+                    }
+                    Some("epub_legacy_encoding") => {
+                        path.map(|path| WarningDetail::EpubLegacyEncoding { path })
+                    }
+                    Some("epub_duplicate_spine_item") => {
+                        idref.map(|idref| WarningDetail::EpubDuplicateSpineItem { idref })
+                    }
+                    Some("epub_missing_spine_file") => {
+                        path.map(|path| WarningDetail::EpubMissingSpineFile { path })
+                    }
+                    Some("epub_language_mismatch") => {
+                        opf_lang.zip(xhtml_lang).map(|(opf_lang, xhtml_lang)| {
+                            WarningDetail::EpubLanguageMismatch {
+                                opf_lang,
+                                xhtml_lang,
+                            }
+                        })
+                    }
+                    Some("epub_rtl_direction_conflict") => {
+                        Some(WarningDetail::EpubRtlDirectionConflict)
+                    }
+                    Some("epub_title_truncated") => {
+                        original_len.zip(max_len).map(|(original_len, max_len)| {
+                            WarningDetail::EpubTitleTruncated {
+                                original_len,
+                                max_len,
+                            }
+                        })
+                    }
+                    Some("epub_unrecognized_direction") => {
+                        value.map(|value| WarningDetail::EpubUnrecognizedDirection { value })
+                    }
+                    Some("epub_unrecognized_writing_mode") => {
+                        value.map(|value| WarningDetail::EpubUnrecognizedWritingMode { value })
+                    }
+                    Some("epub_malformed_data_image") => {
+                        path.map(|path| WarningDetail::EpubMalformedDataImage { path })
+                    }
+                    Some("import_remote_image_omitted" | "epub_remote_image_omitted") => path
+                        .zip(url)
+                        .map(|(path, url)| WarningDetail::ImportRemoteImageOmitted { path, url }),
+                    Some("import_missing_image" | "epub_missing_image") => {
+                        path.zip(image_path).map(|(path, image_path)| {
+                            WarningDetail::ImportMissingImage { path, image_path }
+                        })
+                    }
+                    Some("markdown_local_image_omitted") => {
+                        path.map(|path| WarningDetail::MarkdownLocalImageOmitted { path })
+                    }
+                    Some("markdown_links_stripped") => {
+                        count.map(|count| WarningDetail::MarkdownLinksStripped { count })
+                    }
+                    Some("markdown_nested_lists_flattened") => {
+                        count.map(|count| WarningDetail::MarkdownNestedListsFlattened { count })
+                    }
+                    Some("markdown_code_blocks_flattened") => {
+                        count.map(|count| WarningDetail::MarkdownCodeBlocksFlattened { count })
+                    }
+                    Some("markdown_strikethrough_flattened") => {
+                        count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })
+                    }
+                    Some("markdown_unresolved_footnote") => {
+                        label.map(|label| WarningDetail::MarkdownUnresolvedFootnote { label })
+                    }
+                    Some("markdown_malformed_frontmatter") => {
+                        Some(WarningDetail::MarkdownMalformedFrontmatter)
+                    }
+                    Some("markdown_complex_table_truncated") => original_columns
+                        .zip(max_columns)
+                        .map(|(original_columns, max_columns)| {
+                            WarningDetail::MarkdownComplexTableTruncated {
+                                original_columns,
+                                max_columns,
+                            }
+                        }),
+                    Some("import_no_headings_single_chapter") => {
+                        format.map(|format| WarningDetail::ImportNoHeadingsSingleChapter { format })
+                    }
+                    Some("import_structure_summary") => {
+                        match (format, split_rule, part_count, chapter_count) {
+                            (
+                                Some(format),
+                                Some(split_rule),
+                                Some(part_count),
+                                Some(chapter_count),
+                            ) => Some(WarningDetail::ImportStructureSummary {
+                                format,
+                                split_rule,
+                                part_count,
+                                chapter_count,
+                            }),
+                            _ => None,
+                        }
+                    }
+                    Some("epub_remote_spine_item_omitted") => idref.zip(url).map(|(idref, url)| {
+                        WarningDetail::EpubRemoteSpineItemOmitted { idref, url }
+                    }),
+                    Some("epub_complex_css_budget_reached") => {
+                        path.map(|path| WarningDetail::EpubComplexCssBudgetReached { path })
+                    }
+                    Some("epub_css_rule_limit_reached") => {
+                        path.map(|path| WarningDetail::EpubCssRuleLimitReached { path })
+                    }
+                    Some("epub_warnings_omitted") => {
+                        count.map(|count| WarningDetail::EpubWarningsOmitted { count })
+                    }
+                    Some("vertical_writing_fallback") => right_bound
+                        .map(|right_bound| WarningDetail::VerticalWritingFallback { right_bound }),
+                    _ => None,
+                };
+                Ok(LenientImportWarningDetail(detail))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(LenientImportWarningDetail(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_seq(seq)?;
+                Ok(LenientImportWarningDetail(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum WarningField {
+    Code,
+    Message,
+    Detail,
+    SourceFile,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for WarningField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = WarningField;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a StructuredWarning field name")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "code" => WarningField::Code,
+                    "message" => WarningField::Message,
+                    "detail" => WarningField::Detail,
+                    "source_file" => WarningField::SourceFile,
+                    _ => WarningField::Other,
+                })
+            }
+        }
+        deserializer.deserialize_identifier(V)
+    }
+}
+
+struct LenientStructuredWarning(Option<StructuredWarning>);
+
+impl<'de> Deserialize<'de> for LenientStructuredWarning {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = LenientStructuredWarning;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a structured warning object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut code: Option<WarningCode> = None;
+                let mut message: Option<String> = None;
+                let mut detail: Option<WarningDetail> = None;
+                let mut source_file: Option<String> = None;
+                while let Some(field) = map.next_key::<WarningField>()? {
+                    match field {
+                        WarningField::Code => {
+                            code = Some(
+                                map.next_value::<LenientOptString>()?
+                                    .0
+                                    .and_then(|s| {
+                                        WarningCode::deserialize(
+                                            serde::de::value::StrDeserializer::<
+                                                serde::de::value::Error,
+                                            >::new(&s),
+                                        )
+                                        .ok()
+                                    })
+                                    .unwrap_or(WarningCode::General),
+                            );
+                        }
+                        WarningField::Message => {
+                            message = map.next_value::<LenientOptString>()?.0;
+                        }
+                        WarningField::Detail => {
+                            detail = map.next_value::<LenientImportWarningDetail>()?.0;
+                        }
+                        WarningField::SourceFile => {
+                            source_file = map.next_value::<LenientOptString>()?.0;
+                        }
+                        WarningField::Other => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(LenientStructuredWarning(message.map(|msg| {
+                    StructuredWarning {
+                        code: code.unwrap_or(WarningCode::General),
+                        message: msg,
+                        detail,
+                        source_file,
+                    }
+                })))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(LenientStructuredWarning(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                skip_seq(seq)?;
+                Ok(LenientStructuredWarning(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn deserialize_lenient_warnings<'de, D>(deserializer: D) -> Result<Vec<StructuredWarning>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct WarningsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for WarningsVisitor {
+        type Value = Vec<StructuredWarning>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a sequence of structured warnings")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(entry) = seq.next_element::<LenientStructuredWarning>()? {
+                if let Some(warn) = entry.0 {
+                    out.push(warn);
+                }
+            }
+            Ok(out)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            skip_map(map)?;
+            Ok(Vec::new())
+        }
+    }
+
+    deserializer.deserialize_any(WarningsVisitor)
+}
+
 /// Canonical, format-agnostic literary work produced by any `Importer`.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Work {
     pub metadata: WorkMetadata,
     pub tree: Vec<LiteraryNode>,
     pub assets: AssetStore,
+    /// Origin literary format (`epub`, `docx`, `markdown`, `plain_text`, `html`, `combined`).
+    /// Unknown future variants deserialize leniently as `None` for forward `.quire` compatibility.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_source_format"
+    )]
+    pub source_format: Option<SourceFormat>,
     /// Page progression direction declared in source metadata (e.g. EPUB OPF `<spine page-progression-direction>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_page_direction: Option<PageDirection>,
@@ -587,6 +1314,14 @@ pub struct Work {
     /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
+    /// Typed non-fatal warnings recorded during source ingestion (`OD-9`).
+    /// Unknown future `WarningDetail` or `WarningCode` variants deserialize leniently.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_warnings"
+    )]
+    pub structured_import_warnings: Vec<StructuredWarning>,
     /// Monotonic high-water mark for newly allocated container/node IDs so ungrouped IDs are
     /// never reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -594,6 +1329,13 @@ pub struct Work {
 }
 
 impl Work {
+    /// Attaches drained import warnings onto `self`, keeping both typed
+    /// `structured_import_warnings` and legacy `import_warnings` synchronized.
+    pub fn attach_import_warnings(&mut self, log: crate::importer::budget::ImportWarningLog) {
+        let structured = log.into_structured_vec();
+        self.import_warnings = structured.iter().map(|w| w.message.clone()).collect();
+        self.structured_import_warnings = structured;
+    }
     /// Returns the effective language tag, preferring content-detected language when it overrides
     /// missing or misdeclared package metadata.
     pub fn effective_language(&self) -> Option<&str> {

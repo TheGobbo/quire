@@ -13,27 +13,26 @@
 //!   block, heading, TOC anchor outside cells, `</body>`, or EOF.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 
 use quire_core::importer::ImportError;
+use quire_core::importer::budget::{
+    ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, short_path,
+};
 use quire_core::importer::postprocess::{
     collapse_ws, is_text_scene_break, looks_like_section_heading, normalize_inlines,
     path_has_cover_token, strip_leading_list_bullet,
 };
+use quire_core::importer::zip_io::{file_stem, resolve_href};
 use quire_core::model::{Block, Inline, SourceWritingMode, TextDirection};
 
-use crate::budget::{
-    ImportContentBudget, ImportWarningLog, MAX_EPUB_PATH_BYTES, format_xml_error, short_path,
-};
 use crate::css::{
     CssAlignRules, OriginAllocator, OriginId, css_declares_vertical_rl, css_rule_limit_warning,
     parse_css_align_rules, parse_inline_style_direction,
 };
-use crate::opf::{attr_value, inspect_writing_mode_meta, local_name};
-use crate::zip_io::{file_stem, resolve_href};
+use crate::opf::{attr_value, format_xml_error, inspect_writing_mode_meta, local_name};
 
 use super::align::{
     AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack, MAX_ANCESTOR_DEPTH,
@@ -41,8 +40,8 @@ use super::align::{
     sync_origins,
 };
 use super::figures::{
-    FigureCaption, FigureState, ImageImporter, attach_figure_caption, is_figure_caption,
-    is_figure_container,
+    FigureCaption, FigureState, ImageImporter, ImageSource, attach_figure_caption,
+    is_figure_caption, is_figure_container,
 };
 use super::footnotes::{
     FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor, strip_leading_note_marker,
@@ -50,8 +49,8 @@ use super::footnotes::{
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
     has_cover_token, is_applicable_style_media, is_block_container_tag, is_body_content_tag,
-    is_hidden_element, is_html_void_tag, is_skipped_tag, is_svg_metadata_tag,
-    pg_boilerplate_section_title,
+    is_explicit_frontmatter_container, is_hidden_element, is_html_void_tag, is_skipped_tag,
+    is_svg_metadata_tag, pg_boilerplate_section_title,
 };
 use super::{BlockAlignOrigin, ParsedSection, XhtmlDocMeta, push_entity_ref, push_styled_text};
 
@@ -62,24 +61,25 @@ const MAX_HTML_TITLE_BYTES: usize = 16 * 1024;
 const MAX_NOTEREF_LABEL_BYTES: usize = 64;
 
 /// Per-file inputs that stay fixed for the whole parse.
-pub(super) struct SectionInput<'a> {
-    pub(super) source_path: &'a str,
-    pub(super) file_dir: &'a str,
-    pub(super) default_title: &'a str,
-    pub(super) fragment_splits: Option<&'a HashMap<&'a str, &'a str>>,
+pub(super) struct SectionInput<'b> {
+    pub(super) source_path: &'b str,
+    pub(super) file_dir: &'b str,
+    pub(super) default_title: &'b str,
+    pub(super) fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
     pub(super) allow_leading_continuation: bool,
-    pub(super) manifest_css_rules: &'a CssAlignRules,
+    pub(super) isolate_preface_container: bool,
+    pub(super) manifest_css_rules: &'b CssAlignRules,
     pub(super) book_is_rtl: bool,
 }
 
 /// Streaming state machine that turns one XHTML document into `ParsedSection`s.
-pub(super) struct SectionParser<'a, R> {
-    input: SectionInput<'a>,
-    images: ImageImporter<'a, R>,
-    origin_alloc: &'a mut OriginAllocator,
-    shared_css_cache: &'a mut ComplexCssRuleCache,
-    content_budget: &'a mut ImportContentBudget,
-    import_warnings: &'a mut ImportWarningLog,
+pub(super) struct SectionParser<'b, 'a> {
+    input: SectionInput<'b>,
+    images: ImageImporter<'b, 'a>,
+    origin_alloc: &'b mut OriginAllocator,
+    shared_css_cache: &'b mut ComplexCssRuleCache,
+    content_budget: &'b mut ImportContentBudget,
+    import_warnings: &'b mut ImportWarningLog,
     footnote_defs: HashMap<String, FootnoteDef>,
     unclosed_tables: HashSet<u64>,
     referenced_footnotes: HashSet<String>,
@@ -115,6 +115,10 @@ pub(super) struct SectionParser<'a, R> {
     pg_boilerplate_is_header: bool,
     after_pg_header: bool,
     saw_pg_footer: bool,
+    preface_tags: Vec<String>,
+    preface_overflow: usize,
+    saw_preface: bool,
+    cur_is_explicit_frontmatter: bool,
     active_link_href: Option<String>,
     link_depth: usize,
     in_blockquote: bool,
@@ -177,15 +181,15 @@ pub(super) struct SectionParser<'a, R> {
     ruby: RubyState,
 }
 
-impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
+impl<'b, 'a> SectionParser<'b, 'a> {
     pub(super) fn new(
-        input: SectionInput<'a>,
-        images: ImageImporter<'a, R>,
+        input: SectionInput<'b>,
+        images: ImageImporter<'b, 'a>,
         prescan: XhtmlPrescan,
-        origin_alloc: &'a mut OriginAllocator,
-        shared_css_cache: &'a mut ComplexCssRuleCache,
-        content_budget: &'a mut ImportContentBudget,
-        import_warnings: &'a mut ImportWarningLog,
+        origin_alloc: &'b mut OriginAllocator,
+        shared_css_cache: &'b mut ComplexCssRuleCache,
+        content_budget: &'b mut ImportContentBudget,
+        import_warnings: &'b mut ImportWarningLog,
     ) -> Self {
         // Only treat blocks preceding the first fragment anchor as a continuation of the previous
         // chapter when the file has no unfragmented TOC entry of its own and a previous chapter exists.
@@ -239,6 +243,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             pg_boilerplate_is_header: false,
             after_pg_header: false,
             saw_pg_footer: false,
+            preface_tags: Vec::new(),
+            preface_overflow: 0,
+            saw_preface: false,
+            cur_is_explicit_frontmatter: false,
             active_link_href: None,
             link_depth: 0,
             in_blockquote: false,
@@ -461,6 +469,27 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.open_pg_boilerplate(&tag, pg_title)?;
         }
 
+        // Isolate explicit standalone-HTML frontmatter wrappers (`<div id="preface">`,
+        // `<div class="preface">`, `<section epub:type="frontmatter">`) ahead of chapters so
+        // lengthy AO3 tag/summary prefaces stay `NodeKind::FrontMatter` cleanly.
+        if self.input.isolate_preface_container && self.pg_boilerplate_tags.is_empty() {
+            if !self.preface_tags.is_empty() {
+                if !is_void {
+                    if self.preface_tags.len() >= MAX_ANCESTOR_DEPTH {
+                        self.preface_overflow += 1;
+                    } else {
+                        self.preface_tags.push(tag.clone());
+                    }
+                }
+            } else if !self.saw_preface
+                && self.sections.is_empty()
+                && !is_void
+                && is_explicit_frontmatter_container(&tag, e)
+            {
+                self.open_preface_container(&tag)?;
+            }
+        }
+
         // The table ends before the anchor splits the section, so an unclosed table stays in the
         // chapter it belongs to.
         self.track_table_scope(&tag, is_void)?;
@@ -645,6 +674,11 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                     return Ok(());
                 }
             }
+            "dt" | "dd" if self.table_depth == 0 => {
+                if !self.in_list_item {
+                    self.flush_text_block()?;
+                }
+            }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
                 self.flush_text_block()?;
                 self.flush_list()?;
@@ -741,6 +775,11 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.cur_row.push(Vec::new());
             }
             "br" => self.push_line_break()?,
+            "dt" | "dd" if self.table_depth == 0 => {
+                if !self.in_list_item {
+                    self.flush_text_block()?;
+                }
+            }
             "hr" if self.table_depth == 0 => self.push_scene_break()?,
             "img" | "image" => self.push_image(e)?,
             _ => {}
@@ -887,6 +926,11 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                     self.flush_text_block()?;
                 }
             }
+            "dt" | "dd" if self.table_depth == 0 => {
+                if !self.in_list_item {
+                    self.flush_text_block()?;
+                }
+            }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
                 self.flush_text_block()?;
             }
@@ -944,6 +988,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
 
         self.track_figure_end()?;
+        self.track_preface_end(&tag)?;
         self.track_pg_boilerplate_end(&tag)
     }
 
@@ -960,6 +1005,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
         self.append_unreferenced_footnotes()?;
         self.strip_lightbox_back_link();
+        let cleaned_html_title = collapse_ws(&self.html_title);
+        if !cleaned_html_title.is_empty() {
+            self.doc_meta.title = Some(cleaned_html_title);
+        }
         let used_html_title_fallback = self.resolve_final_title();
 
         if !self.cur_blocks.is_empty() || (!self.cur_title.is_empty() && !self.after_pg_header) {
@@ -970,6 +1019,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 align_origins: std::mem::take(&mut self.cur_origins),
                 is_continuation: self.cur_is_continuation,
                 is_lightbox_wrapper: self.is_lightbox_wrapper,
+                is_explicit_frontmatter: self.cur_is_explicit_frontmatter,
                 used_html_title_fallback,
             };
             self.push_section(section)?;
@@ -988,6 +1038,18 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         );
         if meta_mode == Some(SourceWritingMode::VerticalRl) {
             self.doc_meta.has_vertical_style = true;
+        }
+        if self.doc_meta.authors.len() < 64
+            && let Some(name) = attr_value(e, "name")
+            && (name.trim().eq_ignore_ascii_case("author")
+                || name.trim().eq_ignore_ascii_case("dc.creator"))
+            && let Some(content) = attr_value(e, "content")
+        {
+            let author = collapse_ws(&content);
+            if !author.is_empty() && author.len() <= 512 && !self.doc_meta.authors.contains(&author)
+            {
+                self.doc_meta.authors.push(author);
+            }
         }
     }
 
@@ -1077,9 +1139,68 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             align_origins: std::mem::take(&mut self.cur_origins),
             is_continuation,
             is_lightbox_wrapper: false,
+            is_explicit_frontmatter: std::mem::take(&mut self.cur_is_explicit_frontmatter),
             used_html_title_fallback: false,
         };
         self.push_section(section)
+    }
+
+    fn open_preface_container(&mut self, tag: &str) -> Result<(), ImportError> {
+        self.flush_text_block()?;
+        self.flush_list()?;
+        self.flush_table()?;
+        if !self.cur_blocks.is_empty() {
+            let title = if self.cur_title.is_empty() {
+                "Preface".to_string()
+            } else {
+                std::mem::take(&mut self.cur_title)
+            };
+            self.cur_is_explicit_frontmatter = true;
+            self.close_section(title, false)?;
+        }
+        self.cur_title = "Preface".to_string();
+        self.cur_is_continuation = false;
+        self.cur_is_explicit_frontmatter = true;
+        self.saw_preface = true;
+        self.preface_tags.clear();
+        self.preface_tags.push(tag.to_string());
+        self.preface_overflow = 0;
+        Ok(())
+    }
+
+    fn track_preface_end(&mut self, tag: &str) -> Result<(), ImportError> {
+        if self.preface_tags.is_empty() {
+            return Ok(());
+        }
+        if self.preface_overflow > 0 {
+            if matches!(tag, "body" | "html") || self.preface_tags.first().is_some_and(|r| r == tag)
+            {
+                self.preface_overflow = 0;
+            } else {
+                self.preface_overflow -= 1;
+                return Ok(());
+            }
+        }
+        if matches!(tag, "body" | "html") {
+            self.preface_tags.clear();
+        } else if let Some(pos) = self.preface_tags.iter().rposition(|t| t == tag) {
+            self.preface_tags.truncate(pos);
+        } else {
+            return Ok(());
+        }
+        if self.preface_tags.is_empty() {
+            self.flush_text_block()?;
+            self.flush_list()?;
+            self.flush_table()?;
+            if !self.cur_blocks.is_empty() {
+                let title = std::mem::take(&mut self.cur_title);
+                self.close_section(title, false)?;
+            }
+            self.cur_title.clear();
+            self.cur_is_continuation = false;
+            self.cur_is_explicit_frontmatter = false;
+        }
+        Ok(())
     }
 
     fn open_pg_boilerplate(
@@ -1470,12 +1591,12 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                         .get(..scheme.len())
                         .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
                 });
-        if !is_non_archive_href {
+        if !is_non_archive_href && let ImageSource::Zip { zip_index, .. } = &self.images.source {
             self.content_budget
                 .add_path_work(self.input.file_dir.len().saturating_add(href.len()).max(1))?;
-            if trimmed_href.len() <= MAX_EPUB_PATH_BYTES * 4 {
+            if trimmed_href.len() <= MAX_IMPORT_PATH_BYTES * 4 {
                 let resolved = resolve_href(self.input.file_dir, trimmed_href);
-                if let Some(actual_entry) = self.images.zip_index.resolve(&resolved) {
+                if let Some(actual_entry) = zip_index.resolve(&resolved) {
                     self.active_link_href = Some(actual_entry.to_string());
                     self.link_depth = 1;
                 }

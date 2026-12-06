@@ -9,7 +9,6 @@ use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::{
     AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
 };
-use quire_core::importer::ImporterRegistry;
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
@@ -17,7 +16,7 @@ use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{
     MemoryProfile, PreviewFormat, extract_fonts_from_zip as core_extract_fonts_from_zip,
 };
-use quire_import_epub::EpubImporter;
+use quire_import_epub::default_importer_registry;
 
 #[wasm_bindgen]
 extern "C" {
@@ -301,7 +300,7 @@ impl WasmQuireSession {
         bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
-        let registry = ImporterRegistry::new().with_importer(EpubImporter);
+        let registry = default_importer_registry();
         let report = self
             .inner
             .import_with_registry(&registry, Some(filename), bytes)
@@ -988,5 +987,14 @@ mod tests {
                 "ImpositionSpec error must name '{expected_field}': {spec_err}"
             );
         }
+    }
+
+    #[test]
+    fn wasm_and_native_importer_registries_advertise_identical_supported_formats() {
+        let registry = default_importer_registry();
+        assert_eq!(
+            registry.supported_formats(),
+            vec!["epub", "html", "md", "txt", "pdf"]
+        );
     }
 }

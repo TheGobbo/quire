@@ -1919,6 +1919,7 @@ dependencies = [
 name = "quire-core"
 version = "2026.11.29"
 dependencies = [
+ "base64 0.22.1",
  "comemo",
  "image",
  "lopdf",
@@ -1932,6 +1933,7 @@ dependencies = [
  "typst-layout",
  "typst-pdf",
  "typst-svg",
+ "unicode-normalization",
  "zip",
 ]
 

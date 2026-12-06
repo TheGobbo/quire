@@ -17,6 +17,29 @@ pub(super) fn pg_boilerplate_section_title(tag: &str, e: &BytesStart<'_>) -> Opt
     }
 }
 
+/// Returns `true` for explicit standalone-HTML front-matter wrappers such as AO3's
+/// `<div id="preface">`, `<div class="preface">`, or `<section epub:type="frontmatter">`.
+pub(super) fn is_explicit_frontmatter_container(tag: &str, e: &BytesStart<'_>) -> bool {
+    if tag == "div" {
+        if attr_value(e, "id")
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("preface"))
+        {
+            return true;
+        }
+        if has_class_token(e, |t| t == "preface") {
+            return true;
+        }
+    }
+    matches!(tag, "section" | "div")
+        && attr_value(e, "type")
+            .or_else(|| attr_value(e, "epub:type"))
+            .is_some_and(|raw| {
+                raw.split_whitespace()
+                    .any(|tok| tok.eq_ignore_ascii_case("frontmatter"))
+            })
+}
+
 pub(super) fn has_class_token(e: &BytesStart<'_>, pred: impl Fn(&str) -> bool) -> bool {
     attr_value(e, "class").is_some_and(|c| {
         c.split_whitespace()

@@ -25,7 +25,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation (W2B-01)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('find-opts.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('find-opts.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().patchEditTool({
       findQuery: 'Word',
@@ -109,7 +109,7 @@ describe('FindOptionsBar & QuickFindBar skip invalidation (W2B-01)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('qf.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('qf.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().openQuickFind();
     store.getState().patchEditTool({

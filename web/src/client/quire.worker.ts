@@ -334,7 +334,7 @@ async function handleCall(
       s.close_project();
       return { value: undefined };
     }
-    case 'importEpub': {
+    case 'importManuscript': {
       const [filename, bytes] = args as [string, Uint8Array];
       const report = JSON.parse(s.import_source_named(filename, bytes));
       replayCustomAssetsIntoProject(s);

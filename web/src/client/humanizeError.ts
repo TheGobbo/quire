@@ -1,8 +1,10 @@
 import {
   QuireError,
   type ImageRole,
+  type ImportSplitRule,
   type ImpositionFormat,
   type MemoryProfile,
+  type SourceFormat,
   type StructuredWarning,
   type WarningDetail,
 } from '@/client/types';
@@ -197,6 +199,44 @@ function archiveCause(raw: string, t: Translate): string | null {
   return null;
 }
 
+function classifyUnsupportedImportFormat(raw: string, t: Translate): string | null {
+  if (/named \.quire|is a \.quire project archive|cannot be imported as a source book/i.test(raw)) {
+    return t('errors.quireAsSource');
+  }
+  if (/macro-enabled \.docm/i.test(raw)) {
+    return t('errors.importDocmUnsupported');
+  }
+  if (/legacy binary \.doc/i.test(raw)) {
+    return t('errors.importDocLegacyUnsupported');
+  }
+  if (/OpenDocument \(\.odt\)/i.test(raw)) {
+    return t('errors.importOdtUnsupported');
+  }
+  if (/Word \(\.docx\) import is not enabled/i.test(raw)) {
+    return t('errors.importDocxNotEnabled');
+  }
+  if (/named \.docx but is an EPUB/i.test(raw)) {
+    return t('errors.importDocxIsEpub');
+  }
+  if (/named \.docx but is not a valid Word/i.test(raw)) {
+    return t('errors.importInvalidDocx');
+  }
+  if (/not valid UTF-8 or UTF-16 text|must be valid UTF-8 or UTF-16/i.test(raw)) {
+    return t('errors.importInvalidTextEncoding');
+  }
+  if (
+    /HTML5 tag soup|misnested or unclosed HTML5|no valid XHTML\/HTML markup|HTML nesting exceeds maximum depth/i.test(
+      raw,
+    )
+  ) {
+    return t('errors.importHtmlTagSoup');
+  }
+  if (/unsupported source format/i.test(raw)) {
+    return t('errors.unsupportedFormat');
+  }
+  return null;
+}
+
 function importCause(raw: string, t: Translate): string {
   if (/DRM-protected|encryption\.xml/i.test(raw)) return t('errors.importCauseDrm');
   if (/exceeds import content limit/i.test(raw)) return t('errors.importCauseContentLimit');
@@ -205,7 +245,7 @@ function importCause(raw: string, t: Translate): string {
     return t('errors.importCauseNotZip');
   }
   if (/container\.xml|OPF|rootfile/i.test(raw)) return t('errors.importCauseMissingPackage');
-  if (/no readable (?:XHTML )?chapters|empty spine/i.test(raw)) {
+  if (/no readable (?:XHTML )?(?:chapters|text|content)|empty spine/i.test(raw)) {
     return t('errors.importCauseNoChapters');
   }
   if (/xml\/html parse error|malformed|roxmltree|quick-xml/i.test(raw)) {
@@ -325,10 +365,8 @@ function classifyByQuireCode(
       return generic(t('errors.pdfImportFailed', { cause: t('errors.inspectDetails') }));
     }
     case 'import_failed': {
-      if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
-        return generic(t('errors.quireAsSource'));
-      }
-      if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
+      const formatErr = classifyUnsupportedImportFormat(raw, t);
+      if (formatErr) return generic(formatErr);
       if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
         return generic(t('errors.emptyFile'));
       }
@@ -349,6 +387,8 @@ function classifyByQuireCode(
       if (/signature_index\s+must\s+be\s*>=\s*1/i.test(raw)) {
         return generic(t('errors.signatureIndexMin'));
       }
+      const formatErr = classifyUnsupportedImportFormat(raw, t);
+      if (formatErr) return generic(formatErr);
       return null;
     }
     default:
@@ -411,7 +451,9 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
   if (m) return generic(t('errors.emptyVolume', { id: m[1] }));
   if (/nothing to undo/i.test(raw)) return generic(t('errors.nothingToUndo'));
   if (/nothing to redo/i.test(raw)) return generic(t('errors.nothingToRedo'));
-  if (/only available for EPUB projects/i.test(raw)) return generic(t('errors.epubOnly'));
+  if (/only available for (?:EPUB|manuscript) projects/i.test(raw)) {
+    return generic(t('errors.epubOnly'));
+  }
   if (ARCHIVE_ERROR_RE.test(raw)) {
     const cause = archiveCause(raw, t);
     return generic(
@@ -427,10 +469,8 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
   if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
     return generic(t('errors.emptyFile'));
   }
-  if (/named \.quire|cannot be imported as a source book/i.test(raw)) {
-    return generic(t('errors.quireAsSource'));
-  }
-  if (/unsupported source format/i.test(raw)) return generic(t('errors.unsupportedFormat'));
+  const formatErr = classifyUnsupportedImportFormat(raw, t);
+  if (formatErr) return generic(formatErr);
   if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
   if (/book contains no illustrations to export/i.test(raw)) {
     return generic(t('errors.noIllustrations'));
@@ -615,6 +655,45 @@ function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
     case 'illustration':
       return t('images.actions');
   }
+}
+
+/** Localized display name for a detected manuscript source format. */
+export function formatSourceFormatLabel(format: SourceFormat, t: Translate): string {
+  switch (format) {
+    case 'epub':
+      return t('import.format.epub');
+    case 'docx':
+      return t('import.format.docx');
+    case 'markdown':
+      return t('import.format.markdown');
+    case 'plain_text':
+      return t('import.format.plain_text');
+    case 'html':
+      return t('import.format.html');
+    case 'combined':
+      return t('import.format.combined');
+  }
+  const _exhaustive: never = format;
+  return String(_exhaustive);
+}
+
+function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
+  switch (rule) {
+    case 'single_chapter':
+      return t('import.splitRule.single_chapter');
+    case 'markdown_parts_and_chapters':
+      return t('import.splitRule.markdown_parts_and_chapters');
+    case 'markdown_h1_chapters':
+      return t('import.splitRule.markdown_h1_chapters');
+    case 'markdown_h2_chapters':
+      return t('import.splitRule.markdown_h2_chapters');
+    case 'plain_text_hash_headings':
+      return t('import.splitRule.plain_text_hash_headings');
+    case 'html_headings':
+      return t('import.splitRule.html_headings');
+  }
+  const _exhaustive: never = rule;
+  return String(_exhaustive);
 }
 
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
@@ -846,10 +925,53 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubUnrecognizedWritingMode', { value: detail.value });
     case 'epub_malformed_data_image':
       return t('warn.epubMalformedDataImage', { path: detail.path });
-    case 'epub_remote_image_omitted':
+    case 'import_remote_image_omitted':
       return t('warn.epubRemoteImageOmitted', { path: detail.path, url: detail.url });
-    case 'epub_missing_image':
+    case 'import_missing_image':
       return t('warn.epubMissingImage', { path: detail.path, image: detail.image_path });
+    case 'markdown_local_image_omitted':
+      return t('warn.markdownLocalImageOmitted', { path: detail.path });
+    case 'markdown_links_stripped':
+      return tp('warn.markdownLinksStripped', detail.count, { count: fi(detail.count) });
+    case 'markdown_nested_lists_flattened':
+      return tp('warn.markdownNestedListsFlattened', detail.count, { count: fi(detail.count) });
+    case 'markdown_code_blocks_flattened':
+      return tp('warn.markdownCodeBlocksFlattened', detail.count, { count: fi(detail.count) });
+    case 'markdown_strikethrough_flattened':
+      return tp('warn.markdownStrikethroughFlattened', detail.count, { count: fi(detail.count) });
+    case 'markdown_unresolved_footnote':
+      return t('warn.markdownUnresolvedFootnote', { label: detail.label });
+    case 'markdown_malformed_frontmatter':
+      return t('warn.markdownMalformedFrontmatter');
+    case 'markdown_complex_table_truncated':
+      return t('warn.markdownComplexTableTruncated', {
+        original: fi(detail.original_columns),
+        max: fi(detail.max_columns),
+      });
+    case 'import_no_headings_single_chapter': {
+      const format = formatSourceFormatLabel(detail.format, t);
+      if (detail.format === 'html') {
+        return t('warn.importNoHeadingsSingleChapterHtml', { format });
+      }
+      if (detail.format === 'docx') {
+        return t('warn.importNoHeadingsSingleChapterDocx', { format });
+      }
+      return t('warn.importNoHeadingsSingleChapter', { format });
+    }
+    case 'import_structure_summary': {
+      const format = formatSourceFormatLabel(detail.format, t);
+      const chapters = tp('warn.importChaptersCount', detail.chapter_count, {
+        count: fi(detail.chapter_count),
+      });
+      const rule = formatImportSplitRule(detail.split_rule, t);
+      if (detail.part_count > 0) {
+        const parts = tp('warn.importPartsCount', detail.part_count, {
+          count: fi(detail.part_count),
+        });
+        return t('warn.importStructurePartsAndChapters', { format, parts, chapters, rule });
+      }
+      return t('warn.importStructureChapters', { format, chapters, rule });
+    }
     case 'epub_remote_spine_item_omitted':
       return t('warn.epubRemoteSpineItemOmitted', { idref: detail.idref, url: detail.url });
     case 'epub_complex_css_budget_reached':

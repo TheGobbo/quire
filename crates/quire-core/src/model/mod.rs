@@ -8,8 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 pub use bounds::{
-    ChapterOverrideBounds, ContractBounds, EditBounds, ImageBounds, ImpositionBounds, IntBound,
-    LayoutBounds, NudgeBounds, NumericBound, PageArtworkBounds, PageDesignBounds,
+    ChapterOverrideBounds, ContractBounds, EditBounds, ImageBounds, ImportBounds, ImpositionBounds,
+    IntBound, LayoutBounds, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound,
+    PageArtworkBounds, PageDesignBounds,
 };
 
 pub(crate) use imposition::parse_page_range_segments;
@@ -30,10 +31,10 @@ pub use layout::{
 };
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind,
-    PlainInlineSpan, PlainSpanKind, TextAlign, Work, WorkMetadata, collect_plain_inline_spans,
-    count_script_words, has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
-    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
-    primary_lang_subtag,
+    PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata,
+    collect_plain_inline_spans, count_script_words, has_visible_text, image_source_caption,
+    is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
+    is_short_figure_caption, primary_lang_subtag,
 };
 pub(crate) use work::{format_image_plain_text, is_cover_title, is_sparse_front_boilerplate};
 

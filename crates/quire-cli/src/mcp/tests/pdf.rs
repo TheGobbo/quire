@@ -81,7 +81,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
             None,
         )
         .expect_err("set_typography must fail on PDF");
-    assert!(typo_err.contains("only available for EPUB"));
+    assert!(typo_err.contains("only available for manuscript"));
     assert_eq!(
         typo_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()

@@ -1,27 +1,30 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
-use base64::Engine as _;
 use quick_xml::events::BytesStart;
 use zip::ZipArchive;
 
-use quire_core::images::{sanitize_mime_essence, sanitize_mime_type};
+use quire_core::diagnostics::StructuredWarning;
+use quire_core::images::sanitize_mime_type;
 use quire_core::importer::ImportError;
+use quire_core::importer::budget::{
+    ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, short_path,
+};
 use quire_core::importer::postprocess::collapse_ws;
+use quire_core::importer::zip_io::{
+    ZipBudget, ZipIndex, decode_data_image_uri, decode_data_image_uri_unvalidated, guess_mime,
+    mime_to_ext, read_zip_into, resolve_href,
+};
 use quire_core::model::{AssetId, AssetStore, Block, Work};
 
-use crate::budget::{
-    ImportContentBudget, ImportWarningLog, MAX_EPUB_PATH_BYTES, MAX_FAILED_ASSETS, short_path,
-};
 use crate::opf::attr_value;
-use crate::zip_io::{
-    MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, guess_mime, percent_decode, read_zip_into,
-    resolve_href,
-};
 
 use super::BlockAlignOrigin;
 use super::align::sync_origins;
 use super::tags::has_class_token;
+
+/// Maximum distinct corrupt/unreadable archive assets remembered per import.
+const MAX_FAILED_ASSETS: usize = 4096;
 
 pub(crate) fn upgrade_lightbox_thumbnails(
     work: &mut Work,
@@ -213,22 +216,31 @@ pub(super) fn attach_figure_caption(
     }
 }
 
-/// Archive access and import-wide asset bookkeeping for the images of one XHTML file.
-pub(super) struct ImageImporter<'a, R> {
-    pub(super) source_path: &'a str,
-    pub(super) file_dir: &'a str,
-    pub(super) archive: &'a mut ZipArchive<R>,
-    pub(super) zip_index: &'a ZipIndex,
-    pub(super) zip_budget: &'a mut ZipBudget,
-    pub(super) manifest_by_path: &'a HashMap<String, String>,
-    pub(super) assets: &'a mut AssetStore,
-    pub(super) seen_assets: &'a mut HashMap<String, AssetId>,
-    pub(super) failed_assets: &'a mut HashSet<String>,
-    pub(super) data_uri_seq: &'a mut usize,
-    pub(super) linked_image_targets: &'a mut HashMap<AssetId, String>,
+/// Concrete image source pinned to `Cursor<&'a [u8]>` so `EpubImporter` and `HtmlImporter` share
+/// one monomorphisation of `SectionParser` and `ImageImporter` (`L8`).
+pub(crate) enum ImageSource<'b, 'a> {
+    Zip {
+        archive: &'b mut ZipArchive<Cursor<&'a [u8]>>,
+        zip_index: &'b ZipIndex,
+        zip_budget: &'b mut ZipBudget,
+        manifest_by_path: &'b HashMap<String, String>,
+    },
+    Standalone,
 }
 
-impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
+/// Archive/standalone image access and import-wide asset bookkeeping for one XHTML/HTML file.
+pub(super) struct ImageImporter<'b, 'a> {
+    pub(super) source_path: &'b str,
+    pub(super) file_dir: &'b str,
+    pub(super) source: ImageSource<'b, 'a>,
+    pub(super) assets: &'b mut AssetStore,
+    pub(super) seen_assets: &'b mut HashMap<String, AssetId>,
+    pub(super) failed_assets: &'b mut HashSet<String>,
+    pub(super) data_uri_seq: &'b mut usize,
+    pub(super) linked_image_targets: &'b mut HashMap<AssetId, String>,
+}
+
+impl ImageImporter<'_, '_> {
     /// Appends the image an `<img>` or SVG `<image>` element points at to `blocks`.
     pub(super) fn push_image(
         &mut self,
@@ -253,14 +265,28 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
             .get(..5)
             .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
         {
-            match decode_data_uri_image(trimmed_src) {
-                Some((mime, img_bytes)) => {
+            let decoded = match &self.source {
+                ImageSource::Zip { .. } => {
+                    decode_data_image_uri_unvalidated(trimmed_src).map(|(m, b)| (m, b, None))
+                }
+                ImageSource::Standalone => {
+                    decode_data_image_uri(trimmed_src).map(|(m, b, dims)| (m, b, Some(dims)))
+                }
+            };
+            match decoded {
+                Some((mime, img_bytes, maybe_dims)) => {
                     content_budget.add_blocks(1)?;
                     content_budget.add_text_bytes(alt.len())?;
                     *self.data_uri_seq += 1;
                     let ext = mime_to_ext(&mime);
                     let id_str = format!("embedded/data-image-{:04}.{ext}", *self.data_uri_seq);
-                    let asset_id = self.assets.insert(id_str, mime, img_bytes);
+                    let asset_id = match maybe_dims {
+                        Some(dims) => {
+                            self.assets
+                                .insert_with_dims(id_str, mime, img_bytes, Ok(dims))
+                        }
+                        None => self.assets.insert(id_str, mime, img_bytes),
+                    };
                     if let Some(link) = active_link_href {
                         self.linked_image_targets
                             .insert(asset_id.clone(), link.to_string());
@@ -272,10 +298,9 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     });
                 }
                 None => {
-                    import_warnings.push_with(|| {
-                        format!(
-                            "{}: unsupported or malformed data: URI image was omitted",
-                            short_path(source_path)
+                    import_warnings.push_structured_with(|| {
+                        StructuredWarning::import_malformed_data_image(
+                            short_path(source_path).into_owned(),
                         )
                     });
                 }
@@ -291,36 +316,53 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                 .get(..8)
                 .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
         {
-            import_warnings.push_with(|| {
-                format!(
-                    "{}: remote image '{}' is not fetched offline and was omitted",
-                    short_path(source_path),
-                    short_path(trimmed_src)
+            import_warnings.push_structured_with(|| {
+                StructuredWarning::import_remote_image_omitted(
+                    short_path(source_path).into_owned(),
+                    short_path(trimmed_src).into_owned(),
                 )
             });
             return Ok(());
         }
 
+        // Standalone HTML never reads relative paths from host disk (strict L4/L5 parity).
+        let ImageSource::Zip {
+            archive,
+            zip_index,
+            zip_budget,
+            manifest_by_path,
+        } = &mut self.source
+        else {
+            import_warnings.push_structured_with(|| {
+                StructuredWarning::import_missing_image(
+                    short_path(source_path).into_owned(),
+                    short_path(trimmed_src).into_owned(),
+                    false,
+                )
+            });
+            return Ok(());
+        };
+
         content_budget
             .add_path_work(self.file_dir.len().saturating_add(trimmed_src.len()).max(1))?;
-        if trimmed_src.len() > MAX_EPUB_PATH_BYTES * 4 {
-            import_warnings.push_with(|| {
-                format!(
-                    "{}: missing image '{}' not found in EPUB archive",
-                    short_path(source_path),
-                    short_path(trimmed_src)
+        if trimmed_src.len() > MAX_IMPORT_PATH_BYTES * 4 {
+            import_warnings.push_structured_with(|| {
+                StructuredWarning::import_missing_image(
+                    short_path(source_path).into_owned(),
+                    short_path(trimmed_src).into_owned(),
+                    true,
                 )
             });
             return Ok(());
         }
 
         let path = resolve_href(self.file_dir, trimmed_src);
-        if path.len() > MAX_EPUB_PATH_BYTES || self.zip_index.resolve(&path).is_none() {
-            import_warnings.push_with(|| {
-                format!(
-                    "{}: missing image '{}' not found in EPUB archive",
-                    short_path(source_path),
-                    short_path(&path)
+        if path.len() > MAX_IMPORT_PATH_BYTES || zip_index.resolve(&path).is_none() {
+            import_warnings.push_structured_with(|| {
+                StructuredWarning::import_missing_image(
+                    short_path(source_path).into_owned(),
+                    short_path(&path).into_owned(),
+                    true,
                 )
             });
             return Ok(());
@@ -334,13 +376,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
             existing.clone()
         } else {
             let mut img_bytes = Vec::new();
-            match read_zip_into(
-                self.archive,
-                self.zip_index,
-                &path,
-                &mut img_bytes,
-                self.zip_budget,
-            ) {
+            match read_zip_into(archive, zip_index, &path, &mut img_bytes, zip_budget) {
                 Ok(()) => {}
                 Err(ImportError::InvalidArchive(msg))
                     if msg.contains("decompressed size limit") =>
@@ -348,11 +384,11 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     return Err(ImportError::InvalidArchive(msg));
                 }
                 Err(_) => {
-                    import_warnings.push_with(|| {
-                        format!(
-                            "{}: missing image '{}' not found in EPUB archive",
-                            short_path(source_path),
-                            short_path(&path)
+                    import_warnings.push_structured_with(|| {
+                        StructuredWarning::import_missing_image(
+                            short_path(source_path).into_owned(),
+                            short_path(&path).into_owned(),
+                            true,
                         )
                     });
                     if self.failed_assets.len() < MAX_FAILED_ASSETS {
@@ -361,7 +397,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
                     return Ok(());
                 }
             }
-            let mime = match self.manifest_by_path.get(&path) {
+            let mime = match manifest_by_path.get(&path) {
                 Some(mt) => sanitize_mime_type(mt, &img_bytes),
                 None => {
                     let sniffed = sanitize_mime_type("", &img_bytes);
@@ -389,49 +425,5 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
             caption: None,
         });
         Ok(())
-    }
-}
-
-fn decode_data_uri_image(uri: &str) -> Option<(String, Vec<u8>)> {
-    let rest = uri.get(5..)?;
-    let (meta, payload) = rest.split_once(',')?;
-    let mut parts = meta.split(';');
-    let raw_mime = parts.next()?.trim();
-    if !raw_mime
-        .get(..6)
-        .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
-    {
-        return None;
-    }
-    let is_base64 = parts.any(|p| p.trim().eq_ignore_ascii_case("base64"));
-    if is_base64 {
-        let compact: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(compact.as_bytes())
-            .ok()?;
-        if bytes.is_empty() || bytes.len() > MAX_EPUB_ENTRY_BYTES {
-            return None;
-        }
-        let mime = sanitize_mime_type(raw_mime, &bytes);
-        Some((mime, bytes))
-    } else if sanitize_mime_essence(raw_mime).as_deref() == Some("image/svg+xml") {
-        let decoded = percent_decode(payload);
-        if decoded.is_empty() {
-            return None;
-        }
-        Some(("image/svg+xml".to_string(), decoded.into_bytes()))
-    } else {
-        None
-    }
-}
-
-fn mime_to_ext(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/svg+xml" => "svg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        _ => "bin",
     }
 }

@@ -70,7 +70,11 @@ fn trace_bundle_records_error_causes_enforces_cap_and_leaks_zero_private_data() 
         fn can_import(&self, _: &str, _: &[u8]) -> bool {
             true
         }
-        fn import(&self, _: &[u8]) -> Result<Work, ImportError> {
+        fn import_with_context(
+            &self,
+            _: &[u8],
+            _: &mut quire_core::importer::ImportContext<'_>,
+        ) -> Result<Work, ImportError> {
             Err(ImportError::InvalidArchive(
                 "OEBPS/secret_book_chapter_99.xhtml: corrupted stream".into(),
             ))
@@ -493,7 +497,11 @@ fn archive_embedded_fonts_are_evicted_when_another_project_replaces_the_book() {
         fn can_import(&self, _: &str, _: &[u8]) -> bool {
             true
         }
-        fn import(&self, _: &[u8]) -> Result<Work, ImportError> {
+        fn import_with_context(
+            &self,
+            _: &[u8],
+            _: &mut quire_core::importer::ImportContext<'_>,
+        ) -> Result<Work, ImportError> {
             Ok(self.0.clone())
         }
     }
@@ -1827,4 +1835,138 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
         "expected TooLarge warning, got: {:?}",
         huge_export.structured_warnings
     );
+}
+
+#[test]
+fn lenient_quire_archive_tolerates_future_source_format_and_warning_variants() {
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
+    use quire_core::model::SourceFormat;
+    use std::io::Write;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Future Archive".into(),
+            authors: vec!["Author".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Hello.".into())])],
+            children: Vec::new(),
+        }],
+        source_format: Some(SourceFormat::Markdown),
+        ..Default::default()
+    };
+    let archive_bytes = export_project_archive(&Project::from_work(work)).unwrap();
+
+    // Rewrite `project.json` inside the `.quire` archive to inject an unknown future
+    // `source_format`, a known warning, a known-code/unknown-detail future warning, and a
+    // completely unknown future warning code.
+    let mut zip_in = zip::ZipArchive::new(Cursor::new(archive_bytes)).unwrap();
+    let mut manifest_str = String::new();
+    std::io::Read::read_to_string(
+        &mut zip_in.by_name("project.json").unwrap(),
+        &mut manifest_str,
+    )
+    .unwrap();
+    let mut manifest_val: serde_json::Value = serde_json::from_str(&manifest_str).unwrap();
+    manifest_val["work"]["source_format"] = serde_json::json!("future_book_v9");
+    manifest_val["work"]["structured_import_warnings"] = serde_json::json!([
+        {
+            "code": "general",
+            "message": "known markdown links warning",
+            "detail": { "kind": "markdown_links_stripped", "count": 3 },
+            "source_file": "ch1.md"
+        },
+        {
+            "code": "dropped_content",
+            "message": "future detail variant with known code",
+            "detail": { "kind": "future_widget_omitted", "widgets": 7 },
+            "source_file": "ch2.md"
+        },
+        {
+            "code": "future_unknown_warning_code",
+            "message": "entry with future warning code maps to General without dropping",
+            "detail": { "kind": "totally_new" }
+        }
+    ]);
+
+    let mut out_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut out_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("project.json", opts).unwrap();
+        zw.write_all(serde_json::to_string(&manifest_val).unwrap().as_bytes())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let loaded = import_project_archive(&out_buf.into_inner())
+        .expect("future .quire archive with unknown SourceFormat/WarningDetail must open cleanly");
+    let loaded_work = loaded.work().expect("literary work");
+    assert_eq!(
+        loaded_work.source_format, None,
+        "unknown future SourceFormat maps leniently to None"
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings.len(),
+        3,
+        "all 3 warnings must survive: known, unknown-detail, and unknown-code -> General"
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[0].detail,
+        Some(WarningDetail::MarkdownLinksStripped { count: 3 })
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[0]
+            .source_file
+            .as_deref(),
+        Some("ch1.md")
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[1].code,
+        WarningCode::DroppedContent
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[1].message,
+        "future detail variant with known code"
+    );
+    assert_eq!(loaded_work.structured_import_warnings[1].detail, None);
+    assert_eq!(
+        loaded_work.structured_import_warnings[1]
+            .source_file
+            .as_deref(),
+        Some("ch2.md")
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[2].code,
+        WarningCode::General
+    );
+    assert_eq!(
+        loaded_work.structured_import_warnings[2].message,
+        "entry with future warning code maps to General without dropping"
+    );
+    assert_eq!(loaded_work.structured_import_warnings[2].detail, None);
+
+    // Non-string `source_format` (`123`) and non-array `structured_import_warnings` (`{}`)
+    // must deserialize leniently without failing archive load (W4C-08).
+    manifest_val["work"]["source_format"] = serde_json::json!(123);
+    manifest_val["work"]["structured_import_warnings"] = serde_json::json!({ "unexpected": true });
+    let mut bad_types_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut bad_types_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("project.json", opts).unwrap();
+        zw.write_all(serde_json::to_string(&manifest_val).unwrap().as_bytes())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let loaded_bad = import_project_archive(&bad_types_buf.into_inner())
+        .expect("archive with non-string source_format and object warnings must open cleanly");
+    let bad_work = loaded_bad.work().expect("literary work");
+    assert_eq!(bad_work.source_format, None);
+    assert!(bad_work.structured_import_warnings.is_empty());
 }

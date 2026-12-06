@@ -122,6 +122,10 @@ pub const MAX_ADDED_PAGE_SOURCE_CHARS: usize = 300;
 // ---- Edit Proofing bounds (ED-10) ----
 pub const MAX_FIND_REPLACE_CHARS: usize = 4_096;
 
+// ---- Import bounds (Wave 4C) ----
+pub const MAX_COMBINE_FILES: usize = 200;
+pub const MAX_COMBINE_INPUT_BYTES: usize = 256 * 1024 * 1024;
+
 // ---- Split bounds ----
 pub const SPLIT_TARGET_PAGES_MIN: usize = 24;
 pub const SPLIT_TARGET_PAGES_MAX: usize = 1200;
@@ -248,6 +252,14 @@ pub struct EditBounds {
     pub max_block_bytes: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ImportBounds {
+    pub max_combine_files: usize,
+    pub max_combine_input_bytes: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -290,6 +302,7 @@ pub struct ContractBounds {
     pub page_artwork: PageArtworkBounds,
     pub page_design: PageDesignBounds,
     pub edit: EditBounds,
+    pub import: ImportBounds,
     pub split_target_pages: IntBound,
     pub imposition: ImpositionBounds,
 }
@@ -475,6 +488,10 @@ impl ContractBounds {
             edit: EditBounds {
                 max_find_replace_chars: MAX_FIND_REPLACE_CHARS,
                 max_block_bytes: crate::edit::MAX_MARKUP_BYTES,
+            },
+            import: ImportBounds {
+                max_combine_files: MAX_COMBINE_FILES,
+                max_combine_input_bytes: MAX_COMBINE_INPUT_BYTES,
             },
             split_target_pages: IntBound {
                 min: SPLIT_TARGET_PAGES_MIN,

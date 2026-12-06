@@ -63,6 +63,10 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     max_find_replace_chars: 4096,
     max_block_bytes: 512 * 1024,
   },
+  import: {
+    max_combine_files: 200,
+    max_combine_input_bytes: 256 * 1024 * 1024,
+  },
   split_target_pages: { min: 24, max: 1200, default: 300 },
   imposition: {
     sheet_width_mm: { min: 100, max: 1000, default: 297 },

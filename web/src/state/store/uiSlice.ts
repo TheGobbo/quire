@@ -340,7 +340,13 @@ export function createUiSlice(
             if (diag.short_trailing_pages.length > 0) initial.push('trailing');
             if (diag.widows_and_orphans.length > 0) initial.push('widows');
             if (diag.image_warnings.length > 0) initial.push('images');
-            if (diag.warnings.length > 0) initial.push('warnings');
+            if (
+              diag.warnings.length > 0 ||
+              (s.structure?.import_warnings?.length ?? 0) > 0 ||
+              (s.structure?.warnings?.length ?? 0) > 0
+            ) {
+              initial.push('warnings');
+            }
           } else {
             const imgCount =
               s.images.filter((i) => i.severity !== 'ok').length +

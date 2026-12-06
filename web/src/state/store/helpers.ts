@@ -318,25 +318,56 @@ export function volumeSpec(
   };
 }
 
+/** File input `accept` list for manuscript front-door imports (EPUB, Markdown, Plain Text, clean HTML). */
+export const MANUSCRIPT_ACCEPT =
+  '.epub,.md,.markdown,.txt,.html,.xhtml,.htm,application/epub+zip,text/markdown,text/plain,text/html';
+
+// mirrors crates/quire-core/src/importer/mod.rs (ImporterRegistry::sniff)
+const MANUSCRIPT_DECLARED_EXTENSIONS = new Set([
+  'epub',
+  'docx',
+  'doc',
+  'docm',
+  'odt',
+  'md',
+  'markdown',
+  'txt',
+  'html',
+  'xhtml',
+  'htm',
+]);
+
 /**
- * Classifies a dropped file by declared Quire extension (`.quire`, `.epub`, `.pdf`) first, then
- * by first-1KB magic bytes for all other names (including dotted names like `Report v1.2` or
- * `scan.bin`), matching `ImporterRegistry::sniff` across WASM and Native.
+ * Classifies a dropped file by declared Quire extension first, then by first-1KB magic bytes for
+ * all other names (including dotted names like `Report v1.2` or `scan.bin`), matching
+ * `ImporterRegistry::sniff` across WASM and Native.
  */
 export function sniffDroppedFileKind(
   fileName: string,
   head: Uint8Array,
-): 'archive' | 'pdf' | 'epub' {
+): 'archive' | 'pdf' | 'manuscript' {
   const lower = fileName.trim().toLowerCase();
-  if (lower.endsWith('.quire')) return 'archive';
-  if (lower.endsWith('.epub')) return 'epub';
-  if (lower.endsWith('.pdf')) return 'pdf';
+  const base = lower.split(/[\\/]/).pop() ?? lower;
+  const lastDot = base.lastIndexOf('.');
+  const declaredExt = lastDot > 0 && lastDot + 1 < base.length ? base.slice(lastDot + 1) : null;
+  if (declaredExt === 'quire') return 'archive';
+  if (declaredExt === 'pdf') return 'pdf';
+  if (declaredExt !== null && MANUSCRIPT_DECLARED_EXTENSIONS.has(declaredExt)) {
+    return 'manuscript';
+  }
+  const isOle2 =
+    head.length >= 4 &&
+    head[0] === 0xd0 &&
+    head[1] === 0xcf &&
+    head[2] === 0x11 &&
+    head[3] === 0xe0;
+  if (isOle2) return 'manuscript';
   const isZip =
     head.length >= 4 &&
     head[0] === 0x50 &&
     head[1] === 0x4b &&
     (head[2] === 0x03 || head[2] === 0x05 || head[2] === 0x07);
-  if (isZip) return 'epub';
+  if (isZip) return 'manuscript';
   for (let i = 0; i + 5 <= head.length; i++) {
     if (
       head[i] === 0x25 &&
@@ -348,7 +379,7 @@ export function sniffDroppedFileKind(
       return 'pdf';
     }
   }
-  return 'epub';
+  return 'manuscript';
 }
 
 export function mergeTypographyPatch(

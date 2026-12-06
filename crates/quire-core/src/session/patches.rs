@@ -13,8 +13,8 @@ use crate::impose::{
 use crate::model::{
     AddedPage, AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart,
     ContractBounds, DropCapStyle, LayoutSpec, NodeId, NodeKind, PageArtworkFramingPatch,
-    PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceKind,
-    SourceWritingMode, TextDirection, TocConfig, TocStyle,
+    PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities, SourceFormat,
+    SourceKind, SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -40,6 +40,9 @@ pub struct StructureReport {
     pub quire_version: &'static str,
     #[serde(default)]
     pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_format: Option<SourceFormat>,
     pub capabilities: ProjectCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]

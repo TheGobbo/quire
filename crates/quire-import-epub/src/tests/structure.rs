@@ -1,7 +1,8 @@
 use super::*;
 use crate::opf::parse_ncx;
-use crate::zip_io::resolve_path;
+use quire_core::importer::budget;
 use quire_core::importer::postprocess::{is_text_scene_break, strip_duplicate_leading_heading};
+use quire_core::importer::zip_io::resolve_path;
 use quire_core::model::Inline;
 
 #[test]
@@ -744,4 +745,53 @@ fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
         "skipped remote itemref must not claim duplicate chapter content imported: {:?}",
         repeated_remote.import_warnings
     );
+}
+
+#[test]
+fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes() {
+    use quire_core::importer::{ImporterRegistry, SniffedSource};
+
+    // W4C-12: EPUB `<dl><dt>/<dd>` elements must separate terms and definitions cleanly instead
+    // of merging them into a single run-on paragraph.
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Glossary Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    let xhtml = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Glossary</title></head><body><h1>Glossary</h1><dl><dt>Quire</dt><dd>A folded gathering of printed sheets.</dd><dt>Creep</dt><dd>Outward shift of inner leaves in a thick signature.</dd></dl></body></html>"#;
+    let epub_bytes = build_epub(&[("OEBPS/content.opf", opf), ("OEBPS/ch1.xhtml", xhtml)]);
+
+    let work = EpubImporter
+        .import(&epub_bytes)
+        .expect("EPUB with <dl><dt>/<dd> must import");
+    assert_eq!(work.tree.len(), 1);
+    assert_eq!(
+        block_texts(&work.tree[0].blocks),
+        vec![
+            "Quire",
+            "A folded gathering of printed sheets.",
+            "Creep",
+            "Outward shift of inner leaves in a thick signature.",
+        ]
+    );
+
+    // W4C-04: Valid EPUB with +1 NUL, +CRLF, and +512 NUL trailing bytes must pass BOTH
+    // `ImporterRegistry::sniff` AND full `EpubImporter` import cleanly.
+    let registry = ImporterRegistry::new()
+        .with_importer(EpubImporter)
+        .with_builtin_text_importers();
+    for suffix in [vec![0u8; 1], b"\r\n".to_vec(), vec![0u8; 512]] {
+        let mut padded = epub_bytes.clone();
+        padded.extend_from_slice(&suffix);
+        let imp = match registry.sniff(Some("padded.epub"), &padded) {
+            Ok(SniffedSource::Literary(imp)) => imp,
+            Ok(SniffedSource::Pdf) => panic!("padded EPUB must not sniff as PDF"),
+            Err(rej) => panic!(
+                "padded EPUB (+{} bytes) failed sniff: {}",
+                suffix.len(),
+                rej.user_message
+            ),
+        };
+        assert_eq!(imp.format_id(), "epub");
+        let imported = imp
+            .import(&padded)
+            .expect("padded EPUB must import through EpubImporter");
+        assert_eq!(imported.metadata.title, "Glossary Book");
+    }
 }

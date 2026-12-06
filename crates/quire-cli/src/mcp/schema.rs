@@ -261,7 +261,7 @@ pub(super) fn tool_definitions() -> Value {
     Value::Array(vec![
         tool_def::<ImportSourceMcpArgs>(
             "import_source",
-            "Import a source book file (.epub for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for EPUB) or PDF page geometry (for PDF).",
+            "Import a source book file (.epub, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for manuscripts) or PDF page geometry (for PDF).",
         ),
         tool_def::<InspectStructureArgs>(
             "inspect_structure",

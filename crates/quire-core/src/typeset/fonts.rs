@@ -882,16 +882,26 @@ pub(super) fn collect_content_warnings(
     let layout = &book.layout;
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
     // once the user has switched the volume to right-bound or RTL layout.
-    let mut out: Vec<StructuredWarning> = work
-        .import_warnings
-        .iter()
-        .filter(|w| {
-            !(w.contains("has no OPF page-progression-direction")
-                && (layout.page_direction == PageDirection::Rtl
-                    || layout.text_direction == TextDirection::Rtl))
-        })
-        .map(|w| classify_warning(w))
-        .collect();
+    let is_rtl =
+        layout.page_direction == PageDirection::Rtl || layout.text_direction == TextDirection::Rtl;
+    let mut out: Vec<StructuredWarning> = if !work.structured_import_warnings.is_empty() {
+        work.structured_import_warnings
+            .iter()
+            .filter(|w| {
+                !(matches!(
+                    w.detail,
+                    Some(crate::diagnostics::WarningDetail::BookCjkDefaultLtr { .. })
+                ) && is_rtl)
+            })
+            .cloned()
+            .collect()
+    } else {
+        work.import_warnings
+            .iter()
+            .filter(|w| !(w.contains("has no OPF page-progression-direction") && is_rtl))
+            .map(|w| classify_warning(w))
+            .collect()
+    };
 
     if let Some(ref orn_id) = layout.chapter_heading_ornament_asset
         && let Some(reason) = bad_assets.get(orn_id)

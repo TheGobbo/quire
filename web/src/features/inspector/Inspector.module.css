@@ -405,6 +405,13 @@
   padding-block-start: 2px;
 }
 
+.importReportBar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block-end: 6px;
+}
+
 /* Show more pagination row */
 .showMoreBtn {
   width: 100%;

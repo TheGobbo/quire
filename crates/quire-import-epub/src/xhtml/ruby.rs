@@ -1,10 +1,10 @@
 use quick_xml::events::BytesStart;
 
 use quire_core::importer::ImportError;
+use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::Inline;
 
-use crate::budget::ImportContentBudget;
 use crate::opf::attr_value;
 
 use super::push_styled_inlines;

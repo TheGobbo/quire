@@ -22,8 +22,8 @@ use crate::model::{
 use crate::structure::estimate_spine_thickness_mm;
 
 pub use crate::warning_classify::{
-    OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason, WarningCode,
-    WarningDetail, classify_warning, classify_warnings,
+    ImportSplitRule, OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason,
+    WarningCode, WarningDetail, classify_warning, classify_warnings,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

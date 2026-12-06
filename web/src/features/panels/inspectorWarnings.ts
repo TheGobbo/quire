@@ -1,4 +1,8 @@
-import { formatStructuredWarning, type WarningI18n } from '@/client/humanizeError';
+import {
+  formatSourceFormatLabel,
+  formatStructuredWarning,
+  type WarningI18n,
+} from '@/client/humanizeError';
 import type {
   BookDiagnostics,
   ChapterView,
@@ -260,6 +264,46 @@ export function collectEngineWarnings(
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * Builds a concise plain-text import summary that users can copy directly from Craft Inspector
+ * to review how Quire parsed their manuscript and fix their source file.
+ */
+export function buildImportReport(
+  structure: Pick<
+    StructureReport,
+    | 'title'
+    | 'source_format'
+    | 'chapter_count'
+    | 'total_words'
+    | 'asset_count'
+    | 'import_warnings'
+    | 'structured_import_warnings'
+  >,
+  i18n: WarningI18n,
+): string {
+  const { t } = i18n;
+  const fmt = i18n.formatNumber ?? ((n: number) => String(n));
+  const importWarns = toStructuredList(
+    structure.structured_import_warnings,
+    structure.import_warnings,
+  );
+  const formatLabel = formatSourceFormatLabel(structure.source_format ?? 'epub', t);
+  const lines: string[] = [
+    t('inspector.importReportTitle'),
+    `${structure.title}`,
+    t('inspector.importReportMeta', {
+      format: formatLabel,
+      chapters: fmt(structure.chapter_count, 0),
+      words: fmt(structure.total_words, 0),
+      assets: fmt(structure.asset_count, 0),
+    }),
+    '',
+    t('inspector.importReportNotes', { count: fmt(importWarns.length, 0) }),
+    ...importWarns.map((w) => `- ${formatStructuredWarning(w, i18n)}`),
+  ];
+  return `${lines.join('\n')}\n`;
 }
 
 export function inferInitialLetter(id: string): string | null {

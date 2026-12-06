@@ -117,7 +117,7 @@ pub enum SessionError {
     NothingToUndo,
     #[error("nothing to redo")]
     NothingToRedo,
-    #[error("operation '{0}' is only available for EPUB projects, not pre-typeset PDFs")]
+    #[error("operation '{0}' is only available for manuscript projects, not pre-typeset PDFs")]
     UnsupportedForPdf(&'static str),
     #[error("{0}")]
     InvalidInput(String),

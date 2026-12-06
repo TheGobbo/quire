@@ -21,7 +21,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     expect(store.getState().hasUnsavedChanges).toBe(false);
     store.getState().setTextDraft('1:0', 'Edited text');
@@ -77,7 +77,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     const gen = store.getState().projectGen;
 
     store.getState().setTextScrollTop(gen, 1, 420);
@@ -116,7 +116,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         text: `Chapter ${nodeId} paragraph ${i}`,
       }));
     const mockClient = createMockClient({
-      importEpub: vi.fn(async () => twoChapterReport),
+      importManuscript: vi.fn(async () => twoChapterReport),
       inspectStructure: vi.fn(async () => twoChapterReport),
       readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
         node_id: nodeId,
@@ -169,7 +169,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('sync.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('sync.epub', [0x50, 0x4b, 0x03, 0x04]));
     await store.getState().compileActiveVolume();
 
     // Draft an edit in Chapter 1 block 10, switch to Spread -> maps to Chapter 1 page 5 & preserves draft.
@@ -273,7 +273,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('markup.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('markup.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // 1. Toggling chapter-wide Markup mode preserves an existing plain draft's format.
     store.getState().setTextDraft('1:0', { value: 'Plain edit', format: 'plain' });
@@ -434,7 +434,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('long.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('long.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     expect(store.getState().activeChapter?.blocks.length).toBe(80);
     await store.getState().loadMoreBlocks();
@@ -490,7 +490,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('long.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('long.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().activeChapter?.blocks.length).toBe(80);
 
     // Double-clicking Load More triggers only one readChapter RPC and never duplicates blocks.
@@ -541,7 +541,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('race.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('race.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // 1. jumpToBlock superseded by selectNode(2) must not clobber activeChapter or set focusedBlock.
     let entered = new Promise<void>((resolve) => {
@@ -632,7 +632,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('undo-drafts.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('undo-drafts.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Undoing edit_block on 1:0 preserves unsaved drafts on sibling block 1:1 AND unrelated chapter 2:0.
     await store.getState().editBlock(1, 0, 'Edited ch 1');
@@ -697,7 +697,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('range.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('range.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     const settings = makeTestVolumeSettings();
     settings.imposition.page_range = '9-16';
@@ -794,7 +794,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('paging.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('paging.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().memoryProfile).toBe('balanced');
 
     // 9 pages in 6-page windows: the last window starts on spread [4, 5] and lands on page 9.
@@ -843,7 +843,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Markup syntax rejection (`invalid_input`) stays inline on the block without logging a global problem.
     vi.mocked(mockClient.editBlock).mockRejectedValueOnce(
@@ -890,7 +890,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('skips.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('skips.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Open Smart Typography review with skips across blocks and chapters.
     store.getState().setRightToolPanel('smart');

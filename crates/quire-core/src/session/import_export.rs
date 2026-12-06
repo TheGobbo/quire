@@ -10,7 +10,9 @@ use crate::archive::{
 };
 use crate::diagnostics::{StructuredWarning, SystemFontSkipReason, classify_warning};
 use crate::error::SessionError;
-use crate::importer::{Importer, ImporterRegistry, SniffedSource};
+use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
+use crate::importer::zip_io::ZipBudget;
+use crate::importer::{ImportContext, Importer, ImporterRegistry, SniffedSource};
 use crate::impose::{
     CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
     extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
@@ -121,7 +123,7 @@ impl QuireSession {
     ) -> Result<StructureReport, SessionError> {
         match registry.sniff(filename, &bytes) {
             Ok(SniffedSource::Pdf) => self.import_pdf(filename, bytes),
-            Ok(SniffedSource::Literary(imp)) => self.import_source(imp, &bytes),
+            Ok(SniffedSource::Literary(imp)) => self.import_source_named(imp, filename, &bytes),
             Err(rej) => {
                 self.record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
                 Err(SessionError::InvalidInput(rej.user_message))
@@ -134,11 +136,30 @@ impl QuireSession {
         importer: &dyn Importer,
         bytes: &[u8],
     ) -> Result<StructureReport, SessionError> {
+        self.import_source_named(importer, None, bytes)
+    }
+
+    pub fn import_source_named(
+        &mut self,
+        importer: &dyn Importer,
+        filename: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StructureReport, SessionError> {
         let sw = Stopwatch::start();
         let format_id = importer.format_id();
         let input_bytes = bytes.len();
         let res = (|| {
-            let work = importer.import(bytes)?;
+            let mut content_budget = ImportContentBudget::new();
+            let mut zip_budget = ZipBudget::new();
+            let mut warnings = ImportWarningLog::new();
+            let mut ctx = ImportContext {
+                filename,
+                content_budget: &mut content_budget,
+                zip_budget: &mut zip_budget,
+                warnings: &mut warnings,
+            };
+            let mut work = importer.import_with_context(bytes, &mut ctx)?;
+            work.attach_import_warnings(warnings);
             self.replace_project(Project::from_work(work), AssetStore::default());
             self.inspect_structure(0, 40)
         })();

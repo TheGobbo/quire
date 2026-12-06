@@ -1,4 +1,4 @@
-import type { RuntimeInfo, StructureReport } from '@/client/types';
+import type { RuntimeInfo, SourceFormat, StructureReport } from '@/client/types';
 
 /** One failed operation recorded during this Studio session (kept in memory only). */
 export interface ProblemEntry {
@@ -37,6 +37,23 @@ interface TraceBundleLike {
   loaded_font_count?: unknown;
   dropped_events?: unknown;
   traces?: unknown;
+}
+
+function sourceFormatReportTag(format: SourceFormat | null | undefined): string {
+  switch (format) {
+    case 'docx':
+      return 'DOCX';
+    case 'markdown':
+      return 'Markdown';
+    case 'plain_text':
+      return 'Plain Text';
+    case 'html':
+      return 'HTML';
+    case 'combined':
+      return 'Combined';
+    default:
+      return 'EPUB';
+  }
 }
 
 function runtimeLabel(runtime: RuntimeInfo | null): string {
@@ -110,8 +127,9 @@ export function buildDiagnosticReport(input: DiagnosticReportInput): string {
         `Book: "${structure.title}" (PDF) · ${info.page_count} pages · ${info.page_width_mm}×${info.page_height_mm} mm${info.mixed_page_sizes ? ' (mixed sizes)' : ''}`,
       );
     } else {
+      const fmtTag = structure.source_format ? ` (${sourceFormatReportTag(structure.source_format)})` : '';
       lines.push(
-        `Book: "${structure.title}" · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
+        `Book: "${structure.title}"${fmtTag} · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
       );
     }
     const warnings = [...(structure.import_warnings ?? []), ...(structure.warnings ?? [])];
@@ -155,7 +173,7 @@ export function buildGithubIssueDiagnostics(input: DiagnosticReportInput): strin
       );
     } else {
       lines.push(
-        `Book: EPUB · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
+        `Book: ${sourceFormatReportTag(structure.source_format)} · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
       );
     }
     const warningCount =

@@ -11,7 +11,7 @@ name = "quire"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22"
+base64.workspace = true
 ctrlc = { version = "3.5.3", features = ["termination"] }
 getrandom = "0.4.3"
 mimalloc = "0.1.52"
@@ -21,7 +21,7 @@ schemars = "1.2.3"
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1.20"
-unicode-normalization = "0.1.26"
+unicode-normalization.workspace = true
 
 [dev-dependencies]
 zip.workspace = true

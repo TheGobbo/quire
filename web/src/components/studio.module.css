@@ -543,24 +543,24 @@
   }
 }
 
-/* Welcome / Empty Dropzone */
+/* Welcome / Empty Dropzone (Dual-Door Manuscript + Pre-Typeset PDF) */
 .welcomeWrap {
-  max-width: 980px;
+  max-width: 1120px;
   width: 100%;
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .welcomeGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 0.9fr);
   gap: 18px;
   align-items: stretch;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1160px) {
   .welcomeGrid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -569,11 +569,10 @@
 .dropzone {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: stretch;
   justify-content: center;
-  text-align: center;
-  gap: 12px;
-  padding: 32px 28px;
+  gap: 16px;
+  padding: 24px;
   border-radius: var(--q-radius-lg);
   /* Oklab keeps the accent's hue; an oklch blend with the tan border can swing it to green. */
   border: 2px dashed color-mix(in oklab, var(--q-accent) 35%, var(--q-border-strong));
@@ -587,15 +586,12 @@
   background: var(--q-accent-subtle);
 }
 
-.dropzoneIcon {
-  display: inline-flex;
+.welcomeHeader {
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
+  text-align: center;
+  gap: 6px;
 }
 
 .welcomeTitle {
@@ -611,17 +607,134 @@
 .welcomeBody {
   margin: 0;
   font-size: var(--q-text-md);
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--q-ink-secondary);
-  max-width: 48ch;
+  max-width: 54ch;
 }
 
-.welcomeActions {
+.welcomeDoors {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.welcomeDoorCard {
   display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--q-radius-md);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  text-align: start;
+}
+
+.welcomeDoorMain {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.welcomeDoorHead {
+  display: flex;
+  align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+}
+
+.welcomeDoorIcon {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  margin-block-start: 4px;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
+.welcomeDoorTitle {
+  margin: 0;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-md);
+  line-height: 1.25;
+  font-weight: 650;
+  color: var(--q-ink-primary);
+}
+
+.welcomeDoorBody {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+.welcomeDoorCta {
+  width: 100%;
+  justify-content: center;
+}
+
+.welcomeSecondaryRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.formatGuidePanel {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--q-radius-md);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: start;
+}
+
+.formatGuideRow {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+
+.formatGuideExt {
+  margin: 0;
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  color: var(--q-accent);
+}
+
+.formatGuideDesc {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+@media (max-width: 640px) {
+  .dropzone {
+    padding: 18px 14px;
+    gap: 14px;
+  }
+
+  .welcomeDoors {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .welcomeDoorCard {
+    padding: 14px;
+  }
+
+  .formatGuideRow {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
 }
 
 /* Tutorial book card: a little cloth-bound cover beside the call to action. */

@@ -94,6 +94,8 @@ export type {
   ImageRotation,
   ImageSpec,
   ImageSpecPatch,
+  ImportBounds,
+  ImportSplitRule,
   ImpositionBounds,
   ImpositionFormat,
   ImpositionPatch,
@@ -150,6 +152,7 @@ export type {
   ShortTrailingPage,
   SignaturePlan,
   SmartRule,
+  SourceFormat,
   SourceKind,
   SourceRotation,
   SourceTurnSuggestion,
@@ -375,7 +378,7 @@ export interface QuireClient {
   closeProject(): Promise<void>;
   dispose(): Promise<void>;
 
-  importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport>;
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport>;
   inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
   getVolumeSettings(volumeId: number): Promise<VolumeSettingsView>;

@@ -850,3 +850,91 @@ fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_import_source_supports_markdown_plaintext_html_and_matches_wasm_registry() {
+    use super::encode_base64;
+
+    assert_eq!(
+        quire_import_epub::default_importer_registry().supported_formats(),
+        vec!["epub", "html", "md", "txt", "pdf"]
+    );
+
+    let (tmp, host) = temp_mcp_host("wave4c-import-source");
+    let mut srv = McpServer::with_host(host, false);
+
+    // 1. Markdown (.md)
+    let md = "---\ntitle: MCP Markdown\nauthor: Binder\n---\n\n# Chapter 1\n\nAlpha.\n\n# Chapter 2\n\nBeta.\n";
+    let md_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(md.as_bytes()),
+                "filename": "book.md"
+            }),
+            None,
+        )
+        .expect("import .md over MCP");
+    assert_eq!(md_report["source_kind"], "epub");
+    assert_eq!(md_report["source_format"], "markdown");
+    assert_eq!(md_report["title"], "MCP Markdown");
+    assert_eq!(md_report["chapter_count"], 2);
+
+    // 2. Plain text (.txt) without headings -> single chapter + actionable notice
+    let txt = "First line\nwrapped line.\n\nSecond paragraph.";
+    let txt_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(txt.as_bytes()),
+                "filename": "Field Notes.txt"
+            }),
+            None,
+        )
+        .expect("import .txt over MCP");
+    assert_eq!(txt_report["source_kind"], "epub");
+    assert_eq!(txt_report["source_format"], "plain_text");
+    assert_eq!(txt_report["title"], "Field Notes");
+    assert_eq!(txt_report["chapter_count"], 1);
+    assert!(
+        txt_report["structured_import_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["detail"]["kind"] == "import_no_headings_single_chapter")
+    );
+
+    // 3. Standalone HTML (.html) with AO3 preface + 2 chapters
+    let html = r#"<!DOCTYPE html><html><head><title>AO3 Work</title><meta name="author" content="Fan Writer"></head><body><div id="preface"><p>Tags and summary.</p></div><div id="chapters"><h2>Chapter 1</h2><p>One.</p><h2>Chapter 2</h2><p>Two.</p></div></body></html>"#;
+    let html_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(html.as_bytes()),
+                "filename": "ao3-work.html"
+            }),
+            None,
+        )
+        .expect("import .html over MCP");
+    assert_eq!(html_report["source_kind"], "epub");
+    assert_eq!(html_report["source_format"], "html");
+    assert_eq!(html_report["title"], "AO3 Work");
+    assert_eq!(html_report["chapter_count"], 2);
+    assert_eq!(html_report["total_nodes"], 3);
+
+    // 4. Reject OLE2 .doc cleanly with structured error code
+    let ole2 = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    let doc_err = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(&ole2),
+                "filename": "legacy.doc"
+            }),
+            None,
+        )
+        .expect_err("OLE2 .doc must be rejected");
+    assert!(doc_err.structured.message.contains("legacy binary .doc"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}

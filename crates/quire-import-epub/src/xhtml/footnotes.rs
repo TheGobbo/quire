@@ -4,12 +4,12 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::importer::ImportError;
+use quire_core::importer::budget::{
+    ImportContentBudget, count_inline_bytes, count_inline_nodes, count_inline_words,
+};
 use quire_core::importer::postprocess::{collapse_ws, normalize_inlines};
 use quire_core::model::Inline;
 
-use crate::budget::{
-    ImportContentBudget, count_inline_bytes, count_inline_nodes, count_inline_words,
-};
 use crate::opf::{attr_value, local_name};
 
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};

@@ -30,7 +30,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     const compiledDiagnostics = {
       total_pages: 8,
       blank_verso_pages: [],
@@ -180,7 +180,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Initial ZIP upload registers all extracted fonts and summarizes the newly added family.
     const zipFile = makeFile('EB_Garamond.zip', [0x50, 0x4b, 0x03, 0x04]);
@@ -281,7 +281,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     await store.getState().compileActiveVolume();
     expect(store.getState().compileState).toBe('ready');
 
@@ -433,7 +433,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
 
     const mockClient = createMockClient({
-      importEpub: vi.fn(async () => multiVolReport),
+      importManuscript: vi.fn(async () => multiVolReport),
       inspectStructure: vi.fn(async () => multiVolReport),
       inspectImages: vi.fn(async () => [imgInVol2]),
       readChapter,
@@ -446,7 +446,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Show in Text switches to Volume 2, scans past the first 80-block page, and focuses block 85.
     store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
@@ -513,7 +513,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('cjk.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('cjk.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Pre-compile import populates chapterPreview with the missing_glyphs warning (diagnostics is null).
     expect(store.getState().diagnostics).toBeNull();
@@ -550,7 +550,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('batch.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('batch.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     vi.mocked(mockClient.applyBookAssetBatch).mockResolvedValueOnce({
       replaced_count: 2,

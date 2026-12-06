@@ -35,19 +35,31 @@ describe('studioStore helpers', () => {
     ).toBe('vol2-imposed-sextodecimo-manual-a4.pdf');
   });
 
-  it('sniffs dropped file kinds reliably without misrouting mismatched extensions or ZIPs containing %PDF-', () => {
+  it('sniffs dropped file kinds in lockstep with ImporterRegistry::sniff across all manuscript, PDF, archive, and rejected formats', () => {
     const enc = (s: string) => new TextEncoder().encode(s);
+    const ole2 = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1]);
+    const utf16LeHtml = new Uint8Array([0xff, 0xfe, 0x3c, 0x00, 0x68, 0x00, 0x74, 0x00, 0x6d, 0x00, 0x6c, 0x00]);
     expect(sniffDroppedFileKind('book.quire', enc('PK\x03\x04'))).toBe('archive');
     expect(sniffDroppedFileKind('fake.quire', enc('%PDF-1.7\n'))).toBe('archive');
     expect(sniffDroppedFileKind('manuscript', enc('%PDF-1.7\n'))).toBe('pdf');
-    expect(sniffDroppedFileKind('manuscript', enc('PK\x03\x04'))).toBe('epub');
-    expect(sniffDroppedFileKind('book.epub', enc('PK\x03\x04...%PDF-1.4...'))).toBe('epub');
-    expect(sniffDroppedFileKind('fake.epub', enc('%PDF-1.7\n'))).toBe('epub');
+    expect(sniffDroppedFileKind('manuscript', enc('PK\x03\x04'))).toBe('manuscript');
+    expect(sniffDroppedFileKind('manuscript', ole2)).toBe('manuscript');
+    expect(sniffDroppedFileKind('book.epub', enc('PK\x03\x04...%PDF-1.4...'))).toBe('manuscript');
+    expect(sniffDroppedFileKind('fake.epub', enc('%PDF-1.7\n'))).toBe('manuscript');
     expect(sniffDroppedFileKind('book.pdf', enc('garbage'))).toBe('pdf');
     expect(sniffDroppedFileKind('fake.pdf', enc('PK\x03\x04'))).toBe('pdf');
+    for (const ext of ['md', 'markdown', 'txt', 'html', 'xhtml', 'htm', 'docx', 'doc', 'docm', 'odt']) {
+      expect(sniffDroppedFileKind(`draft.${ext}`, enc('# Heading\nBody')), ext).toBe('manuscript');
+      expect(sniffDroppedFileKind(`spoof.${ext}`, enc('%PDF-1.7\n')), `${ext} spoof`).toBe('manuscript');
+    }
+    expect(sniffDroppedFileKind('ao3-work', utf16LeHtml)).toBe('manuscript');
+    expect(sniffDroppedFileKind('ao3-work', enc('<!DOCTYPE html><html><body>Hi</body></html>'))).toBe(
+      'manuscript',
+    );
     for (const dotted of ['Report v1.2', 'Dr. Jekyll', 'scan.bin', 'archive.tar.gz']) {
       expect(sniffDroppedFileKind(dotted, enc('%PDF-1.7\n')), dotted).toBe('pdf');
-      expect(sniffDroppedFileKind(dotted, enc('PK\x03\x04')), dotted).toBe('epub');
+      expect(sniffDroppedFileKind(dotted, enc('PK\x03\x04')), dotted).toBe('manuscript');
+      expect(sniffDroppedFileKind(dotted, ole2), `${dotted} ole2`).toBe('manuscript');
     }
   });
 

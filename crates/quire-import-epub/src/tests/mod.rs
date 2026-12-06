@@ -6,7 +6,7 @@ mod tables_figures;
 
 use std::io::Cursor;
 
-use quire_core::model::Inline;
+use quire_core::model::{Block, Inline, LiteraryNode, TextAlign};
 
 use super::*;
 

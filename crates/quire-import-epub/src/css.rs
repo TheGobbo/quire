@@ -15,11 +15,11 @@ use std::io::Read;
 
 use zip::ZipArchive;
 
+use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
+use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
 use quire_core::model::TextDirection;
 
-use crate::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use crate::opf::ManifestItem;
-use crate::zip_io::{ZipBudget, ZipIndex, read_zip_string};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CssAlignValue {

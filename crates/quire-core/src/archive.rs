@@ -120,10 +120,12 @@ pub(crate) fn export_project_archive_with_stores(
                 },
                 tree: Vec::new(),
                 assets: AssetStore::default(),
+                source_format: None,
                 source_page_direction: pdf.source_page_direction,
                 source_writing_mode: None,
                 detected_language: None,
                 import_warnings: pdf.import_warnings.clone(),
+                structured_import_warnings: Vec::new(),
                 next_node_id: None,
             };
             (

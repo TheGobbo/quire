@@ -3,8 +3,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use quire_core::command::reject_some;
-use quire_core::importer::ImporterRegistry;
-use quire_import_epub::EpubImporter;
+use quire_import_epub::default_importer_registry;
 
 use crate::mcp::args::{
     BookshelfAction, BookshelfMcpArgs, ImportSourceMcpArgs, ProjectArchiveAction,
@@ -29,7 +28,7 @@ impl McpServer {
             http_ctx,
             None,
         )?;
-        let registry = ImporterRegistry::new().with_importer(EpubImporter);
+        let registry = default_importer_registry();
         let report =
             self.session
                 .import_with_registry(&registry, filename_opt.as_deref(), bytes)?;

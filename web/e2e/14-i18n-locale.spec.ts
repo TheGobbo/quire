@@ -372,7 +372,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     });
     const toast = page.getByTestId('toast-danger');
     await expect(toast).toBeVisible({ timeout: 15_000 });
-    await expect(toast).toContainText('Não foi possível ler este EPUB.');
+    await expect(toast).toContainText('Não foi possível ler este manuscrito.');
     await expect(toast).toContainText('O arquivo não é um ZIP/EPUB válido.');
     await expect(toast).not.toContainText(/invalid Zip archive|central directory|ZIP\/EPUB archive/i);
     const toastDismiss = toast.getByRole('button', { name: pt['common.dismissNotice'] });

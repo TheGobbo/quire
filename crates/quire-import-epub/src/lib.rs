@@ -1,33 +1,43 @@
-mod budget;
 mod css;
 mod opf;
+mod standalone_html;
 mod xhtml;
-mod zip_io;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use zip::ZipArchive;
 
+use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::postprocess::{
-    classify_node, duplicate_leading_heading_range, is_toc_title,
-    split_single_file_heading_chapters,
+    classify_node, is_toc_title, split_single_file_heading_chapters,
 };
-use quire_core::importer::{ImportError, Importer};
+use quire_core::importer::zip_io::{
+    ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir, read_zip_into,
+    read_zip_string,
+};
+use quire_core::importer::{ImportContext, ImportError, Importer};
 use quire_core::model::{
-    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceWritingMode, TextAlign,
-    TextDirection, Work, is_rtl_language, primary_lang_subtag,
+    AssetId, Block, NodeKind, PageDirection, SourceFormat, SourceWritingMode, TextDirection, Work,
+    is_rtl_language, primary_lang_subtag,
 };
 
-use budget::{ImportContentBudget, ImportWarningLog, short_path};
+pub use standalone_html::HtmlImporter;
+
+/// Builds the canonical literary importer registry shared identically across `quire-cli`
+/// and `quire-wasm` (`L4` runtime parity): `[EpubImporter, HtmlImporter, MarkdownImporter, PlainTextImporter]`.
+pub fn default_importer_registry() -> quire_core::importer::ImporterRegistry {
+    quire_core::importer::ImporterRegistry::new()
+        .with_importer(EpubImporter)
+        .with_importer(HtmlImporter)
+        .with_builtin_text_importers()
+}
+
 use css::{OriginAllocator, scan_css_styles};
 use opf::{TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use xhtml::{
-    BlockAlignOrigin, ComplexCssRuleCache, parse_xhtml_sections, upgrade_lightbox_thumbnails,
-};
-use zip_io::{
-    ZipBudget, ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir,
-    read_zip_into, read_zip_string,
+    ComplexCssRuleCache, ImageSource, PendingNode, finalize_pending_nodes_with_alignment,
+    parse_xhtml_sections, strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
@@ -38,43 +48,51 @@ impl Importer for EpubImporter {
         "epub"
     }
 
+    fn extensions(&self) -> &'static [&'static str] {
+        &["epub"]
+    }
+
     fn can_import(&self, filename: &str, head: &[u8]) -> bool {
         let is_zip = head.len() >= 4 && &head[..4] == b"PK\x03\x04";
         is_zip && filename.to_ascii_lowercase().ends_with(".epub")
     }
 
-    fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
+    fn import_with_context(
+        &self,
+        bytes: &[u8],
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
-        let mut import_warnings = ImportWarningLog::new();
-        let zip_index = ZipIndex::build(&archive, &mut import_warnings)?;
-        let mut budget = ZipBudget::new();
-        let mut content_budget = ImportContentBudget::new();
+        let import_warnings = &mut *ctx.warnings;
+        let zip_index = ZipIndex::build(&archive, import_warnings)?;
+        let budget = &mut *ctx.zip_budget;
+        let content_budget = &mut *ctx.content_budget;
         let mut origin_alloc = OriginAllocator::new();
         let mut shared_css_cache = ComplexCssRuleCache::default();
 
         let has_drm_encryption = check_drm_encryption(
             &mut archive,
             &zip_index,
-            &mut budget,
-            &mut content_budget,
-            &mut import_warnings,
+            budget,
+            content_budget,
+            import_warnings,
         )?;
 
         let opf_path = parse_container_opf_path(
             &mut archive,
             &zip_index,
-            &mut budget,
-            &mut content_budget,
-            &mut import_warnings,
+            budget,
+            content_budget,
+            import_warnings,
         )?;
         let opf_dir = parent_dir(&opf_path);
         let opf_xml = match read_zip_string(
             &mut archive,
             &zip_index,
             &opf_path,
-            &mut budget,
-            &mut import_warnings,
+            budget,
+            import_warnings,
         ) {
             Ok(xml) => xml,
             Err(err)
@@ -90,12 +108,7 @@ impl Importer for EpubImporter {
             }
             Err(err) => return Err(err),
         };
-        let opf = match parse_opf(
-            &opf_xml,
-            &opf_dir,
-            &mut content_budget,
-            &mut import_warnings,
-        ) {
+        let opf = match parse_opf(&opf_xml, &opf_dir, content_budget, import_warnings) {
             Ok(o) => o,
             Err(ImportError::Parse(_)) if has_drm_encryption => {
                 return Err(ImportError::InvalidStructure(
@@ -109,9 +122,9 @@ impl Importer for EpubImporter {
             &mut archive,
             &zip_index,
             &opf,
-            &mut budget,
-            &mut content_budget,
-            &mut import_warnings,
+            budget,
+            content_budget,
+            import_warnings,
         )?;
         let mut toc_by_file: HashMap<String, Vec<TocEntry>> = HashMap::new();
         for entry in toc_entries {
@@ -153,10 +166,12 @@ impl Importer for EpubImporter {
             metadata: opf.metadata,
             tree: Vec::new(),
             assets: Default::default(),
+            source_format: Some(SourceFormat::Epub),
             source_page_direction: opf.page_progression_direction,
             source_writing_mode: None,
             detected_language: None,
             import_warnings: Vec::new(),
+            structured_import_warnings: Vec::new(),
             next_node_id: None,
         };
 
@@ -164,10 +179,10 @@ impl Importer for EpubImporter {
             &mut archive,
             &zip_index,
             &opf.manifest,
-            &mut budget,
-            &mut content_budget,
+            budget,
+            content_budget,
             &mut origin_alloc,
-            &mut import_warnings,
+            import_warnings,
         );
         let mut any_vertical_css = opf.primary_writing_mode == Some(SourceWritingMode::VerticalRl)
             || css_styles.has_vertical_rl;
@@ -183,15 +198,8 @@ impl Importer for EpubImporter {
         let mut xhtml_lang_counts: HashMap<String, (String, usize)> = HashMap::new();
         let mut total_lang_files = 0usize;
 
-        struct PendingNode {
-            kind: NodeKind,
-            title: String,
-            blocks: Vec<Block>,
-            align_origins: Vec<BlockAlignOrigin>,
-        }
         let mut pending_nodes: Vec<PendingNode> = Vec::new();
 
-        let mut next_node_id = 1u32;
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
         let mut failed_assets: HashSet<String> = HashSet::new();
         let mut seen_spine_idrefs: HashSet<&str> = HashSet::new();
@@ -254,13 +262,9 @@ impl Importer for EpubImporter {
                 });
                 continue;
             }
-            if let Err(err) = read_zip_into(
-                &mut archive,
-                &zip_index,
-                &item.path,
-                &mut raw_buf,
-                &mut budget,
-            ) {
+            if let Err(err) =
+                read_zip_into(&mut archive, &zip_index, &item.path, &mut raw_buf, budget)
+            {
                 if has_drm_encryption
                     && !matches!(
                         &err,
@@ -273,7 +277,7 @@ impl Importer for EpubImporter {
                 }
                 return Err(err);
             }
-            let xhtml = decode_xml_bytes(&raw_buf, &item.path, &mut import_warnings);
+            let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
             let file_dir = parent_dir(&item.path);
             let file_toc = toc_index_by_file.get(item.path.as_str());
 
@@ -301,21 +305,24 @@ impl Importer for EpubImporter {
                     None
                 },
                 allow_leading_continuation,
+                false,
                 &css_styles.align_rules,
                 &mut origin_alloc,
                 &mut shared_css_cache,
                 opf_is_rtl,
-                &mut archive,
-                &zip_index,
-                &mut budget,
-                &mut content_budget,
-                &opf.manifest_by_path,
+                ImageSource::Zip {
+                    archive: &mut archive,
+                    zip_index: &zip_index,
+                    zip_budget: budget,
+                    manifest_by_path: &opf.manifest_by_path,
+                },
+                content_budget,
                 &mut work.assets,
                 &mut seen_assets,
                 &mut failed_assets,
                 &mut data_uri_seq,
                 &mut linked_image_targets,
-                &mut import_warnings,
+                import_warnings,
             ) {
                 Ok(parsed) => parsed,
                 // Only XML parse failures are plausible DRM corruption; never mask content-budget
@@ -450,29 +457,8 @@ impl Importer for EpubImporter {
         }
 
         // Strip duplicate leading title blocks before counting surviving body paragraphs so
-        // stripped title paragraphs never inflate dominant-class suppression thresholds. Drain the
-        // exact removed index range from `align_origins` so opener epigraphs keep their origins.
-        for pn in &mut pending_nodes {
-            if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
-                // Images marked `HeadingLeadImage` immediately ahead of the stripped heading
-                // belonged to that heading, not to whatever heading ends up after the drain.
-                let mut prev = range.start.min(pn.align_origins.len());
-                while prev > 0
-                    && matches!(
-                        pn.align_origins[prev - 1],
-                        BlockAlignOrigin::HeadingLeadImage
-                    )
-                {
-                    pn.align_origins[prev - 1] = BlockAlignOrigin::None;
-                    prev -= 1;
-                }
-                pn.blocks.drain(range.clone());
-                if range.start < pn.align_origins.len() {
-                    let end = range.end.min(pn.align_origins.len());
-                    pn.align_origins.drain(range.start..end);
-                }
-            }
-        }
+        // stripped title paragraphs never inflate dominant-class suppression thresholds.
+        strip_duplicate_leading_headings(&mut pending_nodes);
 
         // Strict majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count
         // against minority or 50/50 tied `dir="rtl"` appendices so an LTR book never flips to RTL.
@@ -487,115 +473,12 @@ impl Importer for EpubImporter {
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
             || opf_is_rtl
             || is_rtl_language(&eff_lang);
-        let start_edge = if book_is_rtl {
-            TextAlign::Right
-        } else {
-            TextAlign::Left
-        };
-        let mut total_paragraphs = 0usize;
-        let mut start_edge_counts = vec![0usize; origin_alloc.len()];
-        for pn in &pending_nodes {
-            for (blk, origin) in pn.blocks.iter().zip(pn.align_origins.iter()) {
-                match (blk, origin) {
-                    (Block::Paragraph { align, .. }, BlockAlignOrigin::CssClass(origin_id)) => {
-                        total_paragraphs += 1;
-                        if *align == Some(start_edge)
-                            && let Some(slot) = start_edge_counts.get_mut(origin_id.0 as usize)
-                        {
-                            *slot += 1;
-                        }
-                    }
-                    (Block::Paragraph { .. }, _) => {
-                        total_paragraphs += 1;
-                    }
-                    (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
-                        for (cb, co) in children.iter().zip(child_origins.iter()) {
-                            if let Block::Paragraph { align, .. } = cb {
-                                total_paragraphs += 1;
-                                if *align == Some(start_edge)
-                                    && let Some(origin_id) = co
-                                    && let Some(slot) =
-                                        start_edge_counts.get_mut(origin_id.0 as usize)
-                                {
-                                    *slot += 1;
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let mut any_suppressed = false;
-        let suppressed_origins: Vec<bool> = if total_paragraphs >= 4 {
-            start_edge_counts
-                .into_iter()
-                .map(|count| {
-                    let suppress = count * 2 > total_paragraphs;
-                    if suppress {
-                        any_suppressed = true;
-                    }
-                    suppress
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let mut heading_lead_images: Vec<Vec<usize>> = Vec::with_capacity(pending_nodes.len());
-        for mut pn in pending_nodes {
-            if any_suppressed {
-                for (blk, origin) in pn.blocks.iter_mut().zip(pn.align_origins.iter()) {
-                    match (blk, origin) {
-                        (
-                            Block::Paragraph { align, .. } | Block::Heading { align, .. },
-                            BlockAlignOrigin::CssClass(origin_id),
-                        ) if *align == Some(start_edge)
-                            && suppressed_origins
-                                .get(origin_id.0 as usize)
-                                .copied()
-                                .unwrap_or(false) =>
-                        {
-                            *align = None;
-                        }
-                        (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
-                            for (cb, co) in children.iter_mut().zip(child_origins.iter()) {
-                                if let (
-                                    Block::Paragraph { align, .. } | Block::Heading { align, .. },
-                                    Some(origin_id),
-                                ) = (cb, co)
-                                    && *align == Some(start_edge)
-                                    && suppressed_origins
-                                        .get(origin_id.0 as usize)
-                                        .copied()
-                                        .unwrap_or(false)
-                                {
-                                    *align = None;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            heading_lead_images.push(
-                pn.align_origins
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, origin)| {
-                        matches!(origin, BlockAlignOrigin::HeadingLeadImage).then_some(idx)
-                    })
-                    .collect(),
-            );
-            work.tree.push(LiteraryNode {
-                id: NodeId(next_node_id),
-                kind: pn.kind,
-                title: pn.title,
-                blocks: pn.blocks,
-                children: Vec::new(),
-            });
-            next_node_id += 1;
-        }
+        let heading_lead_images = finalize_pending_nodes_with_alignment(
+            pending_nodes,
+            origin_alloc.len(),
+            book_is_rtl,
+            &mut work.tree,
+        );
 
         // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
         // (no TOC fragment splits) with multiple `<h2>` (or `<h1>`) chapter headings, split it
@@ -656,7 +539,6 @@ impl Importer for EpubImporter {
                 "EPUB metadata title was overly long ({orig_len} chars) and was truncated to 500 characters for safe typesetting"
             ));
         }
-        work.import_warnings = import_warnings.into_vec();
 
         Ok(work)
     }

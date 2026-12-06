@@ -474,11 +474,11 @@ export interface StudioActions {
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
 
-  /** Resolves `true` when the EPUB was imported. */
-  importEpub: (file: File) => Promise<boolean>;
+  /** Resolves `true` when the manuscript (EPUB, Markdown, plain text, or HTML) was imported. */
+  importManuscript: (file: File) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
-  /** Sniffs magic bytes/extension for dropped `.epub`, `.pdf`, `.quire`, or extensionless files. */
+  /** Sniffs magic bytes/extension for dropped manuscripts, PDFs, `.quire` archives, or extensionless files. */
   importDroppedFile: (file: File) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<void>;

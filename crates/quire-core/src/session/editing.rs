@@ -6,7 +6,8 @@ use crate::batch_zip::{
     looks_like_zip_signature, sanitize_display_filename,
 };
 use crate::diagnostics::{
-    StructuredWarning, analyze_pdf_document, classify_warnings, pdf_oversize_structured_warning,
+    StructuredWarning, WarningDetail, analyze_pdf_document, classify_warnings,
+    pdf_oversize_structured_warning,
 };
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
@@ -71,6 +72,7 @@ impl QuireSession {
                 Ok(StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Pdf,
+                    source_format: None,
                     capabilities: project.capabilities(),
                     pdf_source: Some(pdf.info.clone()),
                     title: pdf.title.clone(),
@@ -143,17 +145,32 @@ impl QuireSession {
                     ));
                 }
 
-                let import_warnings: Vec<String> = work
-                    .import_warnings
+                let structured_import_warnings: Vec<StructuredWarning> =
+                    if !work.structured_import_warnings.is_empty() {
+                        work.structured_import_warnings
+                            .iter()
+                            .filter(|w| {
+                                !(matches!(w.detail, Some(WarningDetail::BookCjkDefaultLtr { .. }))
+                                    && !any_vol_is_ltr_cjk)
+                            })
+                            .cloned()
+                            .collect()
+                    } else {
+                        let filtered: Vec<String> = work
+                            .import_warnings
+                            .iter()
+                            .filter(|w| {
+                                !(w.contains("has no OPF page-progression-direction")
+                                    && !any_vol_is_ltr_cjk)
+                            })
+                            .cloned()
+                            .collect();
+                        classify_warnings(&filtered)
+                    };
+                let import_warnings: Vec<String> = structured_import_warnings
                     .iter()
-                    .filter(|w| {
-                        !(w.contains("has no OPF page-progression-direction")
-                            && !any_vol_is_ltr_cjk)
-                    })
-                    .cloned()
+                    .map(|w| w.message.clone())
                     .collect();
-
-                let structured_import_warnings = classify_warnings(&import_warnings);
                 let warnings = structured_warnings
                     .iter()
                     .map(|w| w.message.clone())
@@ -162,6 +179,7 @@ impl QuireSession {
                 Ok(StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Epub,
+                    source_format: work.source_format,
                     capabilities: project.capabilities(),
                     pdf_source: None,
                     title: work.metadata.title.clone(),

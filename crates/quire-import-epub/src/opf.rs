@@ -8,18 +8,29 @@ use zip::ZipArchive;
 
 use quire_core::images::sanitize_mime_essence;
 use quire_core::importer::ImportError;
-use quire_core::importer::postprocess::is_invisible_junk;
-use quire_core::model::{PageDirection, SourceWritingMode, WorkMetadata};
-
-use crate::budget::{
-    ImportContentBudget, ImportWarningLog, MAX_EPUB_MANIFEST_BYTES, MAX_EPUB_MANIFEST_ITEMS,
-    MAX_EPUB_PATH_BYTES, MAX_EPUB_SPINE_ITEMS, format_xml_error, short_path,
+use quire_core::importer::budget::{
+    ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES as MAX_EPUB_PATH_BYTES,
+    format_bounded_display, short_path,
 };
-use crate::xhtml::push_entity_ref;
-use crate::zip_io::{
+use quire_core::importer::postprocess::is_invisible_junk;
+use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, normalize_path, parent_dir, percent_decode, read_zip_into,
     read_zip_string, resolve_href,
 };
+use quire_core::model::{PageDirection, SourceWritingMode, WorkMetadata};
+
+use crate::xhtml::push_entity_ref;
+
+/// Maximum spine `<itemref>` entries accepted in a single EPUB OPF.
+pub(crate) const MAX_EPUB_SPINE_ITEMS: usize = 20_000;
+/// Maximum manifest `<item>` entries accepted in a single EPUB OPF.
+pub(crate) const MAX_EPUB_MANIFEST_ITEMS: usize = 40_000;
+/// Maximum cumulative bytes stored across OPF manifest IDs and resolved paths.
+pub(crate) const MAX_EPUB_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn format_xml_error(prefix: &str, err: &quick_xml::Error) -> String {
+    format_bounded_display(prefix, err)
+}
 
 /// Maximum UTF-8 bytes buffered for a single OPF metadata field or TOC label.
 const MAX_META_TEXT_BYTES: usize = 16 * 1024;

@@ -35,7 +35,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Selecting chapter 2 sets previewBusyLabel + busyLabel, NOT structuralBusy.
     const selectPromise = store.getState().selectNode(2);
@@ -169,7 +169,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     const volWarningsByVol = new Map<number, string[]>();
     const triggerDownload = vi.fn();
     const mockClient = createMockClient({
-      importEpub: vi.fn(async () => multiVolReport),
+      importManuscript: vi.fn(async () => multiVolReport),
       inspectStructure: vi.fn(async () => multiVolReport),
       getVolumeSettings: vi.fn(async (volId: number) => ({
         ...makeTestVolumeSettings(),
@@ -214,7 +214,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('multi.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('multi.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Compile Book 1, navigate to page 9, then recompile with preservePage: true -> stays on page 9.
     await store.getState().compileActiveVolume();
@@ -302,7 +302,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('struct.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('struct.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     expect(
       await store.getState().setPhysicalSplits([{ title: 'Vol 1', node_ids: [1, 2] }]),
@@ -342,7 +342,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('active.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('active.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().setRibbonTab('impose');
     store.setState({
@@ -414,7 +414,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     try {
       const { store } = handle;
       await store.getState().connectClient();
-      await store.getState().importEpub(makeFile('draft.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await store.getState().importManuscript(makeFile('draft.epub', [0x50, 0x4b, 0x03, 0x04]));
 
       // Fire the first draft snapshot; it stays in flight on exportProjectArchive().
       await vi.advanceTimersByTimeAsync(1400);
@@ -508,7 +508,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       const { store } = handle;
       const state = () => store.getState();
       await state().connectClient();
-      await state().importEpub(makeFile('open.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().importManuscript(makeFile('open.epub', [0x50, 0x4b, 0x03, 0x04]));
       await state().refreshBookshelf();
       await state().updateTypography({ font_size_pt: 13 }, false);
       expect(state().hasUnsavedChanges).toBe(true);
@@ -586,7 +586,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('native.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('native.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     const genBefore = store.getState().projectGen;
     expect(sessionLostListener).not.toBeNull();
@@ -623,7 +623,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     await store.getState().compileActiveVolume();
     expect(store.getState().compileState).toBe('error');
@@ -645,7 +645,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
-  it('serializes closeProject before an immediately queued importEpub so close cannot race or revoke the new session', async () => {
+  it('serializes closeProject before an immediately queued importManuscript so close cannot race or revoke the new session', async () => {
     const order: string[] = [];
     let releaseClose!: () => void;
     const mockClient = createMockClient({
@@ -656,7 +656,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
         });
         order.push('close:end');
       }),
-      importEpub: vi.fn(async (filename: string) => {
+      importManuscript: vi.fn(async (filename: string) => {
         order.push(`import:${filename}`);
         return makeEpubReport();
       }),
@@ -669,12 +669,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('first.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('first.epub', [0x50, 0x4b, 0x03, 0x04]));
     order.length = 0;
 
     // Trigger closeProject and immediately drop a new EPUB before closeProject finishes.
     const closeP = store.getState().closeProject();
-    const importP = store.getState().importEpub(makeFile('second.epub', [0x50, 0x4b, 0x03, 0x04]));
+    const importP = store.getState().importManuscript(makeFile('second.epub', [0x50, 0x4b, 0x03, 0x04]));
     await Promise.resolve();
     await Promise.resolve();
     expect(order).toEqual(['close:start']);
@@ -726,7 +726,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('inflight.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('inflight.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
     // Start an in-flight typography write: hasUnsavedChanges is still false, yet close must prompt.
@@ -739,7 +739,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     // Replacement must also prompt while the write is still in flight.
     const replaceOk = await store
       .getState()
-      .importEpub(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
+      .importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(replaceOk).toBe(false);
     expect(store.getState().pendingReplace?.kind).toBe('replace');
     store.getState().cancelPendingReplace();
@@ -830,7 +830,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     await store.getState().exportArchive();
 

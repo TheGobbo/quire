@@ -47,10 +47,12 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
             children: Vec::new(),
         }],
         assets: AssetStore::default(),
+        source_format: None,
         source_page_direction: None,
         source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
         detected_language: None,
         import_warnings: Vec::new(),
+        structured_import_warnings: Vec::new(),
         next_node_id: None,
     };
 

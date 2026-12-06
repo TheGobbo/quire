@@ -683,7 +683,7 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
-  async importEpub(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+  async importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
     return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
   }

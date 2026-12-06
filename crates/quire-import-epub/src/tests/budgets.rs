@@ -1,5 +1,6 @@
 use super::*;
-use crate::opf::{parse_epub3_nav, parse_ncx};
+use crate::opf::{MAX_EPUB_MANIFEST_ITEMS, MAX_EPUB_SPINE_ITEMS, parse_epub3_nav, parse_ncx};
+use quire_core::importer::{budget, zip_io};
 
 #[test]
 fn epub_importer_rejects_excessive_blocks_immediately() {
@@ -802,7 +803,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
     {
         let mut warnings = budget::ImportWarningLog::new();
         let mut big_spine = String::new();
-        for _ in 0..(budget::MAX_EPUB_SPINE_ITEMS + 1) {
+        for _ in 0..(MAX_EPUB_SPINE_ITEMS + 1) {
             big_spine.push_str(r#"<itemref idref="c1"/>"#);
         }
         let opf = format!(
@@ -820,7 +821,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
 
         // B1: Repeated id="x" must still count toward MAX_EPUB_MANIFEST_ITEMS.
         let dup_items = r#"<item id="x" href="a.png" media-type="image/png"/>"#
-            .repeat(budget::MAX_EPUB_MANIFEST_ITEMS + 1);
+            .repeat(MAX_EPUB_MANIFEST_ITEMS + 1);
         let dup_opf = format!(
             r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>{dup_items}</manifest><spine/></package>"#
         );
@@ -835,7 +836,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         assert!(dup_err.to_string().contains("manifest items"), "{dup_err}");
 
         // B1: Manifest item resolving past MAX_EPUB_PATH_BYTES is rejected.
-        let long_href = format!("{}.xhtml", "d".repeat(budget::MAX_EPUB_PATH_BYTES + 10));
+        let long_href = format!("{}.xhtml", "d".repeat(budget::MAX_IMPORT_PATH_BYTES + 10));
         let long_opf = format!(
             r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="{long_href}" media-type="application/xhtml+xml"/></manifest><spine/></package>"#
         );
@@ -1198,12 +1199,12 @@ fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
     // 1. XML element-count budget rejects empty-tag `<span/>` floods that emit zero blocks/words.
     {
         let mut content_budget = budget::ImportContentBudget::new();
-        for _ in 0..budget::MAX_EPUB_XML_ELEMENTS {
+        for _ in 0..budget::MAX_IMPORT_XML_ELEMENTS {
             content_budget.add_xml_element().unwrap();
         }
         let err = content_budget
             .add_xml_element()
-            .expect_err("element past MAX_EPUB_XML_ELEMENTS must fail");
+            .expect_err("element past MAX_IMPORT_XML_ELEMENTS must fail");
         assert!(err.to_string().contains("XML elements"), "{err}");
 
         // End to end, the limit is the documented one. The footnote scan and the section parser
@@ -1221,18 +1222,18 @@ fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
                 ("OEBPS/ch1.xhtml", ch1.as_bytes()),
             ]))
         };
-        let work = import_flood(budget::MAX_EPUB_XML_ELEMENTS / 2 + 100)
+        let work = import_flood(budget::MAX_IMPORT_XML_ELEMENTS / 2 + 100)
             .expect("a chapter under the element limit imports");
         assert_eq!(work.tree[0].blocks[0].plain_text(), "Hi");
-        let err = import_flood(budget::MAX_EPUB_XML_ELEMENTS + 100)
-            .expect_err("empty-tag flood must trip MAX_EPUB_XML_ELEMENTS");
+        let err = import_flood(budget::MAX_IMPORT_XML_ELEMENTS + 100)
+            .expect_err("empty-tag flood must trip MAX_IMPORT_XML_ELEMENTS");
         assert!(err.to_string().contains("XML elements"), "{err}");
 
         // The OPF, NCX, and Nav parsers charge their own elements, start tags and empty tags
         // alike. With one element left in the budget, a second element is one too many.
         let nearly_spent = || {
             let mut content_budget = budget::ImportContentBudget::new();
-            for _ in 0..budget::MAX_EPUB_XML_ELEMENTS - 1 {
+            for _ in 0..budget::MAX_IMPORT_XML_ELEMENTS - 1 {
                 content_budget.add_xml_element().unwrap();
             }
             content_budget

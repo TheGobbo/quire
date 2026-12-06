@@ -18,7 +18,7 @@ import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/Impose
 import { markDash, markInk } from '@/features/ribbon/ImposePreview';
 import { frameAt } from '@/features/ribbon/imposePreviewStage';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
-import { ENGINE_MAX_UNDO_DEPTH, sheetSizeSlug } from '@/state/store/helpers';
+import { ENGINE_MAX_UNDO_DEPTH, sheetSizeSlug, sniffDroppedFileKind } from '@/state/store/helpers';
 import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 
@@ -694,5 +694,20 @@ describe('quire-core mirror parity', () => {
     const match = /self\.missing_chars\.len\(\)\s*<\s*(\d+)/.exec(fontsRust);
     expect(match, 'missing sample cap in MissingGlyphTracker::check_char').not.toBeNull();
     expect(MISSING_GLYPH_SAMPLE_CAP).toBe(Number(match![1]));
+  });
+
+  it('keeps sniffDroppedFileKind aligned with ImporterRegistry::sniff declared extensions and magic bytes', () => {
+    const importerRust = readRust('crates/quire-core/src/importer/mod.rs');
+    const helpersSrc = readRust('web/src/state/store/helpers.ts');
+    expect(helpersSrc).toContain('// mirrors crates/quire-core/src/importer/mod.rs (ImporterRegistry::sniff)');
+    for (const ext of ['quire', 'pdf', 'docm', 'doc', 'odt', 'epub', 'docx', 'html', 'xhtml', 'htm', 'md', 'markdown', 'txt']) {
+      expect(importerRust, `mod.rs handles .${ext}`).toContain(`"${ext}"`);
+    }
+    const enc = (s: string) => new TextEncoder().encode(s);
+    for (const ext of ['epub', 'docx', 'doc', 'docm', 'odt', 'html', 'xhtml', 'htm', 'md', 'markdown', 'txt']) {
+      expect(sniffDroppedFileKind(`sample.${ext}`, enc('%PDF-1.7\n')), `.${ext}`).toBe('manuscript');
+    }
+    expect(sniffDroppedFileKind('sample.quire', enc('%PDF-1.7\n'))).toBe('archive');
+    expect(sniffDroppedFileKind('sample.pdf', enc('PK\x03\x04'))).toBe('pdf');
   });
 });

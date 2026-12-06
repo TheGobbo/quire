@@ -67,12 +67,12 @@ describe('LocalHttpQuireClient', () => {
       await client.init();
 
       const fullBytes = new Uint8Array([1, 2, 3, 4]);
-      await client.importEpub('full.epub', fullBytes);
+      await client.importManuscript('full.epub', fullBytes);
       expect(uploadedBodies[0]).toBe(fullBytes.buffer);
 
       const backing = new Uint8Array([9, 10, 11, 12, 13]);
       const slice = backing.subarray(1, 4);
-      await client.importEpub('slice.epub', slice);
+      await client.importManuscript('slice.epub', slice);
       expect(uploadedBodies[1]).toBeInstanceOf(Uint8Array);
       expect(Array.from(uploadedBodies[1] as Uint8Array)).toEqual([10, 11, 12]);
       expect((uploadedBodies[1] as Uint8Array).buffer).not.toBe(backing.buffer);
@@ -572,7 +572,7 @@ describe('LocalHttpQuireClient', () => {
 
       // import_source carries a session-scoped upload_id; on session expiry it must fail instead
       // of retrying with the revoked upload token.
-      await expect(client.importEpub('book.epub', new Uint8Array([1, 2]))).rejects.toThrow(
+      await expect(client.importManuscript('book.epub', new Uint8Array([1, 2]))).rejects.toThrow(
         /session expired/i,
       );
       expect(importToolCalls).toBe(1);
@@ -620,7 +620,7 @@ describe('LocalHttpQuireClient', () => {
       const client = makeClient();
       await client.init();
 
-      await expect(client.importEpub('huge.epub', new Uint8Array([1]))).rejects.toMatchObject({
+      await expect(client.importManuscript('huge.epub', new Uint8Array([1]))).rejects.toMatchObject({
         name: 'QuireError',
         code: 'payload_too_large',
       });

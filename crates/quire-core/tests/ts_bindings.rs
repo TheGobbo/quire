@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use ts_rs::{Config, TS};
 
 use quire_core::diagnostics::{
-    BookDiagnostics, BreakIssueKind, ChapterMetrics, OverflowSide, PageRangeErrorKind,
-    ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning, SystemFontSkipReason,
-    WarningCode, WarningDetail, WidowOrphanIssue,
+    BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
+    PageRangeErrorKind, ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning,
+    SystemFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
@@ -32,11 +32,12 @@ use quire_core::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterOverride, ChapterOverrideBounds,
     ChapterStart, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImpositionBounds, Inline, IntBound,
-    LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound, PageArtworkBounds,
-    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
-    PageNumberPosition, PdfSourceInfo, PlainInlineSpan, PlainSpanKind, ProjectCapabilities,
-    SourceKind, SourceWritingMode, TextAlign, TextDirection, TocConfig, TocStyle,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
+    Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound,
+    PageArtworkBounds, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
+    PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo, PlainInlineSpan,
+    PlainSpanKind, ProjectCapabilities, SourceFormat, SourceKind, SourceWritingMode, TextAlign,
+    TextDirection, TocConfig, TocStyle,
 };
 use quire_core::session::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
@@ -73,6 +74,7 @@ fn render_core_ts() -> String {
     export_decl::<NodeId>(&cfg, &mut out);
     export_decl::<AssetId>(&cfg, &mut out);
     export_decl::<SourceKind>(&cfg, &mut out);
+    export_decl::<SourceFormat>(&cfg, &mut out);
     export_decl::<ProjectCapabilities>(&cfg, &mut out);
     export_decl::<PdfSourceInfo>(&cfg, &mut out);
     export_decl::<NodeKind>(&cfg, &mut out);
@@ -87,6 +89,7 @@ fn render_core_ts() -> String {
     export_decl::<PageArtworkBounds>(&cfg, &mut out);
     export_decl::<PageDesignBounds>(&cfg, &mut out);
     export_decl::<EditBounds>(&cfg, &mut out);
+    export_decl::<ImportBounds>(&cfg, &mut out);
     export_decl::<ImpositionBounds>(&cfg, &mut out);
     export_decl::<ContractBounds>(&cfg, &mut out);
     export_decl::<TitlePageLines>(&cfg, &mut out);
@@ -217,6 +220,7 @@ fn render_core_ts() -> String {
     export_decl::<OverflowSide>(&cfg, &mut out);
     export_decl::<PageRangeErrorKind>(&cfg, &mut out);
     export_decl::<SystemFontSkipReason>(&cfg, &mut out);
+    export_decl::<ImportSplitRule>(&cfg, &mut out);
     export_decl::<WarningDetail>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);

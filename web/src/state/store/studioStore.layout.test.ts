@@ -31,7 +31,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Fire 3 rapid updates while the first RPC is still in flight.
     const p1 = store.getState().updateTypography({ font_size_pt: 12 }, false);
@@ -92,7 +92,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book-a.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book-a.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Start a typography flush in projectGen A.
     const stalePromise = store.getState().updateTypography({ font_size_pt: 13 }, false);
@@ -100,7 +100,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
 
     // Load a new book while Book A's setTypography RPC is still in flight: the unsaved guard
     // pauses for confirmation, and confirming proceeds to load Book B (bumping projectGen to B).
-    await store.getState().importEpub(makeFile('book-b.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book-b.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().pendingReplace?.kind).toBe('replace');
     await store.getState().confirmPendingReplace();
 
@@ -128,7 +128,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().setRibbonTab('impose');
     store.getState().setImposeOptionsOpen(true);
@@ -161,7 +161,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('lowmem.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('lowmem.epub', [0x50, 0x4b, 0x03, 0x04]));
     store.getState().setMemoryProfile('low_memory');
 
     await store.getState().imposeActiveVolume(false);
@@ -200,7 +200,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     await new Promise((resolve) => setTimeout(resolve, 200));
     const preview = vi.mocked(mockClient.previewChapterSvg);
 
@@ -238,7 +238,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     await new Promise((resolve) => setTimeout(resolve, 200));
     const preview = vi.mocked(mockClient.previewChapterSvg);
 
@@ -328,7 +328,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     expect(store.getState().volumeSettings?.toc_preview).toEqual([estEntry]);
 
     await store.getState().compileActiveVolume();
@@ -348,7 +348,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     });
     const { store } = handle;
     await store.getState().connectClient();
-    await store.getState().importEpub(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().importManuscript(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().setImposeOptionsOpen(true);
     store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
@@ -402,7 +402,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
       });
       const { store } = handle;
       await store.getState().connectClient();
-      await store.getState().importEpub(makeFile('creep.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await store.getState().importManuscript(makeFile('creep.epub', [0x50, 0x4b, 0x03, 0x04]));
 
       // Simulate an already-imposed Sheets view.
       store.setState({

@@ -1,0 +1,600 @@
+use std::collections::{HashMap, HashSet};
+
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
+use quire_core::importer::budget::{ImportContentBudget, short_path};
+use quire_core::importer::postprocess::{classify_node, split_single_file_heading_chapters};
+use quire_core::importer::zip_io::{
+    decode_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
+};
+use quire_core::importer::{ImportContext, ImportError, Importer, looks_like_html_bytes};
+use quire_core::model::{
+    AssetId, NodeKind, PageDirection, SourceFormat, SourceWritingMode, TextDirection, Work,
+    WorkMetadata, is_rtl_language,
+};
+use quire_core::pdf::is_pdf_bytes;
+
+use crate::css::{CssAlignRules, OriginAllocator};
+use crate::opf::{format_xml_error, local_name};
+use crate::xhtml::{
+    ComplexCssRuleCache, ImageSource, PendingNode, finalize_pending_nodes_with_alignment,
+    parse_xhtml_sections, strip_duplicate_leading_headings,
+};
+
+const MAX_HTML_VALIDATION_DEPTH: usize = 256;
+const MAX_TITLE_CHARS: usize = 500;
+const MAX_ECHOED_TAG_CHARS: usize = 32;
+
+/// Standalone XHTML and clean HTML importer (`.html`, `.xhtml`, `.htm`), specifically targeting
+/// well-formed XHTML, AO3 ("Archive of Our Own") single-file downloads, and clean Pandoc/Word
+/// filtered HTML while failing loud on broken HTML5 tag soup.
+///
+/// Reuses `quire-import-epub`'s streaming `SectionParser` pinned to `Cursor<&[u8]>` (`ImageSource::Standalone`)
+/// with zero generic monomorphisation bloat (`L8`) and zero host filesystem image reads (`L4`, `L5`).
+pub struct HtmlImporter;
+
+impl Importer for HtmlImporter {
+    fn format_id(&self) -> &'static str {
+        "html"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["html", "xhtml", "htm"]
+    }
+
+    fn can_import(&self, filename: &str, head: &[u8]) -> bool {
+        let lower = filename.to_ascii_lowercase();
+        let has_ext =
+            lower.ends_with(".html") || lower.ends_with(".xhtml") || lower.ends_with(".htm");
+        if has_ext {
+            !has_zip_magic(head) && !is_pdf_bytes(head) && is_decodable_text_bytes(head)
+        } else {
+            looks_like_html_bytes(head)
+        }
+    }
+
+    fn import_with_context(
+        &self,
+        bytes: &[u8],
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
+        let html = decode_text_bytes(bytes)?;
+        let source_label = ctx
+            .filename
+            .map(|f| short_path(f).into_owned())
+            .unwrap_or_else(|| "document.html".to_string());
+        let fallback_title =
+            sanitized_filename_stem(ctx.filename).unwrap_or_else(|| "Untitled".to_string());
+
+        // Reject broken HTML5 tag soup and non-HTML text clearly before parsing.
+        validate_clean_html_structure(&html, &source_label)?;
+
+        let manifest_css_rules = CssAlignRules::default();
+        let mut origin_alloc = OriginAllocator::new();
+        let mut shared_css_cache = ComplexCssRuleCache::default();
+        let mut assets = quire_core::model::AssetStore::default();
+        let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
+        let mut failed_assets: HashSet<String> = HashSet::new();
+        let mut data_uri_seq = 0usize;
+        let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
+
+        let (sections, doc_meta) = parse_xhtml_sections(
+            &html,
+            &source_label,
+            "",
+            "",
+            None,
+            false,
+            true,
+            &manifest_css_rules,
+            &mut origin_alloc,
+            &mut shared_css_cache,
+            false,
+            ImageSource::Standalone,
+            ctx.content_budget,
+            &mut assets,
+            &mut seen_assets,
+            &mut failed_assets,
+            &mut data_uri_seq,
+            &mut linked_image_targets,
+            ctx.warnings,
+        )?;
+
+        let mut title = doc_meta
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| fallback_title.clone());
+        if title.chars().count() > MAX_TITLE_CHARS {
+            let orig_len = title.chars().count();
+            let mut truncated: String = title.chars().take(MAX_TITLE_CHARS - 1).collect();
+            truncated.push('…');
+            title = truncated;
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::import_title_truncated(
+                    orig_len,
+                    MAX_TITLE_CHARS,
+                ));
+        }
+
+        let is_rtl = doc_meta.dir == Some(TextDirection::Rtl)
+            || doc_meta.lang.as_deref().is_some_and(is_rtl_language);
+
+        let mut pending_nodes: Vec<PendingNode> = Vec::new();
+        for (sec_idx, sec) in sections.into_iter().enumerate() {
+            if sec.blocks.is_empty() && sec.title.is_empty() {
+                continue;
+            }
+            let sec_title = if !sec.title.is_empty() {
+                sec.title
+            } else if sec.is_explicit_frontmatter {
+                "Preface".to_string()
+            } else {
+                title.clone()
+            };
+            let kind = if sec.is_explicit_frontmatter {
+                NodeKind::FrontMatter
+            } else {
+                classify_node(
+                    &source_label,
+                    &sec_title,
+                    sec_idx == 0 && pending_nodes.is_empty(),
+                )
+            };
+            ctx.content_budget.add_nodes(1)?;
+            pending_nodes.push(PendingNode {
+                kind,
+                title: sec_title,
+                blocks: sec.blocks,
+                align_origins: sec.align_origins,
+            });
+        }
+
+        strip_duplicate_leading_headings(&mut pending_nodes);
+
+        let mut work = Work {
+            metadata: WorkMetadata {
+                title,
+                authors: doc_meta.authors,
+                language: doc_meta.lang,
+                identifier: None,
+            },
+            tree: Vec::new(),
+            assets,
+            source_format: Some(SourceFormat::Html),
+            source_page_direction: is_rtl.then_some(PageDirection::Rtl),
+            source_writing_mode: if doc_meta.has_vertical_style {
+                Some(SourceWritingMode::VerticalRl)
+            } else if is_rtl {
+                Some(SourceWritingMode::HorizontalRtl)
+            } else if doc_meta.dir == Some(TextDirection::Ltr) {
+                Some(SourceWritingMode::HorizontalLtr)
+            } else {
+                None
+            },
+            ..Work::default()
+        };
+
+        let heading_lead_images = finalize_pending_nodes_with_alignment(
+            pending_nodes,
+            origin_alloc.len(),
+            is_rtl,
+            &mut work.tree,
+        );
+
+        let nodes_before_split = work.tree.len();
+        split_single_file_heading_chapters(&mut work, &heading_lead_images);
+        ImportContentBudget::check_node_total(work.tree.len())?;
+
+        if work.tree.is_empty() {
+            return Err(ImportError::InvalidStructure(
+                "HTML file contains no readable chapters or body content".into(),
+            ));
+        }
+
+        if doc_meta.has_vertical_style {
+            ctx.warnings.push_structured_summary(
+                StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
+            );
+        }
+
+        let section_count = work.reading_order_nodes().len();
+        let did_split = work.tree.len() > nodes_before_split || section_count > 1;
+        let split_rule = if did_split {
+            ImportSplitRule::HtmlHeadings
+        } else {
+            ImportSplitRule::SingleChapter
+        };
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::import_structure_summary(
+                SourceFormat::Html,
+                split_rule,
+                0,
+                section_count,
+            ));
+        if !did_split {
+            ctx.warnings.push_structured_summary(
+                StructuredWarning::import_no_headings_single_chapter(SourceFormat::Html),
+            );
+        }
+
+        Ok(work)
+    }
+}
+
+fn is_html_void(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn is_html_optional_close(tag: &str) -> bool {
+    matches!(
+        tag,
+        "p" | "li"
+            | "dt"
+            | "dd"
+            | "tr"
+            | "td"
+            | "th"
+            | "thead"
+            | "tbody"
+            | "tfoot"
+            | "option"
+            | "colgroup"
+    )
+}
+
+fn truncate_tag_name(tag: &str) -> String {
+    let mut chars = tag.chars();
+    let head: String = chars.by_ref().take(MAX_ECHOED_TAG_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+/// Validates that standalone HTML/XHTML input is clean, structurally well-formed XHTML or
+/// AO3-grade HTML5 rather than broken HTML5 tag soup or plain prose renamed `.html`.
+fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), ImportError> {
+    let mut reader = Reader::from_str(html);
+    reader.config_mut().check_end_names = false;
+    let mut stack: Vec<String> = Vec::new();
+    let mut saw_html_element = false;
+    let mut raw_text_tag: Option<String> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                if raw_text_tag.is_some() {
+                    continue;
+                }
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                saw_html_element = true;
+                if is_html_void(&tag) {
+                    continue;
+                }
+                if tag == "script" || tag == "style" {
+                    raw_text_tag = Some(tag.clone());
+                    stack.push(tag);
+                    continue;
+                }
+                // Standard HTML5 implicit closing of optional-close siblings (`<p><p>`, `<li><li>`,
+                // `<dt><dd>`, `<td><td>`, `<tr><tr>`).
+                let should_pop_prev = (matches!(
+                    tag.as_str(),
+                    "p" | "div"
+                        | "section"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "blockquote"
+                        | "ul"
+                        | "ol"
+                        | "dl"
+                        | "table"
+                        | "hr"
+                ) && stack.last().is_some_and(|top| top == "p"))
+                    || (tag == "li" && stack.last().is_some_and(|top| top == "li"))
+                    || (matches!(tag.as_str(), "dt" | "dd")
+                        && stack.last().is_some_and(|top| top == "dt" || top == "dd"))
+                    || (matches!(tag.as_str(), "td" | "th")
+                        && stack.last().is_some_and(|top| top == "td" || top == "th"));
+                if should_pop_prev {
+                    stack.pop();
+                } else if tag == "tr" {
+                    while stack
+                        .last()
+                        .is_some_and(|top| matches!(top.as_str(), "td" | "th" | "tr"))
+                    {
+                        stack.pop();
+                    }
+                }
+                if stack.len() >= MAX_HTML_VALIDATION_DEPTH {
+                    return Err(ImportError::Parse(format!(
+                        "{}: HTML nesting exceeds maximum depth ({MAX_HTML_VALIDATION_DEPTH}); simplify or convert via .epub first",
+                        short_path(source_label)
+                    )));
+                }
+                stack.push(tag);
+            }
+            Ok(Event::Empty(_)) => {
+                if raw_text_tag.is_none() {
+                    saw_html_element = true;
+                }
+            }
+            Ok(Event::End(e)) => {
+                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                if let Some(ref raw_tag) = raw_text_tag {
+                    if *raw_tag == tag {
+                        raw_text_tag = None;
+                        if stack.last().is_some_and(|top| top == &tag) {
+                            stack.pop();
+                        }
+                    }
+                    continue;
+                }
+                if is_html_void(&tag) {
+                    continue;
+                }
+                // Pop any HTML5 optional-close tags sitting immediately above the matching ancestor.
+                while stack
+                    .last()
+                    .is_some_and(|top| top != &tag && is_html_optional_close(top))
+                {
+                    stack.pop();
+                }
+                if stack.last().is_some_and(|top| top == &tag) {
+                    stack.pop();
+                } else {
+                    let short_tag = truncate_tag_name(&tag);
+                    return Err(ImportError::Parse(format!(
+                        "{}: HTML file contains misnested or unclosed HTML5 tag soup (unexpected '</{short_tag}>'); convert it to .epub or clean XHTML and import that file instead",
+                        short_path(source_label)
+                    )));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(ImportError::Parse(format!(
+                    "{} (convert complex HTML5 files to .epub or clean XHTML first)",
+                    format_xml_error(source_label, &err)
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    if !saw_html_element {
+        return Err(ImportError::Parse(format!(
+            "{}: file contains no valid XHTML/HTML markup; import as .txt or .md, or convert via .epub",
+            short_path(source_label)
+        )));
+    }
+
+    // Pop trailing HTML5 optional-close tags, then reject unclosed structural containers.
+    while stack.last().is_some_and(|top| is_html_optional_close(top)) {
+        stack.pop();
+    }
+    if !stack.is_empty() {
+        let unclosed = stack.last().map(String::as_str).unwrap_or("element");
+        let short_tag = truncate_tag_name(unclosed);
+        return Err(ImportError::Parse(format!(
+            "{}: HTML file has unclosed '<{short_tag}>' tag (HTML5 tag soup); convert it to .epub or clean XHTML and import that file instead",
+            short_path(source_label)
+        )));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
+    use quire_core::importer::zip_io::ZipBudget;
+    use quire_core::model::Block;
+
+    const MINIMAL_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    fn import_html(filename: Option<&str>, html: &str) -> Result<Work, ImportError> {
+        let mut content_budget = ImportContentBudget::new();
+        let mut zip_budget = ZipBudget::new();
+        let mut warnings = ImportWarningLog::new();
+        let mut ctx = ImportContext {
+            filename,
+            content_budget: &mut content_budget,
+            zip_budget: &mut zip_budget,
+            warnings: &mut warnings,
+        };
+        let mut work = HtmlImporter.import_with_context(html.as_bytes(), &mut ctx)?;
+        work.attach_import_warnings(warnings);
+        Ok(work)
+    }
+
+    #[test]
+    fn ao3_single_file_html_classifies_long_preface_as_frontmatter_and_splits_chapters() {
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG);
+        // Deliberately build a realistic AO3 `<div id="preface">` exceeding 4 blocks and 120 words!
+        let long_summary = "A long fanfiction summary with rich worldbuilding details, archival metadata, and careful author context. ".repeat(14);
+        let ao3_html = format!(
+            r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="author" content="Bindery Scribe">
+  <title>The Clockwork Folio</title>
+  <style>.center {{ text-align: center; }}</style>
+</head>
+<body>
+  <div id="preface">
+    <h1 class="title">The Clockwork Folio</h1>
+    <div class="byline">by Bindery Scribe</div>
+    <dl class="tags">
+      <dt>Rating:</dt><dd>General Audiences</dd>
+      <dt>Archive Warning:</dt><dd>No Archive Warnings Apply</dd>
+      <dt>Fandom:</dt><dd>Original Work</dd>
+      <dt>Additional Tags:</dt><dd>Bookbinding, Typography, Found Family, Printing Press</dd>
+    </dl>
+    <div class="summary">
+      <h3>Summary</h3>
+      <p>{long_summary}</p>
+    </div>
+    <div class="notes">
+      <h3>Notes</h3>
+      <p>Thank you to everyone who read along chapter by chapter.</p>
+      <p>Additional dedication note for the bound edition.</p>
+    </div>
+  </div>
+  <div id="chapters">
+    <div class="chapter">
+      <h2 class="heading">Chapter 1: Paper and Thread</h2>
+      <div class="userstuff">
+        <p>She folded the first signature by lamplight.</p>
+        <p class="center"><em>A centered epigraph.</em></p>
+        <p><img src="data:image/png;base64,{png_b64}" alt="Colophon"><img src="https://cdn.example.test/banner.png" alt="Remote"><img src="./local-art.png" alt="Local"></p>
+      </div>
+    </div>
+    <div class="chapter">
+      <h2 class="heading">Chapter 2: The Standing Press</h2>
+      <div class="userstuff">
+        <p>Morning arrived with the scent of wheat paste.</p>
+        <hr>
+        <p>The boards sat square against the spine.</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>"#
+        );
+
+        let work = import_html(Some("clockwork-folio.html"), &ao3_html).unwrap();
+        assert_eq!(work.source_format, Some(SourceFormat::Html));
+        assert_eq!(work.metadata.title, "The Clockwork Folio");
+        assert_eq!(work.metadata.authors, vec!["Bindery Scribe"]);
+        assert_eq!(work.metadata.language.as_deref(), Some("en"));
+
+        assert_eq!(work.tree.len(), 3, "Preface + 2 chapters");
+        assert_eq!(
+            work.tree[0].kind,
+            NodeKind::FrontMatter,
+            "AO3 #preface > 120 words / > 4 blocks MUST classify as FrontMatter"
+        );
+        assert!(work.tree[0].word_count() > 120);
+        assert_eq!(work.tree[1].kind, NodeKind::Chapter);
+        assert_eq!(work.tree[1].title, "Chapter 1: Paper and Thread");
+        assert_eq!(work.tree[2].kind, NodeKind::Chapter);
+        assert_eq!(work.tree[2].title, "Chapter 2: The Standing Press");
+        assert!(work.tree[2].blocks.contains(&Block::SceneBreak));
+
+        // Data URI image decoded; remote and local images emitted structured warnings without host FS reads!
+        assert_eq!(work.assets.len(), 1);
+        assert!(work.structured_import_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ImportRemoteImageOmitted { url, .. }) if url == "https://cdn.example.test/banner.png"
+        )));
+        assert!(work.structured_import_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ImportMissingImage { image_path, .. }) if image_path == "./local-art.png"
+        )));
+        // Non-EPUB missing image warning must NOT claim "EPUB archive"!
+        assert!(
+            !work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("EPUB archive")),
+            "standalone HTML warnings must not mention EPUB archive: {:?}",
+            work.import_warnings
+        );
+    }
+
+    #[test]
+    fn html_importer_rejects_broken_html5_tag_soup_with_parse_error() {
+        let soup = "<html><body><div><p><b><i>Cross-nested</div></b></i></body></html>";
+        let err = import_html(Some("soup.html"), soup)
+            .expect_err("misnested HTML5 tag soup must fail loud");
+        assert!(
+            matches!(err, ImportError::Parse(ref msg) if msg.contains("tag soup") && msg.contains(".epub") && !msg.contains(".docx")),
+            "expected clear tag-soup Parse error without .docx recommendation, got: {err}"
+        );
+
+        let plain = "Not HTML at all, just plain text.";
+        let plain_err = import_html(Some("fake.html"), plain)
+            .expect_err("plain text named .html must fail loud");
+        assert!(matches!(plain_err, ImportError::Parse(ref msg) if !msg.contains(".docx")));
+
+        // W4C-14: Crafted 200 KB unclosed / mismatched HTML tag name must truncate cleanly.
+        let giant_tag = "x".repeat(200 * 1024);
+        let unclosed_giant = format!("<html><body><{giant_tag}><p>hi</p></body></html>");
+        let err_unclosed = import_html(Some("giant.html"), &unclosed_giant)
+            .expect_err("misnested 200KB tag must fail");
+        assert!(
+            err_unclosed.to_string().len() < 320,
+            "error message must truncate giant echoed tag names, got {} bytes",
+            err_unclosed.to_string().len()
+        );
+        let giant_close = format!("<html><body></{giant_tag}></body></html>");
+        let err_close = import_html(Some("giant-close.html"), &giant_close)
+            .expect_err("unexpected 200KB closing tag must fail");
+        assert!(
+            err_close.to_string().len() < 320,
+            "error message must truncate giant unexpected closing tag, got {} bytes",
+            err_close.to_string().len()
+        );
+
+        // W4C-15: Long title & vertical-rl standalone HTML warnings must use format-neutral wording.
+        let long_title = "H".repeat(MAX_TITLE_CHARS + 20);
+        let vert_html = format!(
+            "<!DOCTYPE html><html lang=\"ja\"><head><title>{long_title}</title><style>body {{ writing-mode: vertical-rl; }}</style></head><body><p>本文</p></body></html>"
+        );
+        let vert_work = import_html(Some("vert.html"), &vert_html).unwrap();
+        assert!(
+            !vert_work.import_warnings.iter().any(|w| w.contains("EPUB")),
+            "standalone HTML warnings must not say EPUB: {:?}",
+            vert_work.import_warnings
+        );
+        assert!(
+            vert_work
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::EpubTitleTruncated { .. })))
+        );
+        assert!(
+            vert_work
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(
+                    w.detail,
+                    Some(WarningDetail::VerticalWritingFallback { .. })
+                ))
+        );
+    }
+}

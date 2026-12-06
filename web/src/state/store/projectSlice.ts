@@ -37,7 +37,7 @@ export type ProjectSliceActions = Pick<
   | 'requestCloseProject'
   | 'confirmPendingReplace'
   | 'cancelPendingReplace'
-  | 'importEpub'
+  | 'importManuscript'
   | 'importPdf'
   | 'loadArchive'
   | 'importDroppedFile'
@@ -478,13 +478,13 @@ export function createProjectSlice(
     }
   };
 
-  const importEpubDirect = (file: File) =>
+  const importManuscriptDirect = (file: File) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
           const bytes = new Uint8Array(await file.arrayBuffer());
           if (!isLatest()) return false;
-          const report = await client.importEpub(file.name, bytes);
+          const report = await client.importManuscript(file.name, bytes);
           if (!isLatest()) return false;
           set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
           const synced = await syncAfterProjectLoad(report, 1);
@@ -673,7 +673,8 @@ export function createProjectSlice(
       set({ pendingReplace: null });
     },
 
-    importEpub: (file: File) => guardReplaceOrRun(file.name, () => importEpubDirect(file)),
+    importManuscript: (file: File) =>
+      guardReplaceOrRun(file.name, () => importManuscriptDirect(file)),
     importPdf: (file: File) => guardReplaceOrRun(file.name, () => importPdfDirect(file)),
 
     loadArchive: async (file: File) => {
@@ -688,7 +689,7 @@ export function createProjectSlice(
       } else if (kind === 'pdf') {
         await get().importPdf(file);
       } else {
-        await get().importEpub(file);
+        await get().importManuscript(file);
       }
     },
 
@@ -1345,7 +1346,7 @@ export function createProjectSlice(
           // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
           // cannot trigger a competing auto-impose while the tutorial book loads.
           get().switchCanvasView('spread', { syncPosition: false });
-          if (await importEpubDirect(file)) {
+          if (await importManuscriptDirect(file)) {
             set((s) => ({
               canvasView: 'spread',
               tourRunId: s.tourRunId + 1,

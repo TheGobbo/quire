@@ -8,6 +8,7 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import {
   activeImageWarnings,
+  buildImportReport,
   collectEngineWarnings,
   dpiSeverityLabel,
   extractOpeningLetter,
@@ -537,6 +538,51 @@ describe('inspectorWarnings', () => {
           }
         }
       }
+    }
+  });
+
+  it('buildImportReport formats detected format, stats, and localized import warnings across locales', () => {
+    const mockStructure = {
+      title: 'Field Notes',
+      source_format: 'plain_text' as const,
+      chapter_count: 1,
+      total_words: 420,
+      asset_count: 0,
+      import_warnings: ['fallback raw text'],
+      structured_import_warnings: [
+        {
+          code: 'general' as const,
+          message: 'raw',
+          detail: {
+            kind: 'import_no_headings_single_chapter' as const,
+            format: 'plain_text' as const,
+          },
+        },
+        {
+          code: 'general' as const,
+          message: 'raw summary',
+          detail: {
+            kind: 'import_structure_summary' as const,
+            format: 'plain_text' as const,
+            split_rule: 'single_chapter' as const,
+            part_count: 0,
+            chapter_count: 1,
+          },
+        },
+      ],
+    };
+
+    const enReport = buildImportReport(mockStructure, enI18n);
+    expect(enReport).toContain('Field Notes');
+    expect(enReport).toContain(enI18n.t('import.format.plain_text'));
+    expect(enReport).toContain('# ');
+    expect(enReport).not.toContain('—');
+
+    for (const loc of [ptI18n, esI18n, frI18n, deI18n]) {
+      const report = buildImportReport(mockStructure, loc);
+      expect(report).toContain('Field Notes');
+      expect(report).not.toBe(enReport);
+      expect(report).not.toContain('—');
     }
   });
 });

@@ -263,7 +263,7 @@ describe('humanizeError', () => {
 
     for (const tc of cases) {
       const resEn = humanizeError(tc.raw, en.t);
-      expect(resEn.message).toContain("Couldn't read this EPUB.");
+      expect(resEn.message).toContain("Couldn't read this manuscript.");
       expect(resEn.message).toContain(tc.enMust);
       expect(resEn.raw).toBe(tc.raw);
 
@@ -276,7 +276,7 @@ describe('humanizeError', () => {
       }
 
       const resPt = humanizeError(tc.raw, pt.t);
-      expect(resPt.message).toContain('Não foi possível ler este EPUB.');
+      expect(resPt.message).toContain('Não foi possível ler este manuscrito.');
       expect(resPt.message).toContain(tc.ptMust);
     }
   });
@@ -642,8 +642,63 @@ describe('humanizeError', () => {
       { kind: 'epub_unrecognized_direction', value: 'btt' },
       { kind: 'epub_unrecognized_writing_mode', value: 'sideways-lr' },
       { kind: 'epub_malformed_data_image', path: 'OEBPS/ch1.xhtml' },
-      { kind: 'epub_remote_image_omitted', path: 'OEBPS/ch1.xhtml', url: 'https://example.test/a.png' },
-      { kind: 'epub_missing_image', path: 'OEBPS/ch1.xhtml', image_path: 'images/fig1.png' },
+      { kind: 'import_remote_image_omitted', path: 'OEBPS/ch1.xhtml', url: 'https://example.test/a.png' },
+      { kind: 'import_missing_image', path: 'OEBPS/ch1.xhtml', image_path: 'images/fig1.png' },
+      { kind: 'markdown_local_image_omitted', path: './images/plate.png' },
+      { kind: 'markdown_links_stripped', count: 1 },
+      { kind: 'markdown_links_stripped', count: 4 },
+      { kind: 'markdown_nested_lists_flattened', count: 1 },
+      { kind: 'markdown_nested_lists_flattened', count: 3 },
+      { kind: 'markdown_code_blocks_flattened', count: 1 },
+      { kind: 'markdown_code_blocks_flattened', count: 2 },
+      { kind: 'markdown_strikethrough_flattened', count: 1 },
+      { kind: 'markdown_strikethrough_flattened', count: 5 },
+      { kind: 'markdown_unresolved_footnote', label: 'note-1' },
+      { kind: 'markdown_malformed_frontmatter' },
+      { kind: 'import_no_headings_single_chapter', format: 'plain_text' },
+      { kind: 'import_no_headings_single_chapter', format: 'markdown' },
+      {
+        kind: 'import_structure_summary',
+        format: 'markdown',
+        split_rule: 'markdown_parts_and_chapters',
+        part_count: 2,
+        chapter_count: 5,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'markdown',
+        split_rule: 'markdown_h1_chapters',
+        part_count: 0,
+        chapter_count: 3,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'markdown',
+        split_rule: 'markdown_h2_chapters',
+        part_count: 0,
+        chapter_count: 1,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'plain_text',
+        split_rule: 'plain_text_hash_headings',
+        part_count: 0,
+        chapter_count: 2,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'plain_text',
+        split_rule: 'single_chapter',
+        part_count: 0,
+        chapter_count: 1,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'html',
+        split_rule: 'html_headings',
+        part_count: 0,
+        chapter_count: 4,
+      },
       { kind: 'epub_remote_spine_item_omitted', idref: 'remote1', url: 'https://example.test/ch.xhtml' },
       { kind: 'epub_complex_css_budget_reached', path: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_css_rule_limit_reached', path: 'OEBPS/style.css' },
@@ -965,6 +1020,156 @@ describe('formatSmartTypographyToast', () => {
       expect(warnLoc, `${code} added_page role`).toContain(tr.t('images.roleAddedPage'));
       expect(warnLoc).not.toBe(warnEn);
       expectCleanTranslated(code, warnLoc);
+    }
+  });
+
+  it('localizes Wave 4C self-service format rejections and manuscript-only PDF errors across all 5 locales', () => {
+    const cases: Array<{ err: QuireError | string; key: string }> = [
+      {
+        err: new QuireError(
+          "unsupported source format for 'macros.docm': macro-enabled .docm files are not supported for security; export as .epub, .html, or .md first",
+          'invalid_input',
+        ),
+        key: 'errors.importDocmUnsupported',
+      },
+      {
+        err: new QuireError(
+          "unsupported source format for 'old.doc': legacy binary .doc format is not supported; save as .epub, .html, or .md first",
+          'invalid_input',
+        ),
+        key: 'errors.importDocLegacyUnsupported',
+      },
+      {
+        err: new QuireError(
+          "unsupported source format for 'draft.odt': OpenDocument (.odt) files are not supported directly; export as .epub, .html, or .md first",
+          'invalid_input',
+        ),
+        key: 'errors.importOdtUnsupported',
+      },
+      {
+        err: new QuireError(
+          "unsupported source format for 'novel.docx': Word (.docx) import is not enabled in this build (supports .epub, .html, .md, .txt, or .pdf); export as .epub, .html, or .md first",
+          'invalid_input',
+        ),
+        key: 'errors.importDocxNotEnabled',
+      },
+      {
+        err: new QuireError(
+          "file 'book.docx' is named .docx but is an EPUB archive; rename it to .epub",
+          'invalid_input',
+        ),
+        key: 'errors.importDocxIsEpub',
+      },
+      {
+        err: new QuireError(
+          "file 'broken.docx' is named .docx but is not a valid Word (.docx) archive",
+          'invalid_input',
+        ),
+        key: 'errors.importInvalidDocx',
+      },
+      {
+        err: new QuireError(
+          "file 'binary.txt' is named .txt but is not valid UTF-8 or UTF-16 text (binary or legacy-encoded files are not supported)",
+          'invalid_input',
+        ),
+        key: 'errors.importInvalidTextEncoding',
+      },
+      {
+        err: new QuireError(
+          'source import failed: invalid document structure: plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)',
+          'import_failed',
+        ),
+        key: 'errors.importInvalidTextEncoding',
+      },
+      {
+        err: new QuireError(
+          "source import failed: xml/html parse error: messy.html: HTML file has unclosed '<div>' tag (HTML5 tag soup); convert it to .epub or clean XHTML and import that file instead",
+          'import_failed',
+        ),
+        key: 'errors.importHtmlTagSoup',
+      },
+      {
+        err: new QuireError(
+          "file 'empty.md' is named .md and is empty (0 bytes)",
+          'import_failed',
+        ),
+        key: 'errors.emptyFile',
+      },
+      {
+        err: "operation 'set_typography' is only available for manuscript projects, not pre-typeset PDFs",
+        key: 'errors.epubOnly',
+      },
+    ];
+
+    for (const tc of cases) {
+      const enRes = humanizeError(tc.err, en.t);
+      expect(enRes.localized, tc.key).toBe(true);
+      expect(enRes.message, tc.key).toBe(en.t(tc.key as Parameters<typeof en.t>[0]));
+      expect(enRes.message, tc.key).not.toContain('—');
+      for (const { code, tr } of NON_ENGLISH) {
+        const loc = humanizeError(tc.err, tr.t);
+        expect(loc.localized, `${code}:${tc.key}`).toBe(true);
+        expect(loc.message, `${code}:${tc.key}`).toBe(tr.t(tc.key as Parameters<typeof tr.t>[0]));
+        expect(loc.message, `${code}:${tc.key}`).not.toBe(enRes.message);
+        expect(loc.message, `${code}:${tc.key}`).not.toContain('—');
+        expectCleanTranslated(code, loc.message);
+      }
+    }
+
+    // W4C-13: Markdown empty/no-readable-content error maps to importCauseNoChapters across all 5 locales.
+    const emptyMdErr = new QuireError(
+      'source import failed: invalid document structure: Markdown file contains no readable content',
+      'import_failed',
+    );
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      const res = humanizeError(emptyMdErr, tr.t);
+      expect(res.localized, code).toBe(true);
+      expect(res.message, code).toBe(
+        tr.t('errors.importFailed', { cause: tr.t('errors.importCauseNoChapters') }),
+      );
+      if (code !== 'en') expectCleanTranslated(code, res.message);
+    }
+
+    // W4C-11 & W4C-02: Per-format single-chapter heading guidance and complex table truncation
+    // localize cleanly across all 5 locales without telling HTML users to add `# `.
+    const htmlNoHeadings = {
+      code: 'general' as const,
+      message: 'raw',
+      detail: { kind: 'import_no_headings_single_chapter' as const, format: 'html' as const },
+    };
+    const docxNoHeadings = {
+      code: 'general' as const,
+      message: 'raw',
+      detail: { kind: 'import_no_headings_single_chapter' as const, format: 'docx' as const },
+    };
+    const tableTruncated = {
+      code: 'dropped_content' as const,
+      message: 'raw',
+      detail: {
+        kind: 'markdown_complex_table_truncated' as const,
+        original_columns: 1000,
+        max_columns: 64,
+      },
+    };
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      const htmlMsg = formatStructuredWarning(htmlNoHeadings, tr);
+      expect(htmlMsg, `${code}:html`).toContain('<h1>');
+      expect(htmlMsg, `${code}:html`).toContain('<h2>');
+      expect(htmlMsg, `${code}:html`).not.toContain('# ');
+      expect(htmlMsg, `${code}:html`).not.toContain('—');
+
+      const docxMsg = formatStructuredWarning(docxNoHeadings, tr);
+      expect(docxMsg, `${code}:docx`).not.toContain('# ');
+      expect(docxMsg, `${code}:docx`).not.toContain('—');
+
+      const tblMsg = formatStructuredWarning(tableTruncated, tr);
+      expect(tblMsg, `${code}:table`).toContain('64');
+      expect(tblMsg, `${code}:table`).not.toContain('—');
+      if (code !== 'en') {
+        expectCleanTranslated(code, htmlMsg);
+        expectCleanTranslated(code, docxMsg);
+        expectCleanTranslated(code, tblMsg);
+      }
     }
   });
 });

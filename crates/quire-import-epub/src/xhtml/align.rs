@@ -17,9 +17,9 @@ use std::collections::BTreeMap;
 
 use quick_xml::events::BytesStart;
 
+use quire_core::importer::budget::ImportContentBudget;
 use quire_core::model::{Block, TextAlign, TextDirection};
 
-use crate::budget::ImportContentBudget;
 use crate::css::{
     CssAlignRules, CssAlignValue, CssComplexRule, InternedSimpleSelector, MAX_CSS_TAG_BYTES,
     OriginId, parse_css_align_value, parse_inline_style_text_align_decl,

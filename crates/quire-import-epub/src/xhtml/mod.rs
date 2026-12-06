@@ -6,31 +6,32 @@ mod ruby;
 mod tags;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 
 use quick_xml::escape::unescape;
-use zip::ZipArchive;
 
 use quire_core::importer::ImportError;
-use quire_core::importer::postprocess::collapse_inline_ws;
-use quire_core::model::{AssetId, Block, Inline, TextDirection};
+use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
+use quire_core::importer::postprocess::{collapse_inline_ws, duplicate_leading_heading_range};
+use quire_core::model::{
+    AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
+};
 
-use crate::budget::{ImportContentBudget, ImportWarningLog};
 use crate::css::{CssAlignRules, OriginAllocator, OriginId};
-use crate::zip_io::{ZipBudget, ZipIndex};
 
 use figures::ImageImporter;
 use footnotes::prescan_xhtml;
 use parser::{SectionInput, SectionParser};
 
 pub(crate) use align::ComplexCssRuleCache;
-pub(crate) use figures::upgrade_lightbox_thumbnails;
+pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 
 #[derive(Debug, Default)]
 pub(crate) struct XhtmlDocMeta {
     pub(crate) dir: Option<TextDirection>,
     pub(crate) lang: Option<String>,
     pub(crate) has_vertical_style: bool,
+    pub(crate) title: Option<String>,
+    pub(crate) authors: Vec<String>,
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -54,32 +55,183 @@ pub(crate) struct ParsedSection {
     pub(crate) align_origins: Vec<BlockAlignOrigin>,
     pub(crate) is_continuation: bool,
     pub(crate) is_lightbox_wrapper: bool,
+    pub(crate) is_explicit_frontmatter: bool,
     pub(crate) used_html_title_fallback: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
-    xhtml: &str,
-    source_path: &str,
-    file_dir: &str,
-    default_title: &str,
-    fragment_splits: Option<&HashMap<&str, &str>>,
-    allow_leading_continuation: bool,
-    manifest_css_rules: &CssAlignRules,
-    origin_alloc: &mut OriginAllocator,
-    shared_css_cache: &mut ComplexCssRuleCache,
+pub(crate) struct PendingNode {
+    pub(crate) kind: NodeKind,
+    pub(crate) title: String,
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) align_origins: Vec<BlockAlignOrigin>,
+}
+
+/// Strips duplicate leading heading blocks from each pending node while keeping parallel
+/// `align_origins` synchronized and clearing any `HeadingLeadImage` markers that belonged to a
+/// removed heading.
+pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]) {
+    for pn in pending_nodes {
+        if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
+            let mut prev = range.start.min(pn.align_origins.len());
+            while prev > 0
+                && matches!(
+                    pn.align_origins[prev - 1],
+                    BlockAlignOrigin::HeadingLeadImage
+                )
+            {
+                pn.align_origins[prev - 1] = BlockAlignOrigin::None;
+                prev -= 1;
+            }
+            pn.blocks.drain(range.clone());
+            if range.start < pn.align_origins.len() {
+                let end = range.end.min(pn.align_origins.len());
+                pn.align_origins.drain(range.start..end);
+            }
+        }
+    }
+}
+
+/// Suppresses start-edge CSS-class alignment that covers the dominant body paragraphs
+/// (e.g. Calibre `.calibre1 { text-align: left }` on >50% of paragraphs) so Quire's
+/// `LayoutSpec.justify` stays authoritative, then converts `pending_nodes` into `LiteraryNode`s
+/// and returns per-node `HeadingLeadImage` block indices.
+pub(crate) fn finalize_pending_nodes_with_alignment(
+    pending_nodes: Vec<PendingNode>,
+    origin_count: usize,
     book_is_rtl: bool,
-    archive: &mut ZipArchive<R>,
-    zip_index: &ZipIndex,
-    budget: &mut ZipBudget,
-    content_budget: &mut ImportContentBudget,
-    manifest_by_path: &HashMap<String, String>,
-    assets: &mut quire_core::model::AssetStore,
-    seen_assets: &mut HashMap<String, AssetId>,
-    failed_assets: &mut HashSet<String>,
-    data_uri_seq: &mut usize,
-    linked_image_targets: &mut HashMap<AssetId, String>,
-    import_warnings: &mut ImportWarningLog,
+    tree: &mut Vec<LiteraryNode>,
+) -> Vec<Vec<usize>> {
+    let start_edge = if book_is_rtl {
+        TextAlign::Right
+    } else {
+        TextAlign::Left
+    };
+    let mut total_paragraphs = 0usize;
+    let mut start_edge_counts = vec![0usize; origin_count];
+    for pn in &pending_nodes {
+        for (blk, origin) in pn.blocks.iter().zip(pn.align_origins.iter()) {
+            match (blk, origin) {
+                (Block::Paragraph { align, .. }, BlockAlignOrigin::CssClass(origin_id)) => {
+                    total_paragraphs += 1;
+                    if *align == Some(start_edge)
+                        && let Some(slot) = start_edge_counts.get_mut(origin_id.0 as usize)
+                    {
+                        *slot += 1;
+                    }
+                }
+                (Block::Paragraph { .. }, _) => {
+                    total_paragraphs += 1;
+                }
+                (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
+                    for (cb, co) in children.iter().zip(child_origins.iter()) {
+                        if let Block::Paragraph { align, .. } = cb {
+                            total_paragraphs += 1;
+                            if *align == Some(start_edge)
+                                && let Some(origin_id) = co
+                                && let Some(slot) = start_edge_counts.get_mut(origin_id.0 as usize)
+                            {
+                                *slot += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut any_suppressed = false;
+    let suppressed_origins: Vec<bool> = if total_paragraphs >= 4 {
+        start_edge_counts
+            .into_iter()
+            .map(|count| {
+                let suppress = count * 2 > total_paragraphs;
+                if suppress {
+                    any_suppressed = true;
+                }
+                suppress
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut heading_lead_images: Vec<Vec<usize>> = Vec::with_capacity(pending_nodes.len());
+    for (next_node_id, mut pn) in (1u32..).zip(pending_nodes) {
+        if any_suppressed {
+            for (blk, origin) in pn.blocks.iter_mut().zip(pn.align_origins.iter()) {
+                match (blk, origin) {
+                    (
+                        Block::Paragraph { align, .. } | Block::Heading { align, .. },
+                        BlockAlignOrigin::CssClass(origin_id),
+                    ) if *align == Some(start_edge)
+                        && suppressed_origins
+                            .get(origin_id.0 as usize)
+                            .copied()
+                            .unwrap_or(false) =>
+                    {
+                        *align = None;
+                    }
+                    (Block::BlockQuote(children), BlockAlignOrigin::Quote(child_origins)) => {
+                        for (cb, co) in children.iter_mut().zip(child_origins.iter()) {
+                            if let (
+                                Block::Paragraph { align, .. } | Block::Heading { align, .. },
+                                Some(origin_id),
+                            ) = (cb, co)
+                                && *align == Some(start_edge)
+                                && suppressed_origins
+                                    .get(origin_id.0 as usize)
+                                    .copied()
+                                    .unwrap_or(false)
+                            {
+                                *align = None;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        heading_lead_images.push(
+            pn.align_origins
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, origin)| {
+                    matches!(origin, BlockAlignOrigin::HeadingLeadImage).then_some(idx)
+                })
+                .collect(),
+        );
+        tree.push(LiteraryNode {
+            id: NodeId(next_node_id),
+            kind: pn.kind,
+            title: pn.title,
+            blocks: pn.blocks,
+            children: Vec::new(),
+        });
+    }
+    heading_lead_images
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_xhtml_sections<'b, 'a>(
+    xhtml: &str,
+    source_path: &'b str,
+    file_dir: &'b str,
+    default_title: &'b str,
+    fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
+    allow_leading_continuation: bool,
+    isolate_preface_container: bool,
+    manifest_css_rules: &'b CssAlignRules,
+    origin_alloc: &'b mut OriginAllocator,
+    shared_css_cache: &'b mut ComplexCssRuleCache,
+    book_is_rtl: bool,
+    image_source: ImageSource<'b, 'a>,
+    content_budget: &'b mut ImportContentBudget,
+    assets: &'b mut quire_core::model::AssetStore,
+    seen_assets: &'b mut HashMap<String, AssetId>,
+    failed_assets: &'b mut HashSet<String>,
+    data_uri_seq: &'b mut usize,
+    linked_image_targets: &'b mut HashMap<AssetId, String>,
+    import_warnings: &'b mut ImportWarningLog,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
     let prescan = prescan_xhtml(xhtml, content_budget)?;
     SectionParser::new(
@@ -89,16 +241,14 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             default_title,
             fragment_splits,
             allow_leading_continuation,
+            isolate_preface_container,
             manifest_css_rules,
             book_is_rtl,
         },
         ImageImporter {
             source_path,
             file_dir,
-            archive,
-            zip_index,
-            zip_budget: budget,
-            manifest_by_path,
+            source: image_source,
             assets,
             seen_assets,
             failed_assets,
@@ -194,6 +344,9 @@ mod tests {
 
     /// Parses `body` as a chapter file next to a one-image archive and returns its blocks.
     fn parse_body(body: &str) -> Vec<Block> {
+        use quire_core::importer::zip_io::{ZipBudget, ZipIndex};
+        use zip::ZipArchive;
+
         let mut buf = Cursor::new(Vec::new());
         {
             let mut zw = zip::ZipWriter::new(&mut buf);
@@ -203,9 +356,12 @@ mod tests {
                 .unwrap();
             zw.finish().unwrap();
         }
-        let mut archive = ZipArchive::new(Cursor::new(buf.into_inner())).unwrap();
+        let raw = buf.into_inner();
+        let mut archive = ZipArchive::new(Cursor::new(raw.as_slice())).unwrap();
         let mut warnings = ImportWarningLog::new();
         let zip_index = ZipIndex::build(&archive, &mut warnings).unwrap();
+        let mut zip_budget = ZipBudget::new();
+        let manifest_by_path = HashMap::new();
         let xhtml = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
         );
@@ -219,15 +375,18 @@ mod tests {
             "Chapter 1",
             None,
             false,
+            false,
             &css_rules,
             &mut origin_alloc,
             &mut shared_css_cache,
             false,
-            &mut archive,
-            &zip_index,
-            &mut ZipBudget::new(),
+            ImageSource::Zip {
+                archive: &mut archive,
+                zip_index: &zip_index,
+                zip_budget: &mut zip_budget,
+                manifest_by_path: &manifest_by_path,
+            },
             &mut ImportContentBudget::new(),
-            &HashMap::new(),
             &mut quire_core::model::AssetStore::default(),
             &mut HashMap::new(),
             &mut HashSet::new(),

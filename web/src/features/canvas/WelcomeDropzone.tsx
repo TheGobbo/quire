@@ -1,6 +1,17 @@
-import { ArrowLeft, BookMarked, FileText, FolderOpen, GraduationCap, Upload } from '@/ui/icons';
-import { useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BookMarked,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  FolderOpen,
+  GraduationCap,
+  Upload,
+} from '@/ui/icons';
+import { useId, useRef, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
+import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { TUTORIAL_BOOK_COVER_URL, useStudioShallow } from '@/state/studioStore';
 import { TOUR_STEP_TITLES } from '@/features/panels/GuidedTour';
 import { QButton } from '@/ui';
@@ -34,6 +45,8 @@ export function WelcomeDropzone() {
     busyLabel: s.busyLabel,
   }));
   const [dragging, setDragging] = useState(false);
+  const [formatGuideOpen, setFormatGuideOpen] = useState(false);
+  const formatGuideId = useId();
   const epubInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
@@ -95,50 +108,112 @@ export function WelcomeDropzone() {
             handleDropFile(e.dataTransfer.files?.[0]);
           }}
         >
-          <span className={styles.dropzoneIcon} aria-hidden="true">
-            <Upload size={30} strokeWidth={1.75} />
-          </span>
-          <h1 className={styles.welcomeTitle}>{t('canvas.welcomeTitle')}</h1>
-          <p className={styles.welcomeBody}>{t('canvas.welcomeBody')}</p>
+          <header className={styles.welcomeHeader}>
+            <h1 className={styles.welcomeTitle}>{t('canvas.welcomeTitle')}</h1>
+            <p className={styles.welcomeBody}>{t('canvas.welcomeBody')}</p>
+          </header>
 
-          <div className={styles.welcomeActions}>
-            <QButton
-              variant="primary"
-              size="md"
-              icon={<Upload size={15} />}
-              testId="welcome-import-epub"
-              ariaLabel={t('canvas.chooseEpubAria')}
-              onClick={() => epubInputRef.current?.click()}
-            >
-              {t('file.importEpub')}
-            </QButton>
+          <div className={styles.welcomeDoors}>
+            <section className={styles.welcomeDoorCard} data-testid="welcome-door-manuscript">
+              <div className={styles.welcomeDoorMain}>
+                <div className={styles.welcomeDoorHead}>
+                  <span className={styles.welcomeDoorIcon} aria-hidden="true">
+                    <BookOpen size={17} strokeWidth={1.8} />
+                  </span>
+                  <h2 className={styles.welcomeDoorTitle}>{t('canvas.doorManuscriptTitle')}</h2>
+                </div>
+                <p className={styles.welcomeDoorBody}>{t('canvas.doorManuscriptBody')}</p>
+              </div>
+              <QButton
+                variant="primary"
+                size="md"
+                icon={<Upload size={15} />}
+                testId="welcome-import-manuscript"
+                ariaLabel={t('canvas.chooseEpubAria')}
+                className={styles.welcomeDoorCta}
+                onClick={() => epubInputRef.current?.click()}
+              >
+                {t('file.importEpub')}
+              </QButton>
+            </section>
+
+            <section className={styles.welcomeDoorCard} data-testid="welcome-door-pdf">
+              <div className={styles.welcomeDoorMain}>
+                <div className={styles.welcomeDoorHead}>
+                  <span className={styles.welcomeDoorIcon} aria-hidden="true">
+                    <FileText size={17} strokeWidth={1.8} />
+                  </span>
+                  <h2 className={styles.welcomeDoorTitle}>{t('canvas.doorPdfTitle')}</h2>
+                </div>
+                <p className={styles.welcomeDoorBody}>{t('canvas.doorPdfBody')}</p>
+              </div>
+              <QButton
+                variant="secondary"
+                size="md"
+                icon={<FileText size={15} />}
+                testId="welcome-import-pdf"
+                ariaLabel={t('canvas.choosePdfAria')}
+                className={styles.welcomeDoorCta}
+                onClick={() => pdfInputRef.current?.click()}
+              >
+                {t('canvas.doorPdfCta')}
+              </QButton>
+            </section>
+          </div>
+
+          <div className={styles.welcomeSecondaryRow}>
             <QButton
               variant="secondary"
-              size="md"
-              icon={<FileText size={15} />}
-              testId="welcome-import-pdf"
-              ariaLabel={t('canvas.choosePdfAria')}
-              onClick={() => pdfInputRef.current?.click()}
-            >
-              {t('file.importPdf')}
-            </QButton>
-            <QButton
-              variant="secondary"
-              size="md"
-              icon={<FolderOpen size={15} />}
+              size="sm"
+              icon={<FolderOpen size={14} />}
               testId="welcome-open-archive"
               ariaLabel={t('canvas.openArchiveAria')}
               onClick={() => archiveInputRef.current?.click()}
             >
               {t('file.openArchive')}
             </QButton>
+            <QButton
+              variant="ghost"
+              size="sm"
+              icon={formatGuideOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              ariaExpanded={formatGuideOpen}
+              ariaControls={formatGuideId}
+              testId="welcome-format-guide-toggle"
+              onClick={() => setFormatGuideOpen((open) => !open)}
+            >
+              {t('canvas.formatGuideToggle')}
+            </QButton>
           </div>
 
+          {formatGuideOpen && (
+            <dl
+              id={formatGuideId}
+              className={styles.formatGuidePanel}
+              data-testid="welcome-format-guide"
+            >
+              <div className={styles.formatGuideRow}>
+                <dt className={styles.formatGuideExt}>.epub</dt>
+                <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideEpub')}</dd>
+              </div>
+              <div className={styles.formatGuideRow}>
+                <dt className={styles.formatGuideExt}>.md</dt>
+                <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideMd')}</dd>
+              </div>
+              <div className={styles.formatGuideRow}>
+                <dt className={styles.formatGuideExt}>.txt</dt>
+                <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideTxt')}</dd>
+              </div>
+              <div className={styles.formatGuideRow}>
+                <dt className={styles.formatGuideExt}>.html</dt>
+                <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideHtml')}</dd>
+              </div>
+            </dl>
+          )}
 
           <input
             ref={epubInputRef}
             type="file"
-            accept=".epub,application/epub+zip"
+            accept={MANUSCRIPT_ACCEPT}
             tabIndex={-1}
             aria-label={t('file.importEpub')}
             className="q-sr-only"
