@@ -16,9 +16,11 @@ use crate::model::{
     Project,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
+use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
 use crate::typeset::{CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, new_library};
 pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 
+pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
     SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
@@ -52,12 +54,14 @@ struct ProjectSnapshot {
     replaced_book_asset: Option<(AssetId, Asset)>,
 }
 
-/// User-registered font buffer tracked separately from system/bundled fallback fonts
-/// so `.quire` archives embed ONLY referenced user fonts for Native ↔ Browser WASM portability.
+/// User-library or archive-embedded font buffer paired with its pre-parsed `Arc`-backed faces so
+/// `rebuild_fonts` enforces a deterministic `user_fonts > archive_fonts > system_fonts` order
+/// without re-parsing or copying font bytes.
 struct UserFontEntry {
     mime: String,
     face_count: usize,
     families_lower: Vec<String>,
+    parsed: FontRegistry,
     bytes: Vec<u8>,
 }
 
@@ -77,14 +81,16 @@ pub(super) struct CachedNudgePreview {
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
     project: Option<Project>,
-    /// Every face Typst can use: `base_fonts` followed by `archive_fonts` of the active project.
+    /// Active registry in deterministic priority order: `user_fonts`, then `archive_fonts`,
+    /// then `system_fonts` (bundled + OS system fonts).
     fonts: FontRegistry,
-    /// System, bundled, and user-library faces. These survive project replacement.
-    base_fonts: FontRegistry,
+    /// Bundled and OS system faces. Survives project replacement and always yields to same-family
+    /// faces supplied by `user_fonts` or the active `.quire` archive.
+    system_fonts: FontRegistry,
     /// User-library fonts (host font folder or uploads). Embedded on export when referenced.
     user_fonts: BTreeMap<String, UserFontEntry>,
-    /// Fonts embedded in the active `.quire` archive that the user library does not already
-    /// hold. Evicted when another project replaces the active one.
+    /// Fonts embedded in the active `.quire` archive. Take priority over OS system fonts for
+    /// cross-system reproducibility and are evicted when another project replaces the active one.
     archive_fonts: BTreeMap<String, UserFontEntry>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
@@ -122,7 +128,7 @@ impl QuireSession {
         Self {
             project: None,
             fonts: FontRegistry::new(),
-            base_fonts: FontRegistry::new(),
+            system_fonts: FontRegistry::new(),
             user_fonts: BTreeMap::new(),
             archive_fonts: BTreeMap::new(),
             library: new_library(),
@@ -335,13 +341,14 @@ impl QuireSession {
         self.traces.clear();
     }
 
-    /// Registers a system or bundled fallback font (never embedded inside `.quire` archives).
+    /// Registers a bundled fallback font (never embedded inside `.quire` archives).
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
-        self.invalidate_compiled_all();
         let mut parsed = FontRegistry::new();
         let added = parsed.add_font_bytes(bytes);
-        self.add_base_fonts(&parsed);
         if added > 0 {
+            self.invalidate_compiled_all();
+            self.system_fonts.extend_from(&parsed);
+            self.rebuild_fonts();
             self.traces.record_ok(
                 "add_font_bytes",
                 None,
@@ -351,17 +358,32 @@ impl QuireSession {
         added
     }
 
-    /// Registers a shared pre-parsed system/fallback `FontRegistry` using cheap `Arc` clones
-    /// (zero extra font buffer allocation across concurrent HTTP sessions; never embedded in `.quire`).
+    /// Attaches a shared [`FontRegistry`] (for example discovered OS system fonts) via cheap
+    /// `Arc`-backed clones. Referenced non-bundled system fonts are embedded into portable `.quire`
+    /// exports when OpenType `OS/2.fsType` permits embedding.
     pub fn add_shared_fonts(&mut self, shared: &FontRegistry) -> usize {
-        self.invalidate_compiled_all();
-        let added = self.add_base_fonts(shared);
+        let added = self.system_fonts.extend_from(shared);
         if added > 0 {
+            self.invalidate_compiled_all();
+            self.rebuild_fonts();
             self.traces.record_ok(
                 "add_shared_fonts",
                 None,
                 format!("attached {added} shared system font face(s)"),
             );
+        }
+        added
+    }
+
+    /// Registers a non-bundled native system font file whose faces may be embedded into portable
+    /// `.quire` exports when referenced and permitted by OpenType `OS/2.fsType`.
+    pub fn add_system_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        let mut parsed = FontRegistry::new();
+        let added = parsed.add_system_font_bytes(name, bytes);
+        if added > 0 {
+            self.invalidate_compiled_all();
+            self.system_fonts.extend_from(&parsed);
+            self.rebuild_fonts();
         }
         added
     }
@@ -372,28 +394,71 @@ impl QuireSession {
     pub fn clear_fonts(&mut self) {
         self.invalidate_compiled_all();
         self.user_fonts.clear();
-        self.base_fonts = FontRegistry::new();
+        self.system_fonts = FontRegistry::new();
         self.rebuild_fonts();
     }
 
-    /// Appends faces to the persistent base set and to the active registry. Shares the
-    /// `Arc`-backed font buffers, so no font bytes are copied.
-    fn add_base_fonts(&mut self, parsed: &FontRegistry) -> usize {
-        self.base_fonts.extend_from(parsed);
-        self.fonts.extend_from(parsed)
-    }
-
-    /// Rebuilds the active registry from the base set plus the active archive's fonts,
-    /// skipping archive entries currently shadowed by an identical user-library font so
-    /// Typst never registers duplicate faces while preserving archive fonts if the library
-    /// copy is later removed.
+    /// Rebuilds `self.fonts` in deterministic priority order:
+    /// 1. `user_fonts` (single-face before collections, committed as one tier),
+    /// 2. `archive_fonts` grouped by ascending supplemental tier rank (`0` explicit, `1` `~sys-`,
+    ///    `2` `~sys2-`, ...; single-face before collections within each rank, committed at each
+    ///    rank boundary),
+    /// 3. `system_fonts` (bundled + OS system faces).
+    ///
+    /// Shadowing is checked ONLY against higher committed tiers (`committed`) and merged at each
+    /// tier/rank boundary so a static face and a variable face inside the SAME tier (whether
+    /// single-face or inside a `.ttc`) never shadow each other, while higher tiers strictly shadow
+    /// lower tiers even against variable fonts with different default weights.
     fn rebuild_fonts(&mut self) {
-        let mut fonts = self.base_fonts.clone();
-        for entry in self.archive_fonts.values() {
-            if !self.user_fonts.values().any(|u| u.bytes == entry.bytes) {
-                fonts.add_font_bytes(entry.bytes.clone());
+        let mut fonts = FontRegistry::new();
+        let mut committed = FontShadowState::default();
+        let mut seen_bytes: Vec<&[u8]> = Vec::new();
+
+        // Tier 1: user_fonts (one committed tier; single-face registers before collections so
+        // static exact-variant ties still pick single-face first without shadowing same-tier VFs).
+        let mut user_stage = FontShadowState::default();
+        for single_face_pass in [true, false] {
+            for entry in self.user_fonts.values() {
+                if (entry.face_count == 1) != single_face_pass {
+                    continue;
+                }
+                if !seen_bytes.contains(&entry.bytes.as_slice()) {
+                    seen_bytes.push(entry.bytes.as_slice());
+                    fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
+                }
             }
         }
+        committed.merge(user_stage);
+
+        // Tier 2: archive_fonts grouped by ascending supplemental rank (0 explicit, 1 ~sys-,
+        // 2 ~sys2-, ...). Each rank commits as one tier so single-face static + collection VF in
+        // the same rank coexist while higher ranks strictly shadow lower ranks.
+        let ranks: BTreeSet<u32> = self
+            .archive_fonts
+            .keys()
+            .map(|name| import_export::supplemental_font_rank(name))
+            .collect();
+        for rank in ranks {
+            let mut rank_stage = FontShadowState::default();
+            for single_face_pass in [true, false] {
+                for (name, entry) in &self.archive_fonts {
+                    if import_export::supplemental_font_rank(name) != rank
+                        || (entry.face_count == 1) != single_face_pass
+                    {
+                        continue;
+                    }
+                    if !seen_bytes.contains(&entry.bytes.as_slice()) {
+                        seen_bytes.push(entry.bytes.as_slice());
+                        fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut rank_stage);
+                    }
+                }
+            }
+            committed.merge(rank_stage);
+        }
+
+        // Tier 3: system_fonts (bundled + OS system faces, checked only against higher tiers).
+        let mut system_stage = FontShadowState::default();
+        fonts.extend_from_unshadowed(&self.system_fonts, &committed, &mut system_stage);
         self.fonts = fonts;
     }
 
@@ -449,9 +514,9 @@ impl QuireSession {
             {
                 continue;
             }
-            let mut probe = FontRegistry::new();
+            let mut parsed = FontRegistry::new();
             let (face_count, families_lower) =
-                probe.add_font_bytes_with_families(font_asset.bytes.clone());
+                parsed.add_font_bytes_with_families(font_asset.bytes.clone());
             if face_count > 0 {
                 self.archive_fonts.insert(
                     id.0,
@@ -459,6 +524,7 @@ impl QuireSession {
                         mime: font_asset.mime,
                         face_count,
                         families_lower,
+                        parsed,
                         bytes: font_asset.bytes,
                     },
                 );
@@ -482,39 +548,36 @@ impl QuireSession {
         if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
             let face_count = existing.face_count;
             let families_lower = existing.families_lower.clone();
-            let mime = guess_font_mime(&name).to_string();
+            let parsed = existing.parsed.clone();
+            let mime = font_mime_for_name(&name).to_string();
             self.user_fonts.insert(
                 name,
                 UserFontEntry {
                     mime,
                     face_count,
                     families_lower,
+                    parsed,
                     bytes,
                 },
             );
             return face_count;
         }
-        self.invalidate_compiled_all();
         let mut parsed = FontRegistry::new();
         let (added, families_lower) = parsed.add_font_bytes_with_families(bytes.clone());
-        self.add_base_fonts(&parsed);
         if added > 0 {
-            let shadows_archive = self.archive_fonts.values().any(|e| e.bytes == bytes);
-            let mime = guess_font_mime(&name).to_string();
+            self.invalidate_compiled_all();
+            let mime = font_mime_for_name(&name).to_string();
             self.user_fonts.insert(
                 name,
                 UserFontEntry {
                     mime,
                     face_count: added,
                     families_lower,
+                    parsed,
                     bytes,
                 },
             );
-            // Rebuild so shadowed archive faces are not doubled while keeping `archive_fonts`
-            // intact in case the library copy is later removed.
-            if shadows_archive {
-                self.rebuild_fonts();
-            }
+            self.rebuild_fonts();
             self.traces.record_ok(
                 "add_user_font_bytes",
                 None,
@@ -990,17 +1053,6 @@ fn remap_keep_with_next_after_delete(
         } else {
             vol.layout.keep_with_next_blocks.insert(node_id, next);
         }
-    }
-}
-
-fn guess_font_mime(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".otf") {
-        "font/otf"
-    } else if lower.ends_with(".ttc") {
-        "font/collection"
-    } else {
-        "font/ttf"
     }
 }
 

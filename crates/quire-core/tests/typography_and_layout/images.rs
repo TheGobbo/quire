@@ -1096,8 +1096,9 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
     };
     let mut session = common::make_session(work, false).unwrap();
 
-    // 1. Hiding fig_top hides BOTH the image and its paired "Fig. 1." caption, while overriding
-    //    fig_bq inside Block::BlockQuote replaces its paired "Fig. 2." caption without duplicating it.
+    // 1. Hiding fig_top omits the image itself while leaving a heuristically paired prose
+    //    paragraph ("Fig. 1.") untouched; overriding visible fig_bq inside Block::BlockQuote
+    //    replaces its paired "Fig. 2." caption without duplicating it.
     session
         .configure_image(
             fig_top.clone(),
@@ -1141,8 +1142,12 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
         &project.image_overrides,
     );
     assert!(
-        !src.contains("Fig. 1. Top-level paired caption."),
-        "hiding an image must also hide its paired Fig. N caption:\n{src}"
+        !src.contains("/assets/fig-top.png"),
+        "hiding an image must omit the image from Typst source:\n{src}"
+    );
+    assert!(
+        src.contains("Fig. 1. Top-level paired caption."),
+        "hiding an image must leave a heuristically paired paragraph untouched:\n{src}"
     );
     assert!(
         !src.contains("Fig. 2. Blockquote paired caption."),
@@ -1154,8 +1159,8 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
     );
     assert!(src.contains("Ordinary body text."));
 
-    // 2. Hiding the blockquote image also hides its paired caption cleanly, while prose starting
-    //    with "Plate armour..." is NOT misclassified as a paired caption and stays visible.
+    // 2. Hiding the blockquote image suppresses both the image and its caption_override while
+    //    restoring the underlying prose paragraph ("Fig. 2.") untouched.
     session
         .configure_image(
             fig_bq.clone(),
@@ -1174,9 +1179,10 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
         &project.image_overrides,
     );
     assert!(
-        !src_hidden.contains("Custom blockquote caption.")
-            && !src_hidden.contains("Fig. 2. Blockquote paired caption."),
-        "hiding blockquote image must suppress both override and paired caption:\n{src_hidden}"
+        !src_hidden.contains("/assets/fig-bq.png")
+            && !src_hidden.contains("Custom blockquote caption.")
+            && src_hidden.contains("Fig. 2. Blockquote paired caption."),
+        "hiding blockquote image must suppress image and override while leaving paired prose untouched:\n{src_hidden}"
     );
 
     // 3. High regression guard: setting `full_page_plate` on an image inside `Block::BlockQuote`
@@ -1390,5 +1396,310 @@ fn inspect_images_preserves_other_volume_source_captions_while_preferring_active
     assert_eq!(
         replaced_v2_shared.source_caption.as_deref(),
         Some("Shared caption in Vol 2")
+    );
+}
+
+#[test]
+fn chapter_ending_full_page_plate_suppresses_blank_verso_header_and_folio() {
+    use quire_core::model::{ChapterStart, PageArtworkFit, PageNumberPosition};
+
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+
+    let mut assets = AssetStore::default();
+    let plate_id = assets.insert("end-plate.png", "image/png", common::make_png(800, 1200));
+
+    // Enough prose in Chapter 1 to span 2 pages (p. 1 recto, p. 2 verso), so the trailing
+    // FullPagePlate lands on p. 3 (odd/recto). Under ChapterStart::Recto, Chapter 2 must open
+    // on p. 5 (recto), making p. 4 an inserted blank verso right after the chapter-ending plate.
+    let filler = "The craft of bookbinding pairs durable sewn signatures with balanced page margins and quiet typographic rhythm. ".repeat(14);
+    let mut ch1_blocks: Vec<Block> = (0..10)
+        .map(|_| Block::paragraph(vec![Inline::Text(filler.clone())]))
+        .collect();
+    ch1_blocks.push(Block::Image {
+        asset_id: plate_id.clone(),
+        alt: "Closing plate".into(),
+        caption: None,
+    });
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Plate Verso Test".into(),
+            authors: vec!["Binder".into()],
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter One".into(),
+                blocks: ch1_blocks,
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter Two".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Opening paragraph of Chapter Two.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        ..Default::default()
+    };
+
+    for plate_fit in [PageArtworkFit::Margins, PageArtworkFit::Cover] {
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            plate_id.clone(),
+            ImageSpec {
+                placement: ImagePlacement::FullPagePlate,
+                plate_fit,
+                ..Default::default()
+            },
+        );
+
+        let book = PhysicalBook {
+            id: 1,
+            title: "Plate Verso Test".into(),
+            subtitle: None,
+            author_line: Some("Binder".into()),
+            node_ids: vec![NodeId(1), NodeId(2)],
+            toc: Default::default(),
+            layout: LayoutSpec {
+                include_title_page: false,
+                include_end_page: false,
+                chapter_start: ChapterStart::Recto,
+                running_headers: true,
+                page_number_position: PageNumberPosition::BottomCenter,
+                ..Default::default()
+            },
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        };
+
+        let (doc, diag, _) = compile_document_with_library(
+            &work,
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &overrides,
+            &ImpositionSpec::default(),
+        )
+        .expect("compile recto book ending chapter 1 on plate");
+
+        let ch1 = &diag.chapters[0];
+        let ch2 = &diag.chapters[1];
+        assert_eq!(
+            ch1.end_page % 2,
+            1,
+            "test setup expects ch1 plate to land on an odd recto page (got ch1={ch1:?})"
+        );
+        let blank_verso = ch1.end_page + 1;
+        assert_eq!(
+            ch2.start_page,
+            blank_verso + 1,
+            "Chapter 2 must start on the recto after the blank verso ({plate_fit:?}): ch1={ch1:?}, ch2={ch2:?}"
+        );
+        assert!(
+            diag.blank_verso_pages.contains(&blank_verso),
+            "blank_verso_pages must record page {blank_verso} ({plate_fit:?}): {:?}",
+            diag.blank_verso_pages
+        );
+        let blank_lines =
+            common::extract_frame_lines(&doc.pages()[blank_verso - 1].frame, 0.0, 10_000.0);
+        assert!(
+            blank_lines.is_empty(),
+            "blank verso after chapter-ending FullPagePlate ({plate_fit:?}) must suppress running header and folio; got: {blank_lines:?}"
+        );
+        let ch2_text: String =
+            common::extract_frame_lines(&doc.pages()[ch2.start_page - 1].frame, 0.0, 10_000.0)
+                .into_iter()
+                .map(|l| l.text)
+                .collect::<Vec<_>>()
+                .join(" ");
+        assert!(
+            ch2_text.contains("Opening paragraph of Chapter Two."),
+            "Chapter 2 text missing on page {}: {ch2_text:?}",
+            ch2.start_page
+        );
+
+        // SamePage after a chapter-ending plate must still start Chapter 2 on a fresh page
+        // without colliding onto the plate page.
+        let mut same_page_book = book.clone();
+        same_page_book.layout.chapter_start = ChapterStart::SamePage;
+        let (same_doc, same_diag, _) = compile_document_with_library(
+            &work,
+            &same_page_book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &overrides,
+            &ImpositionSpec::default(),
+        )
+        .expect("compile same_page book after plate");
+        assert_eq!(
+            same_diag.chapters[1].start_page,
+            same_diag.chapters[0].end_page + 1,
+            "SamePage chapter following a chapter-ending plate must open on the next page ({plate_fit:?})"
+        );
+        let plate_lines = common::extract_frame_lines(
+            &same_doc.pages()[same_diag.chapters[0].end_page - 1].frame,
+            0.0,
+            10_000.0,
+        );
+        assert!(
+            plate_lines.is_empty(),
+            "chapter-ending plate page must remain text-free under SamePage ({plate_fit:?}): {plate_lines:?}"
+        );
+
+        // Final chapter ending on a plate (no End Page) must NOT emit a spurious trailing blank page.
+        let mut single_ch_book = book.clone();
+        single_ch_book.node_ids = vec![NodeId(1)];
+        let (single_doc, single_diag, _) = compile_document_with_library(
+            &work,
+            &single_ch_book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &overrides,
+            &ImpositionSpec::default(),
+        )
+        .expect("compile single-chapter book ending on plate");
+        assert_eq!(
+            single_doc.pages().len(),
+            single_diag.chapters[0].end_page,
+            "book ending on a FullPagePlate must not add a trailing blank page ({plate_fit:?})"
+        );
+    }
+
+    // Chapter ending with `[FullPagePlate, Paragraph([]), Paragraph([ZWSP/bidi, LineBreak])]`
+    // (empty and invisible-only trailing paragraphs) must still suppress running header and folio
+    // on the following blank verso and record it in `blank_verso_pages`.
+    let mut empty_trailer_work = work.clone();
+    empty_trailer_work.tree[0]
+        .blocks
+        .push(Block::paragraph(Vec::new()));
+    empty_trailer_work.tree[0]
+        .blocks
+        .push(Block::paragraph(vec![
+            Inline::Text("\u{00AD}\u{034F}\u{061C}\u{200B}\u{200C}\u{200D}\u{200F}\u{FEFF}".into()),
+            Inline::LineBreak,
+        ]));
+    let mut trailer_overrides = BTreeMap::new();
+    trailer_overrides.insert(
+        plate_id.clone(),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            plate_fit: PageArtworkFit::Margins,
+            ..Default::default()
+        },
+    );
+    let trailer_book = PhysicalBook {
+        id: 1,
+        title: "Plate Empty Trailer".into(),
+        subtitle: None,
+        author_line: Some("Binder".into()),
+        node_ids: vec![NodeId(1), NodeId(2)],
+        toc: Default::default(),
+        layout: LayoutSpec {
+            include_title_page: false,
+            include_end_page: false,
+            chapter_start: ChapterStart::Recto,
+            running_headers: true,
+            page_number_position: PageNumberPosition::BottomCenter,
+            ..Default::default()
+        },
+        imposition: ImpositionSpec::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+    };
+    let (trailer_doc, trailer_diag, _) = compile_document_with_library(
+        &empty_trailer_work,
+        &trailer_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &trailer_overrides,
+        &ImpositionSpec::default(),
+    )
+    .expect("compile plate followed by empty paragraph");
+    let trailer_blank = trailer_diag.chapters[0].end_page + 1;
+    assert!(
+        trailer_diag.blank_verso_pages.contains(&trailer_blank),
+        "empty trailing paragraph after FullPagePlate must not drop blank_verso_pages: {:?}",
+        trailer_diag.blank_verso_pages
+    );
+    assert!(
+        common::extract_frame_lines(&trailer_doc.pages()[trailer_blank - 1].frame, 0.0, 10_000.0)
+            .is_empty(),
+        "empty trailing paragraph after FullPagePlate must not re-enable blank verso header/folio"
+    );
+
+    // Mid-chapter FullPagePlate followed by more prose in the SAME chapter must still break
+    // cleanly onto a fresh page for the following paragraph.
+    let mut mid_work = work.clone();
+    mid_work.tree.truncate(1);
+    mid_work.tree[0]
+        .blocks
+        .push(Block::paragraph(vec![Inline::Text(
+            "Paragraph after mid-chapter plate.".into(),
+        )]));
+    let mut mid_overrides = BTreeMap::new();
+    mid_overrides.insert(
+        plate_id,
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            plate_fit: PageArtworkFit::Margins,
+            ..Default::default()
+        },
+    );
+    let mid_book = PhysicalBook {
+        id: 1,
+        title: "Mid Plate Test".into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(1)],
+        toc: Default::default(),
+        layout: LayoutSpec {
+            include_title_page: false,
+            include_end_page: false,
+            ..Default::default()
+        },
+        imposition: ImpositionSpec::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+    };
+    let (mid_doc, mid_diag, _) = compile_document_with_library(
+        &mid_work,
+        &mid_book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &mid_overrides,
+        &ImpositionSpec::default(),
+    )
+    .expect("compile mid-chapter plate");
+    let total = mid_doc.pages().len();
+    assert!(total >= 3, "expected at least 3 pages, got {total}");
+    let plate_page_lines =
+        common::extract_frame_lines(&mid_doc.pages()[total - 2].frame, 0.0, 10_000.0);
+    assert!(
+        plate_page_lines.is_empty(),
+        "mid-chapter plate must remain on its own page: {plate_page_lines:?}"
+    );
+    let after_plate_text: String =
+        common::extract_frame_lines(&mid_doc.pages()[total - 1].frame, 0.0, 10_000.0)
+            .into_iter()
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join(" ");
+    assert!(
+        after_plate_text.contains("Paragraph after mid-chapter plate."),
+        "paragraph following mid-chapter plate must land on the page after the plate (diag={:?}): {after_plate_text:?}",
+        mid_diag.chapters
     );
 }

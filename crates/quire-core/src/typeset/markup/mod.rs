@@ -12,7 +12,7 @@ use crate::model::{
     AssetId, Block, Caption, ChapterHeadingStyle, ChapterStart, ImageAlignment, ImagePlacement,
     ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign, TextDirection,
-    TocStyle, Work, image_source_caption, primary_lang_subtag,
+    TocStyle, Work, has_visible_text, image_source_caption, primary_lang_subtag,
 };
 
 use super::fonts::{FontRegistry, build_font_list_expr, collect_cjk_ext_b_chars};
@@ -379,6 +379,7 @@ pub(super) fn generate_typst_source_with_options(
 
     let mut active_ancestors: &[(NodeId, &str)] = &[];
     let mut emitted_any_body = l.include_title_page || book.toc.enabled;
+    let mut prev_ended_with_plate = false;
 
     for (idx, node) in nodes.iter().enumerate() {
         let ancestors: &[(NodeId, &str)] = if let Some(ref map) = ancestors_map {
@@ -423,6 +424,7 @@ pub(super) fn generate_typst_source_with_options(
                 &std::mem::take(&mut continued_headings),
             );
             emitted_any_body = true;
+            prev_ended_with_plate = false;
             just_emitted_divider = true;
         }
         let node_chapter_level = if emit_dividers {
@@ -432,12 +434,13 @@ pub(super) fn generate_typst_source_with_options(
         };
         active_ancestors = ancestors;
 
-        emit_chapter(
+        prev_ended_with_plate = emit_chapter(
             &mut out,
             node,
             node_chapter_level,
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
+            prev_ended_with_plate,
             l,
             prepared_assets,
             image_overrides,
@@ -829,8 +832,17 @@ pub(super) fn build_heading_rules(l: &LayoutSpec) -> String {
     rules
 }
 
+fn finish_plate_before_content(out: &mut String, after_plate: &mut bool) {
+    if *after_plate {
+        out.push_str("#pagebreak(weak: true)\n");
+        *after_plate = false;
+    }
+}
+
 /// `page_prelude` is out-of-flow markup placed where the chapter opens (outline entries of
-/// containers continued from an earlier physical book).
+/// containers continued from an earlier physical book). Returns `true` when the chapter's last
+/// rendered element is a `FullPagePlate`, so a trailing `#pagebreak(weak: true)` is deferred
+/// instead of stranding `#metadata("chapter-end")` and `<quire-bg>` on a blank verso page.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_chapter(
     out: &mut String,
@@ -838,11 +850,12 @@ pub(super) fn emit_chapter(
     chapter_level: usize,
     after_preceding_content: bool,
     same_page_continuation: bool,
+    prev_ended_with_plate: bool,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
-) {
+) -> bool {
     let starts_fresh_page = match layout.chapter_start {
         ChapterStart::Recto => {
             if after_preceding_content {
@@ -861,6 +874,10 @@ pub(super) fn emit_chapter(
         ChapterStart::SamePage => {
             if after_preceding_content && !same_page_continuation {
                 emit_recto_break(out);
+                out.push_str("#metadata(true) <quire-chapter-top>\n");
+                true
+            } else if same_page_continuation && prev_ended_with_plate {
+                out.push_str("#pagebreak(weak: true)\n");
                 out.push_str("#metadata(true) <quire-chapter-top>\n");
                 true
             } else if same_page_continuation {
@@ -919,6 +936,7 @@ pub(super) fn emit_chapter(
         .max(0.0);
     let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
+    let mut after_plate = false;
     let mut bi = 0usize;
     while bi < node.blocks.len() {
         let block = &node.blocks[bi];
@@ -937,6 +955,7 @@ pub(super) fn emit_chapter(
                 override_cfg,
                 prepared_assets,
             ) {
+                finish_plate_before_content(out, &mut after_plate);
                 if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
@@ -956,17 +975,24 @@ pub(super) fn emit_chapter(
             drop_cap_applied = true;
         }
 
-        // Consume a paired "Fig. N" paragraph even when overridden or hidden, so it never prints
-        // twice or strands as an orphan caption for a hidden image.
+        // Consume a paired "Fig. N" paragraph when the image is visible (including overridden
+        // captions so they never print twice). Hiding an image leaves a heuristically paired
+        // prose paragraph untouched.
         if let Block::Image { asset_id, alt, .. } = block {
             let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
             let source = image_source_caption(&node.blocks, bi);
-            let consumed_caption = matches!(source, Some(Caption::Paired(_)));
+            let consumed_caption = spec.placement != ImagePlacement::Hidden
+                && matches!(source, Some(Caption::Paired(_)));
             // A consumed caption prints inside the image block, so a keep-with-next flag set on
             // the caption paragraph belongs to that block too.
             let sticky = keep_with_next
                 || (consumed_caption && kwn_set.is_some_and(|s| s.contains(&(bi + 1))));
-            emit_image_block(
+            let renders_plate = spec.placement == ImagePlacement::FullPagePlate
+                && prepared_assets.contains_key(asset_id);
+            if spec.placement != ImagePlacement::Hidden && !renders_plate {
+                finish_plate_before_content(out, &mut after_plate);
+            }
+            if emit_image_block(
                 out,
                 asset_id,
                 alt,
@@ -975,7 +1001,9 @@ pub(super) fn emit_chapter(
                 layout,
                 prepared_assets,
                 sticky,
-            );
+            ) {
+                after_plate = true;
+            }
             if spec.placement != ImagePlacement::Hidden {
                 suppress_next_indent = false;
             }
@@ -988,6 +1016,11 @@ pub(super) fn emit_chapter(
                 content: inlines,
                 align,
             } => {
+                if !inlines_have_visible_content(inlines) {
+                    bi += 1;
+                    continue;
+                }
+                finish_plate_before_content(out, &mut after_plate);
                 if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
@@ -1006,10 +1039,16 @@ pub(super) fn emit_chapter(
                 content,
                 align,
             } => {
+                if !inlines_have_visible_content(content) {
+                    bi += 1;
+                    continue;
+                }
+                finish_plate_before_content(out, &mut after_plate);
                 emit_heading(out, *level, content, *align, chapter_level);
                 suppress_next_indent = true;
             }
             Block::SceneBreak => {
+                finish_plate_before_content(out, &mut after_plate);
                 emit_scene_break(out, layout, prepared_assets, keep_with_next);
                 suppress_next_indent = true;
             }
@@ -1024,17 +1063,24 @@ pub(super) fn emit_chapter(
                     image_overrides,
                     &mut open_pads,
                     1,
+                    &mut after_plate,
                 );
                 close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
             }
             Block::List { ordered, items } => {
-                emit_list(out, *ordered, items);
-                suppress_next_indent = false;
+                if !items.is_empty() {
+                    finish_plate_before_content(out, &mut after_plate);
+                    emit_list(out, *ordered, items);
+                    suppress_next_indent = false;
+                }
             }
             Block::Table { headers, rows } => {
-                emit_table(out, headers, rows);
-                suppress_next_indent = false;
+                if !headers.is_empty() || !rows.is_empty() {
+                    finish_plate_before_content(out, &mut after_plate);
+                    emit_table(out, headers, rows);
+                    suppress_next_indent = false;
+                }
             }
             Block::Image { .. } => unreachable!("handled above"),
         }
@@ -1050,6 +1096,18 @@ pub(super) fn emit_chapter(
     if has_override {
         out.push_str("]\n");
     }
+    after_plate
+}
+
+fn inlines_have_visible_content(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inl| match inl {
+        Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => has_visible_text(t),
+        Inline::LineBreak => false,
+        Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
+            inlines_have_visible_content(ch)
+        }
+        Inline::Ruby { base, annotation } => has_visible_text(base) || has_visible_text(annotation),
+    })
 }
 
 fn typst_align_keyword(align: TextAlign) -> &'static str {
@@ -1116,9 +1174,9 @@ fn emit_image_block(
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     sticky: bool,
-) {
+) -> bool {
     if spec.placement == ImagePlacement::Hidden {
-        return;
+        return false;
     }
     // Keep-with-next only means something for an image in the text flow: a full-page plate
     // sits between its own page breaks.
@@ -1270,20 +1328,18 @@ fn emit_image_block(
                         .unwrap_or_default();
                     let _ = writeln!(
                         out,
-                        "#align(center + horizon)[#block(breakable: false)[{framed}{cap_snippet}]]\n#pagebreak(weak: true)\n",
+                        "#align(center + horizon)[#block(breakable: false)[{framed}{cap_snippet}]]\n",
                     );
                 } else if let Some(cap) = caption_markup {
                     let caption_dy_mm = frame_h - layout.margin_top_mm + 2.5;
                     let _ = writeln!(
                         out,
-                        "#quire-full-page-art([{framed}], bleed: true, extra: place(top + left, dy: {caption_dy_mm:.3}mm)[#block(width: {body_w_mm:.3}mm, breakable: false)[#align(center)[#set par(first-line-indent: 0pt, justify: false)\n#text(size: 8.5pt, style: \"italic\")[{cap}]]]])\n#pagebreak(weak: true)\n",
+                        "#quire-full-page-art([{framed}], bleed: true, extra: place(top + left, dy: {caption_dy_mm:.3}mm)[#block(width: {body_w_mm:.3}mm, breakable: false)[#align(center)[#set par(first-line-indent: 0pt, justify: false)\n#text(size: 8.5pt, style: \"italic\")[{cap}]]]])\n",
                     );
                 } else {
-                    let _ = writeln!(
-                        out,
-                        "#quire-full-page-art([{framed}], bleed: true)\n#pagebreak(weak: true)\n",
-                    );
+                    let _ = writeln!(out, "#quire-full-page-art([{framed}], bleed: true)\n");
                 }
+                return true;
             }
             ImagePlacement::Hidden => {}
         }
@@ -1299,6 +1355,7 @@ fn emit_image_block(
             escape_typst_markup(&label)
         );
     }
+    false
 }
 
 fn open_quote_pads(out: &mut String, open_pads: &mut usize, target: usize, layout: &LayoutSpec) {
@@ -1332,6 +1389,7 @@ fn emit_blockquote_blocks(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     open_pads: &mut usize,
     target_pads: usize,
+    after_plate: &mut bool,
 ) {
     let mut idx = 0usize;
     while idx < blocks.len() {
@@ -1339,12 +1397,16 @@ fn emit_blockquote_blocks(
             Block::Image { asset_id, alt, .. } => {
                 let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
                 let source = image_source_caption(blocks, idx);
-                let consumed_caption = matches!(source, Some(Caption::Paired(_)));
+                let consumed_caption = spec.placement != ImagePlacement::Hidden
+                    && matches!(source, Some(Caption::Paired(_)));
                 match spec.placement {
                     ImagePlacement::Hidden => {}
                     ImagePlacement::FullPagePlate => {
                         close_quote_pads(out, open_pads, 0);
-                        emit_image_block(
+                        if !prepared_assets.contains_key(asset_id) {
+                            finish_plate_before_content(out, after_plate);
+                        }
+                        if emit_image_block(
                             out,
                             asset_id,
                             alt,
@@ -1353,9 +1415,12 @@ fn emit_blockquote_blocks(
                             layout,
                             prepared_assets,
                             false,
-                        );
+                        ) {
+                            *after_plate = true;
+                        }
                     }
                     ImagePlacement::Inline => {
+                        finish_plate_before_content(out, after_plate);
                         open_quote_pads(out, open_pads, target_pads, layout);
                         emit_image_block(
                             out,
@@ -1382,6 +1447,7 @@ fn emit_blockquote_blocks(
                     image_overrides,
                     open_pads,
                     target_pads + 1,
+                    after_plate,
                 );
                 close_quote_pads(out, open_pads, target_pads);
             }
@@ -1389,6 +1455,11 @@ fn emit_blockquote_blocks(
                 content: inlines,
                 align,
             } => {
+                if !inlines_have_visible_content(inlines) {
+                    idx += 1;
+                    continue;
+                }
+                finish_plate_before_content(out, after_plate);
                 open_quote_pads(out, open_pads, target_pads, layout);
                 emit_paragraph(out, inlines, *align, false);
             }
@@ -1397,22 +1468,32 @@ fn emit_blockquote_blocks(
                 content,
                 align,
             } => {
+                if !inlines_have_visible_content(content) {
+                    idx += 1;
+                    continue;
+                }
+                finish_plate_before_content(out, after_plate);
                 open_quote_pads(out, open_pads, target_pads, layout);
                 emit_heading(out, *level, content, *align, chapter_level);
             }
             Block::SceneBreak => {
+                finish_plate_before_content(out, after_plate);
                 open_quote_pads(out, open_pads, target_pads, layout);
                 emit_scene_break(out, layout, prepared_assets, false);
             }
             Block::List { ordered, items } => {
                 if !items.is_empty() {
+                    finish_plate_before_content(out, after_plate);
                     open_quote_pads(out, open_pads, target_pads, layout);
                     emit_list(out, *ordered, items);
                 }
             }
             Block::Table { headers, rows } => {
-                open_quote_pads(out, open_pads, target_pads, layout);
-                emit_table(out, headers, rows);
+                if !headers.is_empty() || !rows.is_empty() {
+                    finish_plate_before_content(out, after_plate);
+                    open_quote_pads(out, open_pads, target_pads, layout);
+                    emit_table(out, headers, rows);
+                }
             }
         }
         idx += 1;

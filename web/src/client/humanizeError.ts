@@ -429,7 +429,7 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
     return generic(t('errors.imageTooLarge'));
   }
   m =
-    /(?:caption_override(?:\s+on image '.+?')?|(?:\bimage\s+)?caption)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
+    /(?:caption_override(?:\s+on image '.+?')?|(?:\bimage\s+)?caption(?:\s+on image '.+?')?)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
       raw,
     );
   if (m) {
@@ -857,6 +857,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         before: fi(detail.before_count),
         after: fi(detail.after_count),
       });
+    case 'system_font_not_embedded':
+      return detail.reason === 'restricted_license'
+        ? t('warn.systemFontNotEmbeddedRestricted', { font: detail.family })
+        : t('warn.systemFontNotEmbeddedTooLarge', { font: detail.family });
   }
   const _exhaustive: never = detail;
   return String(_exhaustive);

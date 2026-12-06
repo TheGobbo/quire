@@ -1044,6 +1044,7 @@
   "toast.importedChapters.other": "\"{title}\" importado ({count} capítulos)",
   "toast.loadedArchive": "\"{title}\" carregado",
   "toast.exportedArchive": "{filename} exportado",
+  "toast.exportedArchiveWithWarning": "{filename} exportado. {note}",
   "toast.restoredDraft": "Rascunho do navegador \"{title}\" restaurado",
   "toast.sheetJump": "{title} · p. {page} (folha {sheet}, {side})",
   "toast.sheetJumpOmitted": "{title} · p. {page}: lado {omittedSide} (omitido no modo {mode}); mostrando a folha {sheet}, {shownSide}",
@@ -1816,5 +1817,7 @@
   "warn.unassignedChapters.one": "{count} capítulo não está atribuído a nenhum livro físico.",
   "warn.unassignedChapters.other": "{count} capítulos não estão atribuídos a nenhum livro físico.",
   "warn.nudgeSamePageSkipped.one": "Capítulos na mesma página mantiveram {after} final curto (antes {before}); ajustes automáticos foram pulados para evitar reorganizar capítulos seguintes.",
-  "warn.nudgeSamePageSkipped.other": "Capítulos na mesma página mantiveram {after} finais curtos (antes {before}); ajustes automáticos foram pulados para evitar reorganizar capítulos seguintes."
+  "warn.nudgeSamePageSkipped.other": "Capítulos na mesma página mantiveram {after} finais curtos (antes {before}); ajustes automáticos foram pulados para evitar reorganizar capítulos seguintes.",
+  "warn.systemFontNotEmbeddedRestricted": "A fonte do sistema \"{font}\" tem permissões restritas de incorporação e não foi incluída; dispositivos sem ela recorrerão a outra fonte.",
+  "warn.systemFontNotEmbeddedTooLarge": "A fonte do sistema \"{font}\" não pôde ser incluída sem ultrapassar o limite de tamanho do arquivo; dispositivos sem ela recorrerão a outra fonte."
 }

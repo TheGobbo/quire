@@ -50,6 +50,15 @@ pub enum PageRangeErrorKind {
     Invalid,
 }
 
+/// Why a referenced native system font was skipped instead of embedded into a `.quire` archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SystemFontSkipReason {
+    RestrictedLicense,
+    TooLarge,
+}
+
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
 /// render localized messages with locale-formatted numbers without parsing English prose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -275,6 +284,10 @@ pub enum WarningDetail {
         before_count: usize,
         after_count: usize,
     },
+    SystemFontNotEmbedded {
+        family: String,
+        reason: SystemFontSkipReason,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,6 +298,669 @@ pub struct StructuredWarning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub detail: Option<WarningDetail>,
+}
+
+fn round1(v: f64) -> f64 {
+    let r = (v * 10.0).round() / 10.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn round2(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// Direct constructors for core-emitted structured warnings so internal producers build
+/// `(code, message, detail)` once at the source instead of formatting English prose and
+/// re-parsing it back through `classify_warning`.
+impl StructuredWarning {
+    pub(crate) fn general(message: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: None,
+        }
+    }
+
+    pub(crate) fn trim_marks_suppressed() -> Self {
+        Self {
+            code: WarningCode::TrimMarksSuppressed,
+            message: "trim_marks is enabled, but source pages fill the sheet cell with < 2.5 mm margin so corner trim marks were omitted (no trim allowance on full-bleed sheets)".into(),
+            detail: Some(WarningDetail::TrimMarksSuppressed),
+        }
+    }
+
+    pub(crate) fn pages_scaled_down_layout(
+        page_w_mm: f64,
+        page_h_mm: f64,
+        cell_w_mm: f64,
+        cell_h_mm: f64,
+        format: ImpositionFormat,
+    ) -> Self {
+        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm) = (
+            round1(page_w_mm),
+            round1(page_h_mm),
+            round1(cell_w_mm),
+            round1(cell_h_mm),
+        );
+        let cell_desc = format.layout().cell_desc_long;
+        Self {
+            code: WarningCode::PagesScaledDown,
+            message: format!(
+                "trim size ({page_w_mm:.1}×{page_h_mm:.1} mm) exceeds {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm); imposition will scale pages down instead of printing 1:1"
+            ),
+            detail: Some(WarningDetail::PagesScaledDown {
+                page_w_mm,
+                page_h_mm,
+                cell_w_mm,
+                cell_h_mm,
+                format: Some(format),
+                scale_percent: None,
+            }),
+        }
+    }
+
+    pub(crate) fn pages_scaled_down_pdf(
+        page_w_mm: f64,
+        page_h_mm: f64,
+        cell_w_mm: f64,
+        cell_h_mm: f64,
+        format: ImpositionFormat,
+    ) -> Self {
+        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm) = (
+            round1(page_w_mm),
+            round1(page_h_mm),
+            round1(cell_w_mm),
+            round1(cell_h_mm),
+        );
+        let cell_desc = format.layout().cell_desc_long;
+        Self {
+            code: WarningCode::PagesScaledDown,
+            message: format!(
+                "PDF page size ({page_w_mm:.1}×{page_h_mm:.1} mm) exceeds {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm); imposition will scale pages down instead of printing 1:1"
+            ),
+            detail: Some(WarningDetail::PagesScaledDown {
+                page_w_mm,
+                page_h_mm,
+                cell_w_mm,
+                cell_h_mm,
+                format: Some(format),
+                scale_percent: None,
+            }),
+        }
+    }
+
+    pub(crate) fn pages_scaled_down_impose(
+        page_w_mm: f64,
+        page_h_mm: f64,
+        cell_w_mm: f64,
+        cell_h_mm: f64,
+        format: ImpositionFormat,
+        scale_percent: f64,
+    ) -> Self {
+        let (page_w_mm, page_h_mm, cell_w_mm, cell_h_mm, scale_percent) = (
+            round1(page_w_mm),
+            round1(page_h_mm),
+            round1(cell_w_mm),
+            round1(cell_h_mm),
+            round2(scale_percent),
+        );
+        let cell_desc = format.layout().cell_desc_short;
+        Self {
+            code: WarningCode::PagesScaledDown,
+            message: format!(
+                "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {scale_percent:.2}%; adjust trim, sheet size, or switch Scaling to Fit"
+            ),
+            detail: Some(WarningDetail::PagesScaledDown {
+                page_w_mm,
+                page_h_mm,
+                cell_w_mm,
+                cell_h_mm,
+                format: Some(format),
+                scale_percent: Some(scale_percent),
+            }),
+        }
+    }
+
+    pub(crate) fn inner_gutter_narrow(inner_mm: f64, spine_mm: f64, recommended_mm: f64) -> Self {
+        let (inner_mm, spine_mm, recommended_mm) =
+            (round1(inner_mm), round1(spine_mm), round1(recommended_mm));
+        Self {
+            code: WarningCode::InnerGutterNarrow,
+            message: format!(
+                "inner gutter margin ({inner_mm:.1} mm) is narrow for a {spine_mm:.1} mm spine (>= {recommended_mm:.1} mm recommended so text stays legible near the fold)"
+            ),
+            detail: Some(WarningDetail::InnerGutterNarrow {
+                inner_mm,
+                spine_mm,
+                recommended_mm,
+            }),
+        }
+    }
+
+    pub(crate) fn outer_margins_narrow(
+        outer_mm: f64,
+        top_mm: f64,
+        bottom_mm: f64,
+        min_mm: f64,
+    ) -> Self {
+        let (outer_mm, top_mm, bottom_mm, min_mm) = (
+            round1(outer_mm),
+            round1(top_mm),
+            round1(bottom_mm),
+            round1(min_mm),
+        );
+        Self {
+            code: WarningCode::OuterMarginsNarrow,
+            message: format!(
+                "outer/top/bottom margins ({outer_mm:.1}/{top_mm:.1}/{bottom_mm:.1} mm) are below {min_mm:.1} mm; text may reach the trim edge or unprintable printer dead zone"
+            ),
+            detail: Some(WarningDetail::OuterMarginsNarrow {
+                outer_mm,
+                top_mm,
+                bottom_mm,
+                min_mm,
+            }),
+        }
+    }
+
+    pub(crate) fn missing_glyphs(distinct_count: usize, samples: String) -> Self {
+        Self {
+            code: WarningCode::MissingGlyphs,
+            message: format!(
+                "{distinct_count} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts or choose another font family"
+            ),
+            detail: Some(WarningDetail::MissingGlyphs {
+                distinct_count,
+                samples,
+            }),
+        }
+    }
+
+    pub(crate) fn font_fallback(requested_font: String, loaded_fonts: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "requested font '{requested_font}' is not loaded (loaded: {loaded_fonts}); Typst fell back to another font"
+            ),
+            detail: Some(WarningDetail::FontFallback {
+                requested_font,
+                loaded_fonts,
+            }),
+        }
+    }
+
+    pub(crate) fn drop_cap_font_fallback(requested_font: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "requested drop-cap font '{requested_font}' is not loaded; Typst fell back to another font"
+            ),
+            detail: Some(WarningDetail::DropCapFontFallback { requested_font }),
+        }
+    }
+
+    pub(crate) fn drop_cap_cursive_skipped() -> Self {
+        Self {
+            code: WarningCode::General,
+            message: "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment".into(),
+            detail: Some(WarningDetail::DropCapCursiveSkipped),
+        }
+    }
+
+    pub(crate) fn font_missing_style_face(font_family: String, italic: bool) -> Self {
+        let message = if italic {
+            format!(
+                "font family '{font_family}' has no italic face loaded; italic text will render in regular style or fall back to another font"
+            )
+        } else {
+            format!(
+                "font family '{font_family}' has no bold face loaded; bold text will render in regular weight or fall back to another font"
+            )
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::FontMissingStyleFace {
+                font_family,
+                italic,
+            }),
+        }
+    }
+
+    pub(crate) fn unreadable_layout_asset(
+        role: ImageRole,
+        asset_id: String,
+        letter: Option<String>,
+        node_id: Option<u32>,
+        reason: &str,
+    ) -> Self {
+        let message = match role {
+            ImageRole::SceneBreak => format!(
+                "unreadable scene_break_asset '{asset_id}' ({reason}); fell back to text scene break"
+            ),
+            ImageRole::TitlePage => format!(
+                "unreadable title_page_asset '{asset_id}' ({reason}); fell back to typographic title page"
+            ),
+            ImageRole::EndPage => format!(
+                "unreadable end_page_asset '{asset_id}' ({reason}); fell back to typographic end page"
+            ),
+            ImageRole::DividerPage => match node_id {
+                Some(nid) => format!(
+                    "unreadable divider_page_asset '{asset_id}' for node {nid} ({reason}); fell back to typographic divider"
+                ),
+                None => format!(
+                    "unreadable divider_page_asset '{asset_id}' ({reason}); fell back to typographic divider"
+                ),
+            },
+            ImageRole::DropCap => format!(
+                "unreadable woodcut drop-cap asset '{asset_id}' for letter '{}' ({reason}); fell back to regular opening paragraph",
+                letter.as_deref().unwrap_or("")
+            ),
+            ImageRole::Illustration => {
+                format!("unreadable asset '{asset_id}' ({reason}); skipped with placeholder")
+            }
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::UnreadableLayoutAsset {
+                role,
+                asset_id,
+                letter,
+            }),
+        }
+    }
+
+    pub(crate) fn creep_excessive(creep_mm: f64, margin_inner_mm: f64) -> Self {
+        let (creep_mm, margin_inner_mm) = (round2(creep_mm), round1(margin_inner_mm));
+        Self {
+            code: WarningCode::CreepExcessive,
+            message: format!(
+                "creep ({creep_mm:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
+            ),
+            detail: Some(WarningDetail::CreepExcessive {
+                creep_mm,
+                margin_inner_mm,
+            }),
+        }
+    }
+
+    pub(crate) fn page_range_duplicates(duplicate_count: usize, sample_pages: Vec<usize>) -> Self {
+        let sample: Vec<String> = sample_pages.iter().map(|p| format!("p. {p}")).collect();
+        Self {
+            code: WarningCode::PageRangeApplied,
+            message: format!(
+                "page_range selects {duplicate_count} duplicate page(s) (e.g. {}) which will print more than once",
+                sample.join(", ")
+            ),
+            detail: Some(WarningDetail::PageRangeDuplicates {
+                duplicate_count,
+                sample_pages,
+            }),
+        }
+    }
+
+    pub(crate) fn page_range_invalid(
+        reason: PageRangeErrorKind,
+        limit: Option<usize>,
+        message: String,
+    ) -> Self {
+        Self {
+            code: WarningCode::PageRangeInvalid,
+            message,
+            detail: Some(WarningDetail::PageRangeInvalid { reason, limit }),
+        }
+    }
+
+    pub(crate) fn custom_signatures_short(requested_sheets: usize, needed_sheets: usize) -> Self {
+        Self {
+            code: WarningCode::CustomSignaturesMismatch,
+            message: format!(
+                "custom_signatures sums to {requested_sheets} sheet(s), fewer than the {needed_sheets} sheet(s) required; added trailing signature(s) to fit all pages"
+            ),
+            detail: Some(WarningDetail::CustomSignaturesShort {
+                requested_sheets,
+                needed_sheets,
+            }),
+        }
+    }
+
+    pub(crate) fn custom_signatures_extra(
+        requested_sheets: usize,
+        extra_sheets: usize,
+        extra_blank_pages: usize,
+        needed_sheets: usize,
+    ) -> Self {
+        Self {
+            code: WarningCode::CustomSignaturesMismatch,
+            message: format!(
+                "custom_signatures sums to {requested_sheets} sheet(s), adding {extra_sheets} extra blank sheet(s) ({extra_blank_pages} extra blank pages) beyond the {needed_sheets} sheet(s) needed"
+            ),
+            detail: Some(WarningDetail::CustomSignaturesExtra {
+                requested_sheets,
+                extra_sheets,
+                extra_blank_pages,
+                needed_sheets,
+            }),
+        }
+    }
+
+    pub(crate) fn leading_blanks_verso_start(leading_blank_pages: usize) -> Self {
+        Self {
+            code: WarningCode::LeadingBlanksVersoStart,
+            message: format!(
+                "blank placement puts {leading_blank_pages} leading blank page(s) before page 1, starting page 1 on a verso page; adjust blank placement to keep page 1 on a recto"
+            ),
+            detail: Some(WarningDetail::LeadingBlanksVersoStart {
+                leading_blank_pages,
+            }),
+        }
+    }
+
+    pub(crate) fn sheet_orientation_mismatch(
+        format: ImpositionFormat,
+        sheet_w_mm: f64,
+        sheet_h_mm: f64,
+        page_w_mm: f64,
+        page_h_mm: f64,
+    ) -> Self {
+        let (sheet_w_mm, sheet_h_mm, page_w_mm, page_h_mm) = (
+            round1(sheet_w_mm),
+            round1(sheet_h_mm),
+            round1(page_w_mm),
+            round1(page_h_mm),
+        );
+        let fmt_name = match format {
+            ImpositionFormat::Quarto => "Quarto (4-up)",
+            ImpositionFormat::Sextodecimo => "Sextodecimo (16-up)",
+            ImpositionFormat::Folio => "Folio (2-up)",
+            ImpositionFormat::Octavo => "Octavo (8-up)",
+        };
+        Self {
+            code: WarningCode::SheetOrientationMismatch,
+            message: format!(
+                "{fmt_name} is configured on a landscape sheet ({sheet_w_mm:.1}×{sheet_h_mm:.1} mm) with portrait pages ({page_w_mm:.1}×{page_h_mm:.1} mm); switch the sheet to portrait orientation for upright folded leaves"
+            ),
+            detail: Some(WarningDetail::SheetOrientationMismatch {
+                format,
+                sheet_w_mm,
+                sheet_h_mm,
+                page_w_mm,
+                page_h_mm,
+            }),
+        }
+    }
+
+    pub(crate) fn spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
+        let (spine_mm, limit_mm) = (round1(spine_mm), round1(limit_mm));
+        let advice = if is_pdf {
+            "use a page range to bind in smaller volumes"
+        } else {
+            "consider splitting into smaller physical volumes"
+        };
+        Self {
+            code: WarningCode::SpineThick,
+            message: format!(
+                "estimated spine thickness ({spine_mm:.1} mm) exceeds {} mm hand-binding comfort limit; {advice}",
+                limit_mm.round() as u32
+            ),
+            detail: Some(WarningDetail::SpineThick {
+                spine_mm,
+                limit_mm,
+                is_pdf,
+            }),
+        }
+    }
+
+    pub(crate) fn collation_marks_dense(signatures: usize, threshold: usize) -> Self {
+        Self {
+            code: WarningCode::CollationMarksDense,
+            message: format!(
+                "collation_marks enabled with {signatures} signatures (> {threshold}); stepped spine marks will pack closely and may become hard to distinguish visually"
+            ),
+            detail: Some(WarningDetail::CollationMarksDense {
+                signatures,
+                threshold,
+            }),
+        }
+    }
+
+    pub(crate) fn static_index_pages(node_id: u32, title: String) -> Self {
+        Self {
+            code: WarningCode::StaticIndexPages,
+            message: format!(
+                "node {node_id} ('{title}') appears to contain static page numbers from the source edition that will not match newly typeset pages; exclude it or update entries manually"
+            ),
+            detail: Some(WarningDetail::StaticIndexPages { node_id, title }),
+        }
+    }
+
+    pub(crate) fn line_overflow(
+        page: usize,
+        overflow_mm: f64,
+        clipped: bool,
+        side: OverflowSide,
+        snippet: String,
+    ) -> Self {
+        let overflow_mm = round1(overflow_mm);
+        let side_label = match side {
+            OverflowSide::Left => "left",
+            OverflowSide::Right => "right",
+        };
+        let clipped_suffix = if clipped {
+            " (clipped past trim edge)"
+        } else {
+            ""
+        };
+        Self {
+            code: WarningCode::LineOverflow,
+            message: format!(
+                "page {page}: line overflows {side_label} margin by {overflow_mm:.1} mm{clipped_suffix}: \"{snippet}\""
+            ),
+            detail: Some(WarningDetail::LineOverflow {
+                page,
+                overflow_mm,
+                clipped,
+                side,
+                snippet,
+            }),
+        }
+    }
+
+    pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
+        Self {
+            code: WarningCode::LineOverflow,
+            message: format!(
+                "… and {additional_pages} more page(s) with line overflows (showing first {max_reported})"
+            ),
+            detail: Some(WarningDetail::LineOverflowSummary { additional_pages }),
+        }
+    }
+
+    pub(crate) fn source_pdf_damaged(
+        page: Option<usize>,
+        missing_pages: Option<usize>,
+        message: String,
+    ) -> Self {
+        Self {
+            code: WarningCode::SourcePdfDamaged,
+            message,
+            detail: Some(WarningDetail::SourcePdfDamaged {
+                page,
+                missing_pages,
+            }),
+        }
+    }
+
+    pub(crate) fn source_pdf_unflattened_annotations(page: usize, count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "source PDF page {page} has {count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
+            ),
+            detail: Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
+        }
+    }
+
+    pub(crate) fn source_pdf_undecodable_streams(page: usize, count: usize) -> Self {
+        Self {
+            code: WarningCode::SourcePdfDamaged,
+            message: format!(
+                "source PDF page {page} contained {count} undecodable content stream(s) that were skipped"
+            ),
+            detail: Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
+        }
+    }
+
+    pub(crate) fn book_rtl_direction_mismatch(
+        lang: String,
+        volume_id: u32,
+        text_rtl: bool,
+        page_rtl: bool,
+    ) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "book language '{lang}' is right-to-left, but volume {volume_id} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
+                if text_rtl { "rtl" } else { "ltr" },
+                if page_rtl { "rtl" } else { "ltr" },
+            ),
+            detail: Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
+        }
+    }
+
+    pub(crate) fn book_rtl_text_direction_mismatch(lang: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "book language '{lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
+            ),
+            detail: Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
+        }
+    }
+
+    pub(crate) fn body_script_direction_mismatch(
+        rtl_text: bool,
+        rtl_letters: usize,
+        ltr_letters: usize,
+    ) -> Self {
+        let message = if rtl_text {
+            format!(
+                "body text is predominantly right-to-left script ({rtl_letters} RTL vs {ltr_letters} LTR letters), but text_direction is 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
+            )
+        } else {
+            format!(
+                "text_direction is 'rtl', but body text is predominantly left-to-right script ({ltr_letters} LTR vs {rtl_letters} RTL letters); punctuation and alignment may misbehave"
+            )
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text,
+                rtl_letters,
+                ltr_letters,
+            }),
+        }
+    }
+
+    pub(crate) fn text_page_direction_mismatch(rtl_text: bool) -> Self {
+        let message = if rtl_text {
+            "text_direction is 'rtl' while page_direction is 'ltr' (left-bound); RTL books normally use right-bound pages (page_direction: 'rtl')".into()
+        } else {
+            "text_direction is 'ltr' while page_direction is 'rtl' (right-bound); verify this binding direction is intentional".into()
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::TextPageDirectionMismatch { rtl_text }),
+        }
+    }
+
+    pub(crate) fn book_cjk_default_ltr(lang: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "book language '{lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
+            ),
+            detail: Some(WarningDetail::BookCjkDefaultLtr { lang }),
+        }
+    }
+
+    pub(crate) fn plate_caption_long(asset_id: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "plate caption for '{asset_id}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim"
+            ),
+            detail: Some(WarningDetail::PlateCaptionLong { asset_id }),
+        }
+    }
+
+    pub(crate) fn unreadable_image(asset_id: String, chapter_title: String, reason: &str) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "unreadable image '{asset_id}' in '{chapter_title}' ({reason}); skipped with placeholder; replace asset or set placement to 'hidden'"
+            ),
+            detail: Some(WarningDetail::UnreadableImage {
+                asset_id,
+                chapter_title,
+            }),
+        }
+    }
+
+    pub(crate) fn svg_ignores_raster_settings(asset_id: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "vector SVG '{asset_id}' ignores grayscale/levels raster settings and will print in its original SVG colors"
+            ),
+            detail: Some(WarningDetail::SvgIgnoresRasterSettings { asset_id }),
+        }
+    }
+
+    pub(crate) fn unassigned_chapters(count: usize, sample_ids: &[u32]) -> Self {
+        let sample: Vec<String> = sample_ids.iter().take(5).map(u32::to_string).collect();
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "{count} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                sample.join(", ")
+            ),
+            detail: Some(WarningDetail::UnassignedChapters { count }),
+        }
+    }
+
+    pub(crate) fn nudge_same_page_skipped(before_count: usize, after_count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "chapter_start is 'same_page' and nudging did not reduce total short trailing pages ({before_count} -> {after_count}); skipped committing overrides to avoid reshuffling downstream chapters"
+            ),
+            detail: Some(WarningDetail::NudgeSamePageSkipped {
+                before_count,
+                after_count,
+            }),
+        }
+    }
+
+    pub(crate) fn system_font_not_embedded(family: String, reason: SystemFontSkipReason) -> Self {
+        let message = match reason {
+            SystemFontSkipReason::RestrictedLicense => format!(
+                "system font '{family}' has restricted embedding permissions and was not embedded in this .quire archive; other devices without this font installed will fall back to another font"
+            ),
+            SystemFontSkipReason::TooLarge => format!(
+                "system font '{family}' could not be embedded without exceeding the archive size limit; other devices without this font installed will fall back to another font"
+            ),
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
+        }
+    }
 }
 
 /// Classifies an engine warning string into a structured `(WarningCode, message, detail)` payload.
@@ -1266,11 +1942,11 @@ mod tests {
         );
 
         let verso_spec = ImpositionSpec {
-            blank_placement: BlankPlacement::Split,
-            custom_signatures: Some(vec![4]),
+            blank_placement: BlankPlacement::AllAtFront,
+            custom_signatures: Some(vec![3]),
             ..Default::default()
         };
-        let verso_plan = plan_signatures_for_document(10, &verso_spec);
+        let verso_plan = plan_signatures_for_document(9, &verso_spec);
         let verso_msg = leading_blanks_verso_warning(&verso_plan).expect("odd leading blanks");
         assert_eq!(
             classify_warning(&verso_msg),
@@ -1472,5 +2148,49 @@ mod tests {
             assert_eq!(sw.code, WarningCode::General, "raw: {raw}");
             assert_eq!(sw.detail.as_ref(), Some(expected), "raw: {raw}");
         }
+
+        // 6. Direct constructors agree with classify_warning on both booleans and rounding edges
+        //    (e.g. 6.35 mm where raw `{:.1}` banker's rounding would otherwise disagree with round1).
+        let direct_parity_cases = [
+            StructuredWarning::body_script_direction_mismatch(true, 320, 12),
+            StructuredWarning::body_script_direction_mismatch(false, 5, 400),
+            StructuredWarning::text_page_direction_mismatch(true),
+            StructuredWarning::text_page_direction_mismatch(false),
+            StructuredWarning::inner_gutter_narrow(6.35, 22.35, 10.05),
+            StructuredWarning::outer_margins_narrow(6.35, 7.15, 8.25, 9.05),
+            StructuredWarning::creep_excessive(6.355, 6.35),
+            StructuredWarning::spine_thick(42.35, 40.0, false),
+            StructuredWarning::line_overflow(4, 2.35, true, OverflowSide::Right, "word".into()),
+            StructuredWarning::pages_scaled_down_impose(
+                148.35,
+                210.0,
+                105.0,
+                148.0,
+                ImpositionFormat::Quarto,
+                70.755,
+            ),
+            StructuredWarning::sheet_orientation_mismatch(
+                ImpositionFormat::Quarto,
+                297.0,
+                210.0,
+                105.35,
+                148.0,
+            ),
+        ];
+        for emitted in direct_parity_cases {
+            assert_eq!(
+                classify_warning(&emitted.message),
+                emitted,
+                "direct constructor diverged from classify_warning: {}",
+                emitted.message
+            );
+        }
+        // L-13: negative zero must never format as "-0.0 mm".
+        let neg_zero = StructuredWarning::inner_gutter_narrow(-0.0, 20.0, 10.0);
+        assert!(
+            !neg_zero.message.contains("-0.0"),
+            "negative zero leaked into message: {}",
+            neg_zero.message
+        );
     }
 }

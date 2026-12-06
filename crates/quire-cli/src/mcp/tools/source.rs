@@ -70,10 +70,13 @@ impl McpServer {
                         "path is required in stdio mode",
                     ));
                 }
-                let bytes = self.session.export_project_archive()?;
+                let embed_system_fonts = parsed.include_system_fonts.unwrap_or(true);
+                let exported = self
+                    .session
+                    .export_project_archive_with_options(embed_system_fonts)?;
                 if let Some(p) = path {
                     ensure_parent_dir(p)?;
-                    fs::write(p, &bytes)
+                    fs::write(p, &exported.bytes)
                         .map_err(|e| McpToolError::io_error(format!("write '{p}': {e}")))?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
@@ -82,7 +85,7 @@ impl McpServer {
                         &ctx.session_id,
                         &fname,
                         "application/octet-stream",
-                        &bytes,
+                        &exported.bytes,
                     )?;
                     Some(format!("{}/api/files/{token}", ctx.base_url))
                 } else {
@@ -91,10 +94,19 @@ impl McpServer {
                 Ok(json!({
                     "saved_path": path,
                     "download_url": download_url,
-                    "bytes": bytes.len()
+                    "bytes": exported.bytes.len(),
+                    "warnings": exported.warnings,
+                    "structured_warnings": exported.structured_warnings
                 }))
             }
             ProjectArchiveAction::Load => {
+                reject_some(
+                    "action 'load'",
+                    &[(
+                        "include_system_fonts",
+                        parsed.include_system_fonts.is_some(),
+                    )],
+                )?;
                 let (_, bytes) = resolve_input_bytes(
                     parsed.path.as_deref(),
                     parsed.upload_id.as_deref(),

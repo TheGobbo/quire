@@ -186,6 +186,11 @@ pub(super) struct ProjectArchiveMcpArgs {
     pub(super) base64_data: Option<String>,
     #[serde(default)]
     pub(super) filename: Option<String>,
+    /// Save only (rejected on `load`): whether `save` embeds referenced non-bundled native system
+    /// fonts permitted by OpenType `OS/2.fsType` (defaults to `true`; pass `false` for
+    /// same-machine draft snapshots).
+    #[serde(default)]
+    pub(super) include_system_fonts: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]

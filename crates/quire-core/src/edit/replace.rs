@@ -8,7 +8,10 @@ use crate::model::{
 };
 
 use super::smarten::SmartRule;
-use super::{ImageCaptionState, image_caption_state, masked_paired_image_at};
+use super::{
+    ActiveImageCaption, EditableImageCaption, ImageCaptionState, active_image_caption,
+    image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -281,8 +284,10 @@ fn replace_segments(
     out
 }
 
-/// Deterministic find-and-replace across text blocks, titles, and active `caption_override`
-/// entries for visible images appearing in scope.
+/// Deterministic find-and-replace across text blocks, titles, active `caption_override` entries,
+/// and source image captions for visible images appearing in scope. Enforces the 500-character
+/// image caption limit on both dry-run and apply (allowing non-lengthening replacements on
+/// already-over-limit imported source captions).
 pub fn replace_text(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
@@ -301,11 +306,12 @@ pub fn replace_text(
         None => None,
     };
 
-    // Validate candidate `caption_override` replacements up front on BOTH dry-run and apply so
-    // preview and apply agree and a length/control error rejects atomically without partial edits.
-    if !image_overrides.is_empty() {
+    // Validate candidate image caption replacements (`caption_override` AND source `Block::Image`
+    // captions) up front on BOTH dry-run and apply so preview and apply agree and a length/control
+    // error rejects atomically without partial edits.
+    {
         let mut checked: HashSet<AssetId> = HashSet::new();
-        validate_override_replacements(
+        validate_caption_replacements(
             &work.tree,
             expanded_scope.as_ref(),
             image_overrides,
@@ -483,7 +489,7 @@ pub fn replace_text(
     Ok(report)
 }
 
-fn validate_override_replacements(
+fn validate_caption_replacements(
     nodes: &[LiteraryNode],
     scope: Option<&HashSet<NodeId>>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -502,19 +508,40 @@ fn validate_override_replacements(
     ) -> Result<(), String> {
         for block in blocks {
             match block {
-                Block::Image { asset_id, .. } => {
-                    if let ImageCaptionState::Override(ov) =
-                        image_caption_state(image_overrides, asset_id)
-                        && !ov.trim().is_empty()
-                        && checked.insert(asset_id.clone())
-                    {
+                Block::Image {
+                    asset_id, caption, ..
+                } => match active_image_caption(
+                    asset_id,
+                    caption.as_deref(),
+                    image_overrides,
+                    checked,
+                ) {
+                    ActiveImageCaption::Override(ov) => {
+                        checked.insert(asset_id.clone());
                         let mut cand = ov.to_string();
                         if replace_in_string(&mut cand, find, replace, opts) > 0 {
                             let field = format!("caption_override on image '{}'", asset_id.0);
                             validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
                         }
                     }
-                }
+                    ActiveImageCaption::Source(src) => {
+                        let mut cand = src.to_string();
+                        if replace_in_string(&mut cand, find, replace, opts) > 0 {
+                            let src_chars = src.chars().count();
+                            let cand_chars = cand.chars().count();
+                            // Preserve already-over-limit imported captions on non-lengthening
+                            // replacements (and Find dry-runs), while rejecting any edit that
+                            // pushes a caption past 500 chars or lengthens an over-limit one.
+                            if cand.contains('\0')
+                                || (cand_chars > MAX_IMAGE_CAPTION_CHARS && cand_chars > src_chars)
+                            {
+                                let field = format!("image caption on image '{}'", asset_id.0);
+                                validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                            }
+                        }
+                    }
+                    ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
+                },
                 Block::BlockQuote(children) => {
                     check_blocks(children, image_overrides, checked, find, replace, opts)?;
                 }
@@ -528,7 +555,7 @@ fn validate_override_replacements(
         if scope.map(|s| s.contains(&node.id)).unwrap_or(true) {
             check_blocks(&node.blocks, image_overrides, checked, find, replace, opts)?;
         }
-        validate_override_replacements(
+        validate_caption_replacements(
             &node.children,
             scope,
             image_overrides,
@@ -560,27 +587,35 @@ fn replace_block_segments(
                 after: None,
                 rule: None,
             }];
-            match image_caption_state(image_overrides, asset_id) {
-                ImageCaptionState::Hidden => {}
-                ImageCaptionState::Override(ov) => {
-                    if !ov.trim().is_empty() && !handled_overrides.contains(asset_id) {
-                        out.push(DiffSegment {
-                            text: ": ".into(),
-                            after: None,
-                            rule: None,
-                        });
-                        out.extend(replace_segments(ov, find, replace, opts));
-                    }
+            match active_image_caption(
+                asset_id,
+                caption.as_deref(),
+                image_overrides,
+                handled_overrides,
+            ) {
+                ActiveImageCaption::Hidden => {}
+                ActiveImageCaption::Override(ov) => {
+                    out.push(DiffSegment {
+                        text: ": ".into(),
+                        after: None,
+                        rule: None,
+                    });
+                    out.extend(replace_segments(ov, find, replace, opts));
                 }
-                ImageCaptionState::Source => {
-                    if let Some(c) = caption {
-                        out.push(DiffSegment {
-                            text: ": ".into(),
-                            after: None,
-                            rule: None,
-                        });
-                        out.extend(replace_segments(c, find, replace, opts));
-                    } else if !alt.is_empty() {
+                ActiveImageCaption::Source(c) => {
+                    out.push(DiffSegment {
+                        text: ": ".into(),
+                        after: None,
+                        rule: None,
+                    });
+                    out.extend(replace_segments(c, find, replace, opts));
+                }
+                ActiveImageCaption::None => {
+                    if matches!(
+                        image_caption_state(image_overrides, asset_id),
+                        ImageCaptionState::Source
+                    ) && !alt.is_empty()
+                    {
                         out.push(DiffSegment {
                             text: format!(" (alt: {alt})"),
                             after: None,
@@ -747,29 +782,21 @@ pub(super) fn replace_in_block(
         }
         Block::Image {
             asset_id, caption, ..
-        } => match image_caption_state(image_overrides, asset_id) {
-            ImageCaptionState::Hidden => 0,
-            ImageCaptionState::Override(ov) => {
-                if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
-                    return 0;
-                }
+        } => match resolve_editable_image_caption(
+            asset_id,
+            caption,
+            image_overrides,
+            handled_overrides,
+        ) {
+            EditableImageCaption::Skip => 0,
+            EditableImageCaption::Override(ov_mut) => {
                 if dry_run {
-                    replace_in_string(&mut ov.to_string(), find, replace, opts)
+                    replace_in_string(&mut ov_mut.clone(), find, replace, opts)
                 } else {
-                    let ov_mut = image_overrides
-                        .get_mut(asset_id)
-                        .and_then(|s| s.caption_override.as_mut())
-                        .expect("override present");
                     replace_in_string(ov_mut, find, replace, opts)
                 }
             }
-            ImageCaptionState::Source => {
-                if let Some(c) = caption {
-                    replace_in_string(c, find, replace, opts)
-                } else {
-                    0
-                }
-            }
+            EditableImageCaption::Source(c_mut) => replace_in_string(c_mut, find, replace, opts),
         },
         _ => 0,
     }

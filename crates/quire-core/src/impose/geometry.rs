@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{StructuredWarning, classify_warning};
+use crate::diagnostics::StructuredWarning;
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
     MAX_FLYLEAVES, MAX_PREVIEW_LOGICAL_PAGES, MAX_SEWING_STATIONS, MAX_SHEETS_PER_SIGNATURE,
@@ -13,7 +13,9 @@ use super::fold::{
     bifolium_creeps, bifolium_index, build_side_cells_from_layout, cell_creep, creep_step,
     primary_spine_fold_x,
 };
-use super::plan::{leading_blanks_verso_warning, parse_page_range, plan_signatures_for_document};
+use super::plan::{
+    leading_blanks_verso_structured_warning, parse_page_range, plan_signatures_for_document,
+};
 
 pub(super) fn compute_placement_scale(
     src_w: f64,
@@ -412,6 +414,20 @@ pub fn effective_creep_mm(spec: &ImpositionSpec, caliper_mm: f64, max_sheets_in_
     }
 }
 
+/// Structured `creep_excessive` warning when the creep applied to `plan` leaves less than 2 mm of
+/// the typeset inner margin. Imported PDFs carry no known margin, so callers skip it for them.
+pub(crate) fn creep_excessive_structured_warning(
+    spec: &ImpositionSpec,
+    caliper_mm: f64,
+    plan: &SignaturePlan,
+    margin_inner_mm: f64,
+) -> Option<StructuredWarning> {
+    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
+    let creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    (creep > 0.0 && creep >= margin_inner_mm - 2.0)
+        .then(|| StructuredWarning::creep_excessive(creep, margin_inner_mm))
+}
+
 /// `creep_excessive` text when the creep applied to `plan` leaves less than 2 mm of the typeset
 /// inner margin. Imported PDFs carry no known margin, so callers skip it for them.
 pub fn creep_excessive_warning(
@@ -420,28 +436,23 @@ pub fn creep_excessive_warning(
     plan: &SignaturePlan,
     margin_inner_mm: f64,
 ) -> Option<String> {
-    let max_sheets_in_sig = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
-    let creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
-    (creep > 0.0 && creep >= margin_inner_mm - 2.0).then(|| {
-        format!(
-            "creep ({creep:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
-        )
-    })
+    creep_excessive_structured_warning(spec, caliper_mm, plan, margin_inner_mm).map(|w| w.message)
 }
 
-/// Returns sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
+/// Returns structured sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
 /// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
 /// to portrait yields a meaningfully larger placed page scale.
-pub fn sheet_orientation_mismatch_warning(
+pub(crate) fn sheet_orientation_mismatch_structured_warning(
     spec: &ImpositionSpec,
     source_page_mm: Option<(f64, f64)>,
     upright_source: bool,
-) -> Option<String> {
-    let fmt_name = match spec.format {
-        ImpositionFormat::Quarto => "Quarto (4-up)",
-        ImpositionFormat::Sextodecimo => "Sextodecimo (16-up)",
-        ImpositionFormat::Folio | ImpositionFormat::Octavo => return None,
-    };
+) -> Option<StructuredWarning> {
+    if !matches!(
+        spec.format,
+        ImpositionFormat::Quarto | ImpositionFormat::Sextodecimo
+    ) {
+        return None;
+    }
     if spec.sheet_width_mm <= spec.sheet_height_mm + 0.5 {
         return None;
     }
@@ -469,10 +480,25 @@ pub fn sheet_orientation_mismatch_warning(
     if portrait_scale <= landscape_scale + 0.01 {
         return None;
     }
-    Some(format!(
-        "{fmt_name} is configured on a landscape sheet ({:.1}×{:.1} mm) with portrait pages ({page_w:.1}×{page_h:.1} mm); switch the sheet to portrait orientation for upright folded leaves",
-        spec.sheet_width_mm, spec.sheet_height_mm
+    Some(StructuredWarning::sheet_orientation_mismatch(
+        spec.format,
+        spec.sheet_width_mm,
+        spec.sheet_height_mm,
+        page_w,
+        page_h,
     ))
+}
+
+/// Returns sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
+/// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
+/// to portrait yields a meaningfully larger placed page scale.
+pub fn sheet_orientation_mismatch_warning(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+) -> Option<String> {
+    sheet_orientation_mismatch_structured_warning(spec, source_page_mm, upright_source)
+        .map(|w| w.message)
 }
 
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.
@@ -1215,24 +1241,20 @@ pub fn preview_imposition(
         max_sheets_in_sig,
         spec.format,
     );
-    let mut raw_warnings = Vec::new();
+    let mut structured_warnings = Vec::new();
     if let Some(m) = query.margin_inner_mm
-        && let Some(msg) = creep_excessive_warning(spec, caliper, &plan, m)
+        && let Some(w) = creep_excessive_structured_warning(spec, caliper, &plan, m)
     {
-        raw_warnings.push(msg);
+        structured_warnings.push(w);
     }
-    if let Some(msg) = leading_blanks_verso_warning(&plan) {
-        raw_warnings.push(msg);
+    if let Some(w) = leading_blanks_verso_structured_warning(&plan) {
+        structured_warnings.push(w);
     }
-    if let Some(msg) =
-        sheet_orientation_mismatch_warning(spec, source_page_mm, query.upright_source)
+    if let Some(w) =
+        sheet_orientation_mismatch_structured_warning(spec, source_page_mm, query.upright_source)
     {
-        raw_warnings.push(msg);
+        structured_warnings.push(w);
     }
-    let structured_warnings = raw_warnings
-        .into_iter()
-        .map(|msg| classify_warning(&msg))
-        .collect();
 
     Ok(ImpositionPreviewResult {
         sheet,

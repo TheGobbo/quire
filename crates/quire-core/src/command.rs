@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{BookDiagnostics, StructuredWarning, classify_warnings};
+use crate::diagnostics::{BookDiagnostics, StructuredWarning};
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
     ReplaceReport, SampleWindow, SmartRule, SmartTypographyOptions, TextFormat,
@@ -1099,7 +1099,7 @@ impl QuireSession {
                     })
                 } else {
                     let imposed = self.impose_volume_signature(vid, args.signature_index)?;
-                    let structured_warnings = classify_warnings(&imposed.warnings);
+                    let structured_warnings = imposed.structured_warnings.clone();
                     Ok(CoreOutput::ImposedPdf {
                         imposed,
                         structured_warnings,

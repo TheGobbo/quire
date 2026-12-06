@@ -9,7 +9,10 @@ use crate::model::{
 use super::replace::{
     DiffSegment, SampleCursor, SampleWindow, TypographyDiffSample, sample_from_segments,
 };
-use super::{ImageCaptionState, image_caption_state, masked_paired_image_at};
+use super::{
+    EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
+    resolve_editable_image_caption,
+};
 
 /// One rule of the smart-typography pass. Each substitution belongs to exactly one rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -750,29 +753,25 @@ fn smarten_block(
             caption,
         } => {
             pass.literal(&format!("[Image: {}]", asset_id.0));
-            match image_caption_state(image_overrides, asset_id) {
-                ImageCaptionState::Hidden => 0,
-                ImageCaptionState::Override(ov) => {
-                    if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
-                        return 0;
-                    }
-                    let ov_mut = image_overrides
-                        .get_mut(asset_id)
-                        .and_then(|s| s.caption_override.as_mut())
-                        .expect("override present");
+            let is_source = matches!(
+                image_caption_state(image_overrides, asset_id),
+                ImageCaptionState::Source
+            );
+            match resolve_editable_image_caption(
+                asset_id,
+                caption,
+                image_overrides,
+                handled_overrides,
+            ) {
+                EditableImageCaption::Override(target) | EditableImageCaption::Source(target) => {
                     pass.literal(": ");
-                    pass.leaf(ov_mut)
+                    pass.leaf(target)
                 }
-                ImageCaptionState::Source => {
-                    if let Some(c) = caption {
-                        pass.literal(": ");
-                        pass.leaf(c)
-                    } else {
-                        if !alt.is_empty() {
-                            pass.literal(&format!(" (alt: {alt})"));
-                        }
-                        0
+                EditableImageCaption::Skip => {
+                    if is_source && caption.is_none() && !alt.is_empty() {
+                        pass.literal(&format!(" (alt: {alt})"));
                     }
+                    0
                 }
             }
         }

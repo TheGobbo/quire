@@ -23,9 +23,9 @@ pub use layout::{
 };
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind, TextAlign,
-    Work, WorkMetadata, count_script_words, image_source_caption, is_auto_excluded_boilerplate,
-    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
-    primary_lang_subtag,
+    Work, WorkMetadata, count_script_words, has_visible_text, image_source_caption,
+    is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
+    is_short_figure_caption, primary_lang_subtag,
 };
 pub(crate) use work::{format_image_plain_text, is_cover_title};
 
@@ -464,10 +464,13 @@ impl Project {
     /// or typographic drop cap.
     pub fn referenced_font_families(&self) -> HashSet<String> {
         let mut fams = HashSet::new();
+        if self.is_pdf() {
+            return fams;
+        }
         for vol in &self.volumes {
             let body = vol.layout.font_family.trim();
             if !body.is_empty() {
-                fams.insert(body.to_ascii_lowercase());
+                fams.insert(body.to_lowercase());
             }
             if let DropCapStyle::Typographic {
                 font_family: Some(ref dc_font),
@@ -476,7 +479,7 @@ impl Project {
             {
                 let trimmed = dc_font.trim();
                 if !trimmed.is_empty() {
-                    fams.insert(trimmed.to_ascii_lowercase());
+                    fams.insert(trimmed.to_lowercase());
                 }
             }
         }

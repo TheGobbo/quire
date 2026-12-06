@@ -1044,6 +1044,7 @@
   "toast.importedChapters.other": "Imported \"{title}\" ({count} chapters)",
   "toast.loadedArchive": "Loaded \"{title}\"",
   "toast.exportedArchive": "Exported {filename}",
+  "toast.exportedArchiveWithWarning": "Exported {filename}. {note}",
   "toast.restoredDraft": "Restored browser draft \"{title}\"",
   "toast.sheetJump": "{title} · p. {page} (Sheet {sheet}, {side})",
   "toast.sheetJumpOmitted": "{title} · p. {page} is on {omittedSide} (omitted in {mode}); showing Sheet {sheet} {shownSide}",
@@ -1816,5 +1817,7 @@
   "warn.unassignedChapters.one": "{count} chapter is not assigned to any physical book.",
   "warn.unassignedChapters.other": "{count} chapters are not assigned to any physical book.",
   "warn.nudgeSamePageSkipped.one": "Same-page chapter starts kept {after} short trailing page (was {before}); overrides were skipped to avoid reshuffling later chapters.",
-  "warn.nudgeSamePageSkipped.other": "Same-page chapter starts kept {after} short trailing pages (was {before}); overrides were skipped to avoid reshuffling later chapters."
+  "warn.nudgeSamePageSkipped.other": "Same-page chapter starts kept {after} short trailing pages (was {before}); overrides were skipped to avoid reshuffling later chapters.",
+  "warn.systemFontNotEmbeddedRestricted": "System font \"{font}\" has restricted embedding permissions and was not embedded; devices without it will fall back to another font.",
+  "warn.systemFontNotEmbeddedTooLarge": "System font \"{font}\" could not be embedded without exceeding the archive size limit; devices without it will fall back to another font."
 }

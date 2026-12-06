@@ -1044,6 +1044,7 @@
   "toast.importedChapters.other": "«{title}» importado ({count} capítulos)",
   "toast.loadedArchive": "«{title}» cargado",
   "toast.exportedArchive": "{filename} exportado",
+  "toast.exportedArchiveWithWarning": "{filename} exportado. {note}",
   "toast.restoredDraft": "Borrador del navegador «{title}» restaurado",
   "toast.sheetJump": "{title} · p. {page} (Pliego {sheet}, {side})",
   "toast.sheetJumpOmitted": "{title} · p. {page} está en {omittedSide} (omitido en {mode}); mostrando Pliego {sheet}, {shownSide}",
@@ -1816,5 +1817,7 @@
   "warn.unassignedChapters.one": "{count} capítulo no está asignado a ningún libro físico.",
   "warn.unassignedChapters.other": "{count} capítulos no están asignados a ningún libro físico.",
   "warn.nudgeSamePageSkipped.one": "Los capítulos en la misma página mantuvieron {after} final corto (antes {before}); se omitieron los ajustes para no reordenar capítulos posteriores.",
-  "warn.nudgeSamePageSkipped.other": "Los capítulos en la misma página mantuvieron {after} finales cortos (antes {before}); se omitieron los ajustes para no reordenar capítulos posteriores."
+  "warn.nudgeSamePageSkipped.other": "Los capítulos en la misma página mantuvieron {after} finales cortos (antes {before}); se omitieron los ajustes para no reordenar capítulos posteriores.",
+  "warn.systemFontNotEmbeddedRestricted": "La fuente del sistema «{font}» tiene permisos de incrustación restringidos y no se incluyó; los dispositivos sin ella recurrirán a otra fuente.",
+  "warn.systemFontNotEmbeddedTooLarge": "La fuente del sistema «{font}» no pudo incluirse sin superar el límite de tamaño del archivo; los dispositivos sin ella recurrirán a otra fuente."
 }

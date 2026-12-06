@@ -7,8 +7,8 @@ use ts_rs::{Config, TS};
 
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, OverflowSide, PageRangeErrorKind,
-    ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning, WarningCode,
-    WarningDetail, WidowOrphanIssue,
+    ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning, SystemFontSkipReason,
+    WarningCode, WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChapterView, DiffSegment, EditBlockResult,
@@ -160,6 +160,7 @@ fn render_core_ts() -> String {
     export_decl::<WarningCode>(&cfg, &mut out);
     export_decl::<OverflowSide>(&cfg, &mut out);
     export_decl::<PageRangeErrorKind>(&cfg, &mut out);
+    export_decl::<SystemFontSkipReason>(&cfg, &mut out);
     export_decl::<WarningDetail>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);

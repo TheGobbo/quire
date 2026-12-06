@@ -3,7 +3,7 @@ pub mod replace;
 pub mod smarten;
 mod splice;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -384,6 +384,23 @@ pub(super) enum ImageCaptionState<'a> {
     Source,
 }
 
+/// Active caption target for an image block during bulk read/validate passes (`replace_text`
+/// validation and diff-segment preview).
+pub(super) enum ActiveImageCaption<'a> {
+    Hidden,
+    Override(&'a str),
+    Source(&'a str),
+    None,
+}
+
+/// Mutable caption target for an image block during bulk text passes (`replace_text` and
+/// `apply_smart_typography`).
+pub(super) enum EditableImageCaption<'a> {
+    Skip,
+    Override(&'a mut String),
+    Source(&'a mut String),
+}
+
 pub(super) fn image_caption_state<'a>(
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     asset_id: &AssetId,
@@ -395,6 +412,57 @@ pub(super) fn image_caption_state<'a>(
             None => ImageCaptionState::Source,
         },
         None => ImageCaptionState::Source,
+    }
+}
+
+/// Resolves the active readable caption for a `Block::Image`, applying the shared `Hidden` skip,
+/// blank-override skip, and single-visit `handled_overrides` deduplication.
+pub(super) fn active_image_caption<'a>(
+    asset_id: &AssetId,
+    caption: Option<&'a str>,
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &HashSet<AssetId>,
+) -> ActiveImageCaption<'a> {
+    match image_caption_state(image_overrides, asset_id) {
+        ImageCaptionState::Hidden => ActiveImageCaption::Hidden,
+        ImageCaptionState::Override(ov) => {
+            if !ov.trim().is_empty() && !handled_overrides.contains(asset_id) {
+                ActiveImageCaption::Override(ov)
+            } else {
+                ActiveImageCaption::None
+            }
+        }
+        ImageCaptionState::Source => match caption {
+            Some(c) => ActiveImageCaption::Source(c),
+            None => ActiveImageCaption::None,
+        },
+    }
+}
+
+/// Resolves the mutable caption string for a `Block::Image` during bulk edit passes, marking
+/// visited `caption_override` entries in `handled_overrides` so shared overrides run once.
+pub(super) fn resolve_editable_image_caption<'a>(
+    asset_id: &AssetId,
+    caption: &'a mut Option<String>,
+    image_overrides: &'a mut BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &mut HashSet<AssetId>,
+) -> EditableImageCaption<'a> {
+    match image_caption_state(image_overrides, asset_id) {
+        ImageCaptionState::Hidden => EditableImageCaption::Skip,
+        ImageCaptionState::Override(ov) => {
+            if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
+                return EditableImageCaption::Skip;
+            }
+            let ov_mut = image_overrides
+                .get_mut(asset_id)
+                .and_then(|s| s.caption_override.as_mut())
+                .expect("override present");
+            EditableImageCaption::Override(ov_mut)
+        }
+        ImageCaptionState::Source => match caption.as_mut() {
+            Some(c) => EditableImageCaption::Source(c),
+            None => EditableImageCaption::Skip,
+        },
     }
 }
 
@@ -410,7 +478,8 @@ pub(super) fn image_caption_mask(
 }
 
 /// Returns the preceding image's `AssetId` and mask reason when `blocks[idx]` is a paired
-/// `"Fig. N"` caption paragraph suppressed by an active `caption_override` or `Hidden` placement.
+/// `"Fig. N"` caption paragraph suppressed by an active `caption_override` on a visible image.
+/// Hiding an image leaves a heuristically paired prose paragraph untouched.
 pub(super) fn masked_paired_image_at<'a>(
     blocks: &'a [Block],
     idx: usize,
@@ -424,9 +493,12 @@ pub(super) fn masked_paired_image_at<'a>(
             image_source_caption(blocks, idx - 1),
             Some(Caption::Paired(_))
         )
-        && let Some(reason) = image_caption_mask(image_overrides, asset_id)
+        && matches!(
+            image_caption_mask(image_overrides, asset_id),
+            Some(CaptionMaskReason::Override)
+        )
     {
-        Some((asset_id, reason))
+        Some((asset_id, CaptionMaskReason::Override))
     } else {
         None
     }
@@ -521,7 +593,7 @@ pub(crate) fn edit_block_text_with_detail(
                 }
             }
             // Decide pairing on the post-edit paragraph so un-pairing never emits a false
-            // warning and editing a paragraph into a masked/hidden "Fig. N" caption warns accurately.
+            // warning and editing a paragraph into a masked "Fig. N" caption warns accurately.
             if text_changed
                 && let Some((asset_id, reason)) =
                     masked_paired_image_at(&node.blocks, block_index, image_overrides)

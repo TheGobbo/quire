@@ -577,3 +577,1188 @@ fn archive_semantic_validation_errors_preserve_archive_framing_and_detail() {
         "expected trim_width_mm detail: {trim_chain}"
     );
 }
+
+/// Patches every ASCII and UTF-16BE occurrence of `"Liberation Serif"` inside a TrueType font's
+/// `name` table to an equal-length family name (16 ASCII bytes), and optionally overrides
+/// `OS/2.fsType` so tests can verify portable native system font embedding and license checks
+/// identically across Linux, macOS, and Windows without relying on host OS fonts.
+fn synthesize_test_system_font(
+    base_ttf: &[u8],
+    new_family_16_ascii: &str,
+    os2_fs_type: Option<u16>,
+) -> Vec<u8> {
+    assert_eq!(new_family_16_ascii.len(), "Liberation Serif".len());
+    let mut out = base_ttf.to_vec();
+    let num_tables = u16::from_be_bytes([out[4], out[5]]) as usize;
+    let old_ascii = b"Liberation Serif";
+    let new_ascii = new_family_16_ascii.as_bytes();
+    let old_utf16: Vec<u8> = "Liberation Serif"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let new_utf16: Vec<u8> = new_family_16_ascii
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        let tag = &out[rec..rec + 4];
+        let offset =
+            u32::from_be_bytes([out[rec + 8], out[rec + 9], out[rec + 10], out[rec + 11]]) as usize;
+        let len = u32::from_be_bytes([out[rec + 12], out[rec + 13], out[rec + 14], out[rec + 15]])
+            as usize;
+        if tag == b"name" {
+            let slice = &mut out[offset..offset + len];
+            for pos in 0..=slice.len().saturating_sub(old_ascii.len()) {
+                if &slice[pos..pos + old_ascii.len()] == old_ascii {
+                    slice[pos..pos + old_ascii.len()].copy_from_slice(new_ascii);
+                }
+            }
+            for pos in 0..=slice.len().saturating_sub(old_utf16.len()) {
+                if &slice[pos..pos + old_utf16.len()] == old_utf16.as_slice() {
+                    slice[pos..pos + old_utf16.len()].copy_from_slice(&new_utf16);
+                }
+            }
+        } else if tag == b"OS/2"
+            && let Some(fs_type) = os2_fs_type
+            && len >= 10
+        {
+            out[offset + 8..offset + 10].copy_from_slice(&fs_type.to_be_bytes());
+        }
+    }
+    out
+}
+
+#[test]
+fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
+    use quire_core::diagnostics::{SystemFontSkipReason, WarningCode, WarningDetail};
+    use quire_core::session::TypographyPatch;
+    use quire_core::typeset::FontRegistry;
+
+    let Some(base_ttf) = common::load_test_font_bytes() else {
+        return;
+    };
+    let permitted_ttf = synthesize_test_system_font(&base_ttf, "PortSystem Serif", Some(0x0000));
+    let restricted_ttf = synthesize_test_system_font(&base_ttf, "LockedFont Serif", Some(0x0002));
+    let user_override_ttf =
+        synthesize_test_system_font(&base_ttf, "PortSystem Serif", Some(0x0008));
+
+    let make_work = || Work {
+        metadata: WorkMetadata {
+            title: "Portable Font Book".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Portable typography across systems.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let seed_archive = export_project_archive(&Project::from_work(make_work())).unwrap();
+
+    // 1. Permitted non-bundled system font embeds in `.quire` with zero warnings and compiles
+    //    cleanly in a fresh session with NO system fonts installed.
+    let mut shared = FontRegistry::new();
+    assert!(shared.add_font_bytes(base_ttf.clone()) > 0);
+    assert!(shared.add_system_font_bytes("PortSystem-Regular.ttf", permitted_ttf.clone()) > 0);
+    assert!(shared.add_system_font_bytes("LockedFont-Regular.ttf", restricted_ttf.clone()) > 0);
+
+    let mut s_native = QuireSession::new();
+    s_native.add_shared_fonts(&shared);
+    s_native.load_project_archive(&seed_archive).unwrap();
+
+    // Default bundled Liberation Serif stays non-embedded.
+    let default_export = s_native.export_project_archive_with_report().unwrap();
+    assert!(default_export.structured_warnings.is_empty());
+    assert!(
+        import_project_archive(&default_export.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "bundled Liberation Serif must not be embedded as a system font"
+    );
+
+    // Switch to permitted non-bundled system font -> embeds cleanly.
+    s_native
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let permitted_export = s_native.export_project_archive_with_report().unwrap();
+    assert!(
+        permitted_export.structured_warnings.is_empty(),
+        "permitted system font must export cleanly: {:?}",
+        permitted_export.structured_warnings
+    );
+    let parsed_permitted = import_project_archive(&permitted_export.bytes).unwrap();
+    assert_eq!(parsed_permitted.custom_fonts.items.len(), 1);
+    assert_eq!(
+        parsed_permitted
+            .custom_fonts
+            .items
+            .values()
+            .next()
+            .unwrap()
+            .bytes,
+        permitted_ttf
+    );
+
+    // Fresh recipient session (no OS fonts) opens the `.quire` and compiles without fallback.
+    let mut s_remote = QuireSession::new();
+    s_remote
+        .load_project_archive(&permitted_export.bytes)
+        .unwrap();
+    assert!(
+        s_remote
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("PortSystem Serif")),
+        "recipient must load embedded system font from .quire"
+    );
+    let compiled = s_remote.compile_and_inspect(1).unwrap();
+    assert!(
+        !compiled
+            .structured_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::FontFallback { .. }))),
+        "recipient compile must not fall back from embedded system font: {:?}",
+        compiled.structured_warnings
+    );
+
+    // 2. Restricted OS/2.fsType = 0x0002 system font is NOT embedded and emits a structured
+    //    SystemFontNotEmbedded { reason: RestrictedLicense } warning.
+    s_native
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("LockedFont Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let restricted_export = s_native.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&restricted_export.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "restricted system font must not be embedded"
+    );
+    assert!(
+        restricted_export.structured_warnings.iter().any(|w| {
+            w.code == WarningCode::General
+                && matches!(
+                    &w.detail,
+                    Some(WarningDetail::SystemFontNotEmbedded {
+                        family,
+                        reason: SystemFontSkipReason::RestrictedLicense
+                    }) if family == "LockedFont Serif"
+                )
+        }),
+        "expected SystemFontNotEmbedded(RestrictedLicense), got: {:?}",
+        restricted_export.structured_warnings
+    );
+
+    // 3. User-library font takes precedence over a same-family OS system font without duplicating it,
+    //    AND (M4) if user_fonts provides only Regular while OS system_fonts provides Bold of the same
+    //    family, export embeds user_fonts's Regular plus OS's Bold (skipping OS's duplicate Regular).
+    let bold_base_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/public/fonts/LiberationSerif-Bold.ttf");
+    let bold_base = std::fs::read(&bold_base_path).expect("bundled LiberationSerif-Bold.ttf");
+    let system_bold_ttf = synthesize_test_system_font(&bold_base, "PortSystem Serif", Some(0x0000));
+    s_native.add_system_font_bytes("PortSystem-Bold.ttf", system_bold_ttf.clone());
+    s_native.add_user_font_bytes("UserPortSystem.ttf", user_override_ttf.clone());
+    s_native
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let user_prec_export = s_native.export_project_archive_with_report().unwrap();
+    assert!(user_prec_export.structured_warnings.is_empty());
+    let parsed_user = import_project_archive(&user_prec_export.bytes).unwrap();
+    assert_eq!(
+        parsed_user.custom_fonts.items.len(),
+        2,
+        "export must embed user Regular + missing OS Bold without duplicating OS Regular"
+    );
+    let embedded_payloads: Vec<&[u8]> = parsed_user
+        .custom_fonts
+        .items
+        .values()
+        .map(|a| a.bytes.as_slice())
+        .collect();
+    assert!(embedded_payloads.contains(&user_override_ttf.as_slice()));
+    assert!(embedded_payloads.contains(&system_bold_ttf.as_slice()));
+    assert!(
+        !embedded_payloads.contains(&permitted_ttf.as_slice()),
+        "OS Regular must be skipped when user_fonts already supplies Regular"
+    );
+
+    // 4. M3: `export_project_archive()` (local draft / Bookshelf checkpoint path) omits OS system
+    //    fonts while preserving user_fonts and archive_fonts.
+    let mut s_local = QuireSession::new();
+    s_local.add_shared_fonts(&shared);
+    s_local.load_project_archive(&seed_archive).unwrap();
+    s_local
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let local_checkpoint = s_local.export_project_archive().unwrap();
+    assert!(
+        import_project_archive(&local_checkpoint)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "local checkpoint/draft export must not embed OS system fonts"
+    );
+
+    // 5. H2: Archive-embedded font wins over a different-metrics OS system font of the same family,
+    //    and priority (`user_fonts > archive_fonts > system_fonts`) stays deterministic across
+    //    `clear_fonts()` + reload.
+    let mut wide_metrics_ttf =
+        synthesize_test_system_font(&base_ttf, "PortSystem Serif", Some(0x0000));
+    // Halving `head.unitsPerEm` (offset +18 inside `head` table) doubles every glyph's layout size
+    // in Typst so a different-version OS font produces a dramatically higher page count.
+    let num_tables = u16::from_be_bytes([wide_metrics_ttf[4], wide_metrics_ttf[5]]) as usize;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &wide_metrics_ttf[rec..rec + 4] == b"head" {
+            let off = u32::from_be_bytes([
+                wide_metrics_ttf[rec + 8],
+                wide_metrics_ttf[rec + 9],
+                wide_metrics_ttf[rec + 10],
+                wide_metrics_ttf[rec + 11],
+            ]) as usize;
+            let upem = u16::from_be_bytes([wide_metrics_ttf[off + 18], wide_metrics_ttf[off + 19]]);
+            let halved = (upem / 2).max(64);
+            wide_metrics_ttf[off + 18..off + 20].copy_from_slice(&halved.to_be_bytes());
+            break;
+        }
+    }
+    let long_prose = "Reproducible book pagination across operating systems relies on embedding exact font metrics inside portable archives. ".repeat(35);
+    let mut multi_page_work = make_work();
+    multi_page_work.tree[0].blocks = (0..12)
+        .map(|_| Block::paragraph(vec![Inline::Text(long_prose.clone())]))
+        .collect();
+    let multi_seed = export_project_archive(&Project::from_work(multi_page_work)).unwrap();
+
+    let mut s_sender = QuireSession::new();
+    s_sender.add_system_font_bytes("PortSystem-Regular.ttf", permitted_ttf.clone());
+    s_sender.load_project_archive(&multi_seed).unwrap();
+    s_sender
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let sender_pages = s_sender.compile_and_inspect(1).unwrap().total_pages;
+    let portable_quire = s_sender.export_project_archive_with_report().unwrap().bytes;
+
+    // Baseline check: compiling with the wide OS font alone produces strictly more pages.
+    let mut s_wide_only = QuireSession::new();
+    s_wide_only.add_system_font_bytes("PortSystem-Wide.ttf", wide_metrics_ttf.clone());
+    s_wide_only.load_project_archive(&multi_seed).unwrap();
+    s_wide_only
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let wide_only_pages = s_wide_only.compile_and_inspect(1).unwrap().total_pages;
+    assert!(
+        wide_only_pages > sender_pages,
+        "test setup expects halved unitsPerEm to increase page count ({wide_only_pages} vs {sender_pages})"
+    );
+
+    // Receiver WITH the different-metrics OS system font opens the portable archive -> MUST match sender!
+    let mut s_receiver = QuireSession::new();
+    s_receiver.add_system_font_bytes("PortSystem-Wide.ttf", wide_metrics_ttf.clone());
+    s_receiver.load_project_archive(&portable_quire).unwrap();
+    assert_eq!(
+        s_receiver.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "archive-embedded font must take priority over same-family OS system font"
+    );
+    // Reloading fonts mid-session (`clear_fonts` + re-add system font) must NOT flip the winner.
+    s_receiver.clear_fonts();
+    s_receiver.add_system_font_bytes("PortSystem-Wide.ttf", wide_metrics_ttf.clone());
+    assert_eq!(
+        s_receiver.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "reloading OS system fonts mid-session must preserve archive > system priority"
+    );
+    // Explicit user-library upload takes priority over archive font (`user > archive > system`).
+    s_receiver.add_user_font_bytes("UserWide.ttf", wide_metrics_ttf.clone());
+    assert_eq!(
+        s_receiver.compile_and_inspect(1).unwrap().total_pages,
+        wide_only_pages,
+        "explicit user library font must take priority over archive font"
+    );
+
+    // 5b. M-3: Archive static font MUST beat an OS system *variable* font of the same family
+    //     (Typst's FontBook::select prefers FontFlags::VARIABLE on an exact tie unless higher
+    //     tiers shadow lower-tier variants during rebuild_fonts).
+    let add_fvar_table = |src: &[u8], default_weight: u32| -> Vec<u8> {
+        let mut copy = src.to_vec();
+        // Patch `OS/2.usWeightClass` (offset +4) so Typst reads `default_weight` as the variable
+        // font's default instance weight (testing N-1 when default weight != 400).
+        let n_orig = u16::from_be_bytes([copy[4], copy[5]]) as usize;
+        for i in 0..n_orig {
+            let rec = 12 + i * 16;
+            if &copy[rec..rec + 4] == b"OS/2" {
+                let off = u32::from_be_bytes(copy[rec + 8..rec + 12].try_into().unwrap()) as usize;
+                copy[off + 4..off + 6].copy_from_slice(&(default_weight as u16).to_be_bytes());
+                break;
+            }
+        }
+        let src = copy.as_slice();
+        let num_tables = u16::from_be_bytes([src[4], src[5]]) as usize;
+        let old_dir_end = 12 + num_tables * 16;
+        let mut records: Vec<([u8; 4], u32, u32, u32)> = Vec::with_capacity(num_tables + 1);
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            records.push((
+                src[rec..rec + 4].try_into().unwrap(),
+                u32::from_be_bytes(src[rec + 4..rec + 8].try_into().unwrap()),
+                u32::from_be_bytes(src[rec + 8..rec + 12].try_into().unwrap()) + 16,
+                u32::from_be_bytes(src[rec + 12..rec + 16].try_into().unwrap()),
+            ));
+        }
+        let mut fvar = Vec::with_capacity(36);
+        fvar.extend_from_slice(&1u16.to_be_bytes());
+        fvar.extend_from_slice(&0u16.to_be_bytes());
+        fvar.extend_from_slice(&16u16.to_be_bytes());
+        fvar.extend_from_slice(&2u16.to_be_bytes());
+        fvar.extend_from_slice(&1u16.to_be_bytes());
+        fvar.extend_from_slice(&20u16.to_be_bytes());
+        fvar.extend_from_slice(&0u16.to_be_bytes());
+        fvar.extend_from_slice(&4u16.to_be_bytes());
+        fvar.extend_from_slice(b"wght");
+        fvar.extend_from_slice(&(100u32 << 16).to_be_bytes());
+        fvar.extend_from_slice(&(default_weight << 16).to_be_bytes());
+        fvar.extend_from_slice(&(900u32 << 16).to_be_bytes());
+        fvar.extend_from_slice(&0u16.to_be_bytes());
+        fvar.extend_from_slice(&256u16.to_be_bytes());
+        let new_num = (num_tables + 1) as u16;
+        let mut out = Vec::with_capacity(src.len() + 16 + fvar.len() + 4);
+        out.extend_from_slice(&src[..4]);
+        out.extend_from_slice(&new_num.to_be_bytes());
+        let entry_selector = (new_num as u32).ilog2() as u16;
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = new_num * 16 - search_range;
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&entry_selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+        let mut body_tail = src[old_dir_end..].to_vec();
+        while !body_tail.len().is_multiple_of(4) {
+            body_tail.push(0);
+        }
+        let fvar_offset = (12 + (new_num as usize) * 16 + body_tail.len()) as u32;
+        records.push((*b"fvar", 0, fvar_offset, fvar.len() as u32));
+        records.sort_by_key(|r| r.0);
+        for (tag, checksum, offset, length) in records {
+            out.extend_from_slice(&tag);
+            out.extend_from_slice(&checksum.to_be_bytes());
+            out.extend_from_slice(&offset.to_be_bytes());
+            out.extend_from_slice(&length.to_be_bytes());
+        }
+        out.extend_from_slice(&body_tail);
+        out.extend_from_slice(&fvar);
+        out
+    };
+    for default_w in [400u32, 300u32] {
+        let wide_variable_ttf = add_fvar_table(&wide_metrics_ttf, default_w);
+        let mut s_var_receiver = QuireSession::new();
+        s_var_receiver.add_system_font_bytes("PortSystem-Variable.ttf", wide_variable_ttf);
+        s_var_receiver
+            .load_project_archive(&portable_quire)
+            .unwrap();
+        assert_eq!(
+            s_var_receiver.compile_and_inspect(1).unwrap().total_pages,
+            sender_pages,
+            "archive static font must win over OS system variable font (default weight {default_w})"
+        );
+    }
+
+    // 6. M-2 & L-5: Fail-closed `OS/2` checks (truncated OS/2 with Restricted 0x0002, unreadable
+    //    <10B OS/2, OOB offset, overflowing offset+len, unsorted directory, bitmap-only 0x0200,
+    //    and TTC mixing permitted + restricted/unparsable faces) plus M-1 partially-covered `.ttc`
+    //    preservation across save/reopen and `TooLarge` warning.
+    let patch_os2_len = |src: &[u8], new_len: u32| -> Vec<u8> {
+        let mut copy = src.to_vec();
+        let n = u16::from_be_bytes([copy[4], copy[5]]) as usize;
+        for i in 0..n {
+            let rec = 12 + i * 16;
+            if &copy[rec..rec + 4] == b"OS/2" {
+                copy[rec + 12..rec + 16].copy_from_slice(&new_len.to_be_bytes());
+                break;
+            }
+        }
+        copy
+    };
+    let patch_os2_offset = |src: &[u8], new_off: u32| -> Vec<u8> {
+        let mut copy = src.to_vec();
+        let n = u16::from_be_bytes([copy[4], copy[5]]) as usize;
+        for i in 0..n {
+            let rec = 12 + i * 16;
+            if &copy[rec..rec + 4] == b"OS/2" {
+                copy[rec + 8..rec + 12].copy_from_slice(&new_off.to_be_bytes());
+                break;
+            }
+        }
+        copy
+    };
+    let trunc_restricted = patch_os2_len(&restricted_ttf, 60);
+    let mut reg_m2 = FontRegistry::new();
+    assert!(reg_m2.add_system_font_bytes("TruncRestricted.ttf", trunc_restricted.clone()) > 0);
+    assert!(
+        !reg_m2.system_fonts()[0].embed_permitted,
+        "truncated 60-byte OS/2 table with fsType=0x0002 must fail closed"
+    );
+
+    // Unsorted table directory with truncated restricted OS/2 (binary search misses it; linear scan catches it).
+    let mut unsorted_trunc = trunc_restricted;
+    let n_tabs = u16::from_be_bytes([unsorted_trunc[4], unsorted_trunc[5]]) as usize;
+    if n_tabs >= 2 {
+        let mut first = [0u8; 16];
+        let mut last = [0u8; 16];
+        let last_off = 12 + (n_tabs - 1) * 16;
+        first.copy_from_slice(&unsorted_trunc[12..28]);
+        last.copy_from_slice(&unsorted_trunc[last_off..last_off + 16]);
+        unsorted_trunc[12..28].copy_from_slice(&last);
+        unsorted_trunc[last_off..last_off + 16].copy_from_slice(&first);
+    }
+    let mut reg_unsorted = FontRegistry::new();
+    if reg_unsorted.add_system_font_bytes("UnsortedTrunc.ttf", unsorted_trunc) > 0 {
+        assert!(
+            !reg_unsorted.system_fonts()[0].embed_permitted,
+            "unsorted directory with truncated restricted OS/2 must fail closed"
+        );
+    }
+
+    // OOB OS/2 offset past EOF and overflowing offset+len must fail closed.
+    let oob_os2 = patch_os2_offset(&restricted_ttf, (restricted_ttf.len() as u32) + 4096);
+    let mut reg_oob = FontRegistry::new();
+    assert!(reg_oob.add_system_font_bytes("OobOs2.ttf", oob_os2) > 0);
+    assert!(
+        !reg_oob.system_fonts()[0].embed_permitted,
+        "OS/2 record pointing past EOF must fail closed"
+    );
+
+    let overflow_os2 = patch_os2_offset(&restricted_ttf, u32::MAX - 4);
+    let mut reg_ovf = FontRegistry::new();
+    assert!(reg_ovf.add_system_font_bytes("OverflowOs2.ttf", overflow_os2) > 0);
+    assert!(
+        !reg_ovf.system_fonts()[0].embed_permitted,
+        "OS/2 record with overflowing offset+len must fail closed"
+    );
+
+    let unreadable_os2 = patch_os2_len(&permitted_ttf, 6);
+    let mut reg_short = FontRegistry::new();
+    assert!(reg_short.add_system_font_bytes("ShortOs2.ttf", unreadable_os2) > 0);
+    assert!(
+        !reg_short.system_fonts()[0].embed_permitted,
+        "unreadable <10-byte OS/2 table must fail closed"
+    );
+
+    let bitmap_only = synthesize_test_system_font(&base_ttf, "BitmapOnly Serif", Some(0x0200));
+    let mut reg_bmp = FontRegistry::new();
+    assert!(reg_bmp.add_system_font_bytes("BitmapOnly.ttf", bitmap_only) > 0);
+    assert!(
+        !reg_bmp.system_fonts()[0].embed_permitted,
+        "bitmap-only 0x0200 fsType must deny outline embedding"
+    );
+
+    // Build a valid 2-face TrueType Collection (`.ttc`) combining permitted + restricted faces.
+    let build_ttc = |face_a: &[u8], face_b: &[u8]| -> Vec<u8> {
+        let header_len = 20u32;
+        let off_a = header_len;
+        let pad_a = (4 - (face_a.len() % 4)) % 4;
+        let off_b = off_a + face_a.len() as u32 + pad_a as u32;
+        let mut ttc = Vec::with_capacity(off_b as usize + face_b.len());
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&2u32.to_be_bytes());
+        ttc.extend_from_slice(&off_a.to_be_bytes());
+        ttc.extend_from_slice(&off_b.to_be_bytes());
+
+        let append_shifted = |dst: &mut Vec<u8>, font: &[u8], base_off: u32| {
+            let start = dst.len();
+            dst.extend_from_slice(font);
+            let n = u16::from_be_bytes([font[4], font[5]]) as usize;
+            for i in 0..n {
+                let rec = start + 12 + i * 16;
+                let old_off =
+                    u32::from_be_bytes([dst[rec + 8], dst[rec + 9], dst[rec + 10], dst[rec + 11]]);
+                let shifted = old_off + base_off;
+                dst[rec + 8..rec + 12].copy_from_slice(&shifted.to_be_bytes());
+            }
+        };
+        append_shifted(&mut ttc, face_a, off_a);
+        ttc.resize(ttc.len() + pad_a, 0);
+        append_shifted(&mut ttc, face_b, off_b);
+        ttc
+    };
+    let mixed_ttc = build_ttc(&permitted_ttf, &restricted_ttf);
+    let mut reg_ttc = FontRegistry::new();
+    assert_eq!(reg_ttc.add_system_font_bytes("MixedColl.ttc", mixed_ttc), 2);
+    assert_eq!(reg_ttc.system_fonts()[0].mime, "font/collection");
+    assert!(
+        !reg_ttc.system_fonts()[0].embed_permitted,
+        "TTC containing any restricted face must not be embedded"
+    );
+
+    // L-5: TTC whose second face is unparsable by Typst (corrupt sfnt offset) must fail closed.
+    let mut unparsable_face_ttc = build_ttc(&permitted_ttf, &permitted_ttf);
+    let bad_off = (unparsable_face_ttc.len() as u32) + 999;
+    unparsable_face_ttc[16..20].copy_from_slice(&bad_off.to_be_bytes());
+    let mut reg_bad_ttc = FontRegistry::new();
+    assert_eq!(
+        reg_bad_ttc.add_system_font_bytes("BadSecondFace.ttc", unparsable_face_ttc),
+        1
+    );
+    assert!(
+        !reg_bad_ttc.system_fonts()[0].embed_permitted,
+        "TTC with an unparsable second face must fail closed"
+    );
+
+    // M-1: Archive holds Regular (`PortSystem-Regular.ttf`, normal metrics); OS has an
+    // alphabetically earlier `.ttc` (`A_SystemColl.ttc`) containing WIDE Regular + Bold.
+    // Saving embeds the `.ttc` (for uncovered Bold), and reopening MUST preserve Regular's
+    // exact sender page count instead of letting `A_SystemColl.ttc`'s Regular shadow it!
+    let wide_plus_bold_ttc = build_ttc(&wide_metrics_ttf, &system_bold_ttf);
+    let mut s_m1 = QuireSession::new();
+    s_m1.add_system_font_bytes("A_SystemColl.ttc", wide_plus_bold_ttc.clone());
+    s_m1.load_project_archive(&portable_quire).unwrap();
+    assert_eq!(
+        s_m1.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "before re-export, archive Regular must beat OS A_SystemColl.ttc Regular"
+    );
+    let reexported_m1 = s_m1.export_project_archive_with_report().unwrap().bytes;
+    let mut s_m1_reopen = QuireSession::new();
+    s_m1_reopen.load_project_archive(&reexported_m1).unwrap();
+    assert_eq!(
+        s_m1_reopen.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "reopening an archive with a supplemental .ttc must preserve the original Regular face"
+    );
+
+    // N-2 & N-3: Non-ASCII user collection filename (`Ärger.ttc`, sorting AFTER `~sys-` in UTF-8)
+    // must still beat a supplemental `~sys-` OS collection after reopen, and user-tier ordering
+    // (`A_coll.ttc` + `Z_single.ttf`) must match archive-tier ordering on sender and receiver.
+    let user_normal_coll = build_ttc(
+        &permitted_ttf,
+        &synthesize_test_system_font(&base_ttf, "OtherFam   Serif", Some(0x0000)),
+    );
+    let mut s_n2 = QuireSession::new();
+    s_n2.add_user_font_bytes("Ärger.ttc", user_normal_coll);
+    s_n2.add_system_font_bytes("SystemColl.ttc", wide_plus_bold_ttc.clone());
+    s_n2.load_project_archive(&multi_seed).unwrap();
+    s_n2.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some("PortSystem Serif".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        s_n2.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages
+    );
+    let n2_archive = s_n2.export_project_archive_with_report().unwrap().bytes;
+    let mut s_n2_reopen = QuireSession::new();
+    s_n2_reopen.load_project_archive(&n2_archive).unwrap();
+    assert_eq!(
+        s_n2_reopen.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "non-ASCII user collection sorting after '~' must still beat supplemental ~sys- collection on reopen"
+    );
+
+    let mut s_n3 = QuireSession::new();
+    s_n3.add_user_font_bytes("A_coll.ttc", wide_plus_bold_ttc.clone());
+    s_n3.add_user_font_bytes("Z_single.ttf", permitted_ttf.clone());
+    s_n3.load_project_archive(&multi_seed).unwrap();
+    s_n3.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some("PortSystem Serif".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let n3_sender_pages = s_n3.compile_and_inspect(1).unwrap().total_pages;
+    let n3_archive = s_n3.export_project_archive_with_report().unwrap().bytes;
+    let mut s_n3_reopen = QuireSession::new();
+    s_n3_reopen.load_project_archive(&n3_archive).unwrap();
+    assert_eq!(
+        n3_sender_pages, sender_pages,
+        "user tier must apply single-face-first ordering"
+    );
+    assert_eq!(
+        s_n3_reopen.compile_and_inspect(1).unwrap().total_pages,
+        n3_sender_pages,
+        "user tier and archive tier must resolve A_coll.ttc + Z_single.ttf identically"
+    );
+
+    // F-1: Same-tier static Bold + variable Regular must NOT shadow each other regardless of
+    // filename or registration order, AND sender (user Zed-VF + archive Abc-Bold) must agree with
+    // receiver after export and reopen.
+    let normal_vf_ttf = add_fvar_table(&permitted_ttf, 400);
+    let mut wide_bold_ttf = system_bold_ttf.clone();
+    let n_bold = u16::from_be_bytes([wide_bold_ttf[4], wide_bold_ttf[5]]) as usize;
+    for i in 0..n_bold {
+        let rec = 12 + i * 16;
+        if &wide_bold_ttf[rec..rec + 4] == b"head" {
+            let off = u32::from_be_bytes([
+                wide_bold_ttf[rec + 8],
+                wide_bold_ttf[rec + 9],
+                wide_bold_ttf[rec + 10],
+                wide_bold_ttf[rec + 11],
+            ]) as usize;
+            let upem = u16::from_be_bytes([wide_bold_ttf[off + 18], wide_bold_ttf[off + 19]]);
+            wide_bold_ttf[off + 18..off + 20].copy_from_slice(&(upem / 2).max(64).to_be_bytes());
+            break;
+        }
+    }
+
+    for (bold_name, vf_name) in [("A-Bold.ttf", "B-VF.ttf"), ("B-Bold.ttf", "A-VF.ttf")] {
+        let mut s_same_user = QuireSession::new();
+        s_same_user.add_user_font_bytes(bold_name, wide_bold_ttf.clone());
+        s_same_user.add_user_font_bytes(vf_name, normal_vf_ttf.clone());
+        s_same_user.load_project_archive(&multi_seed).unwrap();
+        s_same_user
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_family: Some("PortSystem Serif".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            s_same_user.compile_and_inspect(1).unwrap().total_pages,
+            sender_pages,
+            "same-tier user static Bold ({bold_name}) must not shadow variable Regular ({vf_name})"
+        );
+    }
+
+    for bold_first in [true, false] {
+        let mut s_same_sys = QuireSession::new();
+        if bold_first {
+            s_same_sys.add_system_font_bytes("SysBold.ttf", wide_bold_ttf.clone());
+            s_same_sys.add_system_font_bytes("SysVF.ttf", normal_vf_ttf.clone());
+        } else {
+            s_same_sys.add_system_font_bytes("SysVF.ttf", normal_vf_ttf.clone());
+            s_same_sys.add_system_font_bytes("SysBold.ttf", wide_bold_ttf.clone());
+        }
+        s_same_sys.load_project_archive(&multi_seed).unwrap();
+        s_same_sys
+            .set_typography(
+                1,
+                TypographyPatch {
+                    font_family: Some("PortSystem Serif".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            s_same_sys.compile_and_inspect(1).unwrap().total_pages,
+            sender_pages,
+            "same-tier system static Bold must not shadow variable Regular (bold_first={bold_first})"
+        );
+    }
+
+    // Seed an archive carrying `Abc-Bold.ttf`, open it with user `Zed-VF.ttf`, export, and reopen.
+    let mut s_arch_bold = QuireSession::new();
+    s_arch_bold.add_user_font_bytes("Abc-Bold.ttf", wide_bold_ttf.clone());
+    s_arch_bold.load_project_archive(&multi_seed).unwrap();
+    s_arch_bold
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let arch_with_bold = s_arch_bold
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+
+    let mut s_f1_sender = QuireSession::new();
+    s_f1_sender.add_user_font_bytes("Zed-VF.ttf", normal_vf_ttf.clone());
+    s_f1_sender.load_project_archive(&arch_with_bold).unwrap();
+    assert_eq!(
+        s_f1_sender.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "sender user Zed-VF must beat archive Abc-Bold"
+    );
+    let f1_reexported = s_f1_sender
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let f1_parsed = import_project_archive(&f1_reexported).unwrap();
+    assert_eq!(
+        f1_parsed.custom_fonts.items.len(),
+        1,
+        "shadowed archive Abc-Bold.ttf must be omitted on re-export; got: {:?}",
+        f1_parsed.custom_fonts.items.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        f1_parsed
+            .custom_fonts
+            .items
+            .contains_key(&AssetId("Zed-VF.ttf".into())),
+        "re-exported archive must contain only Zed-VF.ttf"
+    );
+    let mut s_f1_receiver = QuireSession::new();
+    s_f1_receiver.load_project_archive(&f1_reexported).unwrap();
+    assert_eq!(
+        s_f1_receiver.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "reopened archive must match sender user Zed-VF pagination"
+    );
+
+    // N-1: Same-tier single-face static Bold (`SysBold.ttf`) + multi-face collection variable
+    // Regular (`SysVF.ttc`) must NOT shadow each other in either user tier or system tier,
+    // including across export and reopen.
+    let other_fam_ttf = synthesize_test_system_font(&base_ttf, "OtherFam   Serif", Some(0x0000));
+    let normal_vf_ttc = build_ttc(&normal_vf_ttf, &other_fam_ttf);
+    let mut s_n1_user = QuireSession::new();
+    s_n1_user.add_user_font_bytes("SysBold.ttf", wide_bold_ttf.clone());
+    s_n1_user.add_user_font_bytes("SysVF.ttc", normal_vf_ttc.clone());
+    s_n1_user.load_project_archive(&multi_seed).unwrap();
+    s_n1_user
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s_n1_user.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "user-tier single-face SysBold.ttf must not shadow same-tier collection SysVF.ttc"
+    );
+    let n1_user_archive = s_n1_user
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    assert_eq!(
+        import_project_archive(&n1_user_archive)
+            .unwrap()
+            .custom_fonts
+            .items
+            .len(),
+        2,
+        "user-tier export must embed both SysBold.ttf and SysVF.ttc"
+    );
+    let mut s_n1_user_reopen = QuireSession::new();
+    s_n1_user_reopen
+        .load_project_archive(&n1_user_archive)
+        .unwrap();
+    assert_eq!(
+        s_n1_user_reopen.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "reopened archive must preserve SysVF.ttc Regular alongside single-face SysBold.ttf"
+    );
+
+    let mut s_n1_sys = QuireSession::new();
+    s_n1_sys.add_system_font_bytes("SysBold.ttf", wide_bold_ttf.clone());
+    s_n1_sys.add_system_font_bytes("SysVF.ttc", normal_vf_ttc);
+    s_n1_sys.load_project_archive(&multi_seed).unwrap();
+    s_n1_sys
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s_n1_sys.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "system-tier single-face SysBold.ttf must not shadow same-tier collection SysVF.ttc"
+    );
+    let n1_sys_archive = s_n1_sys.export_project_archive_with_report().unwrap().bytes;
+    assert_eq!(
+        import_project_archive(&n1_sys_archive)
+            .unwrap()
+            .custom_fonts
+            .items
+            .len(),
+        2,
+        "system-tier export must embed both SysBold.ttf and SysVF.ttc"
+    );
+    let mut s_n1_sys_reopen = QuireSession::new();
+    s_n1_sys_reopen
+        .load_project_archive(&n1_sys_archive)
+        .unwrap();
+    assert_eq!(
+        s_n1_sys_reopen.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "reopened archive exported from system tier must preserve SysVF.ttc alongside SysBold.ttf"
+    );
+
+    // N-2 (layered supplemental ranks): user `U.ttf` (Regular) + archive `Zarch.ttc` (wide
+    // Regular + normal Bold) + OS `Asys.ttc` (wide Bold + Italic). Both `Zarch.ttc` and
+    // `Asys.ttc` partially overlap higher tiers, so export must emit distinct supplemental ranks
+    // (`~sys-Zarch.ttc` rank 1, `~sys2-Asys.ttc` rank 2) so Bold stays normal on reopen.
+    let italic_base_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/public/fonts/LiberationSerif-Italic.ttf");
+    let italic_base = std::fs::read(&italic_base_path).expect("bundled LiberationSerif-Italic.ttf");
+    let system_italic_ttf =
+        synthesize_test_system_font(&italic_base, "PortSystem Serif", Some(0x0000));
+    let mut bold_work = make_work();
+    bold_work.tree[0].blocks = (0..12)
+        .map(|_| Block::paragraph(vec![Inline::Strong(vec![Inline::Text(long_prose.clone())])]))
+        .collect();
+    let bold_seed = export_project_archive(&Project::from_work(bold_work)).unwrap();
+
+    // Baseline check: wide Bold yields strictly more pages than normal Bold.
+    let mut s_bold_wide = QuireSession::new();
+    s_bold_wide.add_user_font_bytes("WideBold.ttf", wide_bold_ttf.clone());
+    s_bold_wide.load_project_archive(&bold_seed).unwrap();
+    s_bold_wide
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bold_wide_pages = s_bold_wide.compile_and_inspect(1).unwrap().total_pages;
+
+    let mut s_zarch_seed = QuireSession::new();
+    s_zarch_seed.add_user_font_bytes("Zarch.ttc", wide_plus_bold_ttc.clone());
+    s_zarch_seed.load_project_archive(&bold_seed).unwrap();
+    s_zarch_seed
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let bold_normal_pages = s_zarch_seed.compile_and_inspect(1).unwrap().total_pages;
+    assert!(
+        bold_wide_pages > bold_normal_pages,
+        "test setup expects wide Bold to produce more pages ({bold_wide_pages} vs {bold_normal_pages})"
+    );
+    let zarch_archive = s_zarch_seed
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+
+    let asys_ttc = build_ttc(&wide_bold_ttf, &system_italic_ttf);
+    let mut s_layered_sender = QuireSession::new();
+    s_layered_sender.add_user_font_bytes("U.ttf", permitted_ttf.clone());
+    s_layered_sender.add_system_font_bytes("Asys.ttc", asys_ttc);
+    s_layered_sender
+        .load_project_archive(&zarch_archive)
+        .unwrap();
+    assert_eq!(
+        s_layered_sender.compile_and_inspect(1).unwrap().total_pages,
+        bold_normal_pages,
+        "sender must resolve Bold from archive Zarch.ttc over OS Asys.ttc"
+    );
+    let layered_archive = s_layered_sender
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let layered_parsed = import_project_archive(&layered_archive).unwrap();
+    let layered_keys: Vec<&str> = layered_parsed
+        .custom_fonts
+        .items
+        .keys()
+        .map(|id| id.0.as_str())
+        .collect();
+    assert_eq!(
+        layered_keys,
+        vec!["U.ttf", "~sys-Zarch.ttc", "~sys2-Asys.ttc"],
+        "layered supplemental fonts must export with ascending distinct rank prefixes"
+    );
+    let mut s_layered_reopen = QuireSession::new();
+    s_layered_reopen
+        .load_project_archive(&layered_archive)
+        .unwrap();
+    assert_eq!(
+        s_layered_reopen.compile_and_inspect(1).unwrap().total_pages,
+        bold_normal_pages,
+        "reopened layered archive must preserve rank-1 ~sys-Zarch.ttc Bold over rank-2 ~sys2-Asys.ttc Bold"
+    );
+
+    // N-3: User fonts `v.ttf` (normal) + `~sys-A.ttf` (wide) must preserve `v.ttf < ~sys-A.ttf`
+    // order across export and reopen, and a solo user `~sys-A.ttf` must still beat OS `~sys-`!
+    let mut s_n3_sys_prefix = QuireSession::new();
+    s_n3_sys_prefix.add_user_font_bytes("v.ttf", permitted_ttf.clone());
+    s_n3_sys_prefix.add_user_font_bytes("~sys-A.ttf", wide_metrics_ttf.clone());
+    s_n3_sys_prefix.load_project_archive(&multi_seed).unwrap();
+    s_n3_sys_prefix
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s_n3_sys_prefix.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "sender user tier must resolve v.ttf before ~sys-A.ttf"
+    );
+    let n3_prefix_archive = s_n3_sys_prefix
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let n3_prefix_parsed = import_project_archive(&n3_prefix_archive).unwrap();
+    let n3_prefix_keys: Vec<&str> = n3_prefix_parsed
+        .custom_fonts
+        .items
+        .keys()
+        .map(|id| id.0.as_str())
+        .collect();
+    assert_eq!(
+        n3_prefix_keys,
+        vec!["v.ttf", "~sys~-A.ttf"],
+        "escaping literal ~sys- user file must preserve v.ttf < ~sys~-A.ttf order"
+    );
+    let mut s_n3_prefix_reopen = QuireSession::new();
+    s_n3_prefix_reopen
+        .load_project_archive(&n3_prefix_archive)
+        .unwrap();
+    assert_eq!(
+        s_n3_prefix_reopen
+            .compile_and_inspect(1)
+            .unwrap()
+            .total_pages,
+        sender_pages,
+        "reopened archive must preserve v.ttf before escaped ~sys~-A.ttf"
+    );
+
+    let mut s_n3_solo = QuireSession::new();
+    s_n3_solo.add_user_font_bytes("~sys-A.ttf", permitted_ttf.clone());
+    s_n3_solo.add_system_font_bytes("A_SystemColl.ttc", wide_plus_bold_ttc);
+    s_n3_solo.load_project_archive(&multi_seed).unwrap();
+    s_n3_solo
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        s_n3_solo.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages
+    );
+    let n3_solo_archive = s_n3_solo
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let mut s_n3_solo_reopen = QuireSession::new();
+    s_n3_solo_reopen
+        .load_project_archive(&n3_solo_archive)
+        .unwrap();
+    assert_eq!(
+        s_n3_solo_reopen.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "escaped rank-0 user ~sys-A.ttf must beat rank-1 supplemental ~sys-A_SystemColl.ttc on reopen"
+    );
+
+    // F-2: User `Zeta.ttf` (normal metrics) shadowing archive `Alpha.ttf` (wide metrics) must
+    // export so the receiver uses `Zeta.ttf` rather than reverting to alphabetically earlier `Alpha.ttf`.
+    let mut s_arch_alpha = QuireSession::new();
+    s_arch_alpha.add_user_font_bytes("Alpha.ttf", wide_metrics_ttf.clone());
+    s_arch_alpha.load_project_archive(&multi_seed).unwrap();
+    s_arch_alpha
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PortSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let alpha_archive = s_arch_alpha
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let mut s_f2_sender = QuireSession::new();
+    s_f2_sender.add_user_font_bytes("Zeta.ttf", permitted_ttf.clone());
+    s_f2_sender.load_project_archive(&alpha_archive).unwrap();
+    assert_eq!(
+        s_f2_sender.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages
+    );
+    let f2_exported = s_f2_sender
+        .export_project_archive_with_report()
+        .unwrap()
+        .bytes;
+    let mut s_f2_receiver = QuireSession::new();
+    s_f2_receiver.load_project_archive(&f2_exported).unwrap();
+    assert_eq!(
+        s_f2_receiver.compile_and_inspect(1).unwrap().total_pages,
+        sender_pages,
+        "receiver must preserve user Zeta.ttf over shadowed archive Alpha.ttf"
+    );
+
+    // F-4: A restricted OS system font must block a lower-priority duplicate OS file for the same
+    // exact face from being silently embedded in its place.
+    let dup_permitted_locked =
+        synthesize_test_system_font(&base_ttf, "LockedFont Serif", Some(0x0000));
+    let mut s_f4 = QuireSession::new();
+    s_f4.add_system_font_bytes("FirstLocked.ttf", restricted_ttf);
+    s_f4.add_system_font_bytes("SecondPermitted.ttf", dup_permitted_locked);
+    s_f4.load_project_archive(&seed_archive).unwrap();
+    s_f4.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some("LockedFont Serif".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f4_export = s_f4.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&f4_export.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty(),
+        "lower-priority duplicate OS face must not be embedded after higher-priority restricted face was skipped"
+    );
+    assert!(f4_export.structured_warnings.iter().any(|w| matches!(
+        &w.detail,
+        Some(WarningDetail::SystemFontNotEmbedded {
+            family,
+            reason: SystemFontSkipReason::RestrictedLicense
+        }) if family == "LockedFont Serif"
+    )));
+
+    // F-5 & N-4: Real non-ASCII Unicode case-folding in FontRegistry lookups (`has_family` and
+    // `family_has_bold`) with `"École Test Serif"` (16 UTF-16 code units, matching
+    // `"Liberation Serif"`).
+    let patch_unicode_family = |src: &[u8]| -> Vec<u8> {
+        let mut out = src.to_vec();
+        let old_utf16: Vec<u8> = "Liberation Serif"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let new_utf16: Vec<u8> = "École Test Serif"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        assert_eq!(old_utf16.len(), new_utf16.len());
+        let old_mac = b"Liberation Serif";
+        let new_mac = b"\x83cole Test Serif"; // MacRoman 0x83 = 'É'
+        let n = u16::from_be_bytes([out[4], out[5]]) as usize;
+        for i in 0..n {
+            let rec = 12 + i * 16;
+            if &out[rec..rec + 4] == b"name" {
+                let off =
+                    u32::from_be_bytes([out[rec + 8], out[rec + 9], out[rec + 10], out[rec + 11]])
+                        as usize;
+                let len = u32::from_be_bytes([
+                    out[rec + 12],
+                    out[rec + 13],
+                    out[rec + 14],
+                    out[rec + 15],
+                ]) as usize;
+                let slice = &mut out[off..off + len];
+                for pos in 0..=slice.len().saturating_sub(old_mac.len()) {
+                    if &slice[pos..pos + old_mac.len()] == old_mac {
+                        slice[pos..pos + old_mac.len()].copy_from_slice(new_mac);
+                    }
+                }
+                for pos in 0..=slice.len().saturating_sub(old_utf16.len()) {
+                    if &slice[pos..pos + old_utf16.len()] == old_utf16.as_slice() {
+                        slice[pos..pos + old_utf16.len()].copy_from_slice(&new_utf16);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let ecole_reg = patch_unicode_family(&base_ttf);
+    let ecole_bold = patch_unicode_family(&bold_base);
+    let mut reg_f5 = FontRegistry::new();
+    assert!(reg_f5.add_font_bytes(ecole_reg) > 0);
+    assert!(reg_f5.add_font_bytes(ecole_bold) > 0);
+    assert!(reg_f5.has_family("École Test Serif"));
+    assert!(reg_f5.has_family("ÉCOLE TEST SERIF"));
+    assert!(reg_f5.has_family("école test serif"));
+    assert!(reg_f5.family_has_bold("ÉCOLE TEST SERIF"));
+    assert!(reg_f5.family_has_bold("école test serif"));
+
+    // Oversized permitted system font triggers `SystemFontNotEmbedded { reason: TooLarge }`.
+    let mut huge_ttf = synthesize_test_system_font(&base_ttf, "HugeSystem Serif", Some(0x0000));
+    huge_ttf.resize(quire_core::archive::MAX_ARCHIVE_ENTRY_BYTES + 16, 0);
+    let mut s_huge = QuireSession::new();
+    assert!(s_huge.add_system_font_bytes("HugeSystem.ttf", huge_ttf) > 0);
+    s_huge.load_project_archive(&seed_archive).unwrap();
+    s_huge
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("HugeSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let huge_export = s_huge.export_project_archive_with_report().unwrap();
+    assert!(
+        import_project_archive(&huge_export.bytes)
+            .unwrap()
+            .custom_fonts
+            .is_empty()
+    );
+    assert!(
+        huge_export.structured_warnings.iter().any(|w| {
+            matches!(
+                &w.detail,
+                Some(WarningDetail::SystemFontNotEmbedded {
+                    family,
+                    reason: SystemFontSkipReason::TooLarge
+                }) if family == "HugeSystem Serif"
+            )
+        }),
+        "expected TooLarge warning, got: {:?}",
+        huge_export.structured_warnings
+    );
+}

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::{
-    BookDiagnostics, analyze_pdf_document, classify_warnings, refresh_imposition_diagnostics,
+    BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
@@ -889,16 +889,15 @@ impl QuireSession {
                 })
                 .collect();
 
-            let mut warnings = Vec::new();
+            let mut structured_warnings = Vec::new();
             // Under `chapter_start = same_page`, tightening earlier chapters reflows downstream chapters
             // and can create as many new short pages as it removes. Guard against non-improving churn.
             let same_page_no_net_gain = is_same_page
                 && after_pass1.short_trailing_pages.len() >= before.short_trailing_pages.len();
             if same_page_no_net_gain {
-                warnings.push(format!(
-                    "chapter_start is 'same_page' and nudging did not reduce total short trailing pages ({} -> {}); skipped committing overrides to avoid reshuffling downstream chapters",
+                structured_warnings.push(StructuredWarning::nudge_same_page_skipped(
                     before.short_trailing_pages.len(),
-                    after_pass1.short_trailing_pages.len()
+                    after_pass1.short_trailing_pages.len(),
                 ));
                 for act in &mut actions {
                     act.resolved = false;
@@ -912,7 +911,10 @@ impl QuireSession {
                 .collect();
             let had_unresolved = resolved_overrides.len() < actions.len();
 
-            let structured_warnings = classify_warnings(&warnings);
+            let warnings = structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
             if dry_run {
                 let final_after = if same_page_no_net_gain || resolved_overrides.is_empty() {
                     before.clone()
@@ -1264,11 +1266,9 @@ impl QuireSession {
 fn append_unassigned_chapter_warning(project: &Project, diagnostics: &mut BookDiagnostics) {
     let unassigned = unassigned_non_boilerplate_nodes(project);
     if !unassigned.is_empty() {
-        let sample: Vec<String> = unassigned.iter().take(5).map(u32::to_string).collect();
-        diagnostics.push_warning(format!(
-            "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+        diagnostics.push_structured_warning(StructuredWarning::unassigned_chapters(
             unassigned.len(),
-            sample.join(", ")
+            &unassigned,
         ));
     }
 }

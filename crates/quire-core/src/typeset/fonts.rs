@@ -4,12 +4,13 @@ use std::io::{Cursor, Read};
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook, FontStyle};
+use typst::text::{Font, FontBook, FontFlags, FontStyle, FontVariant};
 use typst::utils::LazyHash;
 use typst::{Library, World};
 use zip::ZipArchive;
 
-use crate::images::plate_frame_mm_with_caption;
+use crate::diagnostics::{StructuredWarning, classify_warning};
+use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
     AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec,
     LiteraryNode, PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
@@ -19,11 +20,227 @@ use crate::model::{
 
 use super::markup::{escape_typst_string, resolve_end_page_lines};
 
+/// Face identity tracked per `(family_lower, FontVariant, is_variable)` for tier shadowing and
+/// portable `.quire` font coverage checks.
+pub(crate) type FaceVariantKey = (String, FontVariant, bool);
+
+/// Tracks occupied font variants across priority tiers (`user_fonts > archive_fonts >
+/// system_fonts`) so lower-tier static OR variable faces cannot shadow higher-tier faces of the
+/// same `(family, style)` (including variable fonts with a different default instance weight),
+/// while faces within the same tier/band are staged and committed at the tier boundary so a
+/// same-tier static face never hides a same-tier variable face.
+#[derive(Default)]
+pub(crate) struct FontShadowState {
+    variants: HashSet<(String, FontVariant)>,
+    family_styles: HashSet<(String, FontStyle)>,
+    variable_styles: HashSet<(String, FontStyle)>,
+}
+
+impl FontShadowState {
+    pub(crate) fn is_shadowed(
+        &self,
+        fam_lower: &str,
+        variant: FontVariant,
+        is_variable: bool,
+    ) -> bool {
+        if self.variants.contains(&(fam_lower.to_string(), variant)) {
+            return true;
+        }
+        let style_key = (fam_lower.to_string(), variant.style);
+        if is_variable && self.family_styles.contains(&style_key) {
+            return true;
+        }
+        self.variable_styles.contains(&style_key)
+    }
+
+    pub(crate) fn record(&mut self, fam_lower: String, variant: FontVariant, is_variable: bool) {
+        let style_key = (fam_lower.clone(), variant.style);
+        self.variants.insert((fam_lower, variant));
+        self.family_styles.insert(style_key.clone());
+        if is_variable {
+            self.variable_styles.insert(style_key);
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: FontShadowState) {
+        self.variants.extend(other.variants);
+        self.family_styles.extend(other.family_styles);
+        self.variable_styles.extend(other.variable_styles);
+    }
+}
+
+/// Metadata and shared `Arc`-backed byte buffer for a discovered non-bundled native system font
+/// file, allowing `.quire` project exports to embed referenced system fonts without duplicating
+/// font buffers in RAM while honoring OpenType `OS/2.fsType` embedding permissions.
+#[derive(Clone)]
+pub struct SystemFontEntry {
+    pub name: String,
+    pub mime: &'static str,
+    pub bytes: Bytes,
+    pub families_lower: Vec<String>,
+    pub families_display: Vec<String>,
+    pub(crate) face_variants: Vec<FaceVariantKey>,
+    pub embed_permitted: bool,
+}
+
+fn raw_os2_fs_type_permitted(raw_os2: &[u8]) -> bool {
+    // OpenType OS/2 starts with `version: u16` (offset 0) and `fsType: u16` (offset 8).
+    // Fail closed if the table exists but is too short to read both fields.
+    if raw_os2.len() < 10 {
+        return false;
+    }
+    let version = u16::from_be_bytes([raw_os2[0], raw_os2[1]]);
+    let fs_type = u16::from_be_bytes([raw_os2[8], raw_os2[9]]);
+    // Bit 9 (0x0200): bitmap-only embedding (no outline embedding allowed).
+    if fs_type & 0x0200 != 0 {
+        return false;
+    }
+    let low = fs_type & 0x000F;
+    if version <= 2 {
+        // OS/2 v0..v2: most permissive bit wins (Installable=0, Editable=8, Preview&Print=4).
+        low == 0 || (low & 0x000C) != 0
+    } else {
+        // OS/2 v3+: bits 0..3 must be mutually exclusive; reject Restricted (2) and invalid combos.
+        matches!(low, 0 | 4 | 8)
+    }
+}
+
+fn raw_sfnt_face_embedding_permitted(data: &[u8], face_index: u32) -> bool {
+    let dir_offset: usize = if data.starts_with(b"ttcf") {
+        let Some(count_bytes) = data.get(8..12) else {
+            return false;
+        };
+        let num_fonts = u32::from_be_bytes([
+            count_bytes[0],
+            count_bytes[1],
+            count_bytes[2],
+            count_bytes[3],
+        ]);
+        if face_index >= num_fonts {
+            return false;
+        }
+        let Some(entry_pos) = (face_index as usize)
+            .checked_mul(4)
+            .and_then(|o| o.checked_add(12))
+        else {
+            return false;
+        };
+        let Some(off_bytes) = entry_pos
+            .checked_add(4)
+            .and_then(|end| data.get(entry_pos..end))
+        else {
+            return false;
+        };
+        u32::from_be_bytes([off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3]]) as usize
+    } else if face_index == 0 {
+        0
+    } else {
+        return false;
+    };
+
+    let Some(header) = dir_offset
+        .checked_add(12)
+        .and_then(|end| data.get(dir_offset..end))
+    else {
+        return false;
+    };
+    let num_tables = u16::from_be_bytes([header[4], header[5]]) as usize;
+    let Some(records_start) = dir_offset.checked_add(12) else {
+        return false;
+    };
+    let Some(records_end) = num_tables
+        .checked_mul(16)
+        .and_then(|n| records_start.checked_add(n))
+    else {
+        return false;
+    };
+    let Some(records) = data.get(records_start..records_end) else {
+        return false;
+    };
+    // Linear-scan all records so unsorted directories, out-of-bounds offsets, and overflowing
+    // `offset + length` records still fail closed when an `OS/2` tag is listed.
+    for rec in records.as_chunks::<16>().0 {
+        if &rec[0..4] == b"OS/2" {
+            let off = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
+            let len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]) as usize;
+            let Some(raw_os2) = off.checked_add(len).and_then(|end| data.get(off..end)) else {
+                return false;
+            };
+            if !raw_os2_fs_type_permitted(raw_os2) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn all_font_file_faces_embedding_permitted(data: &[u8]) -> bool {
+    if data.starts_with(b"ttcf") {
+        let Some(count_bytes) = data.get(8..12) else {
+            return false;
+        };
+        let num_fonts = u32::from_be_bytes([
+            count_bytes[0],
+            count_bytes[1],
+            count_bytes[2],
+            count_bytes[3],
+        ]);
+        let Some(table_end) = (num_fonts as usize)
+            .checked_mul(4)
+            .and_then(|n| n.checked_add(12))
+        else {
+            return false;
+        };
+        if num_fonts == 0 || table_end > data.len() {
+            return false;
+        }
+        (0..num_fonts).all(|idx| raw_sfnt_face_embedding_permitted(data, idx))
+    } else {
+        raw_sfnt_face_embedding_permitted(data, 0)
+    }
+}
+
+/// Returns `true` when an OpenType face permits embedding in a portable `.quire` archive per
+/// `OS/2.fsType` (Installable, Preview & Print, or Editable, with outline embedding allowed;
+/// fonts without an `OS/2` table declare no restriction, while any listed `OS/2` record that is
+/// truncated, out of bounds, unsorted, or unreadable fails closed).
+pub fn font_face_embedding_permitted(font: &Font) -> bool {
+    let data = font.data().as_slice();
+    let index = font.index();
+    let Ok(face) = ttf_parser::Face::parse(data, index) else {
+        return false;
+    };
+    if let Some(os2) = face.tables().os2 {
+        let perm_ok = matches!(
+            os2.permissions(),
+            Some(
+                ttf_parser::Permissions::Installable
+                    | ttf_parser::Permissions::PreviewAndPrint
+                    | ttf_parser::Permissions::Editable
+            )
+        );
+        return perm_ok && os2.is_outline_embedding_allowed();
+    }
+    raw_sfnt_face_embedding_permitted(data, index)
+}
+
+pub(crate) fn font_mime_for_name(name: &str) -> &'static str {
+    let low = name.to_ascii_lowercase();
+    if low.ends_with(".otf") {
+        "font/otf"
+    } else if low.ends_with(".ttc") || low.ends_with(".otc") {
+        "font/collection"
+    } else {
+        "font/ttf"
+    }
+}
+
 /// Platform-agnostic in-memory font store (works identically on native and `wasm32`).
 #[derive(Clone)]
 pub struct FontRegistry {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
+    system_fonts: Vec<SystemFontEntry>,
 }
 
 impl Default for FontRegistry {
@@ -37,13 +254,82 @@ impl FontRegistry {
         Self {
             book: LazyHash::new(FontBook::new()),
             fonts: Vec::new(),
+            system_fonts: Vec::new(),
         }
     }
 
-    /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer.
+    /// Loads all faces from a bundled `.ttf`, `.otf`, or `.ttc` byte buffer (never embedded into
+    /// `.quire` archives because bundled faces ship with every Quire runtime).
     /// Returns the number of faces registered.
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) -> usize {
         self.add_font_bytes_with_families(bytes).0
+    }
+
+    /// Loads all faces from a discovered native system `.ttf`, `.otf`, or `.ttc` file, retaining
+    /// its filename, `OS/2.fsType` embedding permission, and shared `Arc`-backed `Bytes` buffer so
+    /// `.quire` exports can embed referenced system fonts for cross-system reproducibility.
+    pub fn add_system_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        let name = name.into();
+        let data = Bytes::new(bytes);
+        let mut added = 0;
+        let mut families_lower = Vec::new();
+        let mut families_display = Vec::new();
+        let mut face_variants = Vec::new();
+        // Check EVERY face in the file (including collection entries Typst could not parse) so
+        // an unparsable or restricted face in a `.ttc` can never be embedded as part of the file.
+        let mut embed_permitted = all_font_file_faces_embedding_permitted(data.as_slice());
+        for font in Font::iter(data.clone()) {
+            let info = font.info().clone();
+            let fam_lower = info.family.to_lowercase();
+            let is_variable = info.flags.contains(FontFlags::VARIABLE);
+            let variant_key = (fam_lower.clone(), info.variant, is_variable);
+            if !face_variants.contains(&variant_key) {
+                face_variants.push(variant_key);
+            }
+            if !families_lower.contains(&fam_lower) {
+                families_lower.push(fam_lower);
+                families_display.push(info.family.clone());
+            }
+            if embed_permitted && !font_face_embedding_permitted(&font) {
+                embed_permitted = false;
+            }
+            self.book.push(info);
+            self.fonts.push(font);
+            added += 1;
+        }
+        if added > 0 {
+            let mime = font_mime_for_name(&name);
+            self.system_fonts.push(SystemFontEntry {
+                name,
+                mime,
+                bytes: data,
+                families_lower,
+                families_display,
+                face_variants,
+                embed_permitted,
+            });
+        }
+        added
+    }
+
+    pub fn system_fonts(&self) -> &[SystemFontEntry] {
+        &self.system_fonts
+    }
+
+    pub(crate) fn face_variants(&self) -> Vec<FaceVariantKey> {
+        let mut out = Vec::with_capacity(self.fonts.len());
+        for font in &self.fonts {
+            let info = font.info();
+            let key = (
+                info.family.to_lowercase(),
+                info.variant,
+                info.flags.contains(FontFlags::VARIABLE),
+            );
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        out
     }
 
     /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer and returns
@@ -54,7 +340,7 @@ impl FontRegistry {
         let mut families = Vec::new();
         for font in Font::iter(data) {
             let info = font.info().clone();
-            let fam_lower = info.family.to_ascii_lowercase();
+            let fam_lower = info.family.to_lowercase();
             if !families.contains(&fam_lower) {
                 families.push(fam_lower);
             }
@@ -75,7 +361,34 @@ impl FontRegistry {
             self.book.push(font.info().clone());
             self.fonts.push(font.clone());
         }
+        self.system_fonts.extend(other.system_fonts.iter().cloned());
         other.fonts.len()
+    }
+
+    /// Appends faces from `other` that are not shadowed by `higher_tiers`, staging each added face
+    /// into `stage` so faces within the same tier/band never shadow each other (for example a
+    /// static Bold and variable Regular in the same tier both register for Typst to pick exact
+    /// weights), while higher tiers strictly shadow lower tiers once merged at tier boundaries.
+    pub(crate) fn extend_from_unshadowed(
+        &mut self,
+        other: &FontRegistry,
+        higher_tiers: &FontShadowState,
+        stage: &mut FontShadowState,
+    ) -> usize {
+        let mut added = 0;
+        for font in &other.fonts {
+            let info = font.info();
+            let fam_lower = info.family.to_lowercase();
+            let is_variable = info.flags.contains(FontFlags::VARIABLE);
+            if !higher_tiers.is_shadowed(&fam_lower, info.variant, is_variable) {
+                stage.record(fam_lower, info.variant, is_variable);
+                self.book.push(info.clone());
+                self.fonts.push(font.clone());
+                added += 1;
+            }
+        }
+        self.system_fonts.extend(other.system_fonts.iter().cloned());
+        added
     }
 
     pub fn face_count(&self) -> usize {
@@ -94,21 +407,23 @@ impl FontRegistry {
     }
 
     pub fn has_family(&self, family: &str) -> bool {
+        let target = family.to_lowercase();
         self.book
             .families()
-            .any(|(name, _)| name.eq_ignore_ascii_case(family))
+            .any(|(name, _)| name.to_lowercase() == target)
     }
 
     pub fn family_has_bold(&self, family: &str) -> bool {
+        let target = family.to_lowercase();
         self.fonts.iter().any(|f| {
-            f.info().family.eq_ignore_ascii_case(family)
-                && f.info().variant.weight.to_number() >= 600
+            f.info().family.to_lowercase() == target && f.info().variant.weight.to_number() >= 600
         })
     }
 
     pub fn family_has_italic(&self, family: &str) -> bool {
+        let target = family.to_lowercase();
         self.fonts.iter().any(|f| {
-            f.info().family.eq_ignore_ascii_case(family)
+            f.info().family.to_lowercase() == target
                 && matches!(
                     f.info().variant.style,
                     FontStyle::Italic | FontStyle::Oblique
@@ -124,16 +439,18 @@ impl FontRegistry {
 
     /// Returns `true` if a loaded face belonging to `family` contains a glyph for `ch`.
     pub fn family_has_glyph(&self, family: &str, ch: char) -> bool {
+        let target = family.to_lowercase();
         let cp = ch as u32;
         self.fonts
             .iter()
-            .any(|f| f.info().family.eq_ignore_ascii_case(family) && f.info().coverage.contains(cp))
+            .any(|f| f.info().family.to_lowercase() == target && f.info().coverage.contains(cp))
     }
 
     /// Returns `true` if a loaded face belonging to `family` broadly covers CJK Extension B (Plane 2).
     pub fn family_covers_cjk_ext_b(&self, family: &str) -> bool {
+        let target = family.to_lowercase();
         self.fonts.iter().any(|f| {
-            f.info().family.eq_ignore_ascii_case(family)
+            f.info().family.to_lowercase() == target
                 && CJK_EXT_B_SAMPLES
                     .iter()
                     .all(|&ch| f.info().coverage.contains(ch as u32))
@@ -148,9 +465,11 @@ impl FontRegistry {
         require_all: bool,
         exclude: &[String],
     ) -> Option<String> {
+        let exclude_lower: Vec<String> = exclude.iter().map(|e| e.to_lowercase()).collect();
         self.fonts.iter().find_map(|f| {
             let fam = &f.info().family;
-            if exclude.iter().any(|e| e.eq_ignore_ascii_case(fam)) {
+            let fam_lower = fam.to_lowercase();
+            if exclude_lower.iter().any(|e| e == &fam_lower) {
                 return None;
             }
             let matches = if require_all {
@@ -423,7 +742,7 @@ impl MissingGlyphTracker {
         }
     }
 
-    fn into_warning(self) -> Option<String> {
+    fn into_warning(self) -> Option<StructuredWarning> {
         if self.missing_total == 0 {
             return None;
         }
@@ -433,9 +752,9 @@ impl MissingGlyphTracker {
             .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
             .collect::<Vec<_>>()
             .join(", ");
-        Some(format!(
-            "{} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts or choose another font family",
-            self.missing_total
+        Some(StructuredWarning::missing_glyphs(
+            self.missing_total,
+            samples,
         ))
     }
 }
@@ -443,14 +762,14 @@ impl MissingGlyphTracker {
 fn push_missing_body_font_warning(
     fonts: &FontRegistry,
     layout: &LayoutSpec,
-    out: &mut Vec<String>,
+    out: &mut Vec<StructuredWarning>,
 ) -> bool {
     let body_family = layout.font_family.trim();
     let has_body_family = fonts.has_family(body_family);
     if !has_body_family {
-        out.push(format!(
-            "requested font '{body_family}' is not loaded (loaded: {}); Typst fell back to another font",
-            fonts.families().join(", ")
+        out.push(StructuredWarning::font_fallback(
+            body_family.to_string(),
+            fonts.families().join(", "),
         ));
     }
     has_body_family
@@ -461,14 +780,17 @@ pub(super) fn collect_divider_warnings(
     container: &LiteraryNode,
     fonts: &FontRegistry,
     bad_assets: &HashMap<AssetId, String>,
-) -> Vec<String> {
+) -> Vec<StructuredWarning> {
     let mut out = Vec::new();
     if let Some(aid) = layout.divider_page_assets.get(&container.id)
         && let Some(reason) = bad_assets.get(aid)
     {
-        out.push(format!(
-            "unreadable divider_page_asset '{}' ({reason}); fell back to typographic divider",
-            aid.0
+        out.push(StructuredWarning::unreadable_layout_asset(
+            ImageRole::DividerPage,
+            aid.0.clone(),
+            None,
+            None,
+            reason,
         ));
     }
     push_missing_body_font_warning(fonts, layout, &mut out);
@@ -488,11 +810,11 @@ pub(super) fn collect_content_warnings(
     fonts: &FontRegistry,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     bad_assets: &HashMap<AssetId, String>,
-) -> Vec<String> {
+) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
     // once the user has switched the volume to right-bound or RTL layout.
-    let mut out: Vec<String> = work
+    let mut out: Vec<StructuredWarning> = work
         .import_warnings
         .iter()
         .filter(|w| {
@@ -500,41 +822,53 @@ pub(super) fn collect_content_warnings(
                 && (layout.page_direction == PageDirection::Rtl
                     || layout.text_direction == TextDirection::Rtl))
         })
-        .cloned()
+        .map(|w| classify_warning(w))
         .collect();
 
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
-        out.push(format!(
-            "unreadable scene_break_asset '{}' ({reason}); fell back to text scene break",
-            sb_id.0
+        out.push(StructuredWarning::unreadable_layout_asset(
+            ImageRole::SceneBreak,
+            sb_id.0.clone(),
+            None,
+            None,
+            reason,
         ));
     }
     if layout.include_title_page
         && let Some(ref tp_id) = layout.title_page_asset
         && let Some(reason) = bad_assets.get(tp_id)
     {
-        out.push(format!(
-            "unreadable title_page_asset '{}' ({reason}); fell back to typographic title page",
-            tp_id.0
+        out.push(StructuredWarning::unreadable_layout_asset(
+            ImageRole::TitlePage,
+            tp_id.0.clone(),
+            None,
+            None,
+            reason,
         ));
     }
     if layout.include_end_page
         && let Some(ref ep_id) = layout.end_page_asset
         && let Some(reason) = bad_assets.get(ep_id)
     {
-        out.push(format!(
-            "unreadable end_page_asset '{}' ({reason}); fell back to typographic end page",
-            ep_id.0
+        out.push(StructuredWarning::unreadable_layout_asset(
+            ImageRole::EndPage,
+            ep_id.0.clone(),
+            None,
+            None,
+            reason,
         ));
     }
     if emit_dividers {
         for (nid, aid) in &layout.divider_page_assets {
             if let Some(reason) = bad_assets.get(aid) {
-                out.push(format!(
-                    "unreadable divider_page_asset '{}' for node {} ({reason}); fell back to typographic divider",
-                    aid.0, nid.0
+                out.push(StructuredWarning::unreadable_layout_asset(
+                    ImageRole::DividerPage,
+                    aid.0.clone(),
+                    None,
+                    Some(nid.0),
+                    reason,
                 ));
             }
         }
@@ -546,9 +880,12 @@ pub(super) fn collect_content_warnings(
     {
         for (ch, aid) in assets_by_letter {
             if let Some(reason) = bad_assets.get(aid) {
-                out.push(format!(
-                    "unreadable woodcut drop-cap asset '{}' for letter '{ch}' ({reason}); fell back to regular opening paragraph",
-                    aid.0
+                out.push(StructuredWarning::unreadable_layout_asset(
+                    ImageRole::DropCap,
+                    aid.0.clone(),
+                    Some(ch.to_string()),
+                    None,
+                    reason,
                 ));
             }
         }
@@ -562,8 +899,8 @@ pub(super) fn collect_content_warnings(
     {
         let dc_trimmed = dc_font.trim();
         if !dc_trimmed.is_empty() && !fonts.has_family(dc_trimmed) {
-            out.push(format!(
-                "requested drop-cap font '{dc_trimmed}' is not loaded; Typst fell back to another font"
+            out.push(StructuredWarning::drop_cap_font_fallback(
+                dc_trimmed.to_string(),
             ));
         }
     }
@@ -583,7 +920,7 @@ pub(super) fn collect_content_warnings(
         warned_svgs: HashSet<AssetId>,
         warned_bad: HashSet<AssetId>,
         warned_plate_captions: HashSet<AssetId>,
-        warnings: Vec<String>,
+        warnings: Vec<StructuredWarning>,
     }
 
     impl ContentScan<'_> {
@@ -664,7 +1001,8 @@ pub(super) fn collect_content_warnings(
                         let spec = self.image_overrides.get(asset_id);
                         let hidden = spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
                         let source = image_source_caption(blocks, idx);
-                        let consumed_caption = matches!(source, Some(Caption::Paired(_)));
+                        let consumed_caption =
+                            !hidden && matches!(source, Some(Caption::Paired(_)));
                         let printed = match spec {
                             Some(s) => s.resolve_caption(source),
                             None => source,
@@ -684,9 +1022,8 @@ pub(super) fn collect_content_warnings(
                             let (_, overflows) =
                                 plate_frame_mm_with_caption(self.layout, s.plate_fit, Some(&plain));
                             if overflows && self.warned_plate_captions.insert(asset_id.clone()) {
-                                self.warnings.push(format!(
-                                    "plate caption for '{}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim",
-                                    asset_id.0
+                                self.warnings.push(StructuredWarning::plate_caption_long(
+                                    asset_id.0.clone(),
                                 ));
                             }
                         }
@@ -694,9 +1031,10 @@ pub(super) fn collect_content_warnings(
                             && let Some(reason) = self.bad_assets.get(asset_id)
                             && self.warned_bad.insert(asset_id.clone())
                         {
-                            self.warnings.push(format!(
-                                "unreadable image '{}' in '{}' ({reason}); skipped with placeholder; replace asset or set placement to 'hidden'",
-                                asset_id.0, node_title
+                            self.warnings.push(StructuredWarning::unreadable_image(
+                                asset_id.0.clone(),
+                                node_title.to_string(),
+                                reason,
                             ));
                         }
                         if let Some(asset) = self.work.assets.get(asset_id)
@@ -707,10 +1045,10 @@ pub(super) fn collect_content_warnings(
                                 || spec.brightness.abs() > 1e-3)
                             && self.warned_svgs.insert(asset_id.clone())
                         {
-                            self.warnings.push(format!(
-                                "vector SVG '{}' ignores grayscale/levels raster settings and will print in its original SVG colors",
-                                asset_id.0
-                            ));
+                            self.warnings
+                                .push(StructuredWarning::svg_ignores_raster_settings(
+                                    asset_id.0.clone(),
+                                ));
                         }
                         idx += if consumed_caption { 2 } else { 1 };
                         continue;
@@ -805,48 +1143,41 @@ pub(super) fn collect_content_warnings(
 
     let mut out = scan.warnings;
     if skipped_cursive_drop_cap {
-        out.push(
-            "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment"
-                .into(),
-        );
+        out.push(StructuredWarning::drop_cap_cursive_skipped());
     }
 
     let eff_lang = work.effective_language().unwrap_or("");
     if is_rtl_language(eff_lang) && layout.text_direction == TextDirection::Ltr {
-        out.push(format!(
-            "book language '{eff_lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
+        out.push(StructuredWarning::book_rtl_text_direction_mismatch(
+            eff_lang.to_string(),
         ));
     } else if layout.text_direction == TextDirection::Ltr
         && scan.rtl_letters >= 50
         && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
     {
-        out.push(format!(
-            "body text is predominantly right-to-left script ({} RTL vs {} LTR letters), but text_direction is 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding",
-            scan.rtl_letters, scan.ltr_letters
+        out.push(StructuredWarning::body_script_direction_mismatch(
+            true,
+            scan.rtl_letters,
+            scan.ltr_letters,
         ));
     } else if layout.text_direction == TextDirection::Rtl
         && scan.ltr_letters >= 50
         && scan.ltr_letters > scan.rtl_letters.saturating_mul(4)
     {
-        out.push(format!(
-            "text_direction is 'rtl', but body text is predominantly left-to-right script ({} LTR vs {} RTL letters); punctuation and alignment may misbehave",
-            scan.ltr_letters, scan.rtl_letters
+        out.push(StructuredWarning::body_script_direction_mismatch(
+            false,
+            scan.rtl_letters,
+            scan.ltr_letters,
         ));
     }
 
     if layout.text_direction == TextDirection::Rtl && layout.page_direction == PageDirection::Ltr {
-        out.push(
-            "text_direction is 'rtl' while page_direction is 'ltr' (left-bound); RTL books normally use right-bound pages (page_direction: 'rtl')"
-                .into(),
-        );
+        out.push(StructuredWarning::text_page_direction_mismatch(true));
     } else if layout.text_direction == TextDirection::Ltr
         && layout.page_direction == PageDirection::Rtl
         && !is_cjk_traditionally_vertical_language(eff_lang)
     {
-        out.push(
-            "text_direction is 'ltr' while page_direction is 'rtl' (right-bound); verify this binding direction is intentional"
-                .into(),
-        );
+        out.push(StructuredWarning::text_page_direction_mismatch(false));
     }
     if is_cjk_traditionally_vertical_language(eff_lang)
         && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
@@ -854,18 +1185,20 @@ pub(super) fn collect_content_warnings(
         && layout.page_direction == PageDirection::Ltr
         && layout.text_direction == TextDirection::Ltr
     {
-        out.push(format!(
-            "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
+        out.push(StructuredWarning::book_cjk_default_ltr(
+            eff_lang.to_string(),
         ));
     }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
-        out.push(format!(
-            "font family '{body_family}' has no bold face loaded; bold text will render in regular weight or fall back to another font"
+        out.push(StructuredWarning::font_missing_style_face(
+            body_family.to_string(),
+            false,
         ));
     }
     if has_body_family && scan.uses_italic && !fonts.family_has_italic(body_family) {
-        out.push(format!(
-            "font family '{body_family}' has no italic face loaded; italic text will render in regular style or fall back to another font"
+        out.push(StructuredWarning::font_missing_style_face(
+            body_family.to_string(),
+            true,
         ));
     }
     if let Some(warning) = scan.missing_glyphs.into_warning() {

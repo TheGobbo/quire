@@ -1044,6 +1044,7 @@
   "toast.importedChapters.other": "« {title} » importé ({count} chapitres)",
   "toast.loadedArchive": "« {title} » chargé",
   "toast.exportedArchive": "{filename} exporté",
+  "toast.exportedArchiveWithWarning": "{filename} exporté. {note}",
   "toast.restoredDraft": "Brouillon navigateur « {title} » restauré",
   "toast.sheetJump": "{title} · p. {page} (Feuille {sheet}, {side})",
   "toast.sheetJumpOmitted": "{title} · p. {page} est sur {omittedSide} (omis en {mode}) ; affichage de la feuille {sheet}, {shownSide}",
@@ -1816,5 +1817,7 @@
   "warn.unassignedChapters.one": "{count} chapitre n'est affecté à aucun livre physique.",
   "warn.unassignedChapters.other": "{count} chapitres ne sont affectés à aucun livre physique.",
   "warn.nudgeSamePageSkipped.one": "Les chapitres sur la même page ont conservé {after} fin courte (auparavant {before}) ; les ajustements ont été ignorés pour ne pas décaler les chapitres suivants.",
-  "warn.nudgeSamePageSkipped.other": "Les chapitres sur la même page ont conservé {after} fins courtes (auparavant {before}) ; les ajustements ont été ignorés pour ne pas décaler les chapitres suivants."
+  "warn.nudgeSamePageSkipped.other": "Les chapitres sur la même page ont conservé {after} fins courtes (auparavant {before}) ; les ajustements ont été ignorés pour ne pas décaler les chapitres suivants.",
+  "warn.systemFontNotEmbeddedRestricted": "La police système « {font} » a des droits d'incorporation restreints et n'a pas été incluse ; les appareils sans cette police se rabattront sur une autre.",
+  "warn.systemFontNotEmbeddedTooLarge": "La police système « {font} » n'a pas pu être incluse sans dépasser la limite de taille de l'archive ; les appareils sans cette police se rabattront sur une autre."
 }

@@ -410,6 +410,7 @@ describe('humanizeError', () => {
       "caption_override on image 'fig-1.png' exceeds maximum length of 500 characters (got 600)",
       'Caption_override exceeds maximum length of 500 characters (got 600)',
       'image caption exceeds maximum length of 500 characters (got 600)',
+      "image caption on image 'fig-1.png' exceeds maximum length of 500 characters (got 600)",
       'caption exceeds maximum length of 500 characters (got 600)',
       "invalid argument 'patch.caption_override': exceeds maximum length of 500 characters (got 600)",
     ];
@@ -839,6 +840,29 @@ describe('formatSmartTypographyToast', () => {
         tr.t('warn.editHiddenImageCaption', { id: "author's-map.png" }),
       );
       expect(locWarn).not.toBe(enWarn);
+    }
+  });
+
+  it('formats system_font_not_embedded structured warnings across all 5 locales', () => {
+    for (const reason of ['restricted_license', 'too_large'] as const) {
+      const sw = {
+        code: 'general' as const,
+        message: 'fallback raw message',
+        detail: {
+          kind: 'system_font_not_embedded' as const,
+          family: 'Proprietary Serif',
+          reason,
+        },
+      };
+      const enOut = formatStructuredWarning(sw, en);
+      expect(enOut).toContain('Proprietary Serif');
+      expect(enOut).not.toContain('fallback raw message');
+      for (const { code, tr } of NON_ENGLISH) {
+        const loc = formatStructuredWarning(sw, tr);
+        expect(loc, `${code} (${reason})`).toContain('Proprietary Serif');
+        expect(loc, `${code} (${reason})`).not.toBe(enOut);
+        expectCleanTranslated(code, loc);
+      }
     }
   });
 });

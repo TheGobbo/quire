@@ -799,4 +799,46 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     handle.dispose();
   });
+
+  it('surfaces a warning toast when archive export omits a restricted native system font', async () => {
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      exportProjectArchiveWithReport: vi.fn(async () => ({
+        bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+        warnings: [
+          "system font 'Locked Serif' has restricted embedding permissions and was not embedded in this .quire archive",
+        ],
+        structured_warnings: [
+          {
+            code: 'general' as const,
+            message:
+              "system font 'Locked Serif' has restricted embedding permissions and was not embedded in this .quire archive",
+            detail: {
+              kind: 'system_font_not_embedded' as const,
+              family: 'Locked Serif',
+              reason: 'restricted_license' as const,
+            },
+          },
+        ],
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    await store.getState().exportArchive();
+
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    const toast = store.getState().toasts.at(-1);
+    expect(toast?.tone).toBe('warn');
+    expect(toast?.message).toContain('Locked Serif');
+    expect(toast?.message).toContain('restricted embedding permissions');
+    handle.dispose();
+  });
 });

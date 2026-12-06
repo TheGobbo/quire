@@ -2212,23 +2212,8 @@ fn has_visible_inlines(inlines: &[Inline]) -> bool {
     })
 }
 
-/// Whether the text shows any glyph. Whitespace and the format characters that carry no glyph
-/// (zero-width spaces and joiners, bidi marks, embeddings and isolates, the word joiner, the
-/// soft hyphen, and the BOM) do not count, so a stray `&#8206;` between table rows is not prose.
 fn has_visible_text(s: &str) -> bool {
-    s.chars().any(|c| {
-        !c.is_whitespace()
-            && !matches!(
-                c,
-                '\u{00AD}'
-                    | '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2060}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-    })
+    quire_core::model::has_visible_text(s)
 }
 
 fn capture_doc_meta(e: &BytesStart<'_>, meta: &mut XhtmlDocMeta) {

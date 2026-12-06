@@ -268,7 +268,17 @@ fn load_font_if_exists(reg: &mut FontRegistry, path: &str) -> usize {
     if p.exists()
         && let Ok(bytes) = fs::read(p)
     {
-        reg.add_font_bytes(bytes)
+        let fname = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("system-font.ttf");
+        // Liberation Serif is bundled in every Quire runtime (Native and Browser WASM), so treat
+        // system Liberation Serif files as bundled (never re-embedded into `.quire` archives).
+        if fname.to_ascii_lowercase().starts_with("liberationserif") {
+            reg.add_font_bytes(bytes)
+        } else {
+            reg.add_system_font_bytes(fname, bytes)
+        }
     } else {
         0
     }

@@ -15,14 +15,14 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, analyze_document, classify_warnings, detect_line_overflows,
+    BookDiagnostics, StructuredWarning, analyze_document, classify_warning, detect_line_overflows,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work};
 
 pub use fonts::{
-    ExtractedFontFile, FontRegistry, FontZipExtraction, extract_fonts_from_zip, font_family_names,
-    has_sfnt_fvar_table, is_zip_bytes,
+    ExtractedFontFile, FontRegistry, FontZipExtraction, SystemFontEntry, extract_fonts_from_zip,
+    font_face_embedding_permitted, font_family_names, has_sfnt_fvar_table, is_zip_bytes,
 };
 use fonts::{QuireWorld, collect_content_warnings, collect_divider_warnings};
 pub use markup::{PreparedAsset, generate_typst_source};
@@ -216,6 +216,20 @@ pub fn compile_book(
     )
 }
 
+fn remap_keep_with_next_indices(
+    indices: &BTreeSet<usize>,
+    slice_start_idx: usize,
+    window_len: usize,
+) -> BTreeSet<usize> {
+    indices
+        .iter()
+        .filter_map(|&idx| {
+            let rel = idx.checked_sub(slice_start_idx)?;
+            (rel < window_len).then_some(rel)
+        })
+        .collect()
+}
+
 /// Fast single-chapter sliding-window preview starting at 0-based `page_offset`
 /// and honoring the caller's `MemoryProfile` cache policy.
 #[allow(clippy::too_many_arguments)]
@@ -239,7 +253,7 @@ pub fn preview_chapter_window(
     let mut preview_layout = book.layout.clone();
     preview_layout.include_title_page = false;
 
-    let preview_book = PhysicalBook {
+    let mut preview_book = PhysicalBook {
         id: book.id,
         title: book.title.clone(),
         subtitle: book.subtitle.clone(),
@@ -355,6 +369,14 @@ pub fn preview_chapter_window(
             (None, false, 0, 0, None)
         };
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
+    // Remap `keep_with_next_blocks` indices into the sliced preview window so a shifted
+    // window keeps the intended block sticky rather than hitting an unrelated earlier block.
+    if was_truncated
+        && let Some(indices) = preview_book.layout.keep_with_next_blocks.get_mut(&node.id)
+    {
+        *indices =
+            remap_keep_with_next_indices(indices, slice_start_idx, effective_node.blocks.len());
+    }
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
@@ -378,7 +400,7 @@ pub fn preview_chapter_window(
     );
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let mut warnings = collect_content_warnings(
+    let mut structured_warnings = collect_content_warnings(
         work,
         &preview_book,
         &[effective_node],
@@ -389,24 +411,24 @@ pub fn preview_chapter_window(
     );
     if was_truncated {
         if slice_start_idx == 0 {
-            warnings.push(format!(
+            structured_warnings.push(StructuredWarning::general(format!(
                 "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
                 effective_node.blocks.len()
-            ));
+            )));
         } else {
-            warnings.push(format!(
+            structured_warnings.push(StructuredWarning::general(format!(
                 "chapter exceeded preview budget and is showing a window of {} blocks starting at block {} (around page {})",
                 effective_node.blocks.len(),
                 slice_start_idx + 1,
                 approx_page_base + 1,
-            ));
+            )));
         }
     }
     let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
         let msg = w.message.to_string();
         if seen_typst_warnings.insert(msg.clone()) {
-            warnings.push(msg);
+            structured_warnings.push(classify_warning(&msg));
         }
     }
     let document = match warned.output {
@@ -422,7 +444,7 @@ pub fn preview_chapter_window(
         }
     };
 
-    detect_line_overflows(&document, &preview_book.layout, &mut warnings);
+    detect_line_overflows(&document, &preview_book.layout, &mut structured_warnings);
 
     let slice_pages = document.pages().len();
     let total_chapter_pages = stable_total_est
@@ -478,7 +500,10 @@ pub fn preview_chapter_window(
     memory_profile.evict_typst_cache();
     let (svgs, pdf_bytes, rendered_pages) = res?;
 
-    let structured_warnings = classify_warnings(&warnings);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     Ok(ChapterPreview {
         node_id: node.id,
@@ -565,13 +590,13 @@ pub fn preview_divider_page(
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let mut warnings =
+    let mut structured_warnings =
         collect_divider_warnings(&preview_book.layout, container, fonts, &bad_assets);
     let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
         let msg = w.message.to_string();
         if seen_typst_warnings.insert(msg.clone()) {
-            warnings.push(msg);
+            structured_warnings.push(classify_warning(&msg));
         }
     }
     let document = match warned.output {
@@ -625,7 +650,10 @@ pub fn preview_divider_page(
     memory_profile.evict_typst_cache();
     let (svgs, pdf_bytes, rendered_pages) = res?;
 
-    let structured_warnings = classify_warnings(&warnings);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     Ok(ChapterPreview {
         node_id: container.id,
@@ -774,7 +802,7 @@ pub fn compile_document_with_options(
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
-    let mut warnings = collect_content_warnings(
+    let mut structured_warnings = collect_content_warnings(
         work,
         book,
         &nodes,
@@ -787,7 +815,7 @@ pub fn compile_document_with_options(
     for w in warned.warnings {
         let msg = w.message.to_string();
         if seen_typst_warnings.insert(msg.clone()) {
-            warnings.push(msg);
+            structured_warnings.push(classify_warning(&msg));
         }
     }
 
@@ -819,6 +847,10 @@ pub fn compile_document_with_options(
         });
     }
 
+    let initial_messages: Vec<String> = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
     let diagnostics = analyze_document(
         &document,
         book,
@@ -829,9 +861,9 @@ pub fn compile_document_with_options(
         continued_containers,
         image_overrides,
         imposition,
-        warnings.clone(),
+        structured_warnings,
     );
-    Ok((document, diagnostics, warnings))
+    Ok((document, diagnostics, initial_messages))
 }
 
 fn block_text_bytes(block: &crate::model::Block) -> usize {
@@ -1557,5 +1589,139 @@ mod tests {
         assert_eq!(font_family_names(&bold), vec!["Liberation Serif"]);
         assert!(font_family_names(&[]).is_empty());
         assert!(font_family_names(b"not a valid font").is_empty());
+    }
+
+    #[test]
+    fn shifted_preview_remaps_keep_with_next_indices_into_preview_window() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let mut fonts = FontRegistry::new();
+        assert!(fonts.add_font_bytes(regular) > 0);
+        let library = new_library();
+
+        // Build a >500-block chapter that exceeds `MAX_PREVIEW_BLOCKS` so `preview_chapter_window`
+        // slices a shifted window (`was_truncated == true && slice_start_idx > 0`).
+        let filler = "Bookbinding typography aligns baseline grids across recto and verso spreads with calm editorial proportion. ".repeat(3);
+        let mut blocks = Vec::new();
+        for i in 0..550 {
+            if i == 120 {
+                blocks.push(Block::Heading {
+                    level: 2,
+                    content: vec![Inline::Text("Shifted Window Anchor Heading".into())],
+                    align: None,
+                });
+            } else {
+                blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                    "Block {i:03}: {filler}"
+                ))]));
+            }
+        }
+        let work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: crate::model::NodeKind::Chapter,
+                title: "Long Chapter".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        // Baseline shifted preview with NO keep_with_next pins.
+        let baseline = preview_chapter_window(
+            &work,
+            &book,
+            &work.tree[0],
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            4,
+            25,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+        )
+        .expect("baseline shifted preview");
+        assert!(
+            baseline.truncated && baseline.page_offset > 0,
+            "test setup must exercise a shifted truncated window: offset={}, truncated={}",
+            baseline.page_offset,
+            baseline.truncated
+        );
+        let start_block_1based: usize = baseline
+            .warnings
+            .iter()
+            .find_map(|w| {
+                let after = w.split("starting at block ").nth(1)?;
+                let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse().ok()
+            })
+            .expect("parse shifted window start block");
+        let slice_start = start_block_1based - 1;
+        assert!(
+            slice_start > 2 && slice_start < 500,
+            "expected shifted slice_start inside chapter, got {slice_start}"
+        );
+
+        // Pinning blocks BEFORE the window (0..25) must leave the shifted preview SVG
+        // byte-for-byte identical to the baseline. Without remapping, indices 0..25 would
+        // stick blocks inside the shifted window together and alter the rendered pages.
+        let mut book_out_of_window = book.clone();
+        let before_pins: BTreeSet<usize> = (0..25).chain(std::iter::once(549)).collect();
+        book_out_of_window
+            .layout
+            .keep_with_next_blocks
+            .insert(NodeId(1), before_pins);
+        let preview_out_of_window = preview_chapter_window(
+            &work,
+            &book_out_of_window,
+            &work.tree[0],
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            4,
+            25,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+        )
+        .expect("shifted preview with out-of-window pins");
+        assert_eq!(
+            preview_out_of_window.svgs, baseline.svgs,
+            "out-of-window keep_with_next pins must not affect the shifted preview window"
+        );
+
+        // Conversely, pinning blocks INSIDE the shifted window (`slice_start..slice_start+25`)
+        // MUST alter the live `preview_chapter_window` SVG output (proving the production window
+        // remaps those indices down into `0..window_len` instead of missing them as out-of-range).
+        let mut book_in_window = book.clone();
+        let in_window_pins: BTreeSet<usize> = (slice_start..slice_start + 25).collect();
+        book_in_window
+            .layout
+            .keep_with_next_blocks
+            .insert(NodeId(1), in_window_pins);
+        let preview_in_window = preview_chapter_window(
+            &work,
+            &book_in_window,
+            &work.tree[0],
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            4,
+            25,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+        )
+        .expect("shifted preview with in-window pins");
+        assert_ne!(
+            preview_in_window.svgs, baseline.svgs,
+            "in-window keep_with_next pins must remap into the shifted window and change layout"
+        );
+
+        // Direct invariant check on `remap_keep_with_next_indices`.
+        let target_block = slice_start + 5;
+        let remapped =
+            remap_keep_with_next_indices(&BTreeSet::from([1, target_block, 549]), slice_start, 25);
+        assert_eq!(remapped, BTreeSet::from([5]));
     }
 }

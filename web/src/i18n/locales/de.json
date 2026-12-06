@@ -1044,6 +1044,7 @@
   "toast.importedChapters.other": "„{title}“ importiert ({count} Kapitel)",
   "toast.loadedArchive": "„{title}“ geladen",
   "toast.exportedArchive": "{filename} exportiert",
+  "toast.exportedArchiveWithWarning": "{filename} exportiert. {note}",
   "toast.restoredDraft": "Browser-Entwurf „{title}“ wiederhergestellt",
   "toast.sheetJump": "{title} · S. {page} (Bogen {sheet}, {side})",
   "toast.sheetJumpOmitted": "{title} · S. {page} liegt auf {omittedSide} (im Modus {mode} ausgelassen); zeige Bogen {sheet}, {shownSide}",
@@ -1816,5 +1817,7 @@
   "warn.unassignedChapters.one": "{count} Kapitel ist keinem physischen Buch zugewiesen.",
   "warn.unassignedChapters.other": "{count} Kapitel sind keinem physischen Buch zugewiesen.",
   "warn.nudgeSamePageSkipped.one": "Kapitelstarts auf derselben Seite ließen {after} kurze Endseite übrig (zuvor {before}); Anpassungen wurden übersprungen, um spätere Kapitel nicht umzubrechen.",
-  "warn.nudgeSamePageSkipped.other": "Kapitelstarts auf derselben Seite ließen {after} kurze Endseiten übrig (zuvor {before}); Anpassungen wurden übersprungen, um spätere Kapitel nicht umzubrechen."
+  "warn.nudgeSamePageSkipped.other": "Kapitelstarts auf derselben Seite ließen {after} kurze Endseiten übrig (zuvor {before}); Anpassungen wurden übersprungen, um spätere Kapitel nicht umzubrechen.",
+  "warn.systemFontNotEmbeddedRestricted": "Die Systemschrift „{font}“ hat eingeschränkte Einbettungsrechte und wurde nicht eingebettet; Geräte ohne diese Schrift weichen auf eine andere aus.",
+  "warn.systemFontNotEmbeddedTooLarge": "Die Systemschrift „{font}“ konnte nicht eingebettet werden, ohne die Archivgrößenbegrenzung zu überschreiten; Geräte ohne diese Schrift weichen auf eine andere aus."
 }

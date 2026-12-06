@@ -13,6 +13,7 @@ import {
   type ChapterPreview,
   type ChapterView,
   type EditBlockResult,
+  type ExportedArchive,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -537,6 +538,11 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   exportProjectArchive(): Promise<Uint8Array> {
     return this.call('exportProjectArchive');
+  }
+
+  async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
+    const bytes = await this.exportProjectArchive();
+    return { bytes, warnings: [], structured_warnings: [] };
   }
 
   loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {

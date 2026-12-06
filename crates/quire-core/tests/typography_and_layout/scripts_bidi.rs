@@ -850,4 +850,78 @@ fn stress_run_regressions_recto_parity_warnings_arabic_dropcap_hebrew_and_delta_
         !rtl_latin_src.contains("#quire-dropcap("),
         "RTL book opening with Latin word must skip drop_cap:\n{rtl_latin_src}"
     );
+
+    // L-6: Pin live RTL-body-in-LTR and LTR-body-in-RTL structured warning direction flags so
+    // `WarningDetail::BodyScriptDirectionMismatch { rtl_text, .. }` can never invert silently.
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::session::TypographyPatch;
+
+    let hebrew_work = Work {
+        metadata: WorkMetadata {
+            title: "Hebrew Body".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "פרק א".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "שלום עולם זהו טקסט עברי ארוך למדי לצורך בדיקת כיוון הטקסט והפריסה בספר. "
+                    .repeat(4),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut s_rtl_in_ltr = common::make_session(hebrew_work, true).unwrap();
+    let diag_rtl_in_ltr = s_rtl_in_ltr.compile_and_inspect(1).unwrap();
+    assert!(
+        diag_rtl_in_ltr.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::BodyScriptDirectionMismatch { rtl_text: true, .. })
+        )),
+        "RTL body in LTR layout must emit BodyScriptDirectionMismatch(rtl_text: true): {:?}",
+        diag_rtl_in_ltr.structured_warnings
+    );
+
+    let latin_work = Work {
+        metadata: WorkMetadata {
+            title: "Latin Body".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "This is a predominantly left-to-right Latin body paragraph for direction verification. "
+                    .repeat(4),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let mut s_ltr_in_rtl = common::make_session(latin_work, true).unwrap();
+    s_ltr_in_rtl
+        .set_typography(
+            1,
+            TypographyPatch {
+                text_direction: Some(TextDirection::Rtl),
+                page_direction: Some(PageDirection::Rtl),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let diag_ltr_in_rtl = s_ltr_in_rtl.compile_and_inspect(1).unwrap();
+    assert!(
+        diag_ltr_in_rtl.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text: false,
+                ..
+            })
+        )),
+        "LTR body in RTL layout must emit BodyScriptDirectionMismatch(rtl_text: false): {:?}",
+        diag_ltr_in_rtl.structured_warnings
+    );
 }

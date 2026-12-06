@@ -1926,6 +1926,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "ts-rs",
+ "ttf-parser",
  "typst",
  "typst-layout",
  "typst-pdf",

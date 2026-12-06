@@ -11,8 +11,9 @@ use crate::images::{
     inspect_layout_artwork, inspect_referenced_images,
 };
 use crate::impose::{
-    ImpositionSpec, SignaturePlan, creep_excessive_warning, imposition_plan_warnings,
-    parse_page_range, plan_signatures_for_document, sheet_orientation_mismatch_warning,
+    ImpositionSpec, SignaturePlan, creep_excessive_structured_warning,
+    imposition_plan_structured_warnings, parse_page_range_structured, plan_signatures_for_document,
+    sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
     AssetId, AssetStore, Block, ChapterStart, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -21,8 +22,8 @@ use crate::model::{
 use crate::structure::estimate_spine_thickness_mm;
 
 pub use crate::warning_classify::{
-    OverflowSide, PageRangeErrorKind, StructuredWarning, WarningCode, WarningDetail,
-    classify_warning, classify_warnings,
+    OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason, WarningCode,
+    WarningDetail, classify_warning, classify_warnings,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,10 +134,10 @@ pub struct BookDiagnostics {
 }
 
 impl BookDiagnostics {
-    /// Appends a warning to both `warnings` and `structured_warnings` so the two lists never diverge.
-    pub fn push_warning(&mut self, message: String) {
-        let structured = classify_warning(&message);
-        self.warnings.push(message);
+    /// Appends a pre-structured warning to both `warnings` and `structured_warnings` directly
+    /// without re-parsing its English prose.
+    pub(crate) fn push_structured_warning(&mut self, structured: StructuredWarning) {
+        self.warnings.push(structured.message.clone());
         self.structured_warnings.push(structured);
     }
 }
@@ -155,7 +156,7 @@ pub fn analyze_document(
     continued_containers: &BTreeSet<NodeId>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     imposition: &ImpositionSpec,
-    initial_warnings: Vec<String>,
+    initial_warnings: Vec<StructuredWarning>,
 ) -> BookDiagnostics {
     let total_pages = document.pages().len();
     let label =
@@ -376,25 +377,27 @@ pub fn analyze_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
-    let mut warnings = initial_warnings;
+    let mut structured_warnings = initial_warnings;
     if let Some(ref raw_range) = imposition.page_range
         && !raw_range.trim().is_empty()
-        && let Err(err) = parse_page_range(raw_range, total_pages)
+        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
     {
-        warnings.push(err);
+        structured_warnings.push(warn);
     }
-    warnings.extend(imposition_plan_warnings(total_pages, imposition));
-    warnings.extend(sheet_orientation_mismatch_warning(
+    structured_warnings.extend(imposition_plan_structured_warnings(total_pages, imposition));
+    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
         imposition,
         Some((book.layout.trim_width_mm, book.layout.trim_height_mm)),
         true,
     ));
     if estimated_spine_mm > 40.0 {
-        warnings.push(format!(
-            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes"
+        structured_warnings.push(StructuredWarning::spine_thick(
+            estimated_spine_mm,
+            40.0,
+            false,
         ));
     }
-    warnings.extend(creep_excessive_warning(
+    structured_warnings.extend(creep_excessive_structured_warning(
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
@@ -402,18 +405,21 @@ pub fn analyze_document(
     ));
     let min_safe_gutter_mm = (estimated_spine_mm * 0.35 + 4.0).max(8.0);
     if book.layout.margin_inner_mm < min_safe_gutter_mm {
-        warnings.push(format!(
-            "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
-            book.layout.margin_inner_mm, estimated_spine_mm, min_safe_gutter_mm
+        structured_warnings.push(StructuredWarning::inner_gutter_narrow(
+            book.layout.margin_inner_mm,
+            estimated_spine_mm,
+            min_safe_gutter_mm,
         ));
     }
     if book.layout.margin_outer_mm < 5.0
         || book.layout.margin_top_mm < 5.0
         || book.layout.margin_bottom_mm < 5.0
     {
-        warnings.push(format!(
-            "outer/top/bottom margins ({:.1}/{:.1}/{:.1} mm) are below 5.0 mm; text may reach the trim edge or unprintable printer dead zone",
-            book.layout.margin_outer_mm, book.layout.margin_top_mm, book.layout.margin_bottom_mm
+        structured_warnings.push(StructuredWarning::outer_margins_narrow(
+            book.layout.margin_outer_mm,
+            book.layout.margin_top_mm,
+            book.layout.margin_bottom_mm,
+            5.0,
         ));
     }
     let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
@@ -421,24 +427,28 @@ pub fn analyze_document(
         && (book.layout.trim_width_mm > cell_avail_w + 0.2
             || book.layout.trim_height_mm > cell_avail_h + 0.2)
     {
-        let cell_desc = imposition.format.layout().cell_desc_long;
-        warnings.push(format!(
-            "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
+        structured_warnings.push(StructuredWarning::pages_scaled_down_layout(
             book.layout.trim_width_mm,
             book.layout.trim_height_mm,
+            cell_avail_w,
+            cell_avail_h,
+            imposition.format,
         ));
     }
     for node in nodes {
         let low = node.title.trim().to_ascii_lowercase();
         if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {
-            warnings.push(format!(
-                "node {} ('{}') appears to contain static page numbers from the source edition that will not match newly typeset pages; exclude it or update entries manually",
-                node.id.0, node.title
+            structured_warnings.push(StructuredWarning::static_index_pages(
+                node.id.0,
+                node.title.clone(),
             ));
         }
     }
-    detect_line_overflows(document, &book.layout, &mut warnings);
-    let structured_warnings = classify_warnings(&warnings);
+    detect_line_overflows(document, &book.layout, &mut structured_warnings);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     BookDiagnostics {
         total_pages,
@@ -456,12 +466,12 @@ pub fn analyze_document(
     }
 }
 
-/// Returns a pre-impose oversize warning if the largest page in `pdf_info`, turned by
+/// Returns a structured pre-impose oversize warning if the largest page in `pdf_info`, turned by
 /// `source_rotation`, exceeds the configured imposition sheet cell under `ScalingMode::Original`.
-pub fn pdf_oversize_warning(
+pub(crate) fn pdf_oversize_structured_warning(
     pdf_info: &PdfSourceInfo,
     imposition: &ImpositionSpec,
-) -> Option<String> {
+) -> Option<StructuredWarning> {
     if imposition.scaling_mode != crate::impose::ScalingMode::Original {
         return None;
     }
@@ -473,9 +483,12 @@ pub fn pdf_oversize_warning(
     if max_w <= cell_avail_w + 0.2 && max_h <= cell_avail_h + 0.2 {
         return None;
     }
-    let cell_desc = imposition.format.layout().cell_desc_long;
-    Some(format!(
-        "PDF page size ({max_w:.1}×{max_h:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1"
+    Some(StructuredWarning::pages_scaled_down_pdf(
+        max_w,
+        max_h,
+        cell_avail_w,
+        cell_avail_h,
+        imposition.format,
     ))
 }
 
@@ -502,28 +515,33 @@ pub fn analyze_pdf_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
-    let mut warnings = import_warnings.to_vec();
+    let mut structured_warnings = classify_warnings(import_warnings);
     if let Some(ref raw_range) = imposition.page_range
         && !raw_range.trim().is_empty()
-        && let Err(err) = parse_page_range(raw_range, total_pages)
+        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
     {
-        warnings.push(err);
+        structured_warnings.push(warn);
     }
-    warnings.extend(imposition_plan_warnings(total_pages, imposition));
-    warnings.extend(sheet_orientation_mismatch_warning(
+    structured_warnings.extend(imposition_plan_structured_warnings(total_pages, imposition));
+    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
         imposition,
         Some((pdf_info.page_width_mm, pdf_info.page_height_mm)),
         false,
     ));
     if estimated_spine_mm > 40.0 {
-        warnings.push(format!(
-            "estimated spine thickness ({estimated_spine_mm:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes"
+        structured_warnings.push(StructuredWarning::spine_thick(
+            estimated_spine_mm,
+            40.0,
+            true,
         ));
     }
-    if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
-        warnings.push(w);
+    if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
+        structured_warnings.push(w);
     }
-    let structured_warnings = classify_warnings(&warnings);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     BookDiagnostics {
         total_pages,
@@ -591,12 +609,12 @@ pub fn refresh_imposition_diagnostics(
 
     if let Some(ref raw_range) = imposition.page_range
         && !raw_range.trim().is_empty()
-        && let Err(err) = parse_page_range(raw_range, total_pages)
+        && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
     {
-        diag.push_warning(err);
+        diag.push_structured_warning(warn);
     }
-    for w in imposition_plan_warnings(total_pages, imposition) {
-        diag.push_warning(w);
+    for w in imposition_plan_structured_warnings(total_pages, imposition) {
+        diag.push_structured_warning(w);
     }
     let orientation_source = match pdf_source {
         Some(pdf_info) => (
@@ -605,45 +623,41 @@ pub fn refresh_imposition_diagnostics(
         ),
         None => (Some((layout.trim_width_mm, layout.trim_height_mm)), true),
     };
-    if let Some(w) =
-        sheet_orientation_mismatch_warning(imposition, orientation_source.0, orientation_source.1)
-    {
-        diag.push_warning(w);
+    if let Some(w) = sheet_orientation_mismatch_structured_warning(
+        imposition,
+        orientation_source.0,
+        orientation_source.1,
+    ) {
+        diag.push_structured_warning(w);
     }
 
     if diag.estimated_spine_mm > 40.0 {
-        let msg = if pdf_source.is_some() {
-            format!(
-                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; use a page range to bind in smaller volumes",
-                diag.estimated_spine_mm
-            )
-        } else {
-            format!(
-                "estimated spine thickness ({:.1} mm) exceeds 40 mm hand-binding comfort limit; consider splitting into smaller physical volumes",
-                diag.estimated_spine_mm
-            )
-        };
-        diag.push_warning(msg);
+        diag.push_structured_warning(StructuredWarning::spine_thick(
+            diag.estimated_spine_mm,
+            40.0,
+            pdf_source.is_some(),
+        ));
     }
 
     if let Some(pdf_info) = pdf_source {
-        if let Some(w) = pdf_oversize_warning(pdf_info, imposition) {
-            diag.push_warning(w);
+        if let Some(w) = pdf_oversize_structured_warning(pdf_info, imposition) {
+            diag.push_structured_warning(w);
         }
     } else {
-        if let Some(w) = creep_excessive_warning(
+        if let Some(w) = creep_excessive_structured_warning(
             imposition,
             paper_caliper_mm,
             &diag.signature_plan,
             layout.margin_inner_mm,
         ) {
-            diag.push_warning(w);
+            diag.push_structured_warning(w);
         }
         let min_safe_gutter_mm = (diag.estimated_spine_mm * 0.35 + 4.0).max(8.0);
         if layout.margin_inner_mm < min_safe_gutter_mm {
-            diag.push_warning(format!(
-                "inner gutter margin ({:.1} mm) is narrow for a {:.1} mm spine (>= {:.1} mm recommended so text stays legible near the fold)",
-                layout.margin_inner_mm, diag.estimated_spine_mm, min_safe_gutter_mm
+            diag.push_structured_warning(StructuredWarning::inner_gutter_narrow(
+                layout.margin_inner_mm,
+                diag.estimated_spine_mm,
+                min_safe_gutter_mm,
             ));
         }
         let (cell_avail_w, cell_avail_h) = imposition.cell_available_mm();
@@ -651,10 +665,12 @@ pub fn refresh_imposition_diagnostics(
             && (layout.trim_width_mm > cell_avail_w + 0.2
                 || layout.trim_height_mm > cell_avail_h + 0.2)
         {
-            let cell_desc = imposition.format.layout().cell_desc_long;
-            diag.push_warning(format!(
-                "trim size ({:.1}×{:.1} mm) exceeds {cell_desc} ({cell_avail_w:.1}×{cell_avail_h:.1} mm); imposition will scale pages down instead of printing 1:1",
-                layout.trim_width_mm, layout.trim_height_mm,
+            diag.push_structured_warning(StructuredWarning::pages_scaled_down_layout(
+                layout.trim_width_mm,
+                layout.trim_height_mm,
+                cell_avail_w,
+                cell_avail_h,
+                imposition.format,
             ));
         }
     }
@@ -688,7 +704,7 @@ fn page_horizontal_margins_pt(page_num: usize, layout: &LayoutSpec) -> (f64, f64
 pub(crate) fn detect_line_overflows(
     document: &PagedDocument,
     layout: &LayoutSpec,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<StructuredWarning>,
 ) {
     let min_y = layout.margin_top_mm * MM_TO_PT - 1.5;
     let max_y = (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT + 3.0;
@@ -706,14 +722,12 @@ pub(crate) fn detect_line_overflows(
             if line.max_x > allowed_max_x {
                 if reported < MAX_REPORTED {
                     let over_mm = (line.max_x - (trim_w_pt - right_margin_pt)) / MM_TO_PT;
-                    let clipped = if line.max_x > trim_w_pt {
-                        " (clipped past trim edge)"
-                    } else {
-                        ""
-                    };
-                    warnings.push(format!(
-                        "page {page_num}: line overflows right margin by {over_mm:.1} mm{clipped}: \"{}\"",
-                        truncate_snippet(&line.text, 48)
+                    warnings.push(StructuredWarning::line_overflow(
+                        page_num,
+                        over_mm,
+                        line.max_x > trim_w_pt,
+                        OverflowSide::Right,
+                        truncate_snippet(&line.text, 48),
                     ));
                     reported += 1;
                 } else {
@@ -724,14 +738,12 @@ pub(crate) fn detect_line_overflows(
             if line.min_x < allowed_min_x {
                 if reported < MAX_REPORTED {
                     let over_mm = (left_margin_pt - line.min_x) / MM_TO_PT;
-                    let clipped = if line.min_x < 0.0 {
-                        " (clipped past trim edge)"
-                    } else {
-                        ""
-                    };
-                    warnings.push(format!(
-                        "page {page_num}: line overflows left margin by {over_mm:.1} mm{clipped}: \"{}\"",
-                        truncate_snippet(&line.text, 48)
+                    warnings.push(StructuredWarning::line_overflow(
+                        page_num,
+                        over_mm,
+                        line.min_x < 0.0,
+                        OverflowSide::Left,
+                        truncate_snippet(&line.text, 48),
                     ));
                     reported += 1;
                 } else {
@@ -742,8 +754,9 @@ pub(crate) fn detect_line_overflows(
         }
     }
     if suppressed > 0 {
-        warnings.push(format!(
-            "… and {suppressed} more page(s) with line overflows (showing first {MAX_REPORTED})"
+        warnings.push(StructuredWarning::line_overflow_summary(
+            suppressed,
+            MAX_REPORTED,
         ));
     }
 }

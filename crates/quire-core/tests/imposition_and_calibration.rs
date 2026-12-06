@@ -2344,30 +2344,93 @@ fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
 #[test]
 fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
     use quire_core::diagnostics::{WarningCode, WarningDetail, classify_warnings};
+    use quire_core::impose::plan_signatures_for_document;
 
-    // 1. 10 logical pages on Folio (3 sheets = 12 padded -> 2 blanks -> Split = 1 leading blank, odd).
-    let odd_blank_spec = ImpositionSpec {
+    // 1a. Split / MoreInBack / MoreInFront round leading_blank_pages to whole leaves (even)
+    //     so page 1 always starts on a recto without emitting LeadingBlanksVersoStart.
+    for format in [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+    ] {
+        for placement in [
+            BlankPlacement::AllAtBack,
+            BlankPlacement::MoreInBack,
+            BlankPlacement::Split,
+            BlankPlacement::MoreInFront,
+        ] {
+            let spec = ImpositionSpec {
+                format,
+                sheets_per_signature: 4,
+                blank_placement: placement,
+                ..Default::default()
+            };
+            for pages in 1..=33 {
+                let plan = plan_signatures_for_document(pages, &spec);
+                assert_eq!(
+                    plan.leading_blank_pages % 2,
+                    0,
+                    "leading blanks must be even for {format:?} / {placement:?} / {pages} pages: {:?}",
+                    plan
+                );
+                assert_eq!(
+                    plan.leading_blank_pages + plan.trailing_blank_pages,
+                    plan.blank_pages
+                );
+            }
+        }
+    }
+
+    let split_spec = ImpositionSpec {
         format: ImpositionFormat::Folio,
         sheets_per_signature: 4,
         blank_placement: BlankPlacement::Split,
         ..Default::default()
     };
-    let preview_odd = preview_imposition(
-        &odd_blank_spec,
+    let preview_split = preview_imposition(
+        &split_spec,
         &ImpositionPreviewQuery {
             logical_pages: Some(10),
             ..Default::default()
         },
     )
+    .expect("preview split leading blanks");
+    assert_eq!(preview_split.plan.leading_blank_pages, 0);
+    assert_eq!(preview_split.plan.trailing_blank_pages, 2);
+    assert!(
+        !preview_split
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        "Split must keep page 1 on a recto: {:?}",
+        preview_split.structured_warnings
+    );
+
+    // 1b. AllAtFront stays exact: 9 logical pages on Folio (3 sheets = 12 padded -> 3 leading
+    //     blanks, odd) explicitly warns via LeadingBlanksVersoStart.
+    let odd_blank_spec = ImpositionSpec {
+        format: ImpositionFormat::Folio,
+        sheets_per_signature: 4,
+        blank_placement: BlankPlacement::AllAtFront,
+        ..Default::default()
+    };
+    let preview_odd = preview_imposition(
+        &odd_blank_spec,
+        &ImpositionPreviewQuery {
+            logical_pages: Some(9),
+            ..Default::default()
+        },
+    )
     .expect("preview odd leading blanks");
-    assert_eq!(preview_odd.plan.leading_blank_pages, 1);
+    assert_eq!(preview_odd.plan.leading_blank_pages, 3);
     assert!(
         preview_odd.structured_warnings.iter().any(|w| {
             w.code == WarningCode::LeadingBlanksVersoStart
                 && matches!(
                     w.detail,
                     Some(WarningDetail::LeadingBlanksVersoStart {
-                        leading_blank_pages: 1
+                        leading_blank_pages: 3
                     })
                 )
         }),
@@ -2383,7 +2446,7 @@ fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
     let preview_even = preview_imposition(
         &even_blank_spec,
         &ImpositionPreviewQuery {
-            logical_pages: Some(10),
+            logical_pages: Some(9),
             ..Default::default()
         },
     )
@@ -2455,10 +2518,18 @@ fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
         );
     }
 
-    // 3. Rendered PDF imposition also emits both warnings, and out-of-range signature_index maps
-    //    to `ErrorCode::InvalidInput`.
-    let pdf = synthetic_pdf(10, 148.0, 210.0);
+    // 3. Rendered PDF imposition also emits LeadingBlanksVersoStart directly on `imp.structured_warnings`
+    //    for 9 pages + AllAtFront (3 leading blanks), and out-of-range signature_index maps to
+    //    `ErrorCode::InvalidInput`.
+    let pdf = synthetic_pdf(9, 148.0, 210.0);
     let imp = impose_folio_pdf(&pdf, &odd_blank_spec).expect("impose odd leading blanks");
+    assert!(
+        imp.structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
+        "{:?}",
+        imp.structured_warnings
+    );
     let structured = classify_warnings(&imp.warnings);
     assert!(
         structured

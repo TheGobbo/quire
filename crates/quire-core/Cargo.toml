@@ -20,6 +20,7 @@ typst-svg.workspace = true
 comemo = "0.5.1"
 schemars = { version = "1.2.3", optional = true }
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings", "serde-compat"], optional = true }
+ttf-parser = "0.25.1"
 
 [lints]
 workspace = true

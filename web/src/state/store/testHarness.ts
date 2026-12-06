@@ -137,6 +137,11 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
     ),
     loadProjectArchive: vi.fn(async () => currentReport),
     exportProjectArchive: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    exportProjectArchiveWithReport: vi.fn(async () => ({
+      bytes: new Uint8Array([1, 2, 3]),
+      warnings: [],
+      structured_warnings: [],
+    })),
     inspectStructure: vi.fn(async () => currentReport),
     readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
     editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),

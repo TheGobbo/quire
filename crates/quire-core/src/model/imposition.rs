@@ -292,13 +292,13 @@ pub enum BlankPlacement {
     /// Place all printer padding blanks at the end of the book (default).
     #[default]
     AllAtBack,
-    /// Split printer padding blanks roughly evenly between front and back.
+    /// Split printer padding blanks between front and back, rounding leading blanks down to even whole leaves so page 1 starts on a recto.
     Split,
-    /// Place most printer padding blanks at the front (~2/3 front, ~1/3 back).
+    /// Place roughly 2/3 of blank leaves at the front (rounded up to whole even leaves, so 1 or 2 blank leaves all go at the front while keeping page 1 on a recto) and the remainder at the back.
     MoreInFront,
-    /// Place most printer padding blanks at the back (~1/3 front, ~2/3 back).
+    /// Place up to ~1/3 of blank leaves at the front (rounded down to even whole leaves so page 1 starts on a recto) and the remainder at the back.
     MoreInBack,
-    /// Place all printer padding blanks at the front of the book.
+    /// Place all printer padding blanks at the front of the book (exact count; odd blank counts place page 1 on a verso).
     AllAtFront,
 }
 

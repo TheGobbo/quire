@@ -7,6 +7,7 @@ import {
   type ChapterPreview,
   type ChapterView,
   type EditBlockResult,
+  type ExportedArchive,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -961,9 +962,32 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
+  async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
+    const res = await this.callTool<{
+      download_url?: string;
+      warnings?: string[];
+      structured_warnings?: StructuredWarning[];
+    }>('project_archive', {
+      action: 'save',
+      include_system_fonts: true,
+    });
+    if (!res.download_url) {
+      throw new Error('Server did not return archive download_url');
+    }
+    const bytes = await this.fetchBinary(res.download_url);
+    return {
+      bytes,
+      warnings: res.warnings ?? [],
+      structured_warnings: res.structured_warnings ?? [],
+    };
+  }
+
   async exportProjectArchive(): Promise<Uint8Array> {
+    // Local browser draft snapshots stay on the same machine where OS fonts are installed;
+    // omit OS system fonts so background autosaves stay lightweight.
     const res = await this.callTool<{ download_url?: string }>('project_archive', {
       action: 'save',
+      include_system_fonts: false,
     });
     if (!res.download_url) {
       throw new Error('Server did not return archive download_url');

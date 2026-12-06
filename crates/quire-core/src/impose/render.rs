@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
+use crate::diagnostics::StructuredWarning;
 use crate::model::{
     DEFAULT_PAPER_CALIPER_MM, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, MarkTone,
     PageDirection, ScalingMode, SewingMarksMode, SignaturePlan,
@@ -17,9 +18,11 @@ use super::MM_TO_PT;
 use super::fold::{SheetSide, build_sheet_sides, cell_creep, order_sides_for_output};
 use super::geometry::{
     MarkLine, cell_origin, compute_placement_scale, compute_sheet_marks_mm, effective_creep_mm,
-    sheet_orientation_mismatch_warning,
+    sheet_orientation_mismatch_structured_warning,
 };
-use super::plan::{imposition_plan_warnings, parse_page_range, plan_signatures_for_spec};
+use super::plan::{
+    imposition_plan_structured_warnings, parse_page_range, plan_signatures_for_spec,
+};
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
@@ -31,6 +34,15 @@ pub struct ImposedResult {
     pub scale_factor: f64,
     /// Actionable imposition warnings (e.g. non-1:1 scaling on US Letter or oversized trim).
     pub warnings: Vec<String>,
+    /// Machine-readable structured counterpart to `warnings` emitted directly at the source.
+    pub structured_warnings: Vec<StructuredWarning>,
+}
+
+impl ImposedResult {
+    pub(crate) fn push_structured_warning(&mut self, warning: StructuredWarning) {
+        self.warnings.push(warning.message.clone());
+        self.structured_warnings.push(warning);
+    }
 }
 
 struct FormPage {
@@ -109,11 +121,15 @@ pub fn impose_loaded_pdf_with_options(
     );
 
     let mut doc = loaded.doc.clone();
-    let mut page_warnings: Vec<String> = Vec::new();
+    let mut page_warnings: Vec<StructuredWarning> = Vec::new();
     if loaded.tail_damage.any() {
-        page_warnings.push(format!(
-            "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
-            loaded.tail_damage.label()
+        page_warnings.push(StructuredWarning::source_pdf_damaged(
+            None,
+            None,
+            format!(
+                "source PDF appears damaged or truncated: {}; cross-reference table was reconstructed and trailing pages may be incomplete",
+                loaded.tail_damage.label()
+            ),
         ));
     }
 
@@ -140,9 +156,13 @@ pub fn impose_loaded_pdf_with_options(
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
             if loaded.dangling_content_pages.contains(&src_idx) {
-                page_warnings.push(format!(
-                    "source PDF page {} referenced a missing content object and was rendered blank",
-                    src_idx + 1
+                page_warnings.push(StructuredWarning::source_pdf_damaged(
+                    Some(src_idx + 1),
+                    None,
+                    format!(
+                        "source PDF page {} referenced a missing content object and was rendered blank",
+                        src_idx + 1
+                    ),
                 ));
             }
             e.insert(page_to_form_xobject(
@@ -382,34 +402,37 @@ pub fn impose_loaded_pdf_with_options(
     doc.save_to(&mut out)?;
 
     let final_scale = reported_scale.unwrap_or(1.0);
-    let mut warnings = imposition_plan_warnings(all_source_page_ids.len(), spec);
-    warnings.extend(sheet_orientation_mismatch_warning(
+    let mut structured_warnings =
+        imposition_plan_structured_warnings(all_source_page_ids.len(), spec);
+    structured_warnings.extend(sheet_orientation_mismatch_structured_warning(
         spec,
         loaded
             .dominant_page_size_pt
             .map(|(w_pt, h_pt)| (w_pt / MM_TO_PT, h_pt / MM_TO_PT)),
         false,
     ));
-    warnings.extend(page_warnings);
+    structured_warnings.extend(page_warnings);
     if spec.scaling_mode == ScalingMode::Original && final_scale < 0.999 {
         let (sw, sh) = scaled_src_dims.unwrap_or((0.0, 0.0));
-        let cell_desc = spec.format.layout().cell_desc_short;
-        warnings.push(format!(
-            "source pages ({sw:.1}×{sh:.1} mm) exceed {cell_desc} ({avail_w_mm:.1}×{avail_h_mm:.1} mm) and were scaled down to {:.2}%; adjust trim, sheet size, or switch Scaling to Fit",
-            final_scale * 100.0
+        structured_warnings.push(StructuredWarning::pages_scaled_down_impose(
+            sw,
+            sh,
+            avail_w_mm,
+            avail_h_mm,
+            spec.format,
+            final_scale * 100.0,
         ));
     }
     if spec.trim_marks && !any_trim_marks_drawn {
-        warnings.push(
-            "trim_marks is enabled, but source pages fill the sheet cell with < 2.5 mm margin so corner trim marks were omitted (no trim allowance on full-bleed sheets)"
-                .into(),
-        );
+        structured_warnings.push(StructuredWarning::trim_marks_suppressed());
     }
     if spec.collation_marks && num_sigs > 140 {
-        warnings.push(format!(
-            "collation_marks enabled with {num_sigs} signatures (> 140); stepped spine marks will pack closely and may become hard to distinguish visually"
-        ));
+        structured_warnings.push(StructuredWarning::collation_marks_dense(num_sigs, 140));
     }
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     Ok(ImposedResult {
         pdf_bytes: out,
@@ -417,6 +440,7 @@ pub fn impose_loaded_pdf_with_options(
         output_pdf_pages: new_page_ids.len(),
         scale_factor: (final_scale * 10_000.0).round() / 10_000.0,
         warnings,
+        structured_warnings,
     })
 }
 
@@ -644,7 +668,7 @@ fn collect_printable_annots(
     page_num_1based: usize,
     page_resources: &Object,
     original_object_ids: &HashSet<ObjectId>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<StructuredWarning>,
 ) -> Vec<FlattenedAnnot> {
     let annots_obj = doc
         .get_dictionary(page_id)
@@ -864,8 +888,9 @@ fn collect_printable_annots(
     }
 
     if missing_ap_count > 0 {
-        warnings.push(format!(
-            "source PDF page {page_num_1based} has {missing_ap_count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
+        warnings.push(StructuredWarning::source_pdf_unflattened_annotations(
+            page_num_1based,
+            missing_ap_count,
         ));
     }
     out
@@ -876,7 +901,7 @@ fn page_to_form_xobject(
     page_id: ObjectId,
     page_num_1based: usize,
     original_object_ids: &HashSet<ObjectId>,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<StructuredWarning>,
 ) -> Result<FormPage, ImposeError> {
     let vis_box = resolve_visible_box(doc, page_id)?;
     let rotate = resolve_page_rotate(doc, page_id);
@@ -974,8 +999,9 @@ fn page_to_form_xobject(
                     }
                 }
                 if skipped_undecodable > 0 {
-                    warnings.push(format!(
-                        "source PDF page {page_num_1based} contained {skipped_undecodable} undecodable content stream(s) that were skipped"
+                    warnings.push(StructuredWarning::source_pdf_undecodable_streams(
+                        page_num_1based,
+                        skipped_undecodable,
                     ));
                 }
                 let mut s = Stream::new(Dictionary::new(), merged);

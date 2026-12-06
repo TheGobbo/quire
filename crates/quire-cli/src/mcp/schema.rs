@@ -354,7 +354,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<ProjectArchiveMcpArgs>(
             "project_archive",
-            "Save or load a portable single-file `.quire` project archive. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only). Loading an archive replaces the active session project and clears the in-memory undo/redo stack.",
+            "Save or load a portable single-file `.quire` project archive. By default `save` embeds referenced non-bundled native system fonts permitted by OpenType `OS/2.fsType` (`include_system_fonts: false` omits them for same-machine snapshots) and returns `warnings` and `structured_warnings` when a system font cannot be embedded. Over HTTP, `save` returns `download_url` and `load` accepts `upload_id` or `base64_data` (host `path` is stdio-only). Loading an archive replaces the active session project and clears the in-memory undo/redo stack.",
         ),
         tool_def::<BookshelfMcpArgs>(
             "bookshelf",

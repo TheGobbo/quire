@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
-use crate::diagnostics::{analyze_pdf_document, classify_warnings};
+use crate::diagnostics::{
+    StructuredWarning, analyze_pdf_document, classify_warnings, pdf_oversize_structured_warning,
+};
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
     ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport,
@@ -13,8 +15,9 @@ use crate::images::{
     inspect_image_with_caption, inspect_layout_artwork,
 };
 use crate::impose::{
-    compute_imposition_summary, creep_excessive_warning, imposition_plan_warnings,
-    plan_signatures_for_document, sheet_orientation_mismatch_warning,
+    compute_imposition_summary, creep_excessive_structured_warning,
+    imposition_plan_structured_warnings, plan_signatures_for_document,
+    sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
     Asset, AssetId, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
@@ -40,7 +43,7 @@ impl QuireSession {
         tree_limit: usize,
     ) -> Result<StructureReport, SessionError> {
         let project = self.project()?;
-        let mut warnings = Vec::new();
+        let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
         let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
             v.layout.page_direction == PageDirection::Ltr
                 && v.layout.text_direction == TextDirection::Ltr
@@ -49,7 +52,10 @@ impl QuireSession {
         match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let structured_import_warnings = classify_warnings(&pdf.import_warnings);
-                let structured_warnings = classify_warnings(&warnings);
+                let warnings = structured_warnings
+                    .iter()
+                    .map(|w| w.message.clone())
+                    .collect();
                 Ok(StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Pdf,
@@ -90,12 +96,9 @@ impl QuireSession {
 
                 let unassigned = unassigned_non_boilerplate_nodes(project);
                 if !unassigned.is_empty() {
-                    let sample: Vec<String> =
-                        unassigned.iter().take(5).map(u32::to_string).collect();
-                    warnings.push(format!(
-                        "{} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
+                    structured_warnings.push(StructuredWarning::unassigned_chapters(
                         unassigned.len(),
-                        sample.join(", ")
+                        &unassigned,
                     ));
                 }
 
@@ -105,12 +108,14 @@ impl QuireSession {
                         if vol.layout.text_direction == TextDirection::Ltr
                             || vol.layout.page_direction == PageDirection::Ltr
                         {
-                            warnings.push(format!(
-                                "book language '{eff_lang}' is right-to-left, but volume {} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
-                                vol.id,
-                                if vol.layout.text_direction == TextDirection::Rtl { "rtl" } else { "ltr" },
-                                if vol.layout.page_direction == PageDirection::Rtl { "rtl" } else { "ltr" },
-                            ));
+                            structured_warnings.push(
+                                StructuredWarning::book_rtl_direction_mismatch(
+                                    eff_lang.to_string(),
+                                    vol.id,
+                                    vol.layout.text_direction == TextDirection::Rtl,
+                                    vol.layout.page_direction == PageDirection::Rtl,
+                                ),
+                            );
                         }
                     }
                 }
@@ -119,8 +124,8 @@ impl QuireSession {
                     && work.source_page_direction.is_none()
                     && any_vol_is_ltr_cjk
                 {
-                    warnings.push(format!(
-                        "book language '{eff_lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
+                    structured_warnings.push(StructuredWarning::book_cjk_default_ltr(
+                        eff_lang.to_string(),
                     ));
                 }
 
@@ -135,7 +140,10 @@ impl QuireSession {
                     .collect();
 
                 let structured_import_warnings = classify_warnings(&import_warnings);
-                let structured_warnings = classify_warnings(&warnings);
+                let warnings = structured_warnings
+                    .iter()
+                    .map(|w| w.message.clone())
+                    .collect();
 
                 Ok(StructureReport {
                     quire_version: QUIRE_VERSION,
@@ -191,10 +199,8 @@ impl QuireSession {
         ) = match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
                 let page_basis = pdf.info.page_count;
-                let mut warnings = imposition_plan_warnings(page_basis, &vol.imposition);
-                if let Some(w) =
-                    crate::diagnostics::pdf_oversize_warning(&pdf.info, &vol.imposition)
-                {
+                let mut warnings = imposition_plan_structured_warnings(page_basis, &vol.imposition);
+                if let Some(w) = pdf_oversize_structured_warning(&pdf.info, &vol.imposition) {
                     warnings.push(w);
                 }
                 // A PDF source is its own compiled book: its page count is exact, so its diagnostics are
@@ -239,7 +245,7 @@ impl QuireSession {
                         (est.estimated_pages, est.toc_preview)
                     }
                 };
-                let warnings = imposition_plan_warnings(page_basis, &vol.imposition);
+                let warnings = imposition_plan_structured_warnings(page_basis, &vol.imposition);
                 (
                     chapter_count,
                     expanded.len(),
@@ -273,20 +279,24 @@ impl QuireSession {
             vol.paper_caliper_mm,
             max_sheets_in_sig,
         );
-        warnings.extend(sheet_orientation_mismatch_warning(
+        warnings.extend(sheet_orientation_mismatch_structured_warning(
             &vol.imposition,
             source_page_mm,
             upright_source,
         ));
         if !project.is_pdf() {
-            warnings.extend(creep_excessive_warning(
+            warnings.extend(creep_excessive_structured_warning(
                 &vol.imposition,
                 vol.paper_caliper_mm,
                 &active_plan,
                 vol.layout.margin_inner_mm,
             ));
         }
-        let structured_warnings = classify_warnings(&warnings);
+        let structured_warnings = warnings;
+        let warnings = structured_warnings
+            .iter()
+            .map(|w| w.message.clone())
+            .collect();
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),

@@ -981,8 +981,10 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         );
     }
 
-    // Hide fig-paired (clearing its caption_override first) and verify hidden symmetry AND that
-    // undelimited prose starting with "Figure N I ..." / "Figure N Professor ..." is NOT hidden.
+    // Hide fig-paired (clearing its caption_override first): hiding an image leaves a
+    // heuristically paired paragraph untouched (editable via replace_text, Smart Typography, and
+    // edit_block without a hidden-image warning), while hiding an image's OWN caption or
+    // caption_override skips it in replace_text and Smart Typography and warns on direct edit_block.
     session
         .configure_image(
             fig_paired.clone(),
@@ -993,41 +995,191 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
             },
         )
         .unwrap();
-    let hidden_rep = session
-        .replace_text(None, "Re-paired", "SHOULD NOT MATCH", true, false, false)
+    let paired_after_hide_rep = session
+        .replace_text(None, "Re-paired", "Still prose", true, false, false)
         .unwrap();
     assert_eq!(
-        hidden_rep.replacements, 0,
-        "hidden image paired caption must be skipped symmetrically by replace_text"
+        paired_after_hide_rep.replacements, 1,
+        "hiding an image must leave a heuristically paired prose paragraph editable by replace_text"
     );
-    let hidden_edit = session
-        .edit_block(NodeId(1), 3, "Fig. 3. Still hidden".into())
+    let paired_after_hide_edit = session
+        .edit_block(NodeId(1), 3, "Fig. 3. Still prose".into())
         .unwrap();
     assert!(
-        hidden_edit
-            .warnings
-            .iter()
-            .any(|w| w.contains("hidden image") && w.contains("fig-paired.png")),
-        "editing paired caption of a hidden image must emit a warning: {:?}",
-        hidden_edit.warnings
+        paired_after_hide_edit.warnings.is_empty(),
+        "editing a paragraph after a hidden image must not emit a hidden-image warning: {:?}",
+        paired_after_hide_edit.warnings
     );
-    let prose_after_hidden = session
-        .edit_block(
-            NodeId(1),
-            3,
-            "Figure 2 I have already described in the last chapter.".into(),
+    let paired_after_hide_smarten = session
+        .edit_block(NodeId(1), 3, "Fig. 3. \"Quoted\" prose".into())
+        .unwrap();
+    assert!(paired_after_hide_smarten.warnings.is_empty());
+    let paired_smart_dry = session.apply_smart_typography(None, true).unwrap();
+    assert!(
+        paired_smart_dry.substitutions >= 1,
+        "Smart Typography must still process prose after a hidden image"
+    );
+
+    // Hide fig_a (which has its own Block::Image caption AND an active caption_override):
+    // replace_text and Smart Typography must skip both, while direct edit_block still warns.
+    session
+        .configure_image(
+            fig_a.clone(),
+            quire_core::model::ImageSpecPatch {
+                placement: Some(quire_core::model::ImagePlacement::Hidden),
+                caption_override: Some(Some("Hidden \"override\" token".into())),
+                ..Default::default()
+            },
         )
         .unwrap();
-    assert!(
-        prose_after_hidden.warnings.is_empty(),
-        "undelimited prose after a hidden image must not be paired or warn: {:?}",
-        prose_after_hidden.warnings
-    );
-    let prose_rep = session
-        .replace_text(None, "last chapter", "previous chapter", true, false, false)
+    let hidden_ov_rep = session
+        .replace_text(None, "override", "CHANGED", true, false, false)
         .unwrap();
     assert_eq!(
-        prose_rep.replacements, 1,
-        "undelimited prose after hidden image must remain editable and visible"
+        hidden_ov_rep.replacements, 0,
+        "replace_text must skip caption_override on a hidden image"
+    );
+    session
+        .configure_image(
+            fig_a.clone(),
+            quire_core::model::ImageSpecPatch {
+                caption_override: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let hidden_own_edit = session
+        .edit_block(NodeId(1), 0, "Hidden \"own\" source token".into())
+        .unwrap();
+    assert!(
+        hidden_own_edit
+            .warnings
+            .iter()
+            .any(|w| w.contains("hidden image") && w.contains("fig-a.png")),
+        "editing a hidden image's own Block::Image caption must warn: {:?}",
+        hidden_own_edit.warnings
+    );
+    let hidden_own_rep = session
+        .replace_text(None, "source token", "CHANGED", true, false, false)
+        .unwrap();
+    assert_eq!(
+        hidden_own_rep.replacements, 0,
+        "replace_text must skip a hidden image's own Block::Image caption"
+    );
+    let hidden_own_smart = session.apply_smart_typography(None, false).unwrap();
+    assert!(
+        !hidden_own_smart
+            .samples
+            .iter()
+            .any(|s| s.before.contains("Hidden \"own\"") || s.after.contains("source token")),
+        "Smart Typography must skip a hidden image's own caption: {:?}",
+        hidden_own_smart.samples
+    );
+
+    // Unhide fig_a and verify replace_text length-checks source Block::Image captions
+    // atomically on BOTH dry-run (`dry_run: true`) and apply (`dry_run: false`) without mutating
+    // earlier paragraphs, and names the image asset ID in the error.
+    session
+        .configure_image(
+            fig_a.clone(),
+            quire_core::model::ImageSpecPatch {
+                placement: Some(quire_core::model::ImagePlacement::Inline),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .edit_block(NodeId(1), 0, "expandme caption".into())
+        .unwrap();
+    session
+        .edit_block(NodeId(1), 3, "expandme paragraph".into())
+        .unwrap();
+    let long_replacement = "x".repeat(quire_core::model::MAX_IMAGE_CAPTION_CHARS + 10);
+    let dry_err = session
+        .replace_text(None, "expandme", &long_replacement, true, true, false)
+        .expect_err("dry-run replace_text must reject source image caption exceeding max length");
+    assert!(
+        dry_err.to_string().contains("exceeds maximum length")
+            && dry_err.to_string().contains("fig-a.png"),
+        "unexpected dry-run length error: {dry_err}"
+    );
+    let apply_err = session
+        .replace_text(None, "expandme", &long_replacement, true, false, false)
+        .expect_err("apply replace_text must reject source image caption exceeding max length");
+    assert!(
+        apply_err.to_string().contains("exceeds maximum length")
+            && apply_err.to_string().contains("fig-a.png"),
+        "unexpected apply length error: {apply_err}"
+    );
+    let view_after_reject = session.read_chapter(NodeId(1), 0, 10).unwrap();
+    assert_eq!(
+        view_after_reject.blocks[3].text, "expandme paragraph",
+        "rejected replace_text must leave earlier/later paragraphs untouched"
+    );
+
+    // H1 regression guard: an already-imported caption longer than 500 characters must allow
+    // non-lengthening replacements (including Find-bar dry-runs with empty replacement and
+    // shortening edits), while rejecting any replacement that lengthens it further.
+    let mut long_assets = AssetStore::default();
+    let long_fig = long_assets.insert("long-cap.png", "image/png", common::make_png(120, 80));
+    let long_imported_caption = format!(
+        "{} colour.",
+        "w".repeat(quire_core::model::MAX_IMAGE_CAPTION_CHARS + 40)
+    );
+    let long_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Long Captions".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Prose colour mention.".into())]),
+                Block::Image {
+                    asset_id: long_fig,
+                    alt: String::new(),
+                    caption: Some(long_imported_caption),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets: long_assets,
+        ..Default::default()
+    };
+    let mut long_session = common::make_session(long_work, false).unwrap();
+    let find_dry = long_session
+        .replace_text(None, "colour", "", true, true, false)
+        .expect(
+            "Find-bar dry-run with empty replacement must succeed on over-500 imported caption",
+        );
+    assert_eq!(find_dry.replacements, 2);
+    let shorten_dry = long_session
+        .replace_text(None, "colour", "color", true, true, false)
+        .expect("shortening dry-run must succeed on over-500 imported caption");
+    assert_eq!(shorten_dry.replacements, 2);
+    let shorten_apply = long_session
+        .replace_text(None, "colour", "color", true, false, false)
+        .expect("shortening apply must succeed on over-500 imported caption");
+    assert_eq!(shorten_apply.replacements, 2);
+    let equal_len = long_session
+        .replace_text(None, "color", "shade", true, false, false)
+        .expect("equal-length apply must succeed on over-500 imported caption");
+    assert_eq!(equal_len.replacements, 2);
+    let lengthen_dry_err = long_session
+        .replace_text(None, "shade", "deepest shade", true, true, false)
+        .expect_err("lengthening dry-run on over-500 imported caption must be rejected");
+    assert!(
+        lengthen_dry_err.to_string().contains("long-cap.png")
+            && lengthen_dry_err
+                .to_string()
+                .contains("exceeds maximum length"),
+        "unexpected lengthening dry-run error: {lengthen_dry_err}"
+    );
+    let lengthen_apply_err = long_session
+        .replace_text(None, "shade", "deepest shade", true, false, false)
+        .expect_err("lengthening apply on over-500 imported caption must be rejected");
+    assert!(lengthen_apply_err.to_string().contains("long-cap.png"));
+    assert_eq!(
+        long_session.read_chapter(NodeId(1), 0, 5).unwrap().blocks[0].text,
+        "Prose shade mention.",
+        "rejected lengthening replace_text must leave prose paragraph intact"
     );
 }

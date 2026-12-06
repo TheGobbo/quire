@@ -2,7 +2,6 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::diagnostics::classify_warnings;
 use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat};
 use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::{sanitize_mime_type, validate_image_bytes};
@@ -627,12 +626,11 @@ impl WasmQuireSession {
             .inner
             .impose_volume_signature(volume_id, signature_index)
             .map_err(session_err)?;
-        let structured_warnings = classify_warnings(&imposed.warnings);
         let meta = serde_json::json!({
             "output_pdf_pages": imposed.output_pdf_pages,
             "scale_factor": imposed.scale_factor,
             "warnings": imposed.warnings,
-            "structured_warnings": structured_warnings,
+            "structured_warnings": imposed.structured_warnings,
             "plan": imposed.plan,
         });
         self.last_imposed = Some((volume_id, imposed.pdf_bytes));

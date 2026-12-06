@@ -671,4 +671,87 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('passes include_system_fonts=false for draft exportProjectArchive and true with structured warnings for portable exportProjectArchiveWithReport', async () => {
+    const seenArgs: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/mcp')) {
+        const req = JSON.parse(String(init?.body ?? '{}')) as {
+          id: number;
+          method: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
+        if (req.method === 'initialize') {
+          return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+            'Mcp-Session-Id': 'sid-export',
+          });
+        }
+        seenArgs.push(req.params?.arguments ?? {});
+        const includeSys = req.params?.arguments?.include_system_fonts;
+        return jsonResponse({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  download_url: 'http://127.0.0.1:7420/api/files/tok-archive',
+                  bytes: 4,
+                  warnings: includeSys ? ['system font skipped'] : [],
+                  structured_warnings: includeSys
+                    ? [
+                        {
+                          code: 'general',
+                          message: 'system font skipped',
+                          detail: {
+                            kind: 'system_font_not_embedded',
+                            family: 'Locked Serif',
+                            reason: 'restricted_license',
+                          },
+                        },
+                      ]
+                    : [],
+                }),
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith('/api/files/tok-archive')) {
+        return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+
+      const draftBytes = await client.exportProjectArchive();
+      expect(Array.from(draftBytes)).toEqual([0x50, 0x4b, 0x03, 0x04]);
+
+      const portable = await client.exportProjectArchiveWithReport();
+      expect(Array.from(portable.bytes)).toEqual([0x50, 0x4b, 0x03, 0x04]);
+      expect(portable.structured_warnings).toHaveLength(1);
+      expect(portable.structured_warnings[0]?.detail).toEqual({
+        kind: 'system_font_not_embedded',
+        family: 'Locked Serif',
+        reason: 'restricted_license',
+      });
+
+      expect(seenArgs).toEqual([
+        { action: 'save', include_system_fonts: false },
+        { action: 'save', include_system_fonts: true },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

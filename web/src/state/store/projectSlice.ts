@@ -1,5 +1,9 @@
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
-import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import {
+  formatStructuredWarning,
+  humanizeWarningText,
+  MEMORY_PROFILE_LIMITS,
+} from '@/client/humanizeError';
 import { type FontRegisterResult, type QuireClient, QuireError, type StructureReport } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
@@ -679,14 +683,28 @@ export function createProjectSlice(
       const depthAtStart = get().structure?.undo_depth ?? 0;
       await h.runAction(
         async (client) => {
-          const bytes = await client.exportProjectArchive();
+          const exported = await client.exportProjectArchiveWithReport();
           const fname = slugFile(get().structure?.title ?? 'project', 'project.quire');
-          deps.triggerDownload(bytes, fname, 'application/octet-stream');
+          deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
           set((s) => ({ exportedArchiveCount: s.exportedArchiveCount + 1 }));
           // The downloaded file is at least as new as any shelf copy, so that copy can go.
           rt.savedBookshelfProjectId = null;
           h.markSaved(revAtStart, depthAtStart);
-          h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
+          const notes =
+            exported.structured_warnings.length > 0
+              ? exported.structured_warnings.map((w) => formatStructuredWarning(w, deps.i18n))
+              : exported.warnings.map((w) => humanizeWarningText(w, deps.i18n.t));
+          if (notes.length > 0) {
+            h.pushToast(
+              'warn',
+              deps.i18n.t('toast.exportedArchiveWithWarning', {
+                filename: fname,
+                note: notes.join(' '),
+              }),
+            );
+          } else {
+            h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
+          }
         },
         deps.i18n.t('busy.exportArchive'),
         'structural',

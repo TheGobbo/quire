@@ -117,6 +117,7 @@ export type {
   StructureReport,
   StructuredError,
   StructuredWarning,
+  SystemFontSkipReason,
   TextAlign,
   TextDirection,
   TextFormat,
@@ -183,6 +184,12 @@ export interface ImposedOutput {
   warnings: string[];
   structured_warnings?: StructuredWarning[];
   plan?: SignaturePlan;
+}
+
+export interface ExportedArchive {
+  bytes: Uint8Array;
+  warnings: string[];
+  structured_warnings: StructuredWarning[];
 }
 
 export interface BookshelfEntry {
@@ -397,6 +404,7 @@ export interface QuireClient {
   calibrationSheetPdf(volumeId?: number): Promise<Uint8Array>;
 
   exportProjectArchive(): Promise<Uint8Array>;
+  exportProjectArchiveWithReport(): Promise<ExportedArchive>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
   registerUserFont(

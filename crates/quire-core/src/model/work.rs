@@ -742,6 +742,27 @@ impl Caption<'_> {
     }
 }
 
+/// Whether `s` contains at least one visible glyph (ignoring whitespace and zero-width /
+/// invisible formatting controls such as soft hyphen `U+00AD`, CGJ `U+034F`, Arabic letter mark
+/// `U+061C`, ZWSP/ZWJ/bidi marks `U+200B..=U+200F`, bidi embeddings/isolates, word joiner
+/// `U+2060`, and BOM `U+FEFF`). Shared across the EPUB importer and Typst markup emitter.
+pub fn has_visible_text(s: &str) -> bool {
+    s.chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
+}
+
 /// Returns the source caption of the image block at `blocks[idx]`: its own non-blank `caption`,
 /// else a following paragraph that `is_short_figure_caption` accepts. `None` for any other block.
 pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>> {
