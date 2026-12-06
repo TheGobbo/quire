@@ -815,6 +815,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubRemoteImageOmitted', { path: detail.path, url: detail.url });
     case 'epub_missing_image':
       return t('warn.epubMissingImage', { path: detail.path, image: detail.image_path });
+    case 'epub_remote_spine_item_omitted':
+      return t('warn.epubRemoteSpineItemOmitted', { idref: detail.idref, url: detail.url });
+    case 'epub_complex_css_budget_reached':
+      return t('warn.epubComplexCssBudgetReached', { path: detail.path });
+    case 'epub_css_rule_limit_reached':
+      return t('warn.epubCssRuleLimitReached', { path: detail.path });
+    case 'epub_warnings_omitted':
+      return tp('warn.epubWarningsOmitted', detail.count, { count: fi(detail.count) });
     case 'book_rtl_direction_mismatch':
       return t('warn.bookRtlDirectionMismatch', { lang: detail.lang, id: String(detail.volume_id) });
     case 'book_rtl_text_direction_mismatch':

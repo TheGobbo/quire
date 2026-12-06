@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -13,7 +13,9 @@ use crate::budget::{
 use crate::opf::{attr_value, local_name};
 
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
-use super::tags::is_html_void_tag;
+use super::tags::{
+    is_body_content_tag, is_hidden_element, is_html_void_tag, is_skipped_tag, is_svg_metadata_tag,
+};
 use super::{push_entity_ref, push_styled_text};
 
 pub(super) struct FootnoteDef {
@@ -23,15 +25,36 @@ pub(super) struct FootnoteDef {
     pub(super) text_bytes: usize,
 }
 
+/// Information collected during the single-pass pre-scan of an XHTML spine document.
+pub(super) struct XhtmlPrescan {
+    pub(super) footnote_defs: HashMap<String, FootnoteDef>,
+    /// Byte offsets (matching `quick_xml::Reader::buffer_position()` after `Event::Start`) of
+    /// `<table>` start tags that have no matching `</table>` before `</body>` or EOF.
+    pub(super) unclosed_tables: HashSet<u64>,
+}
+
 /// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`
-/// so `epub:type="noteref"` links can resolve them cleanly into `Inline::Footnote(...)`.
-pub(super) fn collect_footnote_defs(
+/// and records which `<table>` start tags lack a matching `</table>` end tag so closed tables
+/// are never torn by stray non-cell markup while truly unclosed tables recover cleanly.
+///
+/// This scan reads every element of the document before the section parser does, so it is
+/// where the document's elements are charged to `MAX_EPUB_XML_ELEMENTS`. The section parser
+/// reads the same elements again and does not charge them a second time.
+pub(super) fn prescan_xhtml(
     xhtml: &str,
     content_budget: &mut ImportContentBudget,
-) -> Result<HashMap<String, FootnoteDef>, ImportError> {
+) -> Result<XhtmlPrescan, ImportError> {
     let mut defs: HashMap<String, FootnoteDef> = HashMap::new();
+    let mut open_tables: Vec<u64> = Vec::new();
+    let mut unclosed_tables: HashSet<u64> = HashSet::new();
     let mut reader = Reader::from_str(xhtml);
     reader.config_mut().check_end_names = false;
+
+    let mut in_head = false;
+    let mut head_skip_tag: Option<String> = None;
+    let mut seen_body = false;
+    let mut body_skip_depth = 0usize;
+    let mut body_svg_depth = 0usize;
 
     let mut active_id: Option<String> = None;
     let mut depth: usize = 0;
@@ -41,13 +64,62 @@ pub(super) fn collect_footnote_defs(
     let mut sup_depth = 0usize;
     let mut sub_depth = 0usize;
     let mut skip_backlink_depth = 0usize;
+    let mut svg_depth = 0usize;
+    let mut skip_svg_meta_depth = 0usize;
     let mut ruby = RubyState::default();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                content_budget.add_xml_element()?;
+                let event_pos = reader.buffer_position();
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                let is_void = is_html_void_tag(&tag);
                 if active_id.is_none() {
+                    if in_head {
+                        if head_skip_tag.is_some() {
+                            continue;
+                        }
+                        if is_body_content_tag(&tag) {
+                            in_head = false;
+                        } else {
+                            if !is_void
+                                && (is_skipped_tag(&tag) || tag == "template")
+                                && tag != "title"
+                                && tag != "style"
+                            {
+                                head_skip_tag = Some(tag);
+                            }
+                            continue;
+                        }
+                    }
+                    if tag == "head" {
+                        if !seen_body {
+                            in_head = true;
+                        }
+                        continue;
+                    }
+                    if body_skip_depth > 0 {
+                        if !is_void {
+                            body_skip_depth += 1;
+                        }
+                        continue;
+                    }
+                    if is_skipped_tag(&tag)
+                        || is_hidden_element(&e)
+                        || (body_svg_depth > 0 && is_svg_metadata_tag(&tag))
+                    {
+                        if !is_void {
+                            body_skip_depth = 1;
+                        }
+                        continue;
+                    }
+                    if tag == "svg" && !is_void {
+                        body_svg_depth += 1;
+                    }
+                    if tag == "body" {
+                        seen_body = true;
+                    }
                     if is_footnote_container(&tag, &e)
                         && let Some(id) = attr_value(&e, "id")
                         && !id.is_empty()
@@ -60,16 +132,31 @@ pub(super) fn collect_footnote_defs(
                         sup_depth = 0;
                         sub_depth = 0;
                         skip_backlink_depth = 0;
+                        svg_depth = 0;
+                        skip_svg_meta_depth = 0;
                         ruby.reset();
+                    } else if tag == "table" {
+                        open_tables.push(event_pos);
                     }
                 } else {
-                    let is_void = is_html_void_tag(&tag);
                     if !is_void {
                         depth += 1;
                     }
                     if skip_backlink_depth > 0 {
                         if !is_void {
                             skip_backlink_depth += 1;
+                        }
+                    } else if skip_svg_meta_depth > 0 {
+                        if !is_void {
+                            skip_svg_meta_depth += 1;
+                        }
+                    } else if svg_depth > 0 && is_svg_metadata_tag(&tag) {
+                        if !is_void {
+                            skip_svg_meta_depth = 1;
+                        }
+                    } else if tag == "svg" {
+                        if !is_void {
+                            svg_depth += 1;
                         }
                     } else if tag == "a"
                         && attr_value(&e, "role")
@@ -109,16 +196,21 @@ pub(super) fn collect_footnote_defs(
                     }
                 }
             }
-            Ok(Event::Empty(e)) if active_id.is_some() && skip_backlink_depth == 0 => {
+            Ok(Event::Empty(e)) => {
+                content_budget.add_xml_element()?;
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
-                if tag == "br" {
+                if active_id.is_none() {
+                    if in_head && head_skip_tag.is_none() && is_body_content_tag(&tag) {
+                        in_head = false;
+                    }
+                } else if skip_backlink_depth == 0 && skip_svg_meta_depth == 0 && tag == "br" {
                     content_budget.add_inlines(1)?;
                     buf.push(Inline::LineBreak);
                 }
             }
             // Text nodes, CDATA sections, and entity references are all character data.
             Ok(ev @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)))
-                if active_id.is_some() && skip_backlink_depth == 0 =>
+                if active_id.is_some() && skip_backlink_depth == 0 && skip_svg_meta_depth == 0 =>
             {
                 let mut decoded = String::new();
                 let txt: &str = match &ev {
@@ -144,14 +236,44 @@ pub(super) fn collect_footnote_defs(
                     )?;
                 }
             }
-            Ok(Event::End(e)) if active_id.is_some() => {
+            Ok(Event::End(e)) => {
                 let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
                 if is_html_void_tag(&tag) {
                     continue;
                 }
+                if active_id.is_none() {
+                    if tag == "head" {
+                        in_head = false;
+                        head_skip_tag = None;
+                        continue;
+                    }
+                    if in_head {
+                        if head_skip_tag.as_deref() == Some(tag.as_str()) {
+                            head_skip_tag = None;
+                        }
+                        continue;
+                    }
+                    if body_skip_depth > 0 {
+                        body_skip_depth -= 1;
+                        continue;
+                    }
+                    if tag == "svg" {
+                        body_svg_depth = body_svg_depth.saturating_sub(1);
+                    } else if tag == "table" {
+                        open_tables.pop();
+                    } else if tag == "body" {
+                        unclosed_tables.extend(open_tables.drain(..));
+                    }
+                    continue;
+                }
                 if skip_backlink_depth > 0 {
                     skip_backlink_depth -= 1;
+                } else if skip_svg_meta_depth > 0 {
+                    skip_svg_meta_depth -= 1;
                 } else {
+                    if tag == "svg" {
+                        svg_depth = svg_depth.saturating_sub(1);
+                    }
                     match tag.as_str() {
                         "rp" if ruby.active => ruby.in_rp = false,
                         "rt" if ruby.active => ruby.end_rt(content_budget)?,
@@ -207,7 +329,11 @@ pub(super) fn collect_footnote_defs(
             _ => {}
         }
     }
-    Ok(defs)
+    unclosed_tables.extend(open_tables);
+    Ok(XhtmlPrescan {
+        footnote_defs: defs,
+        unclosed_tables,
+    })
 }
 
 pub(super) fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {

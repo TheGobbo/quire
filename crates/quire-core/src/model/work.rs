@@ -818,53 +818,195 @@ fn is_roman_numeral_label(s: &str) -> bool {
         && is_roman_numeral(&s[..s.len() - 1])
 }
 
-fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
-    let trimmed = rest.trim_start();
-    if trimmed.is_empty() {
-        return true;
+fn normalize_fullwidth_digits(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ('\u{FF10}'..='\u{FF19}').contains(&ch) {
+            let d = char::from_u32('0' as u32 + (ch as u32 - '\u{FF10}' as u32)).unwrap_or(ch);
+            out.push(d);
+        } else {
+            out.push(ch);
+        }
     }
-    let Some(first_ch) = trimmed.chars().next() else {
-        return false;
-    };
-    if matches!(first_ch, ':' | '.' | '-' | '\u{2013}' | '\u{2014}' | '#') {
-        return true;
-    }
-    let mut parts = trimmed.split_whitespace();
-    let Some(mut tok) = parts.next() else {
-        return false;
-    };
-    let tok_low = tok.to_ascii_lowercase();
-    if tok_low == "no." || tok_low == "no" {
-        let Some(next) = parts.next() else {
-            return false;
-        };
-        tok = next;
-    }
-    let next_word = parts.next();
+    out
+}
 
-    let stripped = tok.trim_start_matches(['(', '[']);
-    if stripped.is_empty() {
-        return false;
+fn is_ascii_or_fullwidth_digit(ch: char) -> bool {
+    ch.is_ascii_digit() || ('\u{FF10}'..='\u{FF19}').contains(&ch)
+}
+
+fn closing_bracket(open: char) -> Option<char> {
+    match open {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '\u{FF08}' => Some('\u{FF09}'),
+        '\u{FF3B}' => Some('\u{FF3D}'),
+        '\u{3010}' => Some('\u{3011}'),
+        _ => None,
     }
-    // Split at separator punctuation so glued forms like `IV.\u{2014}The` and `3(a):` yield the
-    // leading numeral/label (`IV`, `3`), while glued parentheticals are inspected below.
+}
+
+fn is_cjk_numeral(s: &str) -> bool {
+    let count = s.chars().count();
+    (1..=8).contains(&count)
+        && s.chars().all(|c| {
+            matches!(
+                c,
+                '〇' | '零'
+                    | '一'
+                    | '二'
+                    | '三'
+                    | '四'
+                    | '五'
+                    | '六'
+                    | '七'
+                    | '八'
+                    | '九'
+                    | '十'
+                    | '百'
+                    | '千'
+                    | '壱'
+                    | '弐'
+                    | '参'
+            )
+        })
+}
+
+fn is_english_unit_word(s: &str) -> bool {
+    matches!(
+        s,
+        "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine"
+    )
+}
+
+fn is_english_tens_word(s: &str) -> bool {
+    matches!(
+        s,
+        "twenty" | "thirty" | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety"
+    )
+}
+
+fn is_word_numeral(low: &str) -> bool {
+    if is_english_unit_word(low)
+        || is_english_tens_word(low)
+        || matches!(
+            low,
+            "ten"
+                | "eleven"
+                | "twelve"
+                | "thirteen"
+                | "fourteen"
+                | "fifteen"
+                | "sixteen"
+                | "seventeen"
+                | "eighteen"
+                | "nineteen"
+                | "eins"
+                | "zwei"
+                | "drei"
+                | "vier"
+                | "fünf"
+                | "fuenf"
+                | "sechs"
+                | "sieben"
+                | "acht"
+                | "neun"
+                | "zehn"
+                | "elf"
+                | "zwölf"
+                | "zwoelf"
+                | "un"
+                | "une"
+                | "deux"
+                | "trois"
+                | "quatre"
+                | "cinq"
+                | "sept"
+                | "huit"
+                | "neuf"
+                | "dix"
+                | "onze"
+                | "douze"
+                | "uno"
+                | "una"
+                | "dos"
+                | "tres"
+                | "cuatro"
+                | "cinco"
+                | "seis"
+                | "siete"
+                | "ocho"
+                | "nueve"
+                | "diez"
+                | "once"
+                | "doce"
+                | "um"
+                | "uma"
+                | "dois"
+                | "duas"
+                | "três"
+                | "sete"
+                | "oito"
+                | "nove"
+                | "dez"
+        )
+    {
+        return true;
+    }
+    if let Some((tens, unit)) = low.split_once('-') {
+        return is_english_tens_word(tens) && is_english_unit_word(unit);
+    }
+    false
+}
+
+fn split_label_token(stripped: &str) -> (&str, Option<char>, usize) {
     let mut core_end = stripped.len();
     let mut split_ch: Option<char> = None;
     for (idx, ch) in stripped.char_indices() {
         if matches!(
             ch,
-            ':' | ';' | ',' | '(' | ')' | '[' | ']' | '\u{2013}' | '\u{2014}'
+            ':' | ';'
+                | ','
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{FF1A}'
+                | '\u{FF1B}'
+                | '\u{FF0C}'
+                | '\u{3001}'
+                | '\u{3002}'
+                | '\u{FF08}'
+                | '\u{FF09}'
+                | '\u{FF3B}'
+                | '\u{FF3D}'
+                | '\u{3010}'
+                | '\u{3011}'
         ) {
             core_end = idx;
             split_ch = Some(ch);
             break;
         }
-        if matches!(ch, '.' | '-') {
+        if matches!(ch, '.' | '-' | '\u{FF0E}') {
             let after = &stripped[idx + ch.len_utf8()..];
             if !after
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric())
+                .is_some_and(|c| c.is_ascii_alphanumeric() || is_ascii_or_fullwidth_digit(c))
+            {
+                core_end = idx;
+                split_ch = Some(ch);
+                break;
+            }
+        }
+        if ch == '\u{2013}' {
+            let after = &stripped[idx + ch.len_utf8()..];
+            if !after
+                .chars()
+                .next()
+                .is_some_and(is_ascii_or_fullwidth_digit)
             {
                 core_end = idx;
                 split_ch = Some(ch);
@@ -872,24 +1014,295 @@ fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
             }
         }
     }
-    let core = stripped[..core_end].trim_end_matches(['.', '-']);
+    let core = stripped[..core_end].trim_end_matches(['.', '-', '\u{FF0E}', '\u{2013}']);
+    (core, split_ch, core_end)
+}
+
+fn is_valid_numeral_core(
+    core: &str,
+    has_label_delim: bool,
+    has_after_word: bool,
+    allow_unlabeled_title: bool,
+) -> bool {
     if core.is_empty() {
         return false;
     }
+    let norm = normalize_fullwidth_digits(core);
+    let core_low = norm.to_lowercase();
+    if norm.as_bytes()[0].is_ascii_digit() {
+        // A figure number has at most four digits before any sub-number. A longer run is a
+        // postal code or a serial (`Ill. 60601`).
+        core_low.bytes().take_while(u8::is_ascii_digit).count() <= 4
+            && core_low.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '\u{2013}' | '\u{FF0E}')
+            })
+    } else if is_letter_digit_label(&core_low) || is_cjk_numeral(core) {
+        true
+    } else if norm.is_ascii() && is_roman_numeral_label(&core_low) {
+        // ASCII only: `core_low` then has the byte length of `norm`, so the suffix slice below
+        // is on a char boundary (the Kelvin sign lowercases to an ASCII `k`).
+        let roman_part = if is_roman_numeral(&core_low) {
+            norm.as_str()
+        } else {
+            &norm[..norm.len() - 1]
+        };
+        roman_part.bytes().all(|b| b.is_ascii_uppercase()) || has_label_delim || !has_after_word
+    } else if is_word_numeral(&core_low) {
+        core.chars().next().is_some_and(char::is_uppercase) || has_label_delim || !has_after_word
+    } else if norm.len() == 1 && norm.as_bytes()[0].is_ascii_alphabetic() {
+        norm.as_bytes()[0].is_ascii_uppercase() || has_label_delim || !has_after_word
+    } else if allow_unlabeled_title {
+        // `Fig.` / `Illus.` without a numeral still accept title-cased captions (`Illus. Frontispiece`)
+        // while rejecting prose sentences (`Fig. shows the layout`).
+        core.chars().next().is_some_and(char::is_uppercase)
+    } else {
+        false
+    }
+}
+
+fn is_caption_delim_char(c: char) -> bool {
+    matches!(
+        c,
+        ':' | '.'
+            | '-'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{FF1A}'
+            | '\u{FF0E}'
+            | '\u{3002}'
+            | '#'
+    )
+}
+
+/// How strictly the text after a figure-label word must look like a figure number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LabelRule {
+    /// `Fig.` and `Illus.`: a numeral, a title-cased word in its place (`Illus. Frontispiece`),
+    /// or nothing but a delimiter.
+    NumeralOrTitle,
+    /// Full label words and CJK prefixes: a numeral, or nothing but a delimiter.
+    Numeral,
+    /// Abbreviations that double as ordinary words (`Ill.`, `Pl.`): a numeral must follow, and
+    /// a comma after it reads as an address or a citation (`Pl. 12, Paris`), not as a caption.
+    StrictNumeral,
+}
+
+/// Language scope of the figure-label word, used to avoid cross-language false rejections on
+/// proper names and short caption words (for example Spanish `"Ella"` or Portuguese `"Mas"`
+/// after English `"Plate"`, French `"Et"` after neutral `"Fig."`, or French `"Il"` after Italian
+/// `"Fig."`/`"Figura"`/`"Tav."`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LabelLang {
+    Neutral,
+    English,
+    EnFr,
+    German,
+    French,
+    Spanish,
+    Portuguese,
+    Italian,
+    RomanceShared,
+}
+
+/// Capitalized words that open a sentence, not a caption title, scoped to the label word's
+/// language group so name-initial captions (`Plate 12 Ella Fitzgerald`, `Fig. 4 Et in Arcadia
+/// Ego`, `Plate 4 Mas d'Azil cave`, `Fig. 2 Il Duomo`) stay captions while prose in the label's
+/// own language (`Planche 4 Il montre la presse.`, `Abbildung 2 Wir sehen...`) is rejected.
+fn is_prose_opener(word: &str, lang: LabelLang) -> bool {
+    let is_english = matches!(
+        word,
+        "I" | "I'm"
+            | "I've"
+            | "I'd"
+            | "I'll"
+            | "I\u{2019}m"
+            | "I\u{2019}ve"
+            | "I\u{2019}d"
+            | "I\u{2019}ll"
+            | "We"
+            | "He"
+            | "She"
+            | "They"
+            | "You"
+            | "It"
+            | "And"
+            | "But"
+            | "Or"
+            | "Nor"
+            | "Yet"
+            | "So"
+            | "However"
+            | "Therefore"
+            | "Thus"
+            | "Then"
+            | "While"
+            | "When"
+            | "Where"
+            | "Because"
+            | "Although"
+            | "Though"
+            | "Since"
+            | "Unless"
+            | "Until"
+            | "If"
+    );
+    let is_german = matches!(
+        word,
+        "Ich"
+            | "Wir"
+            | "Er"
+            | "Sie"
+            | "Es"
+            | "Aber"
+            | "Und"
+            | "Oder"
+            | "Denn"
+            | "Doch"
+            | "Jedoch"
+            | "Wenn"
+            | "Weil"
+            | "Obwohl"
+            | "Dann"
+    );
+    let is_french = matches!(
+        word,
+        "Je" | "Nous"
+            | "Vous"
+            | "Il"
+            | "Elle"
+            | "Ils"
+            | "Elles"
+            | "Et"
+            | "Ou"
+            | "Donc"
+            | "Si"
+            | "Quand"
+            | "Cependant"
+    );
+    let is_spanish = matches!(
+        word,
+        "Yo" | "Nosotros"
+            | "\u{00C9}l"
+            | "Ella"
+            | "Ellos"
+            | "Ellas"
+            | "Pero"
+            | "Aunque"
+            | "Porque"
+            | "Cuando"
+            | "Se"
+    );
+    let is_portuguese = matches!(
+        word,
+        "Eu" | "N\u{00F3}s"
+            | "Ele"
+            | "Ela"
+            | "Eles"
+            | "Elas"
+            | "Mas"
+            | "Por\u{00E9}m"
+            | "Quando"
+            | "Embora"
+            | "Se"
+    );
+    let is_italian = matches!(
+        word,
+        "Noi" | "Lui" | "Per\u{00F2}" | "Perch\u{00E9}" | "Mentre"
+    );
+    match lang {
+        LabelLang::Neutral | LabelLang::English => is_english,
+        LabelLang::EnFr => is_english || is_french,
+        LabelLang::German => is_german,
+        LabelLang::French => is_french,
+        LabelLang::Spanish => is_spanish,
+        LabelLang::Portuguese => is_portuguese,
+        LabelLang::Italian => is_italian,
+        LabelLang::RomanceShared => is_spanish || is_portuguese || is_italian,
+    }
+}
+
+fn looks_like_figure_label(rest: &str, rule: LabelRule, lang: LabelLang) -> bool {
+    let trimmed = rest.trim_start();
+    let Some(first_ch) = trimmed.chars().next() else {
+        return rule != LabelRule::StrictNumeral;
+    };
+    // Ellipsis (`..`, `...`, `. .`, `…`) after a label word is dialogue prose (`Fig. ... he muttered`),
+    // never a structural caption delimiter.
+    if trimmed.starts_with("..") || trimmed.starts_with(". .") || first_ch == '\u{2026}' {
+        return false;
+    }
+    if is_caption_delim_char(first_ch) {
+        return rule != LabelRule::StrictNumeral;
+    }
+    let mut parts = trimmed.split_whitespace();
+    let Some(mut tok) = parts.next() else {
+        return false;
+    };
+    let tok_low = tok.to_lowercase();
+    if matches!(
+        tok_low.as_str(),
+        "no." | "no" | "nr." | "nr" | "n°" | "nº" | "n.°" | "n.º" | "núm." | "num." | "núm" | "num"
+    ) {
+        let Some(next) = parts.next() else {
+            return false;
+        };
+        // Without its period the prefix is also a plain word (`Figure No One Knows`), so only
+        // digits may follow it.
+        if !tok_low.ends_with(['.', '°', 'º'])
+            && !next.chars().next().is_some_and(is_ascii_or_fullwidth_digit)
+        {
+            return false;
+        }
+        tok = next;
+    }
+    let next_word = parts.next();
+
+    let stripped = tok.trim_start_matches(['(', '[', '\u{FF08}', '\u{FF3B}', '\u{3010}']);
+    if stripped.is_empty() {
+        return false;
+    }
+    // Split at separator punctuation so glued forms like `IV.\u{2014}The`, `3(a):`, and `3（a）：`
+    // yield the leading numeral/label (`IV`, `3`), while glued parentheticals are inspected below.
+    let (core, split_ch, core_end) = split_label_token(stripped);
+    if core.is_empty() {
+        return false;
+    }
+    match split_ch {
+        // Under strict abbreviations (`Est.`, `Lam.`, `Pl.`), a colon glued between two numbers is
+        // a verse, time, or ratio (`Pl. 3:16`), whereas full/standard labels (`Fig. 3:2`,
+        // `Plate 12:4`) can use `chapter:figure` numbering.
+        Some(colon @ (':' | '\u{FF1A}'))
+            if rule == LabelRule::StrictNumeral
+                && stripped[core_end + colon.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ascii_or_fullwidth_digit) =>
+        {
+            return false;
+        }
+        Some(',' | ';' | '\u{FF0C}' | '\u{FF1B}' | '\u{3001}')
+            if rule == LabelRule::StrictNumeral =>
+        {
+            return false;
+        }
+        _ => {}
+    }
     // Commas and semicolons introduce parenthetical prose clauses ("Figure 7, however, shows..."),
-    // not caption delimiters; parentheticals like "(above)" or glued "(a):" are inspected by what
-    // follows them so "Figure 3 (above) shows..." and "Figure 3(above) shows..." are rejected
-    // while "Figure 3 (above)", "Figure 3 (above): ...", and "Figure 3(a): ..." pass.
+    // not caption delimiters; parentheticals like "(above)" or glued "(a):" / "（a）：" are
+    // inspected by what follows them so "Figure 3 (above) shows..." and "Figure 3(above) shows..."
+    // are rejected while "Figure 3 (above)", "Figure 3 (above): ...", and "Figure 3(a): ..." pass.
     let mut after_label_word = next_word;
     let mut paren_had_delim = false;
-    let glued_paren = matches!(split_ch, Some('(' | '[')).then(|| &stripped[core_end..]);
+    let glued_paren = split_ch
+        .and_then(closing_bracket)
+        .map(|_| &stripped[core_end..]);
     let paren_start = glued_paren.or_else(|| {
-        after_label_word.filter(|w| w.chars().next().is_some_and(|c| c == '(' || c == '['))
+        after_label_word.filter(|w| w.chars().next().and_then(closing_bracket).is_some())
     });
     if let Some(w) = paren_start
-        && let Some(open) = w.chars().next().filter(|&c| c == '(' || c == '[')
+        && let Some(close) = w.chars().next().and_then(closing_bracket)
     {
-        let close = if open == '(' { ')' } else { ']' };
         let mut cur = w;
         let mut pending_next = if glued_paren.is_some() {
             after_label_word.take()
@@ -899,11 +1312,7 @@ fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
         loop {
             if let Some(pos) = cur.find(close) {
                 let tail = &cur[pos + close.len_utf8()..];
-                if tail
-                    .chars()
-                    .next()
-                    .is_some_and(|c| matches!(c, ':' | '.' | '-' | '\u{2013}' | '\u{2014}'))
-                {
+                if tail.chars().next().is_some_and(is_caption_delim_char) {
                     paren_had_delim = true;
                 }
                 after_label_word = pending_next.or_else(|| parts.next());
@@ -918,42 +1327,67 @@ fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
             }
         }
     }
-    let has_label_delim = split_ch.is_some_and(|c| !matches!(c, ',' | ';' | '(' | '['))
-        || paren_had_delim
+    let mut has_label_delim = split_ch.is_some_and(|c| {
+        !matches!(
+            c,
+            ',' | ';'
+                | '\u{FF0C}'
+                | '\u{FF1B}'
+                | '\u{3001}'
+                | '('
+                | '['
+                | '\u{FF08}'
+                | '\u{FF3B}'
+                | '\u{3010}'
+        )
+    }) || paren_had_delim
         || tok.len() > stripped.len()
-        || after_label_word.is_some_and(|w| {
-            w.chars()
-                .next()
-                .is_some_and(|c| matches!(c, ':' | '-' | '\u{2013}' | '\u{2014}' | '.'))
-        });
+        || after_label_word.is_some_and(|w| w.chars().next().is_some_and(is_caption_delim_char));
 
-    let core_low = core.to_ascii_lowercase();
-    let valid_label = if core.as_bytes()[0].is_ascii_digit() {
-        core_low
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    } else if is_letter_digit_label(&core_low) {
-        true
-    } else if is_roman_numeral_label(&core_low) {
-        let roman_part = if is_roman_numeral(&core_low) {
-            core
-        } else {
-            &core[..core.len() - 1]
-        };
-        roman_part.bytes().all(|b| b.is_ascii_uppercase())
-            || has_label_delim
-            || after_label_word.is_none()
-    } else if core.len() == 1 && core.as_bytes()[0].is_ascii_alphabetic() {
-        core.as_bytes()[0].is_ascii_uppercase() || has_label_delim || after_label_word.is_none()
-    } else if allow_unlabeled_title {
-        // `Fig.` / `Illus.` without a numeral still accept title-cased captions (`Illus. Frontispiece`)
-        // while rejecting prose sentences (`Fig. shows the layout`).
-        core.chars().next().is_some_and(char::is_uppercase)
-    } else {
-        false
-    };
+    // Support paired plural labels such as "Plates I and II." or "Figs. 1 & 2: Press" while
+    // still inspecting whatever follows the second label so "Figures 1 and 2 show..." rejects.
+    if !has_label_delim
+        && let Some(conj) = after_label_word
+        && matches!(
+            conj.to_ascii_lowercase().as_str(),
+            "and" | "&" | "et" | "und" | "y" | "e"
+        )
+    {
+        let mut lookahead = parts.clone();
+        if let Some(second_tok) = lookahead.next() {
+            let second_stripped =
+                second_tok.trim_start_matches(['(', '[', '\u{FF08}', '\u{FF3B}', '\u{3010}']);
+            let (second_core, second_split, _) = split_label_token(second_stripped);
+            let after_second = lookahead.next();
+            let second_delim = second_split.is_some_and(|c| {
+                !matches!(
+                    c,
+                    ',' | ';'
+                        | '\u{FF0C}'
+                        | '\u{FF1B}'
+                        | '\u{3001}'
+                        | '('
+                        | '['
+                        | '\u{FF08}'
+                        | '\u{FF3B}'
+                        | '\u{3010}'
+                )
+            }) || second_tok.len() > second_stripped.len()
+                || after_second
+                    .is_some_and(|w| w.chars().next().is_some_and(is_caption_delim_char));
+            if is_valid_numeral_core(second_core, second_delim, after_second.is_some(), false) {
+                has_label_delim = second_delim;
+                after_label_word = after_second;
+            }
+        }
+    }
 
-    if !valid_label {
+    if !is_valid_numeral_core(
+        core,
+        has_label_delim,
+        after_label_word.is_some(),
+        rule == LabelRule::NumeralOrTitle,
+    ) {
         return false;
     }
     // Reject flowing prose like "Figure 8 knots are tied by sailors.",
@@ -964,70 +1398,89 @@ fn looks_like_figure_label(rest: &str, allow_unlabeled_title: bool) -> bool {
         if word.chars().next().is_some_and(char::is_lowercase) {
             return false;
         }
-        let word_trim = word.trim_end_matches([',', ';', ':', '.', '!', '?']);
-        if matches!(
-            word_trim,
-            "I" | "I'm"
-                | "I've"
-                | "I'd"
-                | "I'll"
-                | "I\u{2019}m"
-                | "I\u{2019}ve"
-                | "I\u{2019}d"
-                | "I\u{2019}ll"
-                | "We"
-                | "He"
-                | "She"
-                | "They"
-                | "You"
-                | "It"
-                | "And"
-                | "But"
-                | "Or"
-                | "Nor"
-                | "Yet"
-                | "So"
-                | "However"
-                | "Therefore"
-                | "Thus"
-                | "Then"
-                | "While"
-                | "When"
-                | "Where"
-                | "Because"
-                | "Although"
-                | "Though"
-                | "Since"
-                | "Unless"
-                | "Until"
-                | "If"
-        ) {
+        if is_prose_opener(word.trim_end_matches([',', ';', ':', '.', '!', '?']), lang) {
             return false;
         }
     }
     true
 }
 
+/// Full figure-label words (singular and plural) in English, German, French, Spanish,
+/// Portuguese, and Italian, mapped to their language group. Whitespace followed by a numeral
+/// (or a standalone caption delimiter such as `Figure - The press`) must follow one to open a
+/// caption.
+fn figure_label_word_lang(word_low: &str) -> Option<LabelLang> {
+    match word_low {
+        "fig" | "figs" | "figure" | "figures" | "diagram" | "diagrams" | "illustration"
+        | "illustrations" => Some(LabelLang::Neutral),
+        "plate" | "plates" => Some(LabelLang::English),
+        "abbildung" | "abbildungen" | "tafel" | "tafeln" | "figur" | "figuren" | "diagramm"
+        | "diagramme" => Some(LabelLang::German),
+        "planche" | "planches" | "schéma" | "schémas" | "schema" | "schemas" | "diagrammes" => {
+            Some(LabelLang::French)
+        }
+        "lámina" | "láminas" | "lamina" | "laminas" | "ilustración" | "ilustraciones"
+        | "ilustracion" => Some(LabelLang::Spanish),
+        "ilustração" | "ilustrações" | "ilustracao" | "ilustracoes" | "prancha" | "pranchas" => {
+            Some(LabelLang::Portuguese)
+        }
+        "tavola" | "tavole" | "illustrazione" | "illustrazioni" => Some(LabelLang::Italian),
+        "figura" | "figuras" | "estampa" | "estampas" | "diagrama" | "diagramas" | "gráfico"
+        | "gráficos" | "grafico" | "graficos" => Some(LabelLang::RomanceShared),
+        _ => None,
+    }
+}
+
 pub fn is_short_figure_caption(plain: &str) -> bool {
     let trimmed = plain.trim();
-    if trimmed.is_empty() || trimmed.split_whitespace().count() > 35 {
+    if trimmed.is_empty() || count_script_words(trimmed) > 35 {
         return false;
     }
-    for abbrev in ["fig.", "illus."] {
-        if trimmed
-            .get(..abbrev.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(abbrev))
-        {
-            return looks_like_figure_label(&trimmed[abbrev.len()..], true);
+    // CJK figure prefixes do not require whitespace before the numeral or full-width parenthesis
+    // (e.g. `図1. 活版印刷機`, `図（一）：製本`, `挿絵 2`).
+    for cjk_prefix in ["図版", "挿絵", "插图", "插圖", "図", "图", "圖"] {
+        if let Some(rest) = trimmed.strip_prefix(cjk_prefix) {
+            return looks_like_figure_label(rest, LabelRule::Numeral, LabelLang::Neutral);
         }
     }
-    for prefix in ["fig ", "figure ", "plate ", "diagram "] {
-        if trimmed
-            .get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-        {
-            return looks_like_figure_label(&trimmed[prefix.len()..], false);
+
+    let word_end = trimmed
+        .char_indices()
+        .find(|&(_, c)| !c.is_alphabetic())
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    if word_end == 0 || word_end >= trimmed.len() {
+        return false;
+    }
+    let word_low = trimmed[..word_end].to_lowercase();
+    let rest = &trimmed[word_end..];
+    let Some(delim) = rest.chars().next() else {
+        return false;
+    };
+    if delim == '.' {
+        // Reject ellipsis directly attached to a word (`Fig... he muttered`).
+        if rest.starts_with("..") {
+            return false;
         }
+        // `Fig.` and `Illus.` also open captions with no numeral (`Illus. Frontispiece`). The
+        // other abbreviations double as ordinary words (`Ill.`, `Pl.`), so a numeral must
+        // follow them. `Est.`, `Lam.`, and `Il.` are not label abbreviations at all: before a
+        // number they are far more often "established", Lamentations, or a pronoun.
+        let (rule, lang) = match word_low.as_str() {
+            "fig" | "figs" | "illus" => (LabelRule::NumeralOrTitle, LabelLang::Neutral),
+            "ill" => (LabelRule::StrictNumeral, LabelLang::Neutral),
+            "pl" | "pls" => (LabelRule::StrictNumeral, LabelLang::EnFr),
+            "abb" | "taf" => (LabelRule::StrictNumeral, LabelLang::German),
+            "lám" => (LabelRule::StrictNumeral, LabelLang::Spanish),
+            "tav" => (LabelRule::StrictNumeral, LabelLang::Italian),
+            "ilust" => (LabelRule::StrictNumeral, LabelLang::RomanceShared),
+            _ => return false,
+        };
+        return looks_like_figure_label(&rest[1..], rule, lang);
+    }
+    if delim.is_whitespace()
+        && let Some(lang) = figure_label_word_lang(&word_low)
+    {
+        return looks_like_figure_label(&rest[delim.len_utf8()..], LabelRule::Numeral, lang);
     }
     false
 }

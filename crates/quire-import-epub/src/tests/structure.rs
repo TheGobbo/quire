@@ -1,0 +1,747 @@
+use super::*;
+use crate::opf::parse_ncx;
+use crate::zip_io::resolve_path;
+use quire_core::importer::postprocess::{is_text_scene_break, strip_duplicate_leading_heading};
+use quire_core::model::Inline;
+
+#[test]
+fn resolves_parent_relative_paths_like_lotm_cover() {
+    assert_eq!(
+        resolve_path("OEBPS", "../OEBPS/cover-image.jpg"),
+        "OEBPS/cover-image.jpg"
+    );
+    assert_eq!(resolve_path("", "OEBPS/page-0.html"), "OEBPS/page-0.html");
+}
+
+#[test]
+fn entity_spaces_preserved_in_opf_and_ncx_titles() {
+    let opf = r#"<package><metadata>
+            <dc:title>Bookbinders &amp; Librarians</dc:title>
+        </metadata></package>"#;
+    let mut warnings = budget::ImportWarningLog::new();
+    let mut opf_budget = budget::ImportContentBudget::new();
+    let parsed = parse_opf(opf, "OEBPS", &mut opf_budget, &mut warnings).unwrap();
+    assert_eq!(parsed.metadata.title, "Bookbinders & Librarians");
+
+    let ncx = r#"<ncx><navMap>
+            <navPoint><navLabel><text>Chapter 27: Siblings&#39; Dinner</text></navLabel><content src="ch27.xhtml"/></navPoint>
+            <navPoint><navLabel><text>1 + 1 &gt; 2</text></navLabel><content src="ch28.xhtml"/></navPoint>
+            <navPoint><navLabel><text>The Mysterious &#34;Philosopher&#34;</text></navLabel><content src="ch29.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+    let mut budget = budget::ImportContentBudget::new();
+    let toc = parse_ncx(ncx, "OEBPS", &mut budget).unwrap();
+    assert_eq!(toc[0].label, "Chapter 27: Siblings' Dinner");
+    assert_eq!(toc[1].label, "1 + 1 > 2");
+    assert_eq!(toc[2].label, "The Mysterious \"Philosopher\"");
+}
+
+#[test]
+fn scene_breaks_and_heading_dedup_recognized() {
+    assert!(is_text_scene_break("* * *"));
+    assert!(is_text_scene_break("~~~"));
+    assert!(is_text_scene_break("⁂"));
+    assert!(is_text_scene_break("*"));
+    assert!(is_text_scene_break("❦"));
+    assert!(!is_text_scene_break("Hello * world"));
+
+    let blocks = vec![
+        Block::paragraph(vec![Inline::Text("Chapter 224: Title".into())]),
+        Block::paragraph(vec![Inline::Text("Story begins.".into())]),
+    ];
+    let deduped = strip_duplicate_leading_heading(blocks, "Chapter 224: Title");
+    assert_eq!(deduped.len(), 1);
+}
+
+#[test]
+fn duplicate_heading_variants_half_title_cleanup_and_single_file_h2_splitting() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // 1. Punctuation-normalized and 2-part split leading headings are cleanly deduplicated.
+    let blocks_punct = vec![
+        Block::heading(1, vec![Inline::Text("CHAPTER 1. THE BEGINNING".into())]),
+        Block::heading(2, vec![Inline::Text("Chapter 1 — The Beginning".into())]),
+        Block::paragraph(vec![Inline::Text("Actual opening paragraph.".into())]),
+    ];
+    let deduped_punct = strip_duplicate_leading_heading(blocks_punct, "Chapter 1: The Beginning");
+    assert_eq!(deduped_punct.len(), 1);
+    assert_eq!(deduped_punct[0].plain_text(), "Actual opening paragraph.");
+
+    let blocks_two_part = vec![
+        Block::heading(1, vec![Inline::Text("Chapter I.".into())]),
+        Block::heading(2, vec![Inline::Text("Down the Rabbit-Hole".into())]),
+        Block::paragraph(vec![Inline::Text(
+            "Alice was beginning to get tired.".into(),
+        )]),
+    ];
+    let deduped_two_part =
+        strip_duplicate_leading_heading(blocks_two_part, "Chapter I: Down the Rabbit-Hole");
+    assert_eq!(deduped_two_part.len(), 1);
+    assert_eq!(
+        deduped_two_part[0].plain_text(),
+        "Alice was beginning to get tired."
+    );
+
+    // 2. Single-file EPUB without TOC fragments splits cleanly on `<h2>` headings,
+    //    and `#pg-header`-only files never create an empty phantom "Half Title" node.
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Single-File Codex</dc:title></metadata><manifest><item id="pg" href="pg_only.xhtml" media-type="application/xhtml+xml"/><item id="book" href="book.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="pg"/><itemref idref="book"/></spine></package>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/pg_only.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>PG</title></head><body><section id="pg-header"><p>The Project Gutenberg eBook</p></section></body></html>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/book.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Single-File Codex</title></head><body><h1>Single-File Codex</h1><p>By Anon</p><h2>Chapter I: Arrival</h2><p>First chapter prose here.</p><h2>Chapter II: Departure</h2><p>Second chapter prose here.</p><h2>Appendix</h2><p>Back matter notes.</p></body></html>"#,
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let work = EpubImporter.import(&buf.into_inner()).unwrap();
+    assert!(
+        !work.tree.iter().any(|n| n.title == "Half Title"),
+        "pg-header-only file must not emit an empty phantom Half Title node: {:?}",
+        work.tree.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+    let chapters: Vec<&LiteraryNode> = work
+        .tree
+        .iter()
+        .filter(|n| n.kind == NodeKind::Chapter)
+        .collect();
+    assert_eq!(
+        chapters.len(),
+        2,
+        "expected 2 split chapters from single-file h2s"
+    );
+    assert_eq!(chapters[0].title, "Chapter I: Arrival");
+    assert_eq!(
+        chapters[0].blocks[0].plain_text(),
+        "First chapter prose here."
+    );
+    assert_eq!(chapters[1].title, "Chapter II: Departure");
+    assert_eq!(
+        chapters[1].blocks[0].plain_text(),
+        "Second chapter prose here."
+    );
+    let appendix = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Appendix")
+        .expect("Appendix section present");
+    assert_eq!(appendix.kind, NodeKind::BackMatter);
+
+    // 3. Normal multi-chapter EPUB containing `<h2>` subheadings must NOT falsely split.
+    let mut multi_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut multi_buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Multi</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 1</title></head><body><h1>Chapter 1</h1><h2>Part A</h2><p>Alpha.</p><h2>Part B</h2><p>Beta.</p></body></html>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/c2.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><h1>Chapter 2</h1><p>Gamma.</p></body></html>"#,
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let multi_work = EpubImporter.import(&multi_buf.into_inner()).unwrap();
+    assert_eq!(
+        multi_work.tree.len(),
+        2,
+        "multi-chapter EPUB must keep internal h2 subheadings inside their chapter"
+    );
+
+    // 4. Real chapter heading immediately following `#pg-header` takes its real heading, not "Half Title".
+    let mut pg_ch_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut pg_ch_buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>PG Chap</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body><section id="pg-header"><p>The Project Gutenberg eBook</p></section><h1>Chapter I: The Storm</h1><p>Lightning split the sky.</p></body></html>"#,
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let pg_ch_work = EpubImporter.import(&pg_ch_buf.into_inner()).unwrap();
+    assert!(
+        pg_ch_work
+            .tree
+            .iter()
+            .any(|n| n.title == "Chapter I: The Storm"),
+        "chapter following pg-header should use its heading rather than 'Half Title'"
+    );
+    assert!(
+        !pg_ch_work.tree.iter().any(|n| n.title == "Half Title"),
+        "should not mislabel a real chapter as Half Title"
+    );
+}
+
+#[test]
+fn cdata_metadata_survives_in_opf_and_ncx() {
+    let opf = r#"<package><metadata>
+            <dc:title><![CDATA[Bookbinders & Librarians]]></dc:title>
+            <dc:creator><![CDATA[A. Binder]]></dc:creator>
+            <dc:creator>Second <![CDATA[<Author>]]></dc:creator>
+            <dc:language><![CDATA[en]]></dc:language>
+            <dc:identifier><![CDATA[urn:isbn:0000000000]]></dc:identifier>
+        </metadata></package>"#;
+    let mut warnings = budget::ImportWarningLog::new();
+    let mut opf_budget = budget::ImportContentBudget::new();
+    let parsed = parse_opf(opf, "OEBPS", &mut opf_budget, &mut warnings).unwrap();
+    assert_eq!(parsed.metadata.title, "Bookbinders & Librarians");
+    assert_eq!(parsed.metadata.authors, ["A. Binder", "Second <Author>"]);
+    assert_eq!(parsed.metadata.language.as_deref(), Some("en"));
+    assert_eq!(
+        parsed.metadata.identifier.as_deref(),
+        Some("urn:isbn:0000000000")
+    );
+
+    let ncx = r#"<ncx><navMap>
+            <navPoint><navLabel><text><![CDATA[Paste & Glue]]></text></navLabel><content src="ch1.xhtml"/></navPoint>
+        </navMap></ncx>"#;
+    let mut budget = budget::ImportContentBudget::new();
+    let toc = parse_ncx(ncx, "OEBPS", &mut budget).unwrap();
+    assert_eq!(toc[0].label, "Paste & Glue");
+}
+
+#[test]
+fn percent_encoded_hash_query_remote_spine_nfd_lightbox_and_pg_header_edges() {
+    use base64::Engine as _;
+
+    // 1. `%23` and `%3F` in manifest/TOC/image hrefs survive intact instead of truncating at `#`/`?`.
+    {
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Encoded Paths</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="ch%231%3Fv=2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img1" href="fig%231%3Fraw.png" media-type="image/png"/>
+    <item id="remote1" href="https://example.test/remote.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="remote1"/>
+    <itemref idref="c1"/>
+  </spine>
+</package>"#;
+        let ncx = r#"<ncx><navMap>
+            <navPoint><navLabel><text>Chapter #1</text></navLabel><content src="ch%231%3Fv=2.xhtml#sec1"/></navPoint>
+        </navMap></ncx>"#;
+        let ch1 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>
+            <h2><a id="sec1"></a>Chapter #1</h2>
+            <p>Opening prose.</p>
+            <img src="fig%231%3Fraw.png?cache=1" alt="sharp"/>
+        </body></html>"#;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/toc.ncx", ncx.as_bytes()),
+                ("OEBPS/ch#1?v=2.xhtml", ch1.as_bytes()),
+                ("OEBPS/fig#1?raw.png", MINIMAL_PNG_BYTES),
+            ]))
+            .expect("encoded #/? filenames and remote spine item should import cleanly");
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("remote1") && w.contains("https://example.test/remote.xhtml")),
+            "expected remote spine warning: {:?}",
+            work.import_warnings
+        );
+        let chapters = work.chapter_nodes();
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].title, "Chapter #1");
+        assert!(
+            chapters[0]
+                .blocks
+                .iter()
+                .any(|b| matches!(b, Block::Image { asset_id, .. } if asset_id.0 == "OEBPS/fig#1?raw.png")),
+            "expected image with literal #/? path: {:?}",
+            chapters[0].blocks
+        );
+    }
+
+    // 2. Fragment anchor inside heading (`<h2><a id="s2"/>Subtitle</h2>`) stays a Block::Heading.
+    {
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Anchor Heading</dc:title></metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="book.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx"><itemref idref="c1"/></spine>
+</package>"#;
+        let ncx = r#"<ncx><navMap>
+            <navPoint><navLabel><text>Part I</text></navLabel><content src="book.xhtml#p1"/></navPoint>
+            <navPoint><navLabel><text>Part II</text></navLabel><content src="book.xhtml#p2"/></navPoint>
+            <navPoint><navLabel><text>Part III</text></navLabel><content src="book.xhtml#p3"/></navPoint>
+        </navMap></ncx>"#;
+        let book = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body>
+            <h2><a id="p1"/>Distinct Heading One</h2><p>First body.</p>
+            <h2><span id="p2">Distinct Heading Two</span></h2><p>Second body.</p>
+            <p dir="rtl" style="text-align: end"><a id="p3"/>Opener after anchor</p><p style="text-align: end">Third body.</p>
+        </body></html>"#;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/toc.ncx", ncx.as_bytes()),
+                ("OEBPS/book.xhtml", book.as_bytes()),
+            ]))
+            .unwrap();
+        let chapters = work.chapter_nodes();
+        assert_eq!(chapters.len(), 3);
+        // The `<p>` the anchor sits in keeps its alignment and direction past the split, and
+        // releases both when it ends.
+        assert_eq!(
+            block_texts(&chapters[2].blocks),
+            vec!["Opener after anchor", "Third body."]
+        );
+        assert_eq!(chapters[2].blocks[0].align(), Some(TextAlign::Left));
+        assert_eq!(chapters[2].blocks[1].align(), Some(TextAlign::Right));
+        assert!(
+            matches!(&chapters[0].blocks[0], Block::Heading { level: 2, .. } if chapters[0].blocks[0].plain_text() == "Distinct Heading One"),
+            "anchor inside h2 must stay Heading: {:?}",
+            chapters[0].blocks
+        );
+        assert!(
+            matches!(&chapters[1].blocks[0], Block::Heading { level: 2, .. } if chapters[1].blocks[0].plain_text() == "Distinct Heading Two"),
+            "span anchor inside h2 must stay Heading: {:?}",
+            chapters[1].blocks
+        );
+    }
+
+    // 3. Single-file split keeps leading heading images in their own chapter while leaving
+    //    end-of-chapter illustrations in the previous chapter.
+    {
+        let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+        let body = format!(
+            r#"<h2><img src="data:image/png;base64,{png}" alt="orn1"/> Chapter 1</h2>
+            <p>First chapter text.</p>
+            <img src="data:image/png;base64,{png}" alt="tail1"/>
+            <h2><img src="data:image/png;base64,{png}" alt="orn2"/> Chapter 2</h2>
+            <p>Second chapter text.</p>"#
+        );
+        let work = EpubImporter
+            .import(&build_single_chapter_epub(&body, false))
+            .unwrap();
+        assert_eq!(
+            work.tree.len(),
+            2,
+            "no stray preamble node: {:?}",
+            work.tree
+        );
+        assert_eq!(work.tree[0].title, "Chapter 1");
+        assert!(matches!(&work.tree[0].blocks[0], Block::Image { alt, .. } if alt == "orn1"));
+        assert_eq!(work.tree[0].blocks[1].plain_text(), "First chapter text.");
+        assert!(matches!(&work.tree[0].blocks[2], Block::Image { alt, .. } if alt == "tail1"));
+        assert_eq!(work.tree[1].title, "Chapter 2");
+        assert!(matches!(&work.tree[1].blocks[0], Block::Image { alt, .. } if alt == "orn2"));
+        assert_eq!(work.tree[1].blocks[1].plain_text(), "Second chapter text.");
+    }
+
+    // 4. NFD-only lightbox wrapper upgrades NFC-linked thumbnail cleanly.
+    {
+        let mut small_png = Vec::new();
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut Cursor::new(&mut small_png), image::ImageFormat::Png)
+            .unwrap();
+        let mut large_png = Vec::new();
+        image::RgbaImage::new(8, 8)
+            .write_to(&mut Cursor::new(&mut large_png), image::ImageFormat::Png)
+            .unwrap();
+        // ZIP entry uses NFD `cafe\u{0301}.wrap-1.xhtml`, while `<a href>` uses NFC `caf%C3%A9.wrap-1.xhtml`.
+        let nfd_wrap = "OEBPS/cafe\u{0301}.wrap-1.xhtml";
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>NFD Lightbox</dc:title></metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="w1" href="caf%C3%A9.wrap-1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="t1" href="thumb.png" media-type="image/png"/>
+    <item id="f1" href="full.png" media-type="image/png"/>
+  </manifest>
+  <spine><itemref idref="c1"/><itemref idref="w1"/></spine>
+</package>"#;
+        let ch1 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+            <p><a href="caf%C3%A9.wrap-1.xhtml"><img src="thumb.png" alt="Cafe"/></a></p>
+            <p>Body prose.</p>
+        </body></html>"#;
+        let wrap = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Wrap</title></head><body>
+            <img class="x-ebookmaker-wrapper" src="full.png" alt="Cafe"/>
+        </body></html>"#;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+                (nfd_wrap, wrap.as_bytes()),
+                ("OEBPS/thumb.png", &small_png),
+                ("OEBPS/full.png", &large_png),
+            ]))
+            .unwrap();
+        let ch_blocks = &work.chapter_nodes()[0].blocks;
+        assert!(
+            matches!(&ch_blocks[0], Block::Image { asset_id, .. } if asset_id.0 == "OEBPS/full.png"),
+            "NFD lightbox link must upgrade thumbnail to full.png, got: {ch_blocks:?}"
+        );
+    }
+
+    // 5. Unclosed child inside `#pg-header` does not swallow the rest of the chapter.
+    {
+        let body = r#"<section id="pg-header"><p>The Project Gutenberg eBook of Example<div class="info">Release 1</div></section>
+            <h1>Chapter 1</h1><p>Real opening sentence of the novel.</p>"#;
+        let work = EpubImporter
+            .import(&build_single_chapter_epub(body, false))
+            .unwrap();
+        assert_eq!(
+            work.tree.len(),
+            2,
+            "expected PG header + chapter: {:?}",
+            work.tree
+        );
+        assert_eq!(work.tree[0].title, "Project Gutenberg Header");
+        assert_eq!(work.tree[1].title, "Chapter 1");
+        assert_eq!(
+            work.tree[1].blocks[0].plain_text(),
+            "Real opening sentence of the novel."
+        );
+    }
+
+    // 6. Body class cover detection is token-anchored (`discovery` is NOT a cover, `book-cover` IS).
+    {
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Cover Tokens</dc:title></metadata>
+  <manifest>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="p0.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c2"/><itemref idref="c1"/></spine>
+</package>"#;
+        let p0 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Front</title></head><body class="book-cover"><p>Cover art</p></body></html>"#;
+        let ch1 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Voyage</title></head><body class="discovery" epub:type="recovery"><p>Real chapter prose.</p></body></html>"#;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/p0.xhtml", p0.as_bytes()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+            .unwrap();
+        assert_eq!(work.tree[0].title, "Cover");
+        assert_eq!(work.tree[0].kind, NodeKind::FrontMatter);
+        assert_eq!(work.tree[1].title, "Voyage");
+        assert_eq!(work.tree[1].kind, NodeKind::Chapter);
+    }
+}
+
+#[test]
+fn unclosed_and_misplaced_head_and_body_tags_do_not_swallow_or_join_prose() {
+    // An unclosed `<head>` ends where `<body>` starts: its style applies and the body imports.
+    let unclosed_head = import_document_blocks(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title><style>.c { text-align: center; }</style><body><p class="c">Centered</p><p>Plain</p></body></html>"#,
+    );
+    assert_eq!(block_texts(&unclosed_head), ["Centered", "Plain"]);
+    assert_eq!(unclosed_head[0].align(), Some(TextAlign::Center));
+
+    // So does an unclosed `<head>` whose `<style>` and `<title>` were never closed either.
+    let unclosed_style = import_document_blocks(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><style>.c { text-align: center; }<body><p class="c">Centered</p></body></html>"#,
+    );
+    assert_eq!(block_texts(&unclosed_style), ["Centered"]);
+    assert_eq!(unclosed_style[0].align(), Some(TextAlign::Center));
+
+    // A `<head>` that opens inside `<body>` is ignored together with its `<style>`. The prose
+    // after it is kept.
+    let late_head = import_document_blocks(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>Before</p><head><style>.c { text-align: center; }</style></head><p class="c">After</p></body></html>"#,
+    );
+    assert_eq!(block_texts(&late_head), ["Before", "After"]);
+    assert_eq!(late_head[1].align(), None);
+
+    // `</body>` ends the open paragraph and the open list, so text after it starts its own block.
+    let after_body = import_chapter_blocks("<p>unclosed</body>tail");
+    assert_eq!(block_texts(&after_body), ["unclosed", "tail"]);
+    let list_after_body = import_chapter_blocks("<ul><li>one</body>tail");
+    assert_eq!(list_after_body.len(), 2, "{list_after_body:?}");
+    assert!(matches!(&list_after_body[0], Block::List { items, .. } if items.len() == 1));
+    assert_eq!(list_after_body[1].plain_text(), "tail");
+    // It ends an open table too, so the table stays in its section when an anchor follows.
+    let table_then_anchor = import_fragment_book(
+        &[("Part One", "f0"), ("Part Two", "f1")],
+        r#"<p id="f0">Intro</p><table><tr><td>x</td></tr></body><a id="f1"/>Late text"#,
+    );
+    assert_eq!(
+        table_then_anchor.tree.len(),
+        2,
+        "{:?}",
+        table_then_anchor.tree
+    );
+    assert!(matches!(
+        table_then_anchor.tree[0].blocks.last(),
+        Some(Block::Table { .. })
+    ));
+    assert_eq!(
+        block_texts(&table_then_anchor.tree[1].blocks),
+        ["Late text"]
+    );
+}
+
+#[test]
+fn fragment_anchor_inside_an_unclosed_paragraph_releases_its_frames_once() {
+    // The anchor splits the section inside the second `<p>`, which is never closed. The `<div>`
+    // that follows ends it, and its `dir` and alignment frames go with it: they must neither
+    // outlive the paragraph nor take the frames of the `<div dir="rtl">` container with them.
+    let work = import_fragment_book(
+        &[("Part One", "f0"), ("Part Two", "f1")],
+        r#"<div dir="rtl" class="chapter"><p id="f0" style="text-align:end">pre</p><p style="text-align:end">x<a id="f1"/>y<div>inner</div><p style="text-align:end">after inner</p></div><p style="text-align:end">outside</p>"#,
+    );
+    assert_eq!(work.tree.len(), 2, "{:?}", work.tree);
+    let align = |text: &str| {
+        work.tree
+            .iter()
+            .flat_map(|n| &n.blocks)
+            .find(|b| b.plain_text() == text)
+            .unwrap_or_else(|| panic!("missing {text:?} in {:?}", work.tree))
+            .align()
+    };
+    // `end` inside the RTL container is the left edge, before and after the split. Left is the
+    // start edge of this book and most paragraphs carry it, so it imports as no alignment. A
+    // paragraph that lost the container's direction would keep `Right` instead.
+    for text in ["pre", "x", "y", "after inner"] {
+        assert_eq!(align(text), None, "{text}");
+    }
+    // Past the container `end` is the right edge again.
+    assert_eq!(align("outside"), Some(TextAlign::Right));
+
+    // A `<p>` with its own direction, split by an anchor and left unclosed, hands nothing on
+    // to the paragraph that ends it.
+    let own_dir = import_fragment_book(
+        &[("Part One", "f0"), ("Part Two", "f1")],
+        r#"<p id="f0">lead</p><p dir="rtl" style="text-align:end">x<a id="f1"/>y<p style="text-align:end">next</p>"#,
+    );
+    let next = own_dir
+        .tree
+        .iter()
+        .flat_map(|n| &n.blocks)
+        .find(|b| b.plain_text() == "next")
+        .expect("next paragraph");
+    assert_eq!(next.align(), Some(TextAlign::Right));
+}
+
+#[test]
+fn emitted_import_warnings_classify_into_their_typed_details() {
+    use quire_core::diagnostics::{WarningDetail, classify_warnings};
+
+    let details = |warnings: &[String]| -> Vec<WarningDetail> {
+        classify_warnings(warnings)
+            .into_iter()
+            .filter_map(|w| w.detail)
+            .collect()
+    };
+    let chapter = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Body</p></body></html>"#;
+
+    // A remote spine item. The idref and the URL are the EPUB's own text: here the idref
+    // repeats the wording that separates the two in the warning.
+    let tricky_idref = "x' references external resource 'y";
+    let opf = format!(
+        r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Remote</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="remote1" href="https://example.test/a.xhtml" media-type="application/xhtml+xml"/><item id="{tricky_idref}" href="HTTPS://example.test/b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="remote1"/><itemref idref="{tricky_idref}"/></spine></package>"#
+    );
+    let remote = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch1.xhtml", chapter),
+        ]))
+        .expect("remote spine items are skipped");
+    assert_eq!(
+        details(&remote.import_warnings),
+        vec![
+            WarningDetail::EpubRemoteSpineItemOmitted {
+                idref: "remote1".into(),
+                url: "https://example.test/a.xhtml".into(),
+            },
+            WarningDetail::EpubRemoteSpineItemOmitted {
+                idref: tricky_idref.into(),
+                url: "HTTPS://example.test/b.xhtml".into(),
+            },
+        ],
+        "{:?}",
+        remote.import_warnings
+    );
+
+    // More per-item warnings than the log keeps: the omission notice carries the count.
+    let extra = 7;
+    let mut manifest =
+        String::from(r#"<item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>"#);
+    let mut spine = String::from(r#"<itemref idref="c1"/>"#);
+    for i in 0..budget::MAX_IMPORT_WARNINGS + extra {
+        manifest.push_str(&format!(
+            r#"<item id="r{i}" href="https://example.test/{i}.xhtml" media-type="application/xhtml+xml"/>"#
+        ));
+        spine.push_str(&format!(r#"<itemref idref="r{i}"/>"#));
+    }
+    let opf = format!(
+        r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Many</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+    );
+    let many = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch1.xhtml", chapter),
+        ]))
+        .expect("warning flood imports");
+    let many_details = details(&many.import_warnings);
+    assert_eq!(many_details.len(), budget::MAX_IMPORT_WARNINGS + 1);
+    assert_eq!(
+        many_details.last(),
+        Some(&WarningDetail::EpubWarningsOmitted { count: extra })
+    );
+}
+
+#[test]
+fn unclosed_table_anchor_split_duplicate_lead_image_and_list_item_anchor() {
+    // N8: A TOC anchor right after an unclosed table's rows keeps the table in Chapter One.
+    let unclosed_anchor = import_fragment_book(
+        &[("One", "s1"), ("Two", "c2")],
+        r#"<h2 id="s1">One</h2><p>intro</p><table><tr><td>A</td></tr><a id="c2"/><h2>Two</h2><p>prose</p>"#,
+    );
+    assert_eq!(unclosed_anchor.tree.len(), 2, "{:?}", unclosed_anchor.tree);
+    assert_eq!(unclosed_anchor.tree[0].title, "One");
+    assert!(
+        unclosed_anchor.tree[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table { .. })),
+        "unclosed table stays in section One: {:?}",
+        unclosed_anchor.tree[0].blocks
+    );
+    assert_eq!(unclosed_anchor.tree[1].title, "Two");
+    assert_eq!(block_texts(&unclosed_anchor.tree[1].blocks), vec!["prose"]);
+
+    // N9: A lead image inside a heading stripped as a duplicate book title stays in the preamble
+    // instead of keeping `HeadingLeadImage` and being adopted by the next heading during splitting.
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    let body = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body><h2><img src="data:image/png;base64,{png}" alt="orn"/>Book</h2><h2>One</h2><p>a</p><h2>Two</h2><p>b</p></body></html>"#
+    );
+    let dup_lead = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/ch1.xhtml", body.as_bytes()),
+        ]))
+        .expect("duplicate heading lead image import");
+    let one = dup_lead
+        .tree
+        .iter()
+        .find(|n| n.title == "One")
+        .expect("chapter One");
+    assert!(
+        !one.blocks.iter().any(|b| matches!(b, Block::Image { .. })),
+        "ornament from stripped book-title heading must stay out of chapter One: {:?}",
+        dup_lead.tree
+    );
+    assert!(
+        dup_lead.tree[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Image { alt, .. } if alt == "orn")),
+        "ornament remains in the frontmatter preamble: {:?}",
+        dup_lead.tree
+    );
+
+    // P12: A TOC fragment id on an `<li>` keeps the remaining items in a list.
+    let list_anchor = import_fragment_book(
+        &[("First", "c1"), ("Second", "c2")],
+        r#"<ul><li id="c1">a</li><li id="c2">b</li><li>c</li></ul>"#,
+    );
+    assert_eq!(list_anchor.tree.len(), 2, "{:?}", list_anchor.tree);
+    assert!(
+        matches!(&list_anchor.tree[0].blocks[..], [Block::List { items, .. }] if items.len() == 1),
+        "{:?}",
+        list_anchor.tree[0].blocks
+    );
+    assert!(
+        matches!(&list_anchor.tree[1].blocks[..], [Block::List { items, .. }] if items.len() == 2),
+        "remaining items stay inside a list after <li id> split: {:?}",
+        list_anchor.tree[1].blocks
+    );
+
+    // L-3: Single-file heading split strips a duplicate title paragraph even after a heading lead image.
+    let dup_after_lead = EpubImporter
+        .import(&build_single_chapter_epub(
+            &format!(
+                r#"<h2><img src="data:image/png;base64,{png}" alt="orn"/>Chapter One</h2><p>Chapter One</p><p>Body one.</p><h2>Chapter Two</h2><p>Chapter Two</p><p>Body two.</p>"#
+            ),
+            false,
+        ))
+        .expect("lead image duplicate title split");
+    assert_eq!(dup_after_lead.tree.len(), 2, "{:?}", dup_after_lead.tree);
+    assert_eq!(dup_after_lead.tree[0].title, "Chapter One");
+    assert_eq!(dup_after_lead.tree[0].blocks.len(), 2);
+    assert!(matches!(
+        &dup_after_lead.tree[0].blocks[0],
+        Block::Image { alt, .. } if alt == "orn"
+    ));
+    assert_eq!(dup_after_lead.tree[0].blocks[1].plain_text(), "Body one.");
+    assert_eq!(dup_after_lead.tree[1].title, "Chapter Two");
+    assert_eq!(
+        block_texts(&dup_after_lead.tree[1].blocks),
+        vec!["Body two."]
+    );
+
+    // L-7: Repeated remote spine itemref emits only remote-omitted warnings, not duplicate-imported.
+    let repeated_remote_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Remote Dup</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ext" href="https://example.test/ext.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="ext"/><itemref idref="ext"/></spine></package>"#;
+    let repeated_remote = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", repeated_remote_opf),
+            (
+                "OEBPS/ch1.xhtml",
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Body</p></body></html>"#,
+            ),
+        ]))
+        .expect("repeated remote spine imports");
+    assert!(
+        !repeated_remote
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("duplicate chapter content imported")),
+        "skipped remote itemref must not claim duplicate chapter content imported: {:?}",
+        repeated_remote.import_warnings
+    );
+}

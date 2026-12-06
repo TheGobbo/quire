@@ -1,3 +1,18 @@
+//! Alignment, direction, and ancestor stacks plus cached complex-CSS rule evaluation.
+//!
+//! Invariants maintained across spine documents:
+//! - **Shared vs local rule cache:** When a chapter's `<head><style>` adds no complex rules,
+//!   `resolve_element_align` reuses the import-wide `ComplexCssRuleCache` keyed by the 128-bit
+//!   ancestor `StackHash`. Whenever a local `<style>` adds or updates a complex rule,
+//!   `CssAlignRules::complex_revision` increments so `SectionParser` clears `AncestorStack`'s
+//!   document-local cache and refreshes the root `<html>` frame before evaluating body elements.
+//! - **Depth & scan bounds:** `AncestorStack`, `AlignStack`, and `DirStack` all cap live frames at
+//!   `MAX_ANCESTOR_DEPTH` (256), track deeper nesting via `overflow_depth`, and maintain per-tag
+//!   position indices so mismatched closing tags reject without linear 256-frame scans.
+//! - **Metering:** Every ancestor push, hash rebuild, bucket scan, and selector probe charges the
+//!   shared `ImportContentBudget` complex-CSS budget; once exhausted, `AncestorStack` clears its
+//!   state immediately and falls back to simple `.class` / `tag.class` rules.
+
 use std::collections::BTreeMap;
 
 use quick_xml::events::BytesStart;
@@ -5,10 +20,11 @@ use quick_xml::events::BytesStart;
 use quire_core::model::{Block, TextAlign, TextDirection};
 
 use crate::budget::ImportContentBudget;
-use crate::opf::{
+use crate::css::{
     CssAlignRules, CssAlignValue, CssComplexRule, InternedSimpleSelector, MAX_CSS_TAG_BYTES,
-    OriginId, attr_value, parse_css_align_value, parse_inline_style_text_align_decl,
+    OriginId, parse_css_align_value, parse_inline_style_text_align_decl,
 };
+use crate::opf::attr_value;
 
 use super::BlockAlignOrigin;
 
@@ -340,40 +356,6 @@ impl AncestorStack {
         }
     }
 
-    pub(super) fn remove_last_tag(&mut self, tag: &str, budget: &mut ImportContentBudget) {
-        if budget.is_complex_css_exhausted() {
-            return;
-        }
-        let tag = normalize_tracked_tag(tag);
-        if self.overflow_depth > 0 {
-            self.overflow_depth -= 1;
-            return;
-        }
-        let Some(pos) = self.tag_positions.get(tag).and_then(|v| v.last().copied()) else {
-            return;
-        };
-        if pos + 1 == self.stack.len() {
-            self.pop_one();
-            return;
-        }
-        let tail_len = self.stack.len() - pos - 1;
-        let mut tail = Vec::with_capacity(tail_len);
-        let mut units = 0usize;
-        while self.stack.len() > pos + 1 {
-            if let Some(ctx) = self.pop_one() {
-                units = units.saturating_add(1 + ctx.classes.len());
-                tail.push(ctx);
-            }
-        }
-        self.pop_one();
-        if !self.meter(budget, units) {
-            return;
-        }
-        for ctx in tail.into_iter().rev() {
-            self.push_ctx(ctx);
-        }
-    }
-
     fn matches_run_at(&self, run: &[InternedSimpleSelector], start: usize) -> bool {
         run.iter().enumerate().all(|(offset, sel)| {
             let ctx = &self.stack[start + offset];
@@ -682,31 +664,95 @@ pub(super) enum AlignEntry {
     Set(AlignSource),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum AlignTag {
+    Body = 0,
+    Div,
+    Section,
+    Article,
+    Aside,
+    Header,
+    Footer,
+    Main,
+    Blockquote,
+    Center,
+    Caption,
+    P,
+    H1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
+}
+
+const ALIGN_TAG_COUNT: usize = AlignTag::H6 as usize + 1;
+
+impl AlignTag {
+    fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "body" => Some(Self::Body),
+            "div" => Some(Self::Div),
+            "section" => Some(Self::Section),
+            "article" => Some(Self::Article),
+            "aside" => Some(Self::Aside),
+            "header" => Some(Self::Header),
+            "footer" => Some(Self::Footer),
+            "main" => Some(Self::Main),
+            "blockquote" => Some(Self::Blockquote),
+            "center" => Some(Self::Center),
+            "caption" => Some(Self::Caption),
+            "p" => Some(Self::P),
+            "h1" => Some(Self::H1),
+            "h2" => Some(Self::H2),
+            "h3" => Some(Self::H3),
+            "h4" => Some(Self::H4),
+            "h5" => Some(Self::H5),
+            "h6" => Some(Self::H6),
+            _ => None,
+        }
+    }
+}
+
 /// Depth-bounded alignment container stack that caches the resolved inherited alignment per frame
-/// so `current()` is O(1) and removals touch at most `MAX_ANCESTOR_DEPTH` frames.
+/// and indexes open positions by `AlignTag` so `current()`, `push()`, and mismatched closes are O(1)
+/// with zero 256-frame linear scans and zero tag string allocations.
 #[derive(Debug, Default)]
 pub(super) struct AlignStack {
-    frames: Vec<(String, AlignEntry, Option<AlignSource>)>,
+    frames: Vec<(AlignTag, AlignEntry, Option<AlignSource>)>,
+    tag_positions: [Vec<usize>; ALIGN_TAG_COUNT],
     overflow_depth: usize,
 }
 
 impl AlignStack {
-    pub(super) fn push(&mut self, tag: String, entry: AlignEntry) -> Option<AlignSource> {
+    pub(super) fn push(&mut self, tag: &str, entry: AlignEntry) -> Option<AlignSource> {
         let eff = match entry {
             AlignEntry::Inherit => self.frames.last().and_then(|(_, _, e)| *e),
             AlignEntry::Clear => None,
             AlignEntry::Set(src) => Some(src),
         };
+        let Some(align_tag) = AlignTag::from_tag(tag) else {
+            return eff;
+        };
         if self.frames.len() >= MAX_ANCESTOR_DEPTH {
             self.overflow_depth += 1;
             return eff;
         }
-        self.frames.push((tag, entry, eff));
+        let idx = self.frames.len();
+        self.tag_positions[align_tag as usize].push(idx);
+        self.frames.push((align_tag, entry, eff));
         eff
     }
 
     pub(super) fn current(&self) -> Option<AlignSource> {
         self.frames.last().and_then(|(_, _, eff)| *eff)
+    }
+
+    fn pop_one(&mut self) {
+        if let Some((tag, _, _)) = self.frames.pop() {
+            self.tag_positions[tag as usize].pop();
+        }
     }
 
     pub(super) fn truncate_to_last_tag(&mut self, tag: &str) {
@@ -718,46 +764,25 @@ impl AlignStack {
                 return;
             }
         }
-        if let Some(pos) = self.frames.iter().rposition(|(t, _, _)| t == tag) {
-            self.frames.truncate(pos);
-        }
-    }
-
-    pub(super) fn remove_last_tag(&mut self, tag: &str) {
-        if self.overflow_depth > 0 {
-            self.overflow_depth -= 1;
-            return;
-        }
-        let Some(pos) = self.frames.iter().rposition(|(t, _, _)| t == tag) else {
+        let Some(align_tag) = AlignTag::from_tag(tag) else {
             return;
         };
-        if pos + 1 == self.frames.len() {
-            self.frames.pop();
-            return;
-        }
-        self.frames.remove(pos);
-        let mut eff = if pos > 0 {
-            self.frames[pos - 1].2
-        } else {
-            None
-        };
-        for (_, entry, slot) in &mut self.frames[pos..] {
-            eff = match *entry {
-                AlignEntry::Inherit => eff,
-                AlignEntry::Clear => None,
-                AlignEntry::Set(src) => Some(src),
-            };
-            *slot = eff;
+        if let Some(&pos) = self.tag_positions[align_tag as usize].last() {
+            while self.frames.len() > pos {
+                self.pop_one();
+            }
         }
     }
 }
 
-/// Depth-bounded `dir="rtl"|"ltr"` stack with the same `MAX_ANCESTOR_DEPTH` overflow contract
-/// as `AncestorStack` and `AlignStack`. Stays empty (zero work per tag) until a `dir` attribute
-/// is active in scope.
+/// Depth-bounded `dir="rtl"|"ltr"` (and inline `direction`) stack with the same
+/// `MAX_ANCESTOR_DEPTH` overflow contract as `AncestorStack` and `AlignStack`, indexed by tag name
+/// so mismatched closing tags reject in O(log D) without scanning 256 frames. Stays empty (zero
+/// work per tag) until a `dir` or `direction` override is active in scope.
 #[derive(Debug, Default)]
 pub(super) struct DirStack {
     frames: Vec<(String, Option<TextDirection>, Option<TextDirection>)>,
+    tag_positions: BTreeMap<String, Vec<usize>>,
     overflow_depth: usize,
 }
 
@@ -770,13 +795,29 @@ impl DirStack {
             self.overflow_depth += 1;
             return;
         }
+        let norm = normalize_tracked_tag(tag).to_string();
+        let idx = self.frames.len();
+        self.tag_positions
+            .entry(norm.clone())
+            .or_default()
+            .push(idx);
         let eff = dir.or_else(|| self.frames.last().and_then(|(_, _, e)| *e));
-        self.frames
-            .push((normalize_tracked_tag(tag).to_string(), dir, eff));
+        self.frames.push((norm, dir, eff));
     }
 
     pub(super) fn current(&self) -> Option<TextDirection> {
         self.frames.last().and_then(|(_, _, eff)| *eff)
+    }
+
+    fn pop_one(&mut self) {
+        if let Some((tag, _, _)) = self.frames.pop()
+            && let Some(pos) = self.tag_positions.get_mut(&tag)
+        {
+            pos.pop();
+            if pos.is_empty() {
+                self.tag_positions.remove(&tag);
+            }
+        }
     }
 
     pub(super) fn truncate_to_last_tag(&mut self, tag: &str) {
@@ -793,37 +834,11 @@ impl DirStack {
             }
         }
         if self.frames.last().is_some_and(|(t, _, _)| t == tag) {
-            self.frames.pop();
-        } else if let Some(pos) = self.frames.iter().rposition(|(t, _, _)| t == tag) {
-            self.frames.truncate(pos);
-        }
-    }
-
-    pub(super) fn remove_last_tag(&mut self, tag: &str) {
-        if self.frames.is_empty() {
-            return;
-        }
-        let tag = normalize_tracked_tag(tag);
-        if self.overflow_depth > 0 {
-            self.overflow_depth -= 1;
-            return;
-        }
-        let Some(pos) = self.frames.iter().rposition(|(t, _, _)| t == tag) else {
-            return;
-        };
-        if pos + 1 == self.frames.len() {
-            self.frames.pop();
-            return;
-        }
-        self.frames.remove(pos);
-        let mut eff = if pos > 0 {
-            self.frames[pos - 1].2
-        } else {
-            None
-        };
-        for (_, dir, slot) in &mut self.frames[pos..] {
-            eff = (*dir).or(eff);
-            *slot = eff;
+            self.pop_one();
+        } else if let Some(pos) = self.tag_positions.get(tag).and_then(|v| v.last().copied()) {
+            while self.frames.len() > pos {
+                self.pop_one();
+            }
         }
     }
 }
@@ -1001,24 +1016,75 @@ pub(super) fn sync_origins(blocks: &[Block], origins: &mut Vec<BlockAlignOrigin>
 }
 
 pub(super) fn is_align_container_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "body"
-            | "div"
-            | "section"
-            | "article"
-            | "aside"
-            | "header"
-            | "footer"
-            | "main"
-            | "blockquote"
-            | "center"
-            | "p"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-    )
+    AlignTag::from_tag(tag).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Start tags that are never closed, and end tags that name no open element, are both
+    /// free for an EPUB to send by the million. Each stack stops growing at
+    /// `MAX_ANCESTOR_DEPTH`, counts what it could not hold, and still unwinds to empty.
+    #[test]
+    fn stacks_stay_bounded_under_unclosed_and_mismatched_tags() {
+        const FLOOD: usize = 10_000;
+        let overflow = FLOOD + 1 - MAX_ANCESTOR_DEPTH;
+
+        let mut dirs = DirStack::default();
+        dirs.push("div", Some(TextDirection::Rtl));
+        for _ in 0..FLOOD {
+            dirs.push("span", None);
+            dirs.truncate_to_last_tag("section");
+        }
+        assert_eq!(dirs.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(
+            dirs.tag_positions.values().map(Vec::len).sum::<usize>(),
+            MAX_ANCESTOR_DEPTH
+        );
+        // Each mismatched close released one overflow slot instead of a frame.
+        assert_eq!(dirs.overflow_depth, 0);
+        assert_eq!(dirs.current(), Some(TextDirection::Rtl));
+        for _ in 0..FLOOD {
+            dirs.push("span", None);
+        }
+        assert_eq!(dirs.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(dirs.overflow_depth, FLOOD);
+        dirs.truncate_to_last_tag("body");
+        dirs.truncate_to_last_tag("div");
+        assert!(dirs.frames.is_empty() && dirs.tag_positions.is_empty());
+
+        let mut aligns = AlignStack::default();
+        for _ in 0..=FLOOD {
+            aligns.push("div", AlignEntry::Inherit);
+            aligns.truncate_to_last_tag("section");
+        }
+        assert_eq!(aligns.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(aligns.overflow_depth, 0);
+        for _ in 0..FLOOD {
+            aligns.push("div", AlignEntry::Inherit);
+        }
+        assert_eq!(aligns.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(
+            aligns.tag_positions.iter().map(Vec::len).sum::<usize>(),
+            MAX_ANCESTOR_DEPTH
+        );
+        assert_eq!(aligns.overflow_depth, FLOOD);
+
+        let mut budget = ImportContentBudget::new();
+        let mut ancestors = AncestorStack::default();
+        for _ in 0..=FLOOD {
+            ancestors.push("span", Vec::new(), &mut budget);
+        }
+        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(ancestors.frame_hashes.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(ancestors.overflow_depth, overflow);
+        for _ in 0..overflow {
+            ancestors.truncate_to_last_tag("section", &budget);
+        }
+        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(ancestors.overflow_depth, 0);
+        ancestors.truncate_to_last_tag("span", &budget);
+        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH - 1);
+    }
 }

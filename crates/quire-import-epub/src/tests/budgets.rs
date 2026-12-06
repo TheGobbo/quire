@@ -1,0 +1,1354 @@
+use super::*;
+use crate::opf::{parse_epub3_nav, parse_ncx};
+
+#[test]
+fn epub_importer_rejects_excessive_blocks_immediately() {
+    let body = "<p>a</p>".repeat(550_000);
+    let epub = build_single_chapter_epub(&body, true);
+    let err = EpubImporter
+        .import(&epub)
+        .expect_err("550,000 paragraphs must exceed block budget");
+    assert!(
+        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("500000")),
+        "expected InvalidStructure block limit error (never masked as DRM), got: {err}"
+    );
+}
+
+#[test]
+fn epub_importer_rejects_excessive_words_immediately() {
+    let para = format!("<p>{}</p>", "w ".repeat(5_500));
+    let body = para.repeat(1_000);
+    let epub = build_single_chapter_epub(&body, false);
+    let err = EpubImporter
+        .import(&epub)
+        .expect_err("5.5M words must exceed word budget");
+    assert!(
+        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+        "expected InvalidStructure word limit error, got: {err}"
+    );
+}
+
+#[test]
+fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
+    let body = format!("<p>{}</p>", "<em>a</em>".repeat(1_050_000));
+    let epub = build_single_chapter_epub(&body, false);
+    let err = EpubImporter
+        .import(&epub)
+        .expect_err("2.1M inline elements in body must exceed inline budget");
+    assert!(
+        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
+        "expected InvalidStructure inline limit error, got: {err}"
+    );
+
+    let fn_body = format!(
+        r##"<p>Ref<a epub:type="noteref" href="#fn1">1</a></p><aside id="fn1" epub:type="footnote"><p>{}</p></aside>"##,
+        "<em>a</em>".repeat(1_050_000)
+    );
+    let fn_epub = build_single_chapter_epub(&fn_body, false);
+    let fn_err = EpubImporter
+        .import(&fn_epub)
+        .expect_err("2.1M inline elements in footnote def must exceed inline budget");
+    assert!(
+        matches!(fn_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
+        "expected InvalidStructure inline limit error from footnote pre-scan, got: {fn_err}"
+    );
+
+    // Footnote amplification: a single 600-word footnote referenced 10,000 times (~6M words)
+    // must be rejected incrementally rather than bypassing the word budget via cloning.
+    let amp_body = format!(
+        r##"<p>{}</p><aside id="fn1" epub:type="footnote"><p>{}</p></aside>"##,
+        r##"<a epub:type="noteref" href="#fn1">1</a>"##.repeat(10_000),
+        "w ".repeat(600)
+    );
+    let amp_epub = build_single_chapter_epub(&amp_body, false);
+    let amp_err = EpubImporter
+        .import(&amp_epub)
+        .expect_err("repeated footnote references exceeding word budget must be rejected");
+    assert!(
+        matches!(amp_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+        "expected InvalidStructure word limit error for footnote amplification, got: {amp_err}"
+    );
+}
+
+#[test]
+fn epub_importer_rejects_excessive_nodes_from_spine_or_heading_splits() {
+    use std::io::Write;
+    use zip::CompressionMethod;
+    use zip::write::SimpleFileOptions;
+
+    // 1. Spine-driven node explosion (> 20,000 spine entries).
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+        let spine_refs = r#"<itemref idref="c1"/>"#.repeat(20_005);
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Many Spine Nodes</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{spine_refs}</spine></package>"#
+        );
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(opf.as_bytes()).unwrap();
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Hi.</p></body></html>"#,
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let spine_err = EpubImporter
+        .import(&buf.into_inner())
+        .expect_err("20,005 spine nodes must exceed node budget");
+    assert!(
+        matches!(spine_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+        "expected InvalidStructure node limit error for spine, got: {spine_err}"
+    );
+
+    // 2. Single-file heading-split node explosion (> 20,000 h2 chapters in one XHTML file).
+    let split_body = "<h2>Ch</h2><p>Body.</p>".repeat(20_005);
+    let split_epub = build_single_chapter_epub(&split_body, false);
+    let split_err = EpubImporter
+        .import(&split_epub)
+        .expect_err("20,005 h2 heading splits must exceed node budget");
+    assert!(
+        matches!(split_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+        "expected InvalidStructure node limit error for heading split, got: {split_err}"
+    );
+}
+
+#[test]
+fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_leak() {
+    use std::io::Write;
+
+    let make_epub = |css: &str, body: &str| -> Vec<u8> {
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch 1</title><style>{css}</style></head><body>{body}</body></html>"#
+        );
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Perf</dc:title><dc:language>en</dc:language></metadata>
+  <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+            for (name, content) in [
+                (
+                    "META-INF/container.xml",
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                        .as_slice(),
+                ),
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ] {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(content).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    // 1. Adversarial backtracking shape reaching `find_rightmost_run` matches accurately.
+    let mut deep_a_hit = String::from(r#"<div class="b">"#);
+    for _ in 0..80 {
+        deep_a_hit.push_str(r#"<div class="a">"#);
+    }
+    deep_a_hit.push_str(r#"<p class="a">Leaf</p>"#);
+    for _ in 0..81 {
+        deep_a_hit.push_str("</div>");
+    }
+    let epub_bt = make_epub(
+        ".b .a .a .a .a .a .a .a { text-align: center; }",
+        &deep_a_hit,
+    );
+    let work_bt = EpubImporter.import(&epub_bt).expect("import succeeds");
+    assert_eq!(
+        work_bt.chapter_nodes()[0].blocks[0].align(),
+        Some(TextAlign::Center)
+    );
+
+    // 2. Massive compound selector and wide element class list (4,000 classes) parses cleanly.
+    let many_classes = (0..4_000)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let huge_sel = format!("{} p {{ text-align: center; }}", ".c3999".repeat(4_000));
+    let mut body_wide = format!(r#"<div class="{many_classes}">"#);
+    for i in 0..200 {
+        body_wide.push_str(&format!("<p>Para {i}</p>"));
+    }
+    body_wide.push_str("</div>");
+    let epub_wide = make_epub(&huge_sel, &body_wide);
+    let work_wide = EpubImporter.import(&epub_wide).expect("import succeeds");
+    assert_eq!(work_wide.chapter_nodes()[0].blocks.len(), 200);
+
+    // 3. 1,024 distinct `.xN p` rules + div with all 1,024 classes + 4,000 `<p>` hits the ancestor
+    //    cache so siblings reuse the matched rule without exhausting the complex-rule work budget.
+    let mut rules_1k = String::new();
+    let mut div_1k = String::new();
+    for i in 0..1_024 {
+        rules_1k.push_str(&format!(".x{i} p {{ text-align: right; }}\n"));
+        if i > 0 {
+            div_1k.push(' ');
+        }
+        div_1k.push_str(&format!("x{i}"));
+    }
+    let mut body_1k = format!(r#"<div class="{div_1k}">"#);
+    for i in 0..4_000 {
+        body_1k.push_str(&format!("<p>Item {i}</p>"));
+    }
+    body_1k.push_str("</div>");
+    let epub_1k = make_epub(&rules_1k, &body_1k);
+    let work_1k = EpubImporter.import(&epub_1k).expect("import succeeds");
+    assert_eq!(work_1k.chapter_nodes()[0].blocks.len(), 4_000);
+
+    // 4. Implicitly-closed `<p>` sitting under `<i>` (`<p><i><div>` x 5,000) stays bounded.
+    let mut body_implicit = String::with_capacity(5_000 * 14);
+    for _ in 0..5_000 {
+        body_implicit.push_str("<p><i><div>");
+    }
+    body_implicit.push_str("<p>Tail</p>");
+    let epub_implicit = make_epub(".poem p { text-align: center; }", &body_implicit);
+    let work_implicit = EpubImporter
+        .import(&epub_implicit)
+        .expect("import succeeds");
+    assert!(!work_implicit.chapter_nodes()[0].blocks.is_empty());
+
+    // 5. F3 shapes: sibling `<li>` implicit close resets ancestor stack + stray `<li>` inside div.
+    let epub_li = make_epub(
+        ".a p { text-align: center; }",
+        r#"<ul><li class="a">First<li><p>Second</p></li></ul>"#,
+    );
+    let work_li = EpubImporter.import(&epub_li).expect("import succeeds");
+    assert_eq!(work_li.chapter_nodes()[0].blocks.len(), 1);
+
+    // 6. Mixed `Child` + `Descendant` combinator (`.x > .a .c`), direct-child `body > .poem > p`
+    //    after stray body `<title>`, and direct-child noteref `<a>` inside `.poem` verify zero
+    //    ancestor-stack leaks (reverting either fix breaks `body > .poem > p`).
+    let epub_mixed = make_epub(
+        ".x > .a .c { text-align: right; } body > .poem > p { text-align: center; }",
+        r##"<title>Stray body title</title>
+           <div class="x"><div class="a"><div class="a"><p class="c">Nested match</p></div></div></div>
+           <div class="poem"><a epub:type="noteref" href="#fn1">1</a><p>Line 2</p></div>
+           <aside id="fn1" epub:type="footnote"><p>1. Note body</p></aside>"##,
+    );
+    let work_mixed = EpubImporter.import(&epub_mixed).expect("import succeeds");
+    let blocks = &work_mixed.chapter_nodes()[0].blocks;
+    assert_eq!(
+        blocks
+            .iter()
+            .find(|b| b.plain_text().contains("Nested match"))
+            .unwrap()
+            .align(),
+        Some(TextAlign::Right)
+    );
+    assert_eq!(
+        blocks
+            .iter()
+            .find(|b| b.plain_text().contains("Line 2"))
+            .unwrap()
+            .align(),
+        Some(TextAlign::Center),
+        "noteref <a> and stray body <title> must not leak on ancestor stack"
+    );
+
+    // 7. N1/N2/M-1: Subject-class caching keeps 12,000 normal `<p class="x">` across 120 complex
+    //    `p.x` rules (1.44M uncached checks > 1M budget) aligned without tripping the budget, while
+    //    unique-wrapper cache-thrashing across a multi-file spine trips the import-wide budget,
+    //    emits at most one warning per import, and keeps simple `.class` rules active in every file.
+    let mut rules_cached = String::new();
+    for i in 0..120 {
+        rules_cached.push_str(&format!(".a{i} p.x {{ text-align: center; }}\n"));
+    }
+    let mut body_cached = String::from(r#"<div class="a0">"#);
+    for i in 0..12_000 {
+        body_cached.push_str(&format!(r#"<p class="x">Verse {i}</p>"#));
+    }
+    body_cached.push_str("</div>");
+    let epub_cached = make_epub(&rules_cached, &body_cached);
+    let work_cached = EpubImporter.import(&epub_cached).expect("import succeeds");
+    assert!(
+        work_cached.import_warnings.is_empty(),
+        "cached subject-class siblings must not exhaust budget: {:?}",
+        work_cached.import_warnings
+    );
+    assert_eq!(
+        work_cached.chapter_nodes()[0]
+            .blocks
+            .last()
+            .unwrap()
+            .align(),
+        Some(TextAlign::Center),
+        "all 12,000 cached <p class=\"x\"> must stay aligned"
+    );
+
+    let mut rules_budget = String::from(".simple { text-align: right; }\n");
+    for i in 0..256 {
+        rules_budget.push_str(&format!(
+            ".a{i} .b{i} .c{i} .d{i} .e{i} .f{i} p.s {{ text-align: center; }}\n"
+        ));
+    }
+    let mut body_budget_1 = String::from(r#"<div class="a0 b0 c0 d0 e0 f0">"#);
+    for i in 0..2_500 {
+        body_budget_1.push_str(&format!(r#"<w{i}><p class="s">Row {i}</p></w{i}>"#));
+    }
+    body_budget_1.push_str(r#"<p class="simple">Simple fallback 1</p></div>"#);
+    let body_budget_2 = r#"<div class="a0 b0 c0 d0 e0 f0"><w9999><p class="s">Later file row</p></w9999><p class="simple">Simple fallback 2</p></div>"#;
+    let mut budget_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut budget_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>MultiBudget</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="s" href="style.css" media-type="text/css"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+</package>"#;
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>{body_budget_1}</body></html>"#
+        );
+        let ch2 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 2</title></head><body>{body_budget_2}</body></html>"#
+        );
+        for (name, content) in [
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .as_slice(),
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/style.css", rules_budget.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ("OEBPS/ch2.xhtml", ch2.as_bytes()),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let work_budget = EpubImporter
+        .import(&budget_buf.into_inner())
+        .expect("import succeeds");
+    assert_eq!(
+        work_budget
+            .import_warnings
+            .iter()
+            .filter(|w| w.contains("complex CSS alignment selector matching reached safety budget"))
+            .count(),
+        1,
+        "expected exactly one complex CSS budget warning across multi-file spine, got {:?}",
+        work_budget.import_warnings
+    );
+    let budget_details: Vec<_> =
+        quire_core::diagnostics::classify_warnings(&work_budget.import_warnings)
+            .into_iter()
+            .filter_map(|w| match w.detail {
+                Some(quire_core::diagnostics::WarningDetail::EpubComplexCssBudgetReached {
+                    path,
+                }) => Some(path),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(budget_details.len(), 1, "{:?}", work_budget.import_warnings);
+    assert!(
+        budget_details[0].ends_with(".xhtml"),
+        "the typed warning names the chapter: {budget_details:?}"
+    );
+    for (idx, label) in [(0, "Simple fallback 1"), (1, "Simple fallback 2")] {
+        let fallback_blk = work_budget.chapter_nodes()[idx]
+            .blocks
+            .iter()
+            .find(|b| b.plain_text() == label)
+            .expect("simple fallback block present");
+        assert_eq!(
+            fallback_blk.align(),
+            Some(TextAlign::Right),
+            "simple .class rules must remain active in file {idx} after complex-rule budget exhaustion"
+        );
+    }
+
+    // 8. DirStack overflow past MAX_ANCESTOR_DEPTH (256) preserves RTL context after unwinding.
+    let mut body_dir = String::new();
+    for _ in 0..280 {
+        body_dir.push_str(r#"<div dir="rtl">"#);
+    }
+    body_dir.push_str(r#"<p class="end">Deep RTL</p>"#);
+    for _ in 0..180 {
+        body_dir.push_str("</div>");
+    }
+    body_dir.push_str(r#"<p class="end">Still RTL at depth 100</p>"#);
+    for _ in 0..100 {
+        body_dir.push_str("</div>");
+    }
+    body_dir.push_str(r#"<p class="end">Back to LTR</p>"#);
+    let epub_dir = make_epub(".end { text-align: end; }", &body_dir);
+    let work_dir = EpubImporter.import(&epub_dir).expect("import succeeds");
+    let dir_blocks = &work_dir.chapter_nodes()[0].blocks;
+    assert_eq!(dir_blocks[0].align(), Some(TextAlign::Left));
+    assert_eq!(dir_blocks[1].align(), Some(TextAlign::Left));
+    assert_eq!(dir_blocks[2].align(), Some(TextAlign::Right));
+}
+
+#[test]
+fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
+    use std::io::Write;
+
+    // 1. Repeated references to one 100 KB footnote trip MAX_EPUB_TEXT_BYTES cleanly instead of
+    //    amplifying a tiny EPUB into hundreds of megabytes of cloned inlines.
+    let note_text = "x".repeat(100_000);
+    let mut body = String::from("<p>");
+    for i in 0..600 {
+        body.push_str(&format!(r##"<a epub:type="noteref" href="#fn1">{i}</a> "##));
+    }
+    body.push_str("</p>");
+    body.push_str(&format!(
+        r#"<aside id="fn1" epub:type="footnote"><p>{note_text}</p></aside>"#
+    ));
+    let ch1 = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Bomb</title></head><body>{body}</body></html>"#
+    );
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Bomb</dc:title><dc:language>en</dc:language></metadata>
+  <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+        for (name, content) in [
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .as_slice(),
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let err = EpubImporter
+        .import(&buf.into_inner())
+        .expect_err("footnote amplification bomb must be rejected by text byte budget");
+    assert!(
+        err.to_string().contains("MiB of text"),
+        "expected text byte budget error, got: {err}"
+    );
+
+    // 2. `coverpg.xhtml` classifies as FrontMatter Cover rather than body chapter.
+    let mut cov_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cov_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>CoverPg</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="cov" href="coverpg.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="cov"/><itemref idref="c1"/></spine>
+</package>"#;
+        let cov_html = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body><p>Cover Art</p></body></html>"#;
+        let ch_html = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><h1>Chapter 1</h1><p>Story body.</p></body></html>"#;
+        for (name, content) in [
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .as_slice(),
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/coverpg.xhtml", cov_html.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch_html.as_bytes()),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let work_cov = EpubImporter
+        .import(&cov_buf.into_inner())
+        .expect("coverpg import succeeds");
+    assert_eq!(work_cov.tree[0].title, "Cover");
+    assert_eq!(work_cov.tree[0].kind, NodeKind::FrontMatter);
+
+    // 3. N4: Repeated TOC fragment anchor cloning a capped 16 KiB NCX label trips MAX_EPUB_TEXT_BYTES.
+    let big_label = "T".repeat(100_000);
+    let ncx = format!(
+        r#"<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="n1" playOrder="1"><navLabel><text>{big_label}</text></navLabel><content src="ch1.xhtml#x"/></navPoint></navMap></ncx>"#
+    );
+    let mut frag_body = String::new();
+    for _ in 0..3_200 {
+        frag_body.push_str(r#"<p id="x">a</p>"#);
+    }
+    let frag_ch1 = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Frag</title></head><body>{frag_body}</body></html>"#
+    );
+    let mut frag_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut frag_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>FragBomb</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx"><itemref idref="c1"/></spine>
+</package>"#;
+        for (name, content) in [
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .as_slice(),
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/toc.ncx", ncx.as_bytes()),
+            ("OEBPS/ch1.xhtml", frag_ch1.as_bytes()),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let frag_err = EpubImporter
+        .import(&frag_buf.into_inner())
+        .expect_err("TOC fragment label amplification bomb must trip text byte budget");
+    assert!(
+        frag_err.to_string().contains("MiB of text"),
+        "expected text byte budget error, got: {frag_err}"
+    );
+
+    // 4. L-14: Complex alignment rules from a manifest `.css` stylesheet combine cleanly with
+    //    a per-chapter `<style>` overlay without cloning manifest rules, and local `<style>`
+    //    source order continues after manifest order on equal-specificity ties.
+    let mut css_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut css_buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>ManifestCSS</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="s" href="style.css" media-type="text/css"/>
+    <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+        let css = ".poem > p { text-align: center; } .tie > p { text-align: center; } .sig p.right { text-align: right; }";
+        let ch1 = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title><style>.poem > p.local { text-align: right; } .tie > p { text-align: right; }</style></head><body><div class="poem"><p>Manifest match</p><p class="local">Local overlay wins</p></div><div class="tie"><p>Equal specificity tie</p></div><div class="sig"><p class="right">Manifest subject match</p></div></body></html>"#;
+        for (name, content) in [
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+                    .as_slice(),
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/style.css", css.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+        ] {
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let work_css = EpubImporter
+        .import(&css_buf.into_inner())
+        .expect("manifest CSS import succeeds");
+    let blocks = &work_css.chapter_nodes()[0].blocks;
+    assert_eq!(blocks[0].align(), Some(TextAlign::Center));
+    assert_eq!(blocks[1].align(), Some(TextAlign::Right));
+    assert_eq!(
+        blocks[2].align(),
+        Some(TextAlign::Right),
+        "equal-specificity local <style> rule must beat manifest .css rule"
+    );
+    assert_eq!(blocks[3].align(), Some(TextAlign::Right));
+}
+
+#[test]
+fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() {
+    use std::io::Write;
+
+    let build_epub = |files: &[(&str, &[u8])]| -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            for (path, data) in files {
+                zw.start_file(*path, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    // 1. R4: Shared manifest ComplexCssRuleCache across 2,200 spine itemrefs × 500 complex rules
+    //    (1.1M uncached evaluations > 1M budget) completes with zero warnings and keeps alignment.
+    //    Reverting to a per-file cache trips the 1M complex-CSS budget and fails this test.
+    {
+        let mut css = String::new();
+        for i in 0..500 {
+            css.push_str(&format!(".a{i} p.s {{ text-align: center; }}\n"));
+        }
+        let manifest = r#"<item id="css" href="style.css" media-type="text/css"/><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/>"#;
+        let spine = r#"<itemref idref="c0"/>"#.repeat(2_200);
+        let ch0 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><div class="a0"><p class="s">Line</p></div></body></html>"#;
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>SharedCache</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/style.css", css.as_bytes()),
+                ("OEBPS/ch0.xhtml", ch0),
+            ]))
+            .expect("2200-itemref shared CSS cache import succeeds");
+        assert!(
+            !work.import_warnings.iter().any(
+                |w| w.contains("complex CSS alignment selector matching reached safety budget")
+            ),
+            "shared manifest cache must prevent complex-CSS budget exhaustion across spine refs: {:?}",
+            work.import_warnings
+        );
+        assert_eq!(
+            work.chapter_nodes()
+                .last()
+                .unwrap()
+                .blocks
+                .last()
+                .unwrap()
+                .align(),
+            Some(TextAlign::Center)
+        );
+    }
+
+    // 2. P7: `<a epub:type="noteref">` inside `<figure><figcaption>` keeps FigureState depth
+    //    balanced so subsequent paragraphs and figures do not get swallowed into the first caption.
+    {
+        let png_bytes: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE,
+        ];
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>FigNoteref</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="i1" href="img1.png" media-type="image/png"/><item id="i2" href="img2.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let ch1 = br##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch 1</title></head><body><figure><img src="img1.png" alt="One"/><figcaption>Caption one<a epub:type="noteref" href="#fn1">1</a>.</figcaption></figure><p>Body paragraph after figure.</p><figure><img src="img2.png" alt="Two"/><figcaption>Caption two.</figcaption></figure><aside id="fn1" epub:type="footnote"><p>1. Note text</p></aside></body></html>"##;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch1),
+                ("OEBPS/img1.png", png_bytes),
+                ("OEBPS/img2.png", png_bytes),
+            ]))
+            .expect("figure noteref import succeeds");
+        let blocks = &work.chapter_nodes()[0].blocks;
+        assert_eq!(blocks.len(), 3, "expected img1, body p, img2: {blocks:?}");
+        assert!(
+            matches!(&blocks[0], Block::Image { caption: Some(c), .. } if c.contains("Caption one"))
+        );
+        assert_eq!(blocks[1].plain_text(), "Body paragraph after figure.");
+        assert!(matches!(&blocks[2], Block::Image { caption: Some(c), .. } if c == "Caption two."));
+    }
+
+    // 3. P8 + C2: `<html class="centered">` is visible to `<head><style>` complex selectors once
+    //    `</style>` closes, while repeated non-complex `<style>` blocks do NOT re-tokenise a huge
+    //    `<html class>` (200 × 100 KB = 20 MB >> 1M budget if re-tokenised on every `<style>`).
+    {
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>HtmlClass</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let big_cls = format!("centered {}", "z ".repeat(50_000));
+        let empty_styles = "<style>x</style>".repeat(200);
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" class="{big_cls}"><head><title>Ch 1</title><style>html.centered p {{ text-align: center; }}</style>{empty_styles}</head><body><p>Matched via html class</p></body></html>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+            .expect("html class + local style import succeeds");
+        assert!(
+            work.import_warnings.is_empty(),
+            "non-complex <style> blocks must not re-tokenise <html class> or trip budget: {:?}",
+            work.import_warnings
+        );
+        assert_eq!(
+            work.chapter_nodes()[0].blocks[0].align(),
+            Some(TextAlign::Center)
+        );
+    }
+
+    // 4. P1: Import warning log bounds per-item warnings to MAX_IMPORT_WARNINGS (+ omission note)
+    //    and truncates huge missing paths.
+    {
+        let mut manifest =
+            String::from(r#"<item id="ok" href="ok.xhtml" media-type="application/xhtml+xml"/>"#);
+        let mut spine = String::from(r#"<itemref idref="ok"/>"#);
+        let long_prefix = "dir/".repeat(200);
+        for i in 0..320 {
+            manifest.push_str(&format!(
+                r#"<item id="m{i}" href="{long_prefix}missing_{i}.xhtml" media-type="application/xhtml+xml"/>"#
+            ));
+            spine.push_str(&format!(r#"<itemref idref="m{i}"/>"#));
+        }
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>WarnCap</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+        );
+        let ok = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ok</title></head><body><p>Kept</p></body></html>"#;
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/ok.xhtml", ok),
+            ]))
+            .expect("missing-spine warning cap import succeeds");
+        assert_eq!(
+            work.import_warnings.len(),
+            budget::MAX_IMPORT_WARNINGS + 1,
+            "expected MAX_IMPORT_WARNINGS + 1 omission notice, got {}",
+            work.import_warnings.len()
+        );
+        assert!(
+            work.import_warnings
+                .last()
+                .unwrap()
+                .contains("additional import warning(s) omitted")
+        );
+        assert!(
+            work.import_warnings.iter().all(|w| w.len() <= 512),
+            "every warning must stay within 512 bytes"
+        );
+    }
+
+    // 5. P2: A corrupted (bad-CRC) 2 MiB image referenced 200 times (400 MiB > 256 MiB total
+    //    decompression budget if uncached) is attempted once via `failed_assets` and emits a
+    //    single warning. Removing `failed_assets` exceeds ZipBudget and fails this test.
+    {
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>BadCrc</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="bad" href="bad.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let mut body = String::new();
+        for _ in 0..200 {
+            body.push_str(r#"<img src="bad.png" alt="x"/>"#);
+        }
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p>Intro</p>{body}</body></html>"#
+        );
+        let payload = vec![b'A'; 2 * 1024 * 1024];
+        let mut bad_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut bad_buf);
+            let stored = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("META-INF/container.xml", stored).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            for (path, data) in [
+                ("OEBPS/content.opf", opf.as_slice()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+                ("OEBPS/bad.png", payload.as_slice()),
+            ] {
+                zw.start_file(path, stored).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let mut zip_bytes = bad_buf.into_inner();
+        // Flip one byte inside the stored `OEBPS/bad.png` payload so CRC32 verification fails.
+        let marker = b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let pos = zip_bytes
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("stored payload present in zip");
+        zip_bytes[pos] ^= 0xFF;
+
+        let work = EpubImporter
+            .import(&zip_bytes)
+            .expect("bad-CRC image degrades cleanly with single warning");
+        let bad_warnings: Vec<_> = work
+            .import_warnings
+            .iter()
+            .filter(|w| w.contains("bad.png"))
+            .collect();
+        assert_eq!(
+            bad_warnings.len(),
+            1,
+            "corrupted image must only be decoded/warned once: {bad_warnings:?}"
+        );
+    }
+
+    // 6. B1 + P4 + P5 + P6 + B5 + C1: Spine/manifest caps (including duplicate ids), long-path
+    //    caps, NCX TOC byte budget, end-to-end spine-work budget, bounded XML parse errors, and
+    //    O(log N) tag.class lookup.
+    {
+        let mut warnings = budget::ImportWarningLog::new();
+        let mut big_spine = String::new();
+        for _ in 0..(budget::MAX_EPUB_SPINE_ITEMS + 1) {
+            big_spine.push_str(r#"<itemref idref="c1"/>"#);
+        }
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>BigSpine</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{big_spine}</spine></package>"#
+        );
+        let err = parse_opf(
+            &opf,
+            "OEBPS",
+            &mut budget::ImportContentBudget::new(),
+            &mut warnings,
+        )
+        .err()
+        .expect("oversized spine must be rejected");
+        assert!(err.to_string().contains("spine itemrefs"), "{err}");
+
+        // B1: Repeated id="x" must still count toward MAX_EPUB_MANIFEST_ITEMS.
+        let dup_items = r#"<item id="x" href="a.png" media-type="image/png"/>"#
+            .repeat(budget::MAX_EPUB_MANIFEST_ITEMS + 1);
+        let dup_opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>{dup_items}</manifest><spine/></package>"#
+        );
+        let dup_err = parse_opf(
+            &dup_opf,
+            "OEBPS",
+            &mut budget::ImportContentBudget::new(),
+            &mut warnings,
+        )
+        .err()
+        .expect("duplicate-id manifest flood must be rejected");
+        assert!(dup_err.to_string().contains("manifest items"), "{dup_err}");
+
+        // B1: Manifest item resolving past MAX_EPUB_PATH_BYTES is rejected.
+        let long_href = format!("{}.xhtml", "d".repeat(budget::MAX_EPUB_PATH_BYTES + 10));
+        let long_opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest><item id="c1" href="{long_href}" media-type="application/xhtml+xml"/></manifest><spine/></package>"#
+        );
+        let path_err = parse_opf(
+            &long_opf,
+            "OEBPS",
+            &mut budget::ImportContentBudget::new(),
+            &mut warnings,
+        )
+        .err()
+        .expect("oversized manifest path must be rejected");
+        assert!(path_err.to_string().contains("archive path"), "{path_err}");
+
+        // P5: OPF metadata caps truncate huge title and cap authors at 256.
+        let huge_title = "T".repeat(32 * 1024);
+        let creators = "<dc:creator>Author</dc:creator>".repeat(300);
+        let meta_opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>{huge_title}</dc:title>{creators}</metadata><manifest/><spine/></package>"#
+        );
+        let meta_parsed = parse_opf(
+            &meta_opf,
+            "OEBPS",
+            &mut budget::ImportContentBudget::new(),
+            &mut warnings,
+        )
+        .unwrap();
+        assert!(meta_parsed.metadata.title.len() <= 16 * 1024);
+        assert_eq!(meta_parsed.metadata.authors.len(), 256);
+
+        // P5: NCX TOC byte budget.
+        let long_label = "L".repeat(16 * 1024);
+        let mut ncx = String::from(r#"<ncx><navMap>"#);
+        for i in 0..1_100 {
+            ncx.push_str(&format!(
+                r#"<navPoint><navLabel><text>{long_label}</text></navLabel><content src="c{i}.xhtml"/></navPoint>"#
+            ));
+        }
+        ncx.push_str("</navMap></ncx>");
+        let mut content_budget = budget::ImportContentBudget::new();
+        let ncx_err = parse_ncx(&ncx, "OEBPS", &mut content_budget)
+            .expect_err("oversized NCX TOC byte footprint must be rejected");
+        assert!(
+            ncx_err.to_string().contains("exceeds import content limit")
+                && ncx_err.to_string().contains("table of contents"),
+            "{ncx_err}"
+        );
+
+        // P6: End-to-end spine path work budget via EpubImporter::import (10,000 × 1,800 B = 18 MiB > 16 MiB).
+        let long_rel = format!("{}/c.xhtml", "d".repeat(1_800));
+        let spine_10k = r#"<itemref idref="c1"/>"#.repeat(10_000);
+        let sw_opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>SpineWork</dc:title></metadata><manifest><item id="c1" href="{long_rel}" media-type="application/xhtml+xml"/></manifest><spine>{spine_10k}</spine></package>"#
+        );
+        let sw_err = EpubImporter
+            .import(&build_epub(&[("OEBPS/content.opf", sw_opf.as_bytes())]))
+            .expect_err("spine path work past 16 MiB must be rejected end-to-end");
+        assert!(
+            sw_err.to_string().contains("exceeds import content limit")
+                && sw_err.to_string().contains("spine path work"),
+            "{sw_err}"
+        );
+
+        // B5: Malformed XML with a 100 KB mismatched tag name produces a bounded parse error (<= 600 B).
+        let huge_tag = "x".repeat(100_000);
+        let bad_opf = format!("<package><{huge_tag}></mismatch></package>");
+        let parse_err = parse_opf(
+            &bad_opf,
+            "OEBPS",
+            &mut budget::ImportContentBudget::new(),
+            &mut warnings,
+        )
+        .err()
+        .expect("mismatched XML tag must error");
+        assert!(
+            parse_err.to_string().len() <= 600,
+            "XML parse error must stay bounded, got {} bytes",
+            parse_err.to_string().len()
+        );
+
+        // C1: BTreeMap-backed tag.class lookup handles thousands of distinct tags on one class.
+        let mut rules = css::CssAlignRules::default();
+        let mut alloc = css::OriginAllocator::new();
+        for i in 0..4_000 {
+            rules.insert_tag_class(
+                format!("t{i}"),
+                "c".into(),
+                css::CssAlignValue::Center,
+                false,
+                None,
+                &mut alloc,
+            );
+        }
+        assert!(rules.lookup_tag_class("t3999", "c").is_some());
+        assert!(rules.lookup_tag_class("div", "c").is_none());
+    }
+}
+
+#[test]
+fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
+    use std::io::Write;
+
+    let build_epub = |files: &[(&str, &[u8])]| -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            for (path, data) in files {
+                zw.start_file(*path, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    // 1. M3 (pins C2 metering): 10 distinct complex `<style>` blocks on a 300 KB `<html class>`
+    //    must trip the 1M complex-CSS budget (10 × 300 KB = 3M > 1M) and emit the single warning.
+    //    Removing `meter_complex_css` in `close_head_style` leaves 0 warnings and fails this test.
+    {
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">C2Meter</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let big_cls = format!("c0 {}", "z ".repeat(150_000));
+        let mut styles = String::new();
+        for i in 0..10 {
+            styles.push_str(&format!(
+                "<style>html.c0 .r{i} p {{ text-align: center; }}</style>"
+            ));
+        }
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" class="{big_cls}"><head><title>Ch</title>{styles}</head><body><p>Body</p></body></html>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+            .expect("C2 metered import succeeds");
+        assert_eq!(
+            work.import_warnings
+                .iter()
+                .filter(
+                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
+                )
+                .count(),
+            1,
+            "expected complex-CSS budget warning from metered <html class> refreshes: {:?}",
+            work.import_warnings
+        );
+    }
+
+    // 2. H1: Late `<head><style>` inside `<body>` is ignored cleanly (zero complex-CSS work, no
+    //    style leakage), while repeated `<head><style>` at depth 200 without `<body>` still trips
+    //    the complex-CSS budget instead of rehashing the entire ancestor stack per style.
+    {
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">H1LateStyle</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let open_divs = "<div>".repeat(200);
+        let close_divs = "</div>".repeat(200);
+        let late_styles = "<head><style>.a p { text-align: center; }</style></head>".repeat(1_500);
+        let ch_in_body = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title><style>.init p {{ text-align: center; }}</style></head><body>{open_divs}{late_styles}<p>Body</p>{close_divs}</body></html>"#
+        );
+        let work_body = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch_in_body.as_bytes()),
+            ]))
+            .expect("late <head> inside <body> is ignored cleanly");
+        assert!(
+            work_body.import_warnings.is_empty(),
+            "late <head> inside <body> must not run style rehashes: {:?}",
+            work_body.import_warnings
+        );
+
+        let ch_bodyless = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title><style>.init p {{ text-align: center; }}</style></head>{open_divs}{late_styles}<p>Body</p>{close_divs}</html>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch_bodyless.as_bytes()),
+            ]))
+            .expect("bodyless late-style H1 import degrades cleanly");
+        assert_eq!(
+            work.import_warnings
+                .iter()
+                .filter(
+                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
+                )
+                .count(),
+            1,
+            "repeated bodyless late <head><style> at depth 200 must trip complex-CSS budget: {:?}",
+            work.import_warnings
+        );
+    }
+
+    // 3. H2 + H3 + H4: Missing `<img>` and local `<a href>` under a 1,800 B directory charge
+    //    MAX_EPUB_PATH_WORK (32 MiB) and abort cleanly instead of spinning across millions of tags.
+    {
+        let dir = "a/".repeat(900);
+        let rel = format!("{dir}ch1.xhtml");
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">PathWork</dc:title></metadata><manifest><item id="c1" href="{rel}" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#
+        );
+        let imgs = r#"<img src="x.png"/>"#.repeat(20_000);
+        let ch_img = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Hi</p>{imgs}</body></html>"#
+        );
+        let img_err = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                (&format!("OEBPS/{rel}"), ch_img.as_bytes()),
+            ]))
+            .expect_err("20k missing <img> under 1800B dir must hit path-work budget");
+        assert!(
+            img_err.to_string().contains("exceeds import content limit")
+                && img_err.to_string().contains("internal path resolution"),
+            "{img_err}"
+        );
+
+        let anchors = r#"<a href="x.xhtml">k</a>"#.repeat(20_000);
+        let ch_a = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>{anchors}</p></body></html>"#
+        );
+        let a_err = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                (&format!("OEBPS/{rel}"), ch_a.as_bytes()),
+            ]))
+            .expect_err("20k local <a> under 1800B dir must hit path-work budget");
+        assert!(
+            a_err.to_string().contains("exceeds import content limit")
+                && a_err.to_string().contains("internal path resolution"),
+            "{a_err}"
+        );
+    }
+
+    // 4. H5: Empty-path `<content src="#"/>` at archive root still charges MAX_EPUB_TOC_BYTES.
+    {
+        let label = "L".repeat(16 * 1024);
+        let contents = r##"<content src="#"/>"##.repeat(1_100);
+        let ncx = format!(
+            r#"<ncx><navMap><navPoint><navLabel><text>{label}</text></navLabel>{contents}</navPoint></navMap></ncx>"#
+        );
+        let mut content_budget = budget::ImportContentBudget::new();
+        let err = parse_ncx(&ncx, "", &mut content_budget)
+            .expect_err("empty-path <content src=\"#\"/> flood must hit TOC budget");
+        assert!(
+            err.to_string().contains("exceeds import content limit")
+                && err.to_string().contains("table of contents"),
+            "{err}"
+        );
+    }
+
+    // 5. M1: Repeated valid `<img>` blocks with a 1,800 B asset path charge MAX_EPUB_PATH_WORK /
+    //    MAX_EPUB_TEXT_BYTES cleanly instead of retaining gigabytes of cloned AssetId strings.
+    {
+        let png_bytes: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE,
+        ];
+        let dir = "d".repeat(1_800);
+        let ch_rel = format!("{dir}/ch1.xhtml");
+        let img_rel = format!("{dir}/i.png");
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">ImgMem</dc:title></metadata><manifest><item id="c1" href="{ch_rel}" media-type="application/xhtml+xml"/><item id="i1" href="{img_rel}" media-type="image/png"/></manifest><spine><itemref idref="c1"/></spine></package>"#
+        );
+        let imgs = r#"<img src="i.png"/>"#.repeat(20_000);
+        let ch = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Hi</p>{imgs}</body></html>"#
+        );
+        let err = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                (&format!("OEBPS/{ch_rel}"), ch.as_bytes()),
+                (&format!("OEBPS/{img_rel}"), png_bytes),
+            ]))
+            .expect_err("20k image blocks with 1800B asset path must hit import budget");
+        assert!(
+            err.to_string().contains("exceeds import content limit"),
+            "{err}"
+        );
+    }
+
+    // 6. M2: 20,000 elements each carrying 64 complex-CSS-referenced ancestor classes trip the
+    //    1M complex-CSS budget (20k × 64 = 1.28M > 1M) cleanly with one warning.
+    {
+        let mut css = String::new();
+        let mut cls_list = String::new();
+        for i in 0..64 {
+            css.push_str(&format!(".k{i} p {{ text-align: center; }}\n"));
+            if i > 0 {
+                cls_list.push(' ');
+            }
+            cls_list.push_str(&format!("k{i}"));
+        }
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">M2Push</dc:title></metadata><manifest><item id="s" href="s.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let divs = format!(r#"<div class="{cls_list}"></div>"#).repeat(20_000);
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{divs}<p>End</p></body></html>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/s.css", css.as_bytes()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+            .expect("M2 metered push_ctx import succeeds");
+        assert_eq!(
+            work.import_warnings
+                .iter()
+                .filter(
+                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
+                )
+                .count(),
+            1,
+            "64-class ancestor push flood must trip complex-CSS budget: {:?}",
+            work.import_warnings
+        );
+    }
+
+    // 7. Duplicate-attribute start tag (4,000 unique + 4,000 duplicate attrs) stays linear via
+    //    `attributes().with_checks(false)`, preserves first-attribute wins, and keeps hidden
+    //    detection working.
+    {
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">DupAttrs</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let mut attrs = String::from(r#"align="center" align="right""#);
+        for i in 0..4_000 {
+            attrs.push_str(&format!(r#" a{i}="1""#));
+        }
+        for i in 0..4_000 {
+            attrs.push_str(&format!(r#" a{i}="2""#));
+        }
+        let ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><div {attrs}><p>Kept</p></div><p hidden="hidden" a0="1" a0="2">Dropped</p></body></html>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+            .expect("duplicate-attribute start tag import succeeds linearly");
+        let blocks = &work.chapter_nodes()[0].blocks;
+        assert_eq!(blocks.len(), 1, "hidden paragraph must still be skipped");
+        assert_eq!(blocks[0].plain_text(), "Kept");
+        assert_eq!(
+            blocks[0].align(),
+            Some(TextAlign::Center),
+            "first align attribute must win on duplicate attributes"
+        );
+    }
+}
+
+#[test]
+fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
+    // 1. XML element-count budget rejects empty-tag `<span/>` floods that emit zero blocks/words.
+    {
+        let mut content_budget = budget::ImportContentBudget::new();
+        for _ in 0..budget::MAX_EPUB_XML_ELEMENTS {
+            content_budget.add_xml_element().unwrap();
+        }
+        let err = content_budget
+            .add_xml_element()
+            .expect_err("element past MAX_EPUB_XML_ELEMENTS must fail");
+        assert!(err.to_string().contains("XML elements"), "{err}");
+
+        // End to end, the limit is the documented one. The footnote scan and the section parser
+        // both read every element of a chapter, and the element is charged once: a chapter with
+        // more than half the limit imports, and one past the limit is rejected. Half of the
+        // flood is empty tags and half is start tags, so both kinds have to be charged.
+        let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">TagBomb</dc:title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+        let import_flood = |elements: usize| {
+            let spans = "<s/><i></i>".repeat(elements / 2);
+            let ch1 = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{spans}<p>Hi</p></body></html>"#
+            );
+            EpubImporter.import(&build_epub(&[
+                ("OEBPS/content.opf", opf),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+            ]))
+        };
+        let work = import_flood(budget::MAX_EPUB_XML_ELEMENTS / 2 + 100)
+            .expect("a chapter under the element limit imports");
+        assert_eq!(work.tree[0].blocks[0].plain_text(), "Hi");
+        let err = import_flood(budget::MAX_EPUB_XML_ELEMENTS + 100)
+            .expect_err("empty-tag flood must trip MAX_EPUB_XML_ELEMENTS");
+        assert!(err.to_string().contains("XML elements"), "{err}");
+
+        // The OPF, NCX, and Nav parsers charge their own elements, start tags and empty tags
+        // alike. With one element left in the budget, a second element is one too many.
+        let nearly_spent = || {
+            let mut content_budget = budget::ImportContentBudget::new();
+            for _ in 0..budget::MAX_EPUB_XML_ELEMENTS - 1 {
+                content_budget.add_xml_element().unwrap();
+            }
+            content_budget
+        };
+        let package_open = r#"<package version="3.0" xmlns="http://www.idpf.org/2007/opf">"#;
+        for opf_xml in [
+            format!("{package_open}<manifest></manifest></package>"),
+            format!("{package_open}<manifest/></package>"),
+        ] {
+            let mut warnings = budget::ImportWarningLog::new();
+            let err = parse_opf(&opf_xml, "OEBPS", &mut nearly_spent(), &mut warnings)
+                .err()
+                .unwrap_or_else(|| panic!("OPF must charge its elements: {opf_xml}"));
+            assert!(err.to_string().contains("XML elements"), "{err}");
+        }
+        for ncx_xml in ["<ncx><navMap></navMap></ncx>", "<ncx><navMap/></ncx>"] {
+            let err = parse_ncx(ncx_xml, "OEBPS", &mut nearly_spent())
+                .err()
+                .unwrap_or_else(|| panic!("NCX must charge its elements: {ncx_xml}"));
+            assert!(err.to_string().contains("XML elements"), "{err}");
+        }
+        for nav_xml in ["<html><body></body></html>", "<html><body/></html>"] {
+            let err = parse_epub3_nav(nav_xml, "OEBPS", &mut nearly_spent())
+                .err()
+                .unwrap_or_else(|| panic!("Nav must charge its elements: {nav_xml}"));
+            assert!(err.to_string().contains("XML elements"), "{err}");
+        }
+        // N10: `container.xml` and `encryption.xml` charge their elements too.
+        let drm_epub = build_single_chapter_epub("<p>Hi</p>", true);
+        let mut archive = zip::ZipArchive::new(Cursor::new(drm_epub.as_slice())).unwrap();
+        let mut warnings = budget::ImportWarningLog::new();
+        let zip_index = zip_io::ZipIndex::build(&archive, &mut warnings).unwrap();
+        let mut zip_budget = zip_io::ZipBudget::new();
+        let err = opf::parse_container_opf_path(
+            &mut archive,
+            &zip_index,
+            &mut zip_budget,
+            &mut nearly_spent(),
+            &mut warnings,
+        )
+        .expect_err("container.xml must charge its elements");
+        assert!(err.to_string().contains("XML elements"), "{err}");
+        let err = opf::check_drm_encryption(
+            &mut archive,
+            &zip_index,
+            &mut zip_budget,
+            &mut nearly_spent(),
+            &mut warnings,
+        )
+        .expect_err("encryption.xml must charge its elements");
+        assert!(err.to_string().contains("XML elements"), "{err}");
+    }
+
+    // 2. NCX repeated whitespace in `<text>` never truncates the real title and alternating
+    //    whitespace `<text>` / `<content>` runs stay strictly linear.
+    {
+        let leading_ws = "   \n\t ".repeat(10_000);
+        let repeated_ws = "   \t\n ".repeat(5_000);
+        let mut ncx = format!(
+            r#"<ncx><navMap><navPoint><navLabel><text>{leading_ws}Chapter{repeated_ws}One</text></navLabel><content src="c1.xhtml"/>"#
+        );
+        for i in 0..500 {
+            ncx.push_str(&format!(
+                r#"<navLabel><text>   </text></navLabel><content src="c{i}.xhtml"/>"#
+            ));
+        }
+        ncx.push_str("</navPoint></navMap></ncx>");
+        let mut content_budget = budget::ImportContentBudget::new();
+        let toc = parse_ncx(&ncx, "OEBPS", &mut content_budget).unwrap();
+        assert_eq!(toc.len(), 501);
+        assert_eq!(toc[0].label, "Chapter One");
+        assert_eq!(toc[500].label, "Chapter One");
+    }
+
+    // 3. End tags that name no open element leave the alignment and direction stacks intact.
+    //    quick-xml pairs each `</section>` with the `<span>` before it, so the document parses
+    //    while every close misses the tag index. The 4,000 `<span>` frames this leaves open
+    //    overflow the stacks, whose size cap `xhtml::align::tests` asserts directly.
+    {
+        let open_divs = "<div>".repeat(200);
+        let close_divs = "</div>".repeat(200);
+        let mismatched = "<span></section>".repeat(4_000);
+        let body = format!(
+            r#"<div dir="rtl" style="text-align: center">{open_divs}{mismatched}<p style="text-align: end">Inside</p>{close_divs}</div><p style="text-align: end">Outside</p>"#
+        );
+        let blocks = import_chapter_blocks(&body);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(
+            blocks[0].align(),
+            Some(TextAlign::Left),
+            "RTL end inside nested divs -> Left"
+        );
+        assert_eq!(
+            blocks[1].align(),
+            Some(TextAlign::Right),
+            "LTR end outside -> Right"
+        );
+    }
+
+    // 4. Past the 256-frame cap, a closed `<p>` releases exactly one overflow slot. Releasing
+    //    two would close the outer `dir="rtl"` container 45 `</div>` tags early.
+    {
+        let open_divs = "<div>".repeat(300);
+        let paragraphs = "<p>Deep</p>".repeat(50);
+        let close_divs = "</div>".repeat(299);
+        let body = format!(
+            r#"<div dir="rtl">{open_divs}{paragraphs}{close_divs}<p style="text-align: end">Still inside</p></div></div><p style="text-align: end">Outside</p>"#
+        );
+        let blocks = import_chapter_blocks(&body);
+        let by_text = |needle: &str| {
+            blocks
+                .iter()
+                .find(|b| b.plain_text() == needle)
+                .unwrap_or_else(|| panic!("missing {needle:?}"))
+        };
+        assert_eq!(by_text("Still inside").align(), Some(TextAlign::Left));
+        assert_eq!(by_text("Outside").align(), Some(TextAlign::Right));
+    }
+}

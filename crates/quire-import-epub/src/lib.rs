@@ -1,4 +1,5 @@
 mod budget;
+mod css;
 mod opf;
 mod xhtml;
 mod zip_io;
@@ -9,8 +10,8 @@ use std::io::Cursor;
 use zip::ZipArchive;
 
 use quire_core::importer::postprocess::{
-    classify_node, is_toc_title, split_single_file_heading_chapters,
-    strip_duplicate_leading_heading,
+    classify_node, duplicate_leading_heading_range, is_toc_title,
+    split_single_file_heading_chapters,
 };
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{
@@ -19,10 +20,8 @@ use quire_core::model::{
 };
 
 use budget::{ImportContentBudget, ImportWarningLog, short_path};
-use opf::{
-    OriginAllocator, TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf,
-    scan_css_styles,
-};
+use css::{OriginAllocator, scan_css_styles};
+use opf::{TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use xhtml::{
     BlockAlignOrigin, ComplexCssRuleCache, parse_xhtml_sections, upgrade_lightbox_thumbnails,
 };
@@ -54,11 +53,21 @@ impl Importer for EpubImporter {
         let mut origin_alloc = OriginAllocator::new();
         let mut shared_css_cache = ComplexCssRuleCache::default();
 
-        let has_drm_encryption =
-            check_drm_encryption(&mut archive, &zip_index, &mut budget, &mut import_warnings);
+        let has_drm_encryption = check_drm_encryption(
+            &mut archive,
+            &zip_index,
+            &mut budget,
+            &mut content_budget,
+            &mut import_warnings,
+        )?;
 
-        let opf_path =
-            parse_container_opf_path(&mut archive, &zip_index, &mut budget, &mut import_warnings)?;
+        let opf_path = parse_container_opf_path(
+            &mut archive,
+            &zip_index,
+            &mut budget,
+            &mut content_budget,
+            &mut import_warnings,
+        )?;
         let opf_dir = parent_dir(&opf_path);
         let opf_xml = match read_zip_string(
             &mut archive,
@@ -81,7 +90,12 @@ impl Importer for EpubImporter {
             }
             Err(err) => return Err(err),
         };
-        let opf = match parse_opf(&opf_xml, &opf_dir, &mut import_warnings) {
+        let opf = match parse_opf(
+            &opf_xml,
+            &opf_dir,
+            &mut content_budget,
+            &mut import_warnings,
+        ) {
             Ok(o) => o,
             Err(ImportError::Parse(_)) if has_drm_encryption => {
                 return Err(ImportError::InvalidStructure(
@@ -150,6 +164,7 @@ impl Importer for EpubImporter {
             &zip_index,
             &opf.manifest,
             &mut budget,
+            &mut content_budget,
             &mut origin_alloc,
             &mut import_warnings,
         );
@@ -194,6 +209,23 @@ impl Importer for EpubImporter {
             .count();
 
         for idref in &opf.spine {
+            let Some(item) = opf.manifest.get(idref) else {
+                if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
+                    content_budget.add_spine_work(remote_href.len().max(1))?;
+                    import_warnings.push_with(|| {
+                        format!(
+                            "spine item '{}' references external resource '{}' which is not fetched offline and was skipped",
+                            short_path(idref),
+                            short_path(remote_href)
+                        )
+                    });
+                    continue;
+                }
+                return Err(ImportError::InvalidStructure(format!(
+                    "spine references unknown manifest idref '{}'",
+                    short_path(idref)
+                )));
+            };
             if !seen_spine_idrefs.insert(idref.as_str()) {
                 import_warnings.push_with(|| {
                     format!(
@@ -202,12 +234,6 @@ impl Importer for EpubImporter {
                     )
                 });
             }
-            let Some(item) = opf.manifest.get(idref) else {
-                return Err(ImportError::InvalidStructure(format!(
-                    "spine references unknown manifest idref '{}'",
-                    short_path(idref)
-                )));
-            };
             content_budget.add_spine_work(item.path.len().max(1))?;
             if !is_xhtml_media_type(&item.media_type) {
                 continue;
@@ -333,7 +359,11 @@ impl Importer for EpubImporter {
                     && sec.blocks.len() == 1
                     && let Block::Image { ref asset_id, .. } = sec.blocks[0]
                 {
-                    lightbox_full_images.insert(item.path.clone(), asset_id.clone());
+                    let canonical_path = zip_index
+                        .resolve(&item.path)
+                        .unwrap_or(&item.path)
+                        .to_string();
+                    lightbox_full_images.insert(canonical_path, asset_id.clone());
                 }
                 if sec.is_continuation
                     && sec_idx == 0
@@ -419,16 +449,28 @@ impl Importer for EpubImporter {
         }
 
         // Strip duplicate leading title blocks before counting surviving body paragraphs so
-        // stripped title paragraphs never inflate dominant-class suppression thresholds.
+        // stripped title paragraphs never inflate dominant-class suppression thresholds. Drain the
+        // exact removed index range from `align_origins` so opener epigraphs keep their origins.
         for pn in &mut pending_nodes {
-            let before_len = pn.blocks.len();
-            let blocks = strip_duplicate_leading_heading(std::mem::take(&mut pn.blocks), &pn.title);
-            let removed = before_len.saturating_sub(blocks.len());
-            if removed > 0 {
-                let drain_n = removed.min(pn.align_origins.len());
-                pn.align_origins.drain(..drain_n);
+            if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
+                // Images marked `HeadingLeadImage` immediately ahead of the stripped heading
+                // belonged to that heading, not to whatever heading ends up after the drain.
+                let mut prev = range.start.min(pn.align_origins.len());
+                while prev > 0
+                    && matches!(
+                        pn.align_origins[prev - 1],
+                        BlockAlignOrigin::HeadingLeadImage
+                    )
+                {
+                    pn.align_origins[prev - 1] = BlockAlignOrigin::None;
+                    prev -= 1;
+                }
+                pn.blocks.drain(range.clone());
+                if range.start < pn.align_origins.len() {
+                    let end = range.end.min(pn.align_origins.len());
+                    pn.align_origins.drain(range.start..end);
+                }
             }
-            pn.blocks = blocks;
         }
 
         // Strict majority-RTL spine signal: untagged prose chapters in a standard LTR EPUB count
@@ -499,6 +541,7 @@ impl Importer for EpubImporter {
             Vec::new()
         };
 
+        let mut heading_lead_images: Vec<Vec<usize>> = Vec::with_capacity(pending_nodes.len());
         for mut pn in pending_nodes {
             if any_suppressed {
                 for (blk, origin) in pn.blocks.iter_mut().zip(pn.align_origins.iter()) {
@@ -534,6 +577,15 @@ impl Importer for EpubImporter {
                     }
                 }
             }
+            heading_lead_images.push(
+                pn.align_origins
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, origin)| {
+                        matches!(origin, BlockAlignOrigin::HeadingLeadImage).then_some(idx)
+                    })
+                    .collect(),
+            );
             work.tree.push(LiteraryNode {
                 id: NodeId(next_node_id),
                 kind: pn.kind,
@@ -547,7 +599,7 @@ impl Importer for EpubImporter {
         // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
         // (no TOC fragment splits) with multiple `<h2>` (or `<h1>`) chapter headings, split it
         // cleanly into separate LiteraryNodes so chapters, TOC, Recto starts, and Auto-Split work.
-        split_single_file_heading_chapters(&mut work);
+        split_single_file_heading_chapters(&mut work, &heading_lead_images);
         ImportContentBudget::check_node_total(work.tree.len())?;
 
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`

@@ -81,10 +81,6 @@ impl ZipIndex {
         })
     }
 
-    pub(crate) fn has_exact(&self, normalized_path: &str) -> bool {
-        normalized_path.len() <= MAX_EPUB_PATH_BYTES && self.exact.contains(normalized_path)
-    }
-
     pub(crate) fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
         // Any archive entry in `self` is <= MAX_EPUB_PATH_BYTES; NFC cannot shrink a valid UTF-8
         // path by more than ~4x, so longer lookups can never match and skip NFC allocation in O(1).
@@ -222,18 +218,25 @@ pub(crate) fn file_stem(path: &str) -> String {
     base.split('.').next().unwrap_or(base).to_string()
 }
 
-pub(crate) fn resolve_path(base_dir: &str, href: &str) -> String {
-    let stripped = href.split(['#', '?']).next().unwrap_or(href);
-    // Fast path: when `base_dir` is already normalized and `stripped` is a plain relative path
+/// Resolves a raw href against `base_dir`. The `#fragment` and `?query` are cut off before
+/// percent-decoding, so a `%23` or `%3F` in a file name stays part of the name.
+pub(crate) fn resolve_href(base_dir: &str, raw_href: &str) -> String {
+    let file_part = raw_href.split(['#', '?']).next().unwrap_or(raw_href);
+    resolve_path(base_dir, &percent_decode(file_part))
+}
+
+/// Resolves an already-decoded archive path against `base_dir`. A `#` or `?` is part of the name.
+pub(crate) fn resolve_path(base_dir: &str, path: &str) -> String {
+    // Fast path: when `base_dir` is already normalized and `path` is a plain relative path
     // with no `.`/`..`/`\`/`//`, concatenate directly instead of re-splitting a deep directory
     // prefix on every element.
-    if !stripped.is_empty()
-        && !stripped.starts_with('/')
-        && !stripped.ends_with('/')
-        && !stripped.starts_with('.')
-        && !stripped.contains('\\')
-        && !stripped.contains("//")
-        && !stripped.contains("/.")
+    if !path.is_empty()
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.starts_with('.')
+        && !path.contains('\\')
+        && !path.contains("//")
+        && !path.contains("/.")
         && !base_dir.starts_with('/')
         && !base_dir.ends_with('/')
         && !base_dir.contains('\\')
@@ -242,18 +245,18 @@ pub(crate) fn resolve_path(base_dir: &str, href: &str) -> String {
         && !base_dir.contains("/.")
     {
         if base_dir.is_empty() {
-            return stripped.to_string();
+            return path.to_string();
         }
-        let mut out = String::with_capacity(base_dir.len() + 1 + stripped.len());
+        let mut out = String::with_capacity(base_dir.len() + 1 + path.len());
         out.push_str(base_dir);
         out.push('/');
-        out.push_str(stripped);
+        out.push_str(path);
         return out;
     }
-    let combined = if base_dir.is_empty() || stripped.starts_with('/') {
-        stripped.trim_start_matches('/').to_string()
+    let combined = if base_dir.is_empty() || path.starts_with('/') {
+        path.trim_start_matches('/').to_string()
     } else {
-        format!("{base_dir}/{stripped}")
+        format!("{base_dir}/{path}")
     };
     normalize_path(&combined)
 }

@@ -1,0 +1,847 @@
+use super::*;
+use base64::Engine as _;
+use quire_core::model::Inline;
+
+#[test]
+fn epub_importer_parses_tables_lists_footnotes_wrappers_and_continuations() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Craft &amp; Lore</dc:title><dc:creator>Binder</dc:creator></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="cov" href="wrap0000.xhtml" media-type="application/xhtml+xml"/><item id="front" href="front.xhtml" media-type="application/xhtml+xml"/><item id="p1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="p2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="pl" href="plate.xhtml" media-type="application/xhtml+xml"/><item id="lb" href="plate1.wrap-0.html.xhtml" media-type="application/xhtml+xml"/><item id="img1" href="img.svg" media-type="image/svg+xml"/></manifest><spine toc="ncx"><itemref idref="cov"/><itemref idref="front"/><itemref idref="p1"/><itemref idref="p2"/><itemref idref="pl"/><itemref idref="lb"/></spine></package>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/toc.ncx", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><ncx><navMap><navPoint><navLabel><text>Chapter 1: Binder&#39;s Craft</text></navLabel><content src="ch1.xhtml"/></navPoint><navPoint><navLabel><text>Chapter 2: Continuation Split</text></navLabel><content src="ch2.xhtml#sec2"/></navPoint></navMap></ncx>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/wrap0000.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>"Cover"</title></head><body class="x-ebookmaker-coverpage"><img src="img.svg" alt="Cover Art"/></body></html>"#,
+            )
+            .unwrap();
+
+        // Gutenberg header block must be split from the Half Title that follows it.
+        zw.start_file("OEBPS/front.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Front</title></head><body><header class="pg-boilerplate pgheader" id="pg-header"><p>The Project Gutenberg eBook of Craft</p></header><p>THE ARTISTIC CRAFTS SERIES</p></body></html>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+                r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ignored</title></head><body><p>Chapter 1: Binder's Craft</p><p>Opening <em><strong>bold-italic</strong></em> with H<sub>2</sub>O and note<a epub:type="noteref" href="#fn1">1</a>.</p><ol><li>First fold</li><li>Second stitch</li></ol><ul><li>Linen thread</li></ul><p>⁂</p><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Thread</td><td>2</td></tr></table><aside id="fn1" epub:type="footnote"><p>See <em>Workshop Manual</em>.</p></aside><aside id="fn2" epub:type="footnote"><p>Unreferenced addendum kept safely.</p></aside></body></html>"##
+                    .as_bytes(),
+            )
+            .unwrap();
+
+        // Continuation chunk before `#sec2` must append to Chapter 1 rather than create a duplicate chapter.
+        zw.start_file("OEBPS/ch2.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter 2</title></head><body><p>Trailing paragraph of chapter one.</p><h2 id="sec2">Chapter 2: Continuation Split</h2><p>Fresh second chapter body.</p></body></html>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/plate.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>THE FULL PROJECT GUTENBERG LICENSE</title></head><body><img src="img.svg" alt="Frontispiece Plate"/></body></html>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/plate1.wrap-0.html.xhtml", opts)
+            .unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>THE FULL PROJECT GUTENBERG LICENSE</title></head><body><img class="x-ebookmaker-wrapper" src="img.svg" alt=""/><p><a title="back" href="ch1.xhtml">back</a></p></body></html>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/img.svg", opts).unwrap();
+        zw.write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#)
+            .unwrap();
+
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("synthetic epub import");
+    assert_eq!(work.metadata.title, "Craft & Lore");
+
+    // Cover wrapper keeps "Cover" title and FrontMatter kind.
+    let cover = &work.tree[0];
+    assert_eq!(cover.title, "Cover");
+    assert_eq!(cover.kind, NodeKind::FrontMatter);
+
+    // PG boilerplate header split into its own node, leaving Half Title preserved separately.
+    assert!(
+        work.tree
+            .iter()
+            .any(|n| n.title.contains("Project Gutenberg")),
+        "expected isolated PG header node"
+    );
+    let half_title = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Half Title")
+        .expect("Half Title following pg-header must be preserved");
+    assert!(
+        half_title
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().contains("ARTISTIC CRAFTS"))
+    );
+
+    let ch1 = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Chapter 1: Binder's Craft")
+        .expect("Chapter 1 present");
+    // Verify bold-italic, subscript, EPUB3 inline footnote, ordered/unordered lists,
+    // asterism scene break, table, unreferenced footnote fallback, AND appended continuation paragraph!
+    let first_para = match &ch1.blocks[0] {
+        Block::Paragraph {
+            content: inlines, ..
+        } => inlines,
+        other => panic!("expected first block to be Paragraph, got {other:?}"),
+    };
+    assert!(
+        first_para.iter().any(|i| matches!(
+            i,
+            Inline::Strong(inner) if matches!(inner.as_slice(), [Inline::Emphasis(_)])
+        )),
+        "expected nested Strong(Emphasis) bold-italic, got {first_para:?}"
+    );
+    assert!(
+        first_para
+            .iter()
+            .any(|i| matches!(i, Inline::Subscript(s) if s == "2")),
+        "expected Subscript('2'), got {first_para:?}"
+    );
+    assert!(
+        first_para.iter().any(|i| matches!(i, Inline::Footnote(_))),
+        "expected EPUB3 Inline::Footnote from noteref+aside, got {first_para:?}"
+    );
+    assert!(
+        ch1.blocks
+            .iter()
+            .any(|b| matches!(b, Block::List { ordered: true, items } if items.len() == 2))
+    );
+    assert!(
+        ch1.blocks
+            .iter()
+            .any(|b| matches!(b, Block::List { ordered: false, items } if items.len() == 1))
+    );
+    assert!(ch1.blocks.iter().any(|b| matches!(b, Block::SceneBreak)));
+    assert!(ch1.blocks.iter().any(
+        |b| matches!(b, Block::Table { headers, rows } if headers.len() == 2 && rows.len() == 1)
+    ));
+    assert!(
+        ch1.blocks
+            .iter()
+            .any(|b| b.plain_text().contains("Unreferenced addendum kept safely")),
+        "unreferenced footnote aside must not be dropped"
+    );
+    assert!(
+        ch1.blocks
+            .iter()
+            .any(|b| b.plain_text().contains("Trailing paragraph of chapter one")),
+        "continuation chunk before #sec2 must append onto Chapter 1"
+    );
+
+    let ch2_count = work
+        .tree
+        .iter()
+        .filter(|n| n.title == "Chapter 2: Continuation Split")
+        .count();
+    assert_eq!(ch2_count, 1, "Chapter 2 must appear exactly once");
+
+    // Image-only plate keeps alt title; click-to-zoom lightbox strips "back" & gets Image Wrapper title.
+    let plate = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Frontispiece Plate")
+        .expect("illustrated plate preserved");
+    assert!(!plate.title.contains("GUTENBERG"));
+
+    let lightbox = work
+        .tree
+        .iter()
+        .find(|n| n.title.starts_with("Image Wrapper:"))
+        .expect("lightbox wrapper titled cleanly");
+    assert_eq!(lightbox.kind, NodeKind::BackMatter);
+    assert!(
+        !lightbox
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().trim().eq_ignore_ascii_case("back")),
+        "trivial 'back' link must be stripped from lightbox wrapper"
+    );
+}
+
+#[test]
+fn unclosed_p_ends_where_a_block_container_starts() {
+    let blocks = import_chapter_blocks("<p>unclosed<div>text</div>");
+    assert_eq!(block_texts(&blocks), ["unclosed", "text"]);
+
+    // The paragraph keeps its own alignment and does not pass it to the container text.
+    let blocks = import_chapter_blocks(r#"<p style="text-align: right">unclosed<div>text</div>"#);
+    assert_eq!(block_texts(&blocks), ["unclosed", "text"]);
+    assert_eq!(blocks[0].align(), Some(TextAlign::Right));
+    assert_eq!(blocks[1].align(), None);
+
+    // Text after the container is a paragraph of its own, in source order.
+    let blocks = import_chapter_blocks("<p>before<div>inside</div>after</p><p>next</p>");
+    assert_eq!(block_texts(&blocks), ["before", "inside", "after", "next"]);
+}
+
+#[test]
+fn figure_ends_an_unclosed_paragraph_and_keeps_its_own_direction() {
+    // Inside a blockquote a `<figure>` is not tracked as a figure, so only the implicit close
+    // releases the frames of the unclosed `<p>`. Released late, at the `<div>`, they would take
+    // the `dir="rtl"` frame of the figure with them and `end` would resolve as the right edge.
+    let blocks = import_chapter_blocks(
+        r#"<blockquote dir="ltr"><p>unclosed<figure dir="rtl"><div style="text-align:end">in figure</div></figure></blockquote>"#,
+    );
+    let Block::BlockQuote(children) = &blocks[0] else {
+        panic!("expected a blockquote, got {blocks:?}");
+    };
+    assert_eq!(block_texts(children), ["unclosed", "in figure"]);
+    assert_eq!(children[1].align(), Some(TextAlign::Left));
+}
+
+#[test]
+fn nested_block_containers_keep_their_paragraphs() {
+    let blocks = import_chapter_blocks(
+        "<div><p>first</p><p>second</p></div><div><section><p>third</p></section>bare</div>",
+    );
+    assert_eq!(block_texts(&blocks), ["first", "second", "third", "bare"]);
+
+    // A list item is one inline run, so a container inside it does not split the item.
+    let blocks = import_chapter_blocks("<ul><li><p>one <div>two</div></p></li><li>three</li></ul>");
+    assert_eq!(blocks.len(), 1);
+    assert!(
+        matches!(&blocks[0], Block::List { ordered: false, items } if items.len() == 2),
+        "expected one list with two items, got {blocks:?}"
+    );
+}
+
+#[test]
+fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_lists() {
+    let png_bytes: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE,
+    ];
+    let png = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    let img = format!(r#"<img src="data:image/png;base64,{png}" alt="dot"/>"#);
+    let body = format!(
+        r#"
+        <p>The rune {img} means journey, and the rune {img} means home.</p>
+        <h2>{img} Subheading</h2>
+        <blockquote><p>Quote lead</p>{img}<hr/><p>Quote tail</p></blockquote>
+        <table><tr><td>Cell A</td><td>{img}</td></tr></table>
+        <ul><li>One</li><li>Two {img} more</li><li>Three<hr/>Four</li></ul>
+    "#
+    );
+    let blocks = import_chapter_blocks(&body);
+
+    // 1. Mid-sentence inline `<img>` inside explicit `<p>` keeps one intact paragraph and emits
+    //    the images right after it instead of hoisting ahead or shattering the sentence.
+    assert!(
+        matches!(&blocks[0], Block::Paragraph { .. } if blocks[0].plain_text() == "The rune means journey, and the rune means home."),
+        "expected intact paragraph first, got {:?}",
+        blocks[0]
+    );
+    assert!(matches!(&blocks[1], Block::Image { .. }), "{blocks:?}");
+    assert!(matches!(&blocks[2], Block::Image { .. }), "{blocks:?}");
+
+    // 2. `<h2><img> Subheading</h2>` keeps source order: the image, then one Block::Heading.
+    assert!(matches!(&blocks[3], Block::Image { .. }), "{blocks:?}");
+    assert!(
+        matches!(&blocks[4], Block::Heading { level: 2, .. } if blocks[4].plain_text() == "Subheading"),
+        "expected Heading after its leading image, got {:?}",
+        blocks[4]
+    );
+
+    // 3. `<blockquote>` keeps both its `<img>` and `<hr/>` inside `Block::BlockQuote`.
+    let Block::BlockQuote(qblocks) = &blocks[5] else {
+        panic!("expected BlockQuote at index 5, got {:?}", blocks[5]);
+    };
+    assert_eq!(qblocks.len(), 4, "blockquote children: {qblocks:?}");
+    assert_eq!(qblocks[0].plain_text(), "Quote lead");
+    assert!(matches!(qblocks[1], Block::Image { .. }));
+    assert!(matches!(qblocks[2], Block::SceneBreak));
+    assert_eq!(qblocks[3].plain_text(), "Quote tail");
+
+    // 4. `<table>` emits the table before its nested image (never hoisted above the table).
+    assert!(
+        matches!(&blocks[6], Block::Table { .. }),
+        "expected Table at index 6, got {:?}",
+        blocks[6]
+    );
+    assert!(matches!(&blocks[7], Block::Image { .. }), "{blocks:?}");
+
+    // 5. `<ul>` stays one intact 3-item list with `<hr/>` inside `<li>` preserved as a break,
+    //    and nested image emitted right after the list rather than hoisted before "One".
+    let Block::List { ordered, items } = &blocks[8] else {
+        panic!("expected List at index 8, got {:?}", blocks[8]);
+    };
+    assert!(!ordered);
+    assert_eq!(items.len(), 3, "list must stay intact: {items:?}");
+    assert!(matches!(&blocks[9], Block::Image { .. }), "{blocks:?}");
+
+    // 6. N2: `<img>` inside `<h2>` keeps ONE intact Heading followed by the image so NCX title
+    //    deduplication and single-file chapter splitting never break.
+    let single_heading = import_chapter_blocks(&format!(
+        "<h2>Chapter 1<br/>{img}<br/>The Boy Who Lived</h2>"
+    ));
+    assert_eq!(single_heading.len(), 2, "{single_heading:?}");
+    assert!(matches!(
+        &single_heading[0],
+        Block::Heading { level: 2, .. }
+            if single_heading[0].plain_text().contains("Chapter 1")
+                && single_heading[0].plain_text().contains("The Boy Who Lived")
+    ));
+    assert!(matches!(&single_heading[1], Block::Image { .. }));
+
+    // 7. N3: Unresolvable/missing `<img/>` inside `<p>` must never split the paragraph.
+    let missing_img = import_chapter_blocks(r#"<p>Alpha <img src="missing.png"/> gamma</p>"#);
+    assert_eq!(missing_img.len(), 1, "{missing_img:?}");
+    assert_eq!(missing_img[0].plain_text(), "Alpha gamma");
+
+    // 8. M1: Bare text inside `<div>` around an inline `<img>` also stays one intact paragraph.
+    let div_mixed = import_chapter_blocks(&format!(
+        r#"<div class="para">The symbol {img} denotes a rune.</div>"#
+    ));
+    assert_eq!(div_mixed.len(), 2, "{div_mixed:?}");
+    assert_eq!(div_mixed[0].plain_text(), "The symbol denotes a rune.");
+    assert!(matches!(&div_mixed[1], Block::Image { .. }));
+
+    // 8b. Lightbox wrapper `<p><a href="ch1.xhtml">Back</a> <img></p>` strips "Back" link.
+    let lightbox = import_chapter_blocks(&format!(r#"<p><a href="ch1.xhtml">Back</a> {img}</p>"#));
+    assert_eq!(lightbox.len(), 1, "{lightbox:?}");
+    assert!(matches!(&lightbox[0], Block::Image { .. }));
+
+    // 9. M3: `<figure><blockquote><img/></blockquote><figcaption>` attaches caption to the nested image.
+    let fig_quote = import_chapter_blocks(&format!(
+        "<figure><blockquote>{img}</blockquote><figcaption>Quoted figure caption</figcaption></figure>"
+    ));
+    assert_eq!(fig_quote.len(), 1, "{fig_quote:?}");
+    let Block::BlockQuote(fq_children) = &fig_quote[0] else {
+        panic!("expected BlockQuote, got {:?}", fig_quote[0]);
+    };
+    assert!(
+        matches!(&fq_children[0], Block::Image { caption: Some(c), .. } if c == "Quoted figure caption"),
+        "expected figcaption attached to image inside blockquote, got {fq_children:?}"
+    );
+
+    // 10. N1: Pretty-printed, `<br/>`-only, and zero-width-space spacer cells keep Image BEFORE Table/List.
+    let pretty_table = import_chapter_blocks(&format!(
+        "<table>\n  <tr>\n    <td><br/>\u{200B}</td>\n    <td>\n      {img}\n    </td>\n  </tr>\n  <tr><td>Fig. 1. Layout table caption.</td></tr>\n</table>"
+    ));
+    assert_eq!(pretty_table.len(), 2, "{pretty_table:?}");
+    assert!(matches!(&pretty_table[0], Block::Image { .. }));
+    assert!(matches!(&pretty_table[1], Block::Table { .. }));
+
+    let pretty_list = import_chapter_blocks(&format!(
+        "<ul>\n  <li>\n    {img}\n  </li>\n  <li>List caption</li>\n</ul>"
+    ));
+    assert_eq!(pretty_list.len(), 2, "{pretty_list:?}");
+    assert!(matches!(&pretty_list[0], Block::Image { .. }));
+    assert!(matches!(&pretty_list[1], Block::List { .. }));
+
+    // 11. M-c: Sibling images inside multi-cell layout tables and multi-item lists stay grouped
+    //     together before the table/list rather than splitting into [A, Table, B].
+    let img_a = format!(r#"<img src="data:image/png;base64,{png}" alt="A"/>"#);
+    let img_b = format!(r#"<img src="data:image/png;base64,{png}" alt="B"/>"#);
+    let sibling_table = import_chapter_blocks(&format!(
+        "<table><tr><td>{img_a}Fig. 43.</td><td>{img_b}Fig. 44.</td></tr></table>"
+    ));
+    assert_eq!(sibling_table.len(), 3, "{sibling_table:?}");
+    assert!(matches!(&sibling_table[0], Block::Image { alt, .. } if alt == "A"));
+    assert!(matches!(&sibling_table[1], Block::Image { alt, .. } if alt == "B"));
+    assert!(matches!(&sibling_table[2], Block::Table { .. }));
+
+    let sibling_list =
+        import_chapter_blocks(&format!("<ul><li>{img_a}One</li><li>{img_b}Two</li></ul>"));
+    assert_eq!(sibling_list.len(), 3, "{sibling_list:?}");
+    assert!(matches!(&sibling_list[0], Block::Image { alt, .. } if alt == "A"));
+    assert!(matches!(&sibling_list[1], Block::Image { alt, .. } if alt == "B"));
+    assert!(matches!(&sibling_list[2], Block::List { .. }));
+
+    // 12. Heading "Back" followed by an image is NOT a lightbox wrapper and preserves the heading.
+    let heading_back = import_chapter_blocks(&format!("<h2>Back</h2>{img}"));
+    assert_eq!(heading_back.len(), 2, "{heading_back:?}");
+    assert!(
+        matches!(&heading_back[0], Block::Heading { level: 2, .. } if heading_back[0].plain_text() == "Back")
+    );
+    assert!(matches!(&heading_back[1], Block::Image { .. }));
+
+    // 13. Unclosed blockquote at EOF flushes its blocks via `finish()`.
+    let eof_quote = import_chapter_blocks("<blockquote><p>Unclosed epigraph");
+    assert_eq!(eof_quote.len(), 1, "{eof_quote:?}");
+    assert!(matches!(&eof_quote[0], Block::BlockQuote(bs) if bs.len() == 1));
+}
+
+#[test]
+fn text_between_table_rows_stays_out_of_the_cells_and_keeps_the_table_whole() {
+    // Text after a row is a paragraph below the table. Later rows stay rows.
+    let after_row = import_chapter_blocks(
+        "<table><tr><td>A</td><td>B</td></tr>note<tr><td>C</td><td>D</td></tr></table>",
+    );
+    assert_eq!(after_row.len(), 2, "{after_row:?}");
+    assert_eq!(table_cells(&after_row[0]), [["A", "B"], ["C", "D"]]);
+    assert_eq!(after_row[1].plain_text(), "note");
+
+    // Text ahead of the first row is a paragraph above the table.
+    let before_rows = import_chapter_blocks("<table>Loose title<tr><td>a</td></tr></table>");
+    assert_eq!(before_rows.len(), 2, "{before_rows:?}");
+    assert_eq!(before_rows[0].plain_text(), "Loose title");
+    assert_eq!(table_cells(&before_rows[1]), [["a"]]);
+
+    // A block inside a row that has no cell yet is stray markup, not the end of the table.
+    let in_row = import_chapter_blocks(
+        "<table><tr><td>A</td></tr><tr><p>stray</p><td>B</td></tr><tr><td>C</td></tr></table>",
+    );
+    assert_eq!(in_row.len(), 2, "{in_row:?}");
+    assert_eq!(table_cells(&in_row[0]), [["A"], ["B"], ["C"]]);
+    assert_eq!(in_row[1].plain_text(), "stray");
+
+    // One run of stray text is one paragraph, entities and inline markup included.
+    let one_run = import_chapter_blocks(
+        "<table><tr><td>A</td></tr>one &amp; <i>two</i> three<tr><td>B</td></tr></table>",
+    );
+    assert_eq!(one_run.len(), 2, "{one_run:?}");
+    assert_eq!(table_cells(&one_run[0]), [["A"], ["B"]]);
+    assert_eq!(one_run[1].plain_text(), "one & two three");
+
+    // A block container between rows is no reason to end the table once it has closed, or
+    // once a row has started inside it: the rows after the text still belong to the table.
+    for body in [
+        "<table><tr><td>A</td></tr><div></div>note<tr><td>B</td></tr><tr><td>C</td></tr></table>",
+        "<table><tr><td>A</td></tr><div><tr><td>B</td></tr>note</div><tr><td>C</td></tr></table>",
+    ] {
+        let blocks = import_chapter_blocks(body);
+        assert_eq!(blocks.len(), 2, "{body}: {blocks:?}");
+        assert_eq!(table_cells(&blocks[0]), [["A"], ["B"], ["C"]], "{body}");
+        assert_eq!(blocks[1].plain_text(), "note", "{body}");
+    }
+
+    // Format characters that draw nothing are not text: the table is the only block.
+    let invisible = "&#8206;&#8207;&#1564;&#8288;&#173;&#8234;&#8235;&#8236;&#8237;&#8238;&#8294;&#8295;&#8296;&#8297;";
+    for body in [
+        format!("<table><tr><td>A</td></tr>{invisible}<tr><td>B</td></tr></table>"),
+        format!("<table><tr>{invisible}<td>A</td></tr><tr><td>B</td></tr></table>"),
+        format!("<table>{invisible}<tr><td>A</td></tr><tr><td>B</td></tr></table>"),
+    ] {
+        let blocks = import_chapter_blocks(&body);
+        assert_eq!(blocks.len(), 1, "{body}: {blocks:?}");
+        assert_eq!(table_cells(&blocks[0]), [["A"], ["B"]], "{body}");
+    }
+}
+
+#[test]
+fn unclosed_table_ends_at_a_block_or_at_text_in_a_later_container() {
+    // Text in a block container opened after the last row ends the table.
+    let text_ends = import_chapter_blocks(
+        "<div><table><tr><td>x</td></tr></div><div>more prose</div><p>tail</p>",
+    );
+    assert_eq!(text_ends.len(), 3, "{text_ends:?}");
+    assert_eq!(table_cells(&text_ends[0]), [["x"]]);
+    assert_eq!(block_texts(&text_ends[1..]), ["more prose", "tail"]);
+
+    // A block element after a closed row ends the table and keeps its own kind.
+    let block_ends = import_chapter_blocks("<table><tr><td>x</td></tr><h2>Next</h2><p>Body</p>");
+    assert_eq!(block_ends.len(), 3, "{block_ends:?}");
+    assert_eq!(table_cells(&block_ends[0]), [["x"]]);
+    assert!(matches!(&block_ends[1], Block::Heading { level: 2, .. }));
+    assert_eq!(block_ends[2].plain_text(), "Body");
+
+    // So does a block element after the cells of a row that was never closed.
+    let open_row = import_chapter_blocks("<table><tr><td>x</td><h2>Next</h2><p>Body</p>");
+    assert_eq!(open_row.len(), 3, "{open_row:?}");
+    assert_eq!(table_cells(&open_row[0]), [["x"]]);
+    assert!(matches!(&open_row[1], Block::Heading { level: 2, .. }));
+
+    // A row left open ends where the next row starts and keeps its cells.
+    let open_tr = import_chapter_blocks("<table><tr><td>a</td><tr><td>b</td></tr></table>");
+    assert_eq!(open_tr.len(), 1, "{open_tr:?}");
+    assert_eq!(table_cells(&open_tr[0]), [["a"], ["b"]]);
+}
+
+#[test]
+fn fragment_anchor_in_a_table_moves_the_whole_table_to_its_section() {
+    let sections = |body: &str| {
+        let work = import_fragment_book(&[("Part One", "f0"), ("Part Two", "f1")], body);
+        assert_eq!(work.tree.len(), 2, "{:?}", work.tree);
+        assert_eq!(work.tree[1].title, "Part Two");
+        (work.tree[0].blocks.clone(), work.tree[1].blocks.clone())
+    };
+
+    // An anchor on a cell.
+    let (one, two) = sections(
+        r#"<p id="f0">Intro</p><table><tr><td>a</td><td id="f1">b</td></tr><tr><td>c</td></tr></table><p>After</p>"#,
+    );
+    assert_eq!(block_texts(&one), ["Intro"]);
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert_eq!(table_cells(&two[0]), [vec!["a", "b"], vec!["c"]]);
+    assert_eq!(two[1].plain_text(), "After");
+
+    // An anchor on the caption.
+    let (one, two) = sections(
+        r#"<p id="f0">Intro</p><table><caption id="f1">Weights</caption><tr><td>x</td></tr></table>"#,
+    );
+    assert_eq!(block_texts(&one), ["Intro"]);
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert_eq!(two[0].plain_text(), "Weights");
+    assert_eq!(table_cells(&two[1]), [["x"]]);
+
+    // An unclosed table belongs to the section it started in: an anchor on a later block
+    // container, or on a later heading, ends the table before the section splits.
+    for tail in [
+        r#"<div id="f1"><p>Second part</p></div>"#,
+        r#"<h2 id="f1">Second heading</h2><p>Second part</p>"#,
+    ] {
+        let (one, two) = sections(&format!(
+            r#"<p id="f0">Intro</p><table><tr><td>x</td></tr>{tail}"#
+        ));
+        assert_eq!(one.len(), 2, "{tail}: {one:?}");
+        assert_eq!(table_cells(&one[1]), [["x"]], "{tail}");
+        assert_eq!(two.last().unwrap().plain_text(), "Second part", "{tail}");
+        assert!(
+            !two.iter().any(|b| matches!(b, Block::Table { .. })),
+            "{tail}: {two:?}"
+        );
+    }
+}
+
+#[test]
+fn heading_images_keep_source_order_and_follow_their_heading_across_splits() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img = |alt: &str| format!(r#"<img src="data:image/png;base64,{png}" alt="{alt}"/>"#);
+    let is_image = |b: &Block, want: &str| matches!(b, Block::Image { alt, .. } if alt == want);
+
+    // The ornament of a subheading comes ahead of it, as in the source.
+    let sub = import_chapter_blocks(&format!(
+        "<p>Lead</p><h3>{}Sub Title</h3><p>Body</p>",
+        img("orn")
+    ));
+    assert_eq!(sub.len(), 4, "{sub:?}");
+    assert!(is_image(&sub[1], "orn"), "{sub:?}");
+    assert!(matches!(&sub[2], Block::Heading { level: 3, .. }));
+    assert_eq!(sub[3].plain_text(), "Body");
+
+    // An image after the heading text comes after the heading.
+    let trailing = import_chapter_blocks(&format!("<h3>Sub Title{}</h3>", img("after")));
+    assert_eq!(trailing.len(), 2, "{trailing:?}");
+    assert!(matches!(&trailing[0], Block::Heading { level: 3, .. }));
+    assert!(is_image(&trailing[1], "after"));
+
+    // Inside a quote the image stays in the quote, ahead of its heading.
+    let quoted = import_chapter_blocks(&format!(
+        "<blockquote><h3>{}Quoted Title</h3><p>Quoted.</p></blockquote>",
+        img("q")
+    ));
+    assert_eq!(quoted.len(), 1, "{quoted:?}");
+    let Block::BlockQuote(children) = &quoted[0] else {
+        panic!("expected a quote, got {quoted:?}");
+    };
+    assert!(is_image(&children[0], "q"), "{children:?}");
+    assert!(matches!(&children[1], Block::Heading { level: 3, .. }));
+
+    // A fragment anchor inside the heading takes the heading and its leading image to the
+    // new section. The image that ends the section before it stays there.
+    let work = import_fragment_book(
+        &[("Part One", "f0"), ("Part Two", "f1")],
+        &format!(
+            r#"<h2 id="f0">Head One</h2><p>First.</p>{}<h2>{}<a id="f1"/>Head Two</h2><p>Second.</p>"#,
+            img("tail"),
+            img("orn")
+        ),
+    );
+    assert_eq!(work.tree.len(), 2, "{:?}", work.tree);
+    assert!(is_image(work.tree[0].blocks.last().unwrap(), "tail"));
+    let two = &work.tree[1].blocks;
+    assert_eq!(two.len(), 3, "{two:?}");
+    assert!(is_image(&two[0], "orn"), "{two:?}");
+    assert!(
+        matches!(&two[1], Block::Heading { level: 2, .. } if two[1].plain_text() == "Head Two"),
+        "{two:?}"
+    );
+    assert_eq!(two[2].plain_text(), "Second.");
+
+    // Single-file heading split: every image inside a heading moves into that heading's
+    // chapter. An image that only precedes a heading ends the chapter before it, and so does
+    // the image of a heading with no text, which is not part of the heading after it.
+    let split = EpubImporter
+        .import(&build_single_chapter_epub(
+            &format!(
+                "<h2>Chapter 1</h2><p>First.</p>{}<h2>Chapter 2</h2><p>Second.</p>{}<h2>{}</h2><h2>{}{}Chapter 3</h2><p>Third.</p>",
+                img("tail1"),
+                img("tail2"),
+                img("solo"),
+                img("orn3a"),
+                img("orn3b")
+            ),
+            false,
+        ))
+        .unwrap();
+    assert_eq!(split.tree.len(), 3, "{:?}", split.tree);
+    assert!(is_image(split.tree[0].blocks.last().unwrap(), "tail1"));
+    let two = &split.tree[1].blocks;
+    assert_eq!(two.len(), 3, "{two:?}");
+    assert_eq!(two[0].plain_text(), "Second.");
+    assert!(is_image(&two[1], "tail2"));
+    assert!(is_image(&two[2], "solo"));
+    let three = &split.tree[2].blocks;
+    assert_eq!(three.len(), 3, "{three:?}");
+    assert!(is_image(&three[0], "orn3a"));
+    assert!(is_image(&three[1], "orn3b"));
+    assert_eq!(three[2].plain_text(), "Third.");
+
+    // The image that opens a heading is not body text of the heading before it: a heading
+    // followed only by the next heading's ornament still has no body, so nothing is split.
+    let outline = EpubImporter
+        .import(&build_single_chapter_epub(
+            &format!(
+                "<h2>Contents</h2><h2>{}Only Chapter</h2><p>Body.</p>",
+                img("orn")
+            ),
+            false,
+        ))
+        .unwrap();
+    assert_eq!(outline.tree.len(), 1, "{:?}", outline.tree);
+}
+
+#[test]
+fn tables_handle_unclosed_eof_captions_empty_cells_interleaved_images_and_svg_metadata() {
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let img_a = format!(r#"<img src="data:image/png;base64,{png}" alt="A"/>"#);
+    let img_b = format!(r#"<img src="data:image/png;base64,{png}" alt="B"/>"#);
+
+    // 1. Unclosed `<table>` at EOF still flushes its rows instead of dropping them.
+    let eof_tbl =
+        import_chapter_blocks("<table><tr><th>Key</th><th>Val</th></tr><tr><td>A</td><td>1</td>");
+    assert_eq!(eof_tbl.len(), 1, "{eof_tbl:?}");
+    let Block::Table { headers, rows } = &eof_tbl[0] else {
+        panic!("expected Table at EOF, got {eof_tbl:?}");
+    };
+    assert_eq!(headers.len(), 2);
+    assert_eq!(rows.len(), 1);
+
+    // 2. Unclosed `<table>` followed by prose/headings auto-closes instead of dropping the rest of the file.
+    let unclosed_mid = import_chapter_blocks(
+        "<table><tr><td>Cell 1</td></tr><p>Prose after unclosed table.</p><h2>Subheading</h2><p>More prose.</p>",
+    );
+    assert_eq!(unclosed_mid.len(), 4, "{unclosed_mid:?}");
+    assert!(matches!(&unclosed_mid[0], Block::Table { .. }));
+    assert_eq!(unclosed_mid[1].plain_text(), "Prose after unclosed table.");
+    assert!(matches!(&unclosed_mid[2], Block::Heading { level: 2, .. }));
+    assert_eq!(unclosed_mid[3].plain_text(), "More prose.");
+
+    // 3. Table `<caption>` and self-closed `<td/>` / `<th/>` cells preserve order and column count.
+    let cap_tbl = import_chapter_blocks(
+        r#"<table><caption style="text-align: center">Table 1. Weights</caption><tr><th>Name</th><th/><th>Oz</th></tr><tr><td>Linen</td><td/><td>4</td></tr></table>"#,
+    );
+    assert_eq!(cap_tbl.len(), 2, "{cap_tbl:?}");
+    assert_eq!(cap_tbl[0].plain_text(), "Table 1. Weights");
+    assert_eq!(cap_tbl[0].align(), Some(TextAlign::Center));
+    let Block::Table { headers, rows } = &cap_tbl[1] else {
+        panic!("expected Table after caption, got {cap_tbl:?}");
+    };
+    assert_eq!(
+        headers.len(),
+        3,
+        "self-closed <th/> must preserve column slot: {headers:?}"
+    );
+    assert!(headers[1].is_empty());
+    assert_eq!(
+        rows[0].len(),
+        3,
+        "self-closed <td/> must preserve column slot: {rows:?}"
+    );
+    assert!(rows[0][1].is_empty());
+
+    // 4. Interleaved images inside tables and lists respect document order instead of hoisting
+    //    trailing images ahead of preceding prose rows/items.
+    let interleaved_tbl = import_chapter_blocks(&format!(
+        "<table><tr><td>{img_a}Fig. 1</td></tr><tr><td>Middle text</td></tr><tr><td>{img_b}Fig. 2</td></tr></table>"
+    ));
+    assert_eq!(interleaved_tbl.len(), 3, "{interleaved_tbl:?}");
+    assert!(matches!(&interleaved_tbl[0], Block::Image { alt, .. } if alt == "A"));
+    assert!(matches!(&interleaved_tbl[1], Block::Table { .. }));
+    assert!(matches!(&interleaved_tbl[2], Block::Image { alt, .. } if alt == "B"));
+
+    let cell_sandwiched = import_chapter_blocks(&format!(
+        "<table><tr><td>{img_a} Caption {img_b}</td></tr></table>"
+    ));
+    assert_eq!(cell_sandwiched.len(), 3, "{cell_sandwiched:?}");
+    assert!(matches!(&cell_sandwiched[0], Block::Image { alt, .. } if alt == "A"));
+    assert!(matches!(&cell_sandwiched[1], Block::Table { .. }));
+    assert!(matches!(&cell_sandwiched[2], Block::Image { alt, .. } if alt == "B"));
+
+    let interleaved_list = import_chapter_blocks(&format!(
+        "<ul><li>{img_a}</li><li>One</li><li>Two</li><li>{img_b}</li></ul>"
+    ));
+    assert_eq!(interleaved_list.len(), 3, "{interleaved_list:?}");
+    assert!(matches!(&interleaved_list[0], Block::Image { alt, .. } if alt == "A"));
+    assert!(matches!(&interleaved_list[1], Block::List { items, .. } if items.len() == 2));
+    assert!(matches!(&interleaved_list[2], Block::Image { alt, .. } if alt == "B"));
+
+    let hr_then_list_img =
+        import_chapter_blocks(&format!("<ul><hr/><li>One</li><li>Two {img_b}</li></ul>"));
+    assert_eq!(hr_then_list_img.len(), 3, "{hr_then_list_img:?}");
+    assert!(matches!(&hr_then_list_img[0], Block::SceneBreak));
+    assert!(matches!(&hr_then_list_img[1], Block::List { items, .. } if items.len() == 2));
+    assert!(matches!(&hr_then_list_img[2], Block::Image { alt, .. } if alt == "B"));
+
+    // 5. `<svg>` `<title>`, `<desc>`, and `<metadata>` text is not body prose, while `<svg><image>` imports.
+    let svg_blocks = import_chapter_blocks(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><title>Cover SVG Title</title><desc>Decorative engraving description</desc><metadata><creator>Engraver credit</creator></metadata><image width="10" height="10" xlink:href="data:image/png;base64,{png}"/></svg><p>After SVG.</p>"#
+    ));
+    assert_eq!(
+        svg_blocks.len(),
+        2,
+        "SVG title/desc/metadata must not become prose: {svg_blocks:?}"
+    );
+    assert!(matches!(&svg_blocks[0], Block::Image { .. }));
+    assert_eq!(svg_blocks[1].plain_text(), "After SVG.");
+}
+
+#[test]
+fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
+    // N1: Closed tables keep all rows intact when stray non-cell blocks appear inside them,
+    // emitting stray text as distinct paragraphs beside the table.
+    let empty_p = import_chapter_blocks(
+        "<table><tr><td>A</td></tr><p/><tr><td>B</td></tr><tr><td>C</td></tr></table>",
+    );
+    assert_eq!(empty_p.len(), 1, "{empty_p:?}");
+    assert_eq!(
+        table_cells(&empty_p[0]),
+        vec![vec!["A"], vec!["B"], vec!["C"]]
+    );
+
+    let lead_p = import_chapter_blocks(
+        "<table><p>Table 1. Title para</p><tr><td>x</td></tr><tr><td>y</td></tr></table>",
+    );
+    assert_eq!(lead_p.len(), 2, "{lead_p:?}");
+    assert_eq!(lead_p[0].plain_text(), "Table 1. Title para");
+    assert_eq!(table_cells(&lead_p[1]), vec![vec!["x"], vec!["y"]]);
+
+    let mid_h3 = import_chapter_blocks(
+        "<table><tr><td>A</td></tr><h3>Section in table</h3><tr><td>B</td><td>B2</td></tr><tr><td>C</td></tr></table>",
+    );
+    assert_eq!(mid_h3.len(), 2, "{mid_h3:?}");
+    assert_eq!(
+        table_cells(&mid_h3[0]),
+        vec![vec!["A"], vec!["B", "B2"], vec!["C"]]
+    );
+    assert_eq!(mid_h3[1].plain_text(), "Section in table");
+
+    let mid_div = import_chapter_blocks(
+        "<table><tr><td>x</td></tr><div>note in div</div><tr><td>y</td></tr></table>",
+    );
+    assert_eq!(mid_div.len(), 2, "{mid_div:?}");
+    assert_eq!(table_cells(&mid_div[0]), vec![vec!["x"], vec!["y"]]);
+    assert_eq!(mid_div[1].plain_text(), "note in div");
+
+    // N3: Stray paragraphs stay separate, `<br/>` inserts a space in stray text, and unclosed
+    // tables with a trailing empty `<tr>` or unclosed `<td>`/`<caption>` still close on headings.
+    let two_stray = import_chapter_blocks("<table><tr><p>one</p><p>two</p><td>B</td></tr></table>");
+    assert_eq!(two_stray.len(), 3, "{two_stray:?}");
+    assert_eq!(two_stray[0].plain_text(), "one");
+    assert_eq!(two_stray[1].plain_text(), "two");
+    assert_eq!(table_cells(&two_stray[2]), vec![vec!["B"]]);
+
+    let stray_br = import_chapter_blocks(
+        "<table><tr><td>A</td></tr>line one<br/>line two<tr><td>B</td></tr></table>",
+    );
+    assert_eq!(stray_br.len(), 2, "{stray_br:?}");
+    assert_eq!(table_cells(&stray_br[0]), vec![vec!["A"], vec!["B"]]);
+    assert_eq!(stray_br[1].plain_text(), "line one line two");
+
+    let unclosed_empty_tr_work = EpubImporter
+        .import(&build_single_chapter_epub(
+            "<table><tr><td>a</td></tr><tr><div><h2>Chapter Two</h2><p>Para one.</p><h2>Chapter Three</h2><p>Para two.</p></div>",
+            false,
+        ))
+        .expect("unclosed table with trailing empty tr");
+    assert_eq!(
+        unclosed_empty_tr_work.tree.len(),
+        3,
+        "headings after unclosed table split into chapters: {:?}",
+        unclosed_empty_tr_work.tree
+    );
+    assert_eq!(
+        table_cells(&unclosed_empty_tr_work.tree[0].blocks[0]),
+        vec![vec!["a"]]
+    );
+    assert_eq!(unclosed_empty_tr_work.tree[1].title, "Chapter Two");
+    assert_eq!(
+        block_texts(&unclosed_empty_tr_work.tree[1].blocks),
+        vec!["Para one."]
+    );
+    assert_eq!(unclosed_empty_tr_work.tree[2].title, "Chapter Three");
+    assert_eq!(
+        block_texts(&unclosed_empty_tr_work.tree[2].blocks),
+        vec!["Para two."]
+    );
+
+    let unclosed_td =
+        import_chapter_blocks("<table><tr><td>last cell<p>Prose</p><h2>Chapter 2</h2><p>rest</p>");
+    assert_eq!(unclosed_td.len(), 3, "{unclosed_td:?}");
+    assert_eq!(table_cells(&unclosed_td[0]), vec![vec!["last cell Prose"]]);
+    assert!(matches!(&unclosed_td[1], Block::Heading { level: 2, .. }));
+    assert_eq!(unclosed_td[1].plain_text(), "Chapter 2");
+    assert_eq!(unclosed_td[2].plain_text(), "rest");
+
+    let unclosed_cap = import_chapter_blocks("<table><caption>Cap<h2>Chapter 2</h2><p>rest</p>");
+    assert_eq!(unclosed_cap.len(), 3, "{unclosed_cap:?}");
+    assert_eq!(unclosed_cap[0].plain_text(), "Cap");
+    assert!(matches!(&unclosed_cap[1], Block::Heading { level: 2, .. }));
+    assert_eq!(unclosed_cap[2].plain_text(), "rest");
+
+    // P11: Multiple `<p>` inside `<td>` or `<li>` join with a space instead of gluing words.
+    let cell_paras = import_chapter_blocks(
+        "<table><tr><td><p>First para.</p><p>Second para.</p></td></tr></table>",
+    );
+    assert_eq!(
+        table_cells(&cell_paras[0]),
+        vec![vec!["First para. Second para."]]
+    );
+    let list_paras =
+        import_chapter_blocks("<ul><li><p>First para.</p><p>Second para.</p></li></ul>");
+    assert_eq!(list_paras.len(), 1, "{list_paras:?}");
+    assert_eq!(list_paras[0].plain_text(), "• First para. Second para.");
+
+    // P13 + M-2: Bidi-only text and break-only spacer paragraphs/headings produce no blocks.
+    let bidi_blocks =
+        import_chapter_blocks("<p>a</p>&#8207;<p><br/></p><h1><br/></h1><p>b</p><h3>&#8207;</h3>");
+    assert_eq!(block_texts(&bidi_blocks), vec!["a", "b"]);
+
+    // L-4: `<caption>` inside `<td>` stays inside the cell instead of tearing the row.
+    let inner_cap = import_chapter_blocks(
+        "<table><tr><td><caption>inner cap</caption>a</td><td>b</td></tr></table>",
+    );
+    assert_eq!(inner_cap.len(), 1, "{inner_cap:?}");
+    assert_eq!(table_cells(&inner_cap[0]), vec![vec!["inner capa", "b"]]);
+
+    // L-5: Styled trailing whitespace before a block boundary inside a cell adds no doubled space.
+    let styled_cell = import_chapter_blocks("<table><tr><td><em>x </em><p>y</p></td></tr></table>");
+    assert_eq!(table_cells(&styled_cell[0]), vec![vec!["x y"]]);
+}

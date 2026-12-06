@@ -16,11 +16,11 @@ use quire_core::importer::postprocess::collapse_inline_ws;
 use quire_core::model::{AssetId, Block, Inline, TextDirection};
 
 use crate::budget::{ImportContentBudget, ImportWarningLog};
-use crate::opf::{CssAlignRules, OriginAllocator, OriginId};
+use crate::css::{CssAlignRules, OriginAllocator, OriginId};
 use crate::zip_io::{ZipBudget, ZipIndex};
 
 use figures::ImageImporter;
-use footnotes::collect_footnote_defs;
+use footnotes::prescan_xhtml;
 use parser::{SectionInput, SectionParser};
 
 pub(crate) use align::ComplexCssRuleCache;
@@ -33,13 +33,19 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) has_vertical_style: bool,
 }
 
-/// Tracks whether an emitted block's alignment came from a CSS class rule (so dominant body-class
-/// boilerplate can be suppressed book-wide without discarding explicit inline/HTML overrides).
+/// What the parser knows about an emitted block that the block itself cannot carry. One entry
+/// per block, kept in step with the block list.
+///
+/// `CssClass` and `Quote` record that an alignment came from a CSS class rule, so dominant
+/// body-class boilerplate can be suppressed book-wide without discarding explicit inline/HTML
+/// overrides. `HeadingLeadImage` marks an image that sits inside the heading right after it
+/// (`<h2><img/>Title</h2>`), so a chapter split at that heading takes the image along.
 #[derive(Debug, Clone)]
 pub(crate) enum BlockAlignOrigin {
     None,
     CssClass(OriginId),
     Quote(Vec<Option<OriginId>>),
+    HeadingLeadImage,
 }
 
 pub(crate) struct ParsedSection {
@@ -75,7 +81,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
     linked_image_targets: &mut HashMap<AssetId, String>,
     import_warnings: &mut ImportWarningLog,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
-    let footnote_defs = collect_footnote_defs(xhtml, content_budget)?;
+    let prescan = prescan_xhtml(xhtml, content_budget)?;
     SectionParser::new(
         SectionInput {
             source_path,
@@ -99,7 +105,7 @@ pub(crate) fn parse_xhtml_sections<R: Read + std::io::Seek>(
             data_uri_seq,
             linked_image_targets,
         },
-        footnote_defs,
+        prescan,
         origin_alloc,
         shared_css_cache,
         content_budget,

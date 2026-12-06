@@ -16,7 +16,7 @@ use crate::budget::{
 use crate::opf::attr_value;
 use crate::zip_io::{
     MAX_EPUB_ENTRY_BYTES, ZipBudget, ZipIndex, guess_mime, percent_decode, read_zip_into,
-    resolve_path,
+    resolve_href,
 };
 
 use super::BlockAlignOrigin;
@@ -314,7 +314,7 @@ impl<R: Read + std::io::Seek> ImageImporter<'_, R> {
             return Ok(());
         }
 
-        let path = resolve_path(self.file_dir, &percent_decode(trimmed_src));
+        let path = resolve_href(self.file_dir, trimmed_src);
         if path.len() > MAX_EPUB_PATH_BYTES || self.zip_index.resolve(&path).is_none() {
             import_warnings.push_with(|| {
                 format!(

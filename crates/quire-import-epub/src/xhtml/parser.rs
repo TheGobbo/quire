@@ -1,3 +1,17 @@
+//! Streaming XHTML body parser: turns one spine document into `ParsedSection`s.
+//!
+//! EPUB content is often not well formed, so the parser recovers the way an HTML reader would
+//! instead of failing or dropping text:
+//!
+//! - An unclosed `<head>` ends where `<body>` or any body content block starts.
+//! - A `<head>` that opens after `<body>` is ignored, and so is everything it would have
+//!   configured: a `<style>` inside it is not applied, the same as any other `<style>` in the
+//!   body.
+//! - An unclosed `<p>`, heading, `<li>`, `<tr>`, `<caption>`, or cell ends where the next one starts.
+//! - A properly closed `<table>` is never torn by stray blocks between rows (their text becomes
+//!   paragraphs beside the table); a `<table>` without a matching `</table>` ends at the next
+//!   block, heading, TOC anchor outside cells, `</body>`, or EOF.
+
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
@@ -14,14 +28,15 @@ use quire_core::model::{Block, Inline, SourceWritingMode, TextDirection};
 use crate::budget::{
     ImportContentBudget, ImportWarningLog, MAX_EPUB_PATH_BYTES, format_xml_error, short_path,
 };
-use crate::opf::{
-    CssAlignRules, OriginAllocator, OriginId, attr_value, css_declares_vertical_rl,
-    inspect_writing_mode_meta, local_name, parse_css_align_rules,
+use crate::css::{
+    CssAlignRules, OriginAllocator, OriginId, css_declares_vertical_rl, css_rule_limit_warning,
+    parse_css_align_rules, parse_inline_style_direction,
 };
-use crate::zip_io::{file_stem, percent_decode, resolve_path};
+use crate::opf::{attr_value, inspect_writing_mode_meta, local_name};
+use crate::zip_io::{file_stem, resolve_href};
 
 use super::align::{
-    AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack,
+    AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack, MAX_ANCESTOR_DEPTH,
     collect_relevant_ancestor_class_ids, is_align_container_tag, resolve_element_align,
     sync_origins,
 };
@@ -30,11 +45,13 @@ use super::figures::{
     is_figure_container,
 };
 use super::footnotes::{
-    FootnoteDef, is_footnote_container, is_noteref_anchor, strip_leading_note_marker,
+    FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor, strip_leading_note_marker,
 };
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
-    is_hidden_element, is_html_void_tag, is_skipped_tag, pg_boilerplate_section_title,
+    has_cover_token, is_applicable_style_media, is_block_container_tag, is_body_content_tag,
+    is_hidden_element, is_html_void_tag, is_skipped_tag, is_svg_metadata_tag,
+    pg_boilerplate_section_title,
 };
 use super::{BlockAlignOrigin, ParsedSection, XhtmlDocMeta, push_entity_ref, push_styled_text};
 
@@ -64,6 +81,7 @@ pub(super) struct SectionParser<'a, R> {
     content_budget: &'a mut ImportContentBudget,
     import_warnings: &'a mut ImportWarningLog,
     footnote_defs: HashMap<String, FootnoteDef>,
+    unclosed_tables: HashSet<u64>,
     referenced_footnotes: HashSet<String>,
     doc_meta: XhtmlDocMeta,
     local_css_rules: Option<CssAlignRules>,
@@ -82,14 +100,18 @@ pub(super) struct SectionParser<'a, R> {
     is_lightbox_wrapper: bool,
 
     in_head: bool,
+    head_skip_tag: Option<String>,
+    seen_body: bool,
     in_title: bool,
     in_head_style: bool,
     head_style_buf: String,
     skip_depth: usize,
+    svg_depth: usize,
     footnote_aside_depth: usize,
     noteref_depth: usize,
     noteref_label: String,
-    pg_boilerplate_depth: usize,
+    pg_boilerplate_tags: Vec<String>,
+    pg_boilerplate_overflow: usize,
     pg_boilerplate_is_header: bool,
     after_pg_header: bool,
     saw_pg_footer: bool,
@@ -108,26 +130,45 @@ pub(super) struct SectionParser<'a, R> {
     in_list_item: bool,
     list_item_inlines: Vec<Inline>,
     list_has_visible: bool,
+    list_item_has_visible: bool,
+    list_item_had_leading_image: bool,
+    list_accepts_leading_images: bool,
     leading_list_blocks: Vec<Block>,
     trailing_list_blocks: Vec<Block>,
 
     table_depth: usize,
+    cur_table_unclosed: bool,
     table_headers: Vec<Vec<Inline>>,
     table_rows: Vec<Vec<Vec<Inline>>>,
     cur_row: Vec<Vec<Inline>>,
     cur_row_is_header: bool,
     in_cell: bool,
     cell_inlines: Vec<Inline>,
+    cell_has_visible: bool,
+    cell_had_leading_image: bool,
+    /// Block containers open inside an unclosed table outside its cells and rows. Text in one is
+    /// prose that follows the unclosed table, not table content.
+    table_foreign_depth: usize,
+    /// Text found between rows or cells, kept out of both.
+    table_stray_inlines: Vec<Inline>,
+    in_table_caption: bool,
+    caption_stack_open: bool,
+    table_caption_inlines: Vec<Inline>,
+    table_caption_align: Option<AlignSource>,
     table_has_visible: bool,
-    leading_table_blocks: Vec<Block>,
-    trailing_table_blocks: Vec<Block>,
+    table_accepts_leading_images: bool,
+    leading_table_blocks: Vec<(Block, Option<OriginId>)>,
+    trailing_table_blocks: Vec<(Block, Option<OriginId>)>,
 
     active_heading: Option<u8>,
     active_para: bool,
-    explicit_para: bool,
+    open_block_stack_tag: Option<&'static str>,
     active_block_align: Option<AlignSource>,
     inlines: Vec<Inline>,
     inlines_has_visible: bool,
+    /// Images met in a heading before its text. They go out ahead of the heading, in source
+    /// order.
+    pending_pre_block_images: Vec<Block>,
     pending_post_block_images: Vec<Block>,
     em_depth: usize,
     strong_depth: usize,
@@ -140,7 +181,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     pub(super) fn new(
         input: SectionInput<'a>,
         images: ImageImporter<'a, R>,
-        footnote_defs: HashMap<String, FootnoteDef>,
+        prescan: XhtmlPrescan,
         origin_alloc: &'a mut OriginAllocator,
         shared_css_cache: &'a mut ComplexCssRuleCache,
         content_budget: &'a mut ImportContentBudget,
@@ -163,7 +204,8 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             shared_css_cache,
             content_budget,
             import_warnings,
-            footnote_defs,
+            footnote_defs: prescan.footnote_defs,
+            unclosed_tables: prescan.unclosed_tables,
             referenced_footnotes: HashSet::new(),
             doc_meta: XhtmlDocMeta::default(),
             local_css_rules: None,
@@ -182,14 +224,18 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             is_lightbox_wrapper,
 
             in_head: false,
+            head_skip_tag: None,
+            seen_body: false,
             in_title: false,
             in_head_style: false,
             head_style_buf: String::new(),
             skip_depth: 0,
+            svg_depth: 0,
             footnote_aside_depth: 0,
             noteref_depth: 0,
             noteref_label: String::new(),
-            pg_boilerplate_depth: 0,
+            pg_boilerplate_tags: Vec::new(),
+            pg_boilerplate_overflow: 0,
             pg_boilerplate_is_header: false,
             after_pg_header: false,
             saw_pg_footer: false,
@@ -208,26 +254,40 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             in_list_item: false,
             list_item_inlines: Vec::new(),
             list_has_visible: false,
+            list_item_has_visible: false,
+            list_item_had_leading_image: false,
+            list_accepts_leading_images: true,
             leading_list_blocks: Vec::new(),
             trailing_list_blocks: Vec::new(),
 
             table_depth: 0,
+            cur_table_unclosed: false,
             table_headers: Vec::new(),
             table_rows: Vec::new(),
             cur_row: Vec::new(),
             cur_row_is_header: false,
             in_cell: false,
             cell_inlines: Vec::new(),
+            cell_has_visible: false,
+            cell_had_leading_image: false,
+            table_foreign_depth: 0,
+            table_stray_inlines: Vec::new(),
+            in_table_caption: false,
+            caption_stack_open: false,
+            table_caption_inlines: Vec::new(),
+            table_caption_align: None,
             table_has_visible: false,
+            table_accepts_leading_images: true,
             leading_table_blocks: Vec::new(),
             trailing_table_blocks: Vec::new(),
 
             active_heading: None,
             active_para: false,
-            explicit_para: false,
+            open_block_stack_tag: None,
             active_block_align: None,
             inlines: Vec::new(),
             inlines_has_visible: false,
+            pending_pre_block_images: Vec::new(),
             pending_post_block_images: Vec::new(),
             em_depth: 0,
             strong_depth: 0,
@@ -246,7 +306,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
 
         loop {
             match reader.read_event() {
-                Ok(Event::Start(e)) => self.on_start(&e)?,
+                Ok(Event::Start(e)) => {
+                    let event_pos = reader.buffer_position();
+                    self.on_start(&e, event_pos)?;
+                }
                 Ok(Event::Empty(e)) => self.on_empty(&e)?,
                 // A CDATA section is character data: it takes the same path as a text node.
                 Ok(Event::CData(e)) => self.on_text(e.as_ref())?,
@@ -277,7 +340,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 .is_some_and(|l| !l.complex_rules.is_empty())
     }
 
-    fn on_start(&mut self, e: &BytesStart<'_>) -> Result<(), ImportError> {
+    fn on_start(&mut self, e: &BytesStart<'_>, event_pos: u64) -> Result<(), ImportError> {
         let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
         let is_void = is_html_void_tag(&tag);
         if tag == "html" {
@@ -287,8 +350,26 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.html_class_attr = attr_value(e, "class");
             }
         }
+        // An unclosed `<head>` ends implicitly when `<body>` or any body block element starts,
+        // unless we are inside a skipped head element (`<script>`, `<noscript>`, `<template>`);
+        // a late `<head>` inside `<body>` is ignored per HTML5 tree construction so it cannot
+        // swallow body prose.
+        if self.in_head {
+            if self.head_skip_tag.is_some() {
+                return Ok(());
+            }
+            if is_body_content_tag(&tag) {
+                if self.in_head_style {
+                    self.close_head_style();
+                }
+                self.in_head = false;
+                self.in_title = false;
+            }
+        }
         if tag == "head" {
-            self.in_head = true;
+            if !self.seen_body {
+                self.in_head = true;
+            }
             return Ok(());
         }
         if tag == "title" && self.in_head {
@@ -296,13 +377,17 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             return Ok(());
         }
         if tag == "style" && self.in_head {
-            self.in_head_style = true;
-            self.head_style_buf.clear();
+            if is_applicable_style_media(e) {
+                self.in_head_style = true;
+                self.head_style_buf.clear();
+            }
             return Ok(());
         }
         if self.in_head {
             if tag == "meta" {
                 self.inspect_head_meta(e);
+            } else if !is_void && (is_skipped_tag(&tag) || tag == "template") {
+                self.head_skip_tag = Some(tag);
             }
             return Ok(());
         }
@@ -312,7 +397,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
             return Ok(());
         }
-        if is_skipped_tag(&tag) || is_hidden_element(e) {
+        if is_skipped_tag(&tag)
+            || is_hidden_element(e)
+            || (self.svg_depth > 0 && is_svg_metadata_tag(&tag))
+        {
             if !is_void {
                 self.skip_depth = 1;
             }
@@ -331,16 +419,21 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             return Ok(());
         }
 
+        if tag == "svg" && !is_void {
+            self.svg_depth += 1;
+        }
+
         if tag == "body" {
+            self.seen_body = true;
             capture_doc_meta(e, &mut self.doc_meta);
-            let cls = attr_value(e, "class")
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let et = attr_value(e, "type")
-                .or_else(|| attr_value(e, "epub:type"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if cls.contains("cover") || et.contains("cover") {
+            if attr_value(e, "class")
+                .as_deref()
+                .is_some_and(has_cover_token)
+                || attr_value(e, "type")
+                    .or_else(|| attr_value(e, "epub:type"))
+                    .as_deref()
+                    .is_some_and(has_cover_token)
+            {
                 self.is_cover_page = true;
             }
         }
@@ -356,21 +449,49 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
 
         // Isolate Project Gutenberg `#pg-header` and `#pg-footer` boilerplate containers
         // into dedicated sections so adjacent real text (Half Title / final chapter) stays intact.
-        if self.pg_boilerplate_depth > 0 {
+        if !self.pg_boilerplate_tags.is_empty() {
             if !is_void {
-                self.pg_boilerplate_depth += 1;
+                if self.pg_boilerplate_tags.len() >= MAX_ANCESTOR_DEPTH {
+                    self.pg_boilerplate_overflow += 1;
+                } else {
+                    self.pg_boilerplate_tags.push(tag.clone());
+                }
             }
         } else if let Some(pg_title) = pg_boilerplate_section_title(&tag, e) {
-            self.open_pg_boilerplate(pg_title)?;
+            self.open_pg_boilerplate(&tag, pg_title)?;
         }
 
-        self.split_at_fragment_anchor(e)?;
+        // The table ends before the anchor splits the section, so an unclosed table stays in the
+        // chapter it belongs to.
+        self.track_table_scope(&tag, is_void)?;
+        self.split_at_fragment_anchor(&tag, e)?;
 
         if self.link_depth > 0 && !is_void {
             self.link_depth += 1;
         }
 
         self.track_figure_start(&tag, e, is_void)?;
+
+        // Close an unclosed `<caption>` BEFORE pushing the next table part's alignment/direction
+        // frames so `<caption>`'s alignment never leaks onto following rows or out of the table.
+        if self.in_table_caption
+            && self.table_depth == 1
+            && matches!(
+                tag.as_str(),
+                "caption" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td"
+            )
+        {
+            self.close_table_caption()?;
+        }
+
+        if (self.in_cell || self.in_table_caption || self.in_list_item)
+            && matches!(
+                tag.as_str(),
+                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote"
+            )
+        {
+            self.separate_inline_container_block()?;
+        }
 
         let elem_dir = element_dir(e);
         self.pop_implicitly_closed_block(&tag);
@@ -418,10 +539,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             && self.table_depth == 0
             && !self.in_list_item
             && self.active_para
-            && matches!(
-                tag.as_str(),
-                "div" | "section" | "article" | "aside" | "header" | "footer" | "main" | "center"
-            )
+            && is_block_container_tag(&tag)
         {
             self.flush_text_block()?;
         }
@@ -432,64 +550,97 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 if self.table_depth == 0 {
                     self.flush_text_block()?;
                     self.flush_list()?;
+                    self.cur_table_unclosed = self.unclosed_tables.contains(&event_pos);
                     self.table_headers.clear();
                     self.table_rows.clear();
                     self.cur_row.clear();
                     self.cur_row_is_header = false;
                     self.in_cell = false;
                     self.cell_inlines.clear();
+                    self.cell_has_visible = false;
+                    self.cell_had_leading_image = false;
+                    self.table_foreign_depth = 0;
+                    self.table_stray_inlines.clear();
+                    self.in_table_caption = false;
+                    self.caption_stack_open = false;
+                    self.table_caption_inlines.clear();
+                    self.table_caption_align = None;
                     self.table_has_visible = false;
+                    self.table_accepts_leading_images = true;
                     self.leading_table_blocks.clear();
                     self.trailing_table_blocks.clear();
                 }
                 self.table_depth += 1;
             }
+            "caption" if self.table_depth == 1 && !self.in_cell => {
+                self.close_table_caption()?;
+                self.close_table_row()?;
+                let eff_align = if let Some(entry) = align_entry {
+                    self.align_stack.push(&tag, entry)
+                } else {
+                    self.align_stack.current()
+                };
+                self.in_table_caption = true;
+                self.caption_stack_open = true;
+                self.table_caption_inlines.clear();
+                self.table_caption_align = eff_align;
+                return Ok(());
+            }
+            "thead" | "tbody" | "tfoot" if self.table_depth == 1 => {
+                self.close_table_caption()?;
+                self.close_table_row()?;
+            }
             "tr" if self.table_depth == 1 => {
-                self.cur_row.clear();
-                self.cur_row_is_header = false;
+                self.close_table_caption()?;
+                self.close_table_row()?;
             }
             "th" if self.table_depth == 1 => {
+                self.close_table_caption()?;
+                self.close_cell()?;
                 self.cur_row_is_header = true;
                 self.in_cell = true;
                 self.cell_inlines.clear();
+                self.cell_has_visible = false;
+                self.cell_had_leading_image = false;
             }
             "td" if self.table_depth == 1 => {
+                self.close_table_caption()?;
+                self.close_cell()?;
                 self.in_cell = true;
                 self.cell_inlines.clear();
+                self.cell_has_visible = false;
+                self.cell_had_leading_image = false;
             }
             "ol" | "ul" if self.table_depth == 0 => {
                 self.flush_text_block()?;
                 self.flush_list()?;
                 self.in_list = Some(tag == "ol");
                 self.list_has_visible = false;
+                self.list_item_has_visible = false;
+                self.list_item_had_leading_image = false;
+                self.list_accepts_leading_images = true;
             }
             "li" if self.table_depth == 0 => {
                 if self.in_list.is_some() {
-                    if self.in_list_item {
-                        let cleaned =
-                            normalize_inlines(std::mem::take(&mut self.list_item_inlines));
-                        if !cleaned.is_empty() {
-                            self.content_budget.add_blocks(1)?;
-                            self.list_items.push(cleaned);
-                        }
-                    }
+                    self.close_list_item()?;
                     self.in_list_item = true;
                     self.list_item_inlines.clear();
                 } else {
                     self.flush_text_block()?;
-                    // Stray `<li>` outside a list opens an implicit paragraph, not an explicit `<p>`.
-                    self.begin_para(false);
+                    // Stray `<li>` outside a list opens an implicit paragraph.
+                    self.begin_para();
                 }
             }
             "p" if self.table_depth == 0 => {
                 if !self.in_list_item {
                     self.flush_text_block()?;
                     let eff_align = if let Some(entry) = align_entry {
-                        self.align_stack.push(tag.clone(), entry)
+                        self.align_stack.push(&tag, entry)
                     } else {
                         self.align_stack.current()
                     };
-                    self.begin_para(true);
+                    self.begin_para();
+                    self.open_block_stack_tag = Some("p");
                     self.active_block_align = eff_align;
                     return Ok(());
                 }
@@ -498,12 +649,13 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.flush_text_block()?;
                 self.flush_list()?;
                 let eff_align = if let Some(entry) = align_entry {
-                    self.align_stack.push(tag.clone(), entry)
+                    self.align_stack.push(&tag, entry)
                 } else {
                     self.align_stack.current()
                 };
                 let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
                 self.active_heading = Some(lvl);
+                self.open_block_stack_tag = Some(heading_tag_name(lvl));
                 self.active_block_align = eff_align;
                 return Ok(());
             }
@@ -541,7 +693,7 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
 
         if let Some(entry) = align_entry {
-            self.align_stack.push(tag, entry);
+            self.align_stack.push(&tag, entry);
         }
         Ok(())
     }
@@ -549,20 +701,45 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     fn on_empty(&mut self, e: &BytesStart<'_>) -> Result<(), ImportError> {
         let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
         if self.in_head {
-            if tag == "meta" {
-                self.inspect_head_meta(e);
+            if self.head_skip_tag.is_none() && is_body_content_tag(&tag) {
+                if self.in_head_style {
+                    self.close_head_style();
+                }
+                self.in_head = false;
+                self.in_title = false;
+            } else {
+                if self.head_skip_tag.is_none() && tag == "meta" {
+                    self.inspect_head_meta(e);
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         if self.skip_depth > 0 || self.footnote_aside_depth > 0 || self.noteref_depth > 0 {
             return Ok(());
         }
-        if is_skipped_tag(&tag) || is_hidden_element(e) {
+        if is_skipped_tag(&tag)
+            || is_hidden_element(e)
+            || (self.svg_depth > 0 && is_svg_metadata_tag(&tag))
+        {
             return Ok(());
         }
-        self.split_at_fragment_anchor(e)?;
+        self.track_table_scope(&tag, true)?;
+        self.split_at_fragment_anchor(&tag, e)?;
 
         match tag.as_str() {
+            "th" if self.table_depth == 1 => {
+                self.close_table_caption()?;
+                self.close_cell()?;
+                self.cur_row_is_header = true;
+                self.content_budget.add_inlines(1)?;
+                self.cur_row.push(Vec::new());
+            }
+            "td" if self.table_depth == 1 => {
+                self.close_table_caption()?;
+                self.close_cell()?;
+                self.content_budget.add_inlines(1)?;
+                self.cur_row.push(Vec::new());
+            }
             "br" => self.push_line_break()?,
             "hr" if self.table_depth == 0 => self.push_scene_break()?,
             "img" | "image" => self.push_image(e)?,
@@ -574,6 +751,9 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     /// Handles character data. Text events, CDATA sections, and decoded entity references share
     /// this path.
     fn on_text(&mut self, txt: &str) -> Result<(), ImportError> {
+        if self.head_skip_tag.is_some() {
+            return Ok(());
+        }
         if self.in_head_style {
             self.push_head_style(txt);
         } else if self.in_title {
@@ -600,6 +780,13 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         if tag == "head" {
             self.in_head = false;
             self.in_head_style = false;
+            self.head_skip_tag = None;
+            return Ok(());
+        }
+        if self.in_head && self.head_skip_tag.is_some() {
+            if self.head_skip_tag.as_deref() == Some(tag.as_str()) {
+                self.head_skip_tag = None;
+            }
             return Ok(());
         }
         if tag == "title" && self.in_title {
@@ -622,12 +809,15 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.noteref_depth -= 1;
             if self.noteref_depth == 0 {
                 self.close_noteref();
-                // `<a noteref>` ran `track_figure_start` and incremented `pg_boilerplate_depth`
+                // `<a noteref>` ran `track_figure_start` and pushed onto `pg_boilerplate_tags`
                 // before `open_anchor` set `noteref_depth`, so close them on its matching `</a>`.
                 self.track_figure_end()?;
-                self.track_pg_boilerplate_end()?;
+                self.track_pg_boilerplate_end("a")?;
             }
             return Ok(());
+        }
+        if tag == "svg" {
+            self.svg_depth = self.svg_depth.saturating_sub(1);
         }
         if self.link_depth > 0 {
             self.link_depth -= 1;
@@ -636,54 +826,57 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
         }
 
-        match tag.as_str() {
-            "td" | "th" if self.table_depth == 1 => self.close_cell()?,
-            "tr" if self.table_depth == 1 => {
-                self.close_cell()?;
-                let has_text = self.cur_row.iter().any(|c| !c.is_empty());
-                if has_text {
-                    self.content_budget.add_blocks(1)?;
-                    if self.cur_row_is_header
-                        && self.table_headers.is_empty()
-                        && self.table_rows.is_empty()
-                    {
-                        self.table_headers = std::mem::take(&mut self.cur_row);
-                    } else {
-                        self.table_rows.push(std::mem::take(&mut self.cur_row));
-                    }
-                } else {
-                    self.cur_row.clear();
-                }
+        // `flush_text_block` and `close_table_caption` pop the stack frames of the `<p>`,
+        // heading, or `<caption>` they close. The shared pop below must then be skipped, or it
+        // would close an outer frame (or consume one overflow slot) for the same end tag.
+        let closes_open_block = self.open_block_stack_tag == Some(tag.as_str());
+        let closes_open_caption = tag == "caption" && self.caption_stack_open;
+
+        if self.table_depth > 0 && !self.in_cell && !self.in_table_caption {
+            if is_block_container_tag(&tag) {
+                self.table_foreign_depth = self.table_foreign_depth.saturating_sub(1);
             }
+            if is_block_container_tag(&tag)
+                || matches!(
+                    tag.as_str(),
+                    "p" | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "blockquote"
+                        | "ol"
+                        | "ul"
+                        | "li"
+                )
+            {
+                self.close_table_stray()?;
+            }
+        }
+        if (self.in_cell || self.in_table_caption || self.in_list_item)
+            && matches!(
+                tag.as_str(),
+                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote"
+            )
+        {
+            self.separate_inline_container_block()?;
+        }
+
+        match tag.as_str() {
+            "caption" if self.table_depth == 1 => self.close_table_caption()?,
+            "td" | "th" if self.table_depth == 1 => self.close_cell()?,
+            "tr" if self.table_depth == 1 => self.close_table_row()?,
             "table" => {
                 if self.table_depth == 1 {
-                    for pending in std::mem::take(&mut self.leading_table_blocks) {
-                        self.push_block(pending, None);
-                    }
-                    if !self.table_headers.is_empty() || !self.table_rows.is_empty() {
-                        self.content_budget.add_blocks(1)?;
-                        let tbl = Block::Table {
-                            headers: std::mem::take(&mut self.table_headers),
-                            rows: std::mem::take(&mut self.table_rows),
-                        };
-                        self.push_block(tbl, None);
-                    }
-                    for pending in std::mem::take(&mut self.trailing_table_blocks) {
-                        self.push_block(pending, None);
-                    }
+                    self.flush_table()?;
+                } else {
+                    self.table_depth = self.table_depth.saturating_sub(1);
                 }
-                self.table_depth = self.table_depth.saturating_sub(1);
             }
             "li" if self.table_depth == 0 => {
                 if self.in_list_item {
-                    self.in_list_item = false;
-                    let mut cleaned =
-                        normalize_inlines(std::mem::take(&mut self.list_item_inlines));
-                    strip_leading_list_bullet(&mut cleaned);
-                    if !cleaned.is_empty() {
-                        self.content_budget.add_blocks(1)?;
-                        self.list_items.push(cleaned);
-                    }
+                    self.close_list_item()?;
                 } else {
                     self.flush_text_block()?;
                 }
@@ -697,13 +890,18 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
                 self.flush_text_block()?;
             }
-            "div" | "section" | "article" | "aside" | "header" | "footer" | "main" | "center"
-                if self.table_depth == 0
+            container
+                if is_block_container_tag(container)
+                    && self.table_depth == 0
                     && !self.in_list_item
-                    && self.active_para
-                    && !self.explicit_para =>
+                    && self.active_para =>
             {
                 self.flush_text_block()?;
+            }
+            "body" => {
+                self.flush_text_block()?;
+                self.flush_list()?;
+                self.flush_table()?;
             }
             "blockquote" if self.table_depth == 0 => {
                 self.flush_text_block()?;
@@ -732,28 +930,27 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         if tag == "html" {
             self.html_open = false;
         }
-        if is_align_container_tag(&tag) {
-            self.align_stack.truncate_to_last_tag(&tag);
-        }
-        self.dir_stack.truncate_to_last_tag(&tag);
-        if self.has_complex_css() {
-            self.ancestors
-                .truncate_to_last_tag(&tag, self.content_budget);
+        let already_popped = (closes_open_block && self.open_block_stack_tag.is_none())
+            || (closes_open_caption && !self.caption_stack_open);
+        if !already_popped {
+            if is_align_container_tag(&tag) || tag == "html" {
+                self.align_stack.truncate_to_last_tag(&tag);
+            }
+            self.dir_stack.truncate_to_last_tag(&tag);
+            if self.has_complex_css() {
+                self.ancestors
+                    .truncate_to_last_tag(&tag, self.content_budget);
+            }
         }
 
         self.track_figure_end()?;
-        self.track_pg_boilerplate_end()
+        self.track_pg_boilerplate_end(&tag)
     }
 
     fn finish(mut self) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
         self.flush_text_block()?;
         self.flush_list()?;
-        for pending in std::mem::take(&mut self.leading_table_blocks) {
-            self.push_block(pending, None);
-        }
-        for pending in std::mem::take(&mut self.trailing_table_blocks) {
-            self.push_block(pending, None);
-        }
+        self.flush_table()?;
         if self.in_blockquote && !self.quote_blocks.is_empty() {
             self.in_blockquote = false;
             self.content_budget.add_blocks(1)?;
@@ -822,6 +1019,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 Some(manifest_css_rules),
                 self.origin_alloc,
             );
+            if rules.take_rule_cap_reached() && self.content_budget.note_css_rule_cap_reached() {
+                self.import_warnings
+                    .push_summary(css_rule_limit_warning(self.input.source_path));
+            }
             if rules.complex_revision != prev_rev {
                 let raw = self.html_class_attr.as_deref().unwrap_or("");
                 let style_units = self
@@ -881,9 +1082,14 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         self.push_section(section)
     }
 
-    fn open_pg_boilerplate(&mut self, pg_title: &'static str) -> Result<(), ImportError> {
+    fn open_pg_boilerplate(
+        &mut self,
+        tag: &str,
+        pg_title: &'static str,
+    ) -> Result<(), ImportError> {
         self.flush_text_block()?;
         self.flush_list()?;
+        self.flush_table()?;
         if !self.cur_blocks.is_empty() {
             let flushed_title = if self.cur_title.is_empty() && !self.cur_is_continuation {
                 collapse_ws(&self.html_title)
@@ -898,18 +1104,37 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         if !self.pg_boilerplate_is_header {
             self.saw_pg_footer = true;
         }
-        self.pg_boilerplate_depth = 1;
+        self.pg_boilerplate_tags.clear();
+        self.pg_boilerplate_tags.push(tag.to_string());
+        self.pg_boilerplate_overflow = 0;
         Ok(())
     }
 
-    fn track_pg_boilerplate_end(&mut self) -> Result<(), ImportError> {
-        if self.pg_boilerplate_depth == 0 {
+    fn track_pg_boilerplate_end(&mut self, tag: &str) -> Result<(), ImportError> {
+        if self.pg_boilerplate_tags.is_empty() {
             return Ok(());
         }
-        self.pg_boilerplate_depth -= 1;
-        if self.pg_boilerplate_depth == 0 {
+        if self.pg_boilerplate_overflow > 0 {
+            if matches!(tag, "body" | "html")
+                || self.pg_boilerplate_tags.first().is_some_and(|r| r == tag)
+            {
+                self.pg_boilerplate_overflow = 0;
+            } else {
+                self.pg_boilerplate_overflow -= 1;
+                return Ok(());
+            }
+        }
+        if matches!(tag, "body" | "html") {
+            self.pg_boilerplate_tags.clear();
+        } else if let Some(pos) = self.pg_boilerplate_tags.iter().rposition(|t| t == tag) {
+            self.pg_boilerplate_tags.truncate(pos);
+        } else {
+            return Ok(());
+        }
+        if self.pg_boilerplate_tags.is_empty() {
             self.flush_text_block()?;
             self.flush_list()?;
+            self.flush_table()?;
             if !self.cur_blocks.is_empty() {
                 let title = std::mem::take(&mut self.cur_title);
                 self.close_section(title, false)?;
@@ -924,7 +1149,11 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     }
 
     /// Starts a new section when the element carries an `id` that a TOC entry points at.
-    fn split_at_fragment_anchor(&mut self, e: &BytesStart<'_>) -> Result<(), ImportError> {
+    fn split_at_fragment_anchor(
+        &mut self,
+        tag: &str,
+        e: &BytesStart<'_>,
+    ) -> Result<(), ImportError> {
         let Some(splits) = self.input.fragment_splits else {
             return Ok(());
         };
@@ -934,8 +1163,38 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         let Some(&new_title) = splits.get(id_val.as_str()) else {
             return Ok(());
         };
+        // The anchor splits the section, not the element it sits in: the stack frames of an open
+        // `<p>` or heading stay until that element ends, so text after the anchor keeps its
+        // alignment and direction. A heading with no text yet also stays open, so its text is a
+        // `Block::Heading` in the new section (`<h2><a id="ch2"/>Chapter 2</h2>`).
+        let stack_tag = self.open_block_stack_tag.take();
+        let reopen_list = if tag == "li" { self.in_list } else { None };
+        let pending_heading = if self.inlines_has_visible {
+            None
+        } else {
+            self.active_heading.map(|lvl| {
+                (
+                    lvl,
+                    self.active_block_align,
+                    std::mem::take(&mut self.pending_pre_block_images),
+                )
+            })
+        };
         self.flush_text_block()?;
         self.flush_list()?;
+        // A closed table is never torn by a TOC anchor inside it; an unclosed table ends before
+        // any non-table TOC anchor outside its cells/caption so the table stays in the chapter it
+        // belongs to.
+        if self.cur_table_unclosed
+            && !self.in_cell
+            && !self.in_table_caption
+            && !matches!(
+                tag,
+                "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot" | "caption"
+            )
+        {
+            self.flush_table()?;
+        }
         if !self.cur_blocks.is_empty() {
             let is_leading_opener = !self.matched_any_fragment
                 && (!self.input.allow_leading_continuation
@@ -957,6 +1216,68 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         self.cur_title = new_title.to_string();
         self.cur_is_continuation = false;
         self.matched_any_fragment = true;
+        self.open_block_stack_tag = stack_tag;
+        if let Some(ordered) = reopen_list {
+            self.in_list = Some(ordered);
+        }
+        if let Some((lvl, align, lead_images)) = pending_heading {
+            self.active_heading = Some(lvl);
+            self.active_block_align = align;
+            self.pending_pre_block_images = lead_images;
+        }
+        Ok(())
+    }
+
+    /// Follows elements inside a `<table>` outside its cells and caption.
+    ///
+    /// Closed tables (those with a matching `</table>` found by the prescan) stay intact: stray
+    /// block elements flush `table_stray_inlines` at block boundaries so separate stray paragraphs
+    /// become distinct paragraphs beside the table. Unclosed tables auto-close on block elements
+    /// (and on headings even inside an unclosed cell) so prose after a missing `</table>` is never
+    /// swallowed.
+    fn track_table_scope(&mut self, tag: &str, is_void: bool) -> Result<(), ImportError> {
+        if self.table_depth == 0 {
+            return Ok(());
+        }
+        if self.in_cell {
+            if self.cur_table_unclosed && matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                self.flush_table()?;
+            }
+            return Ok(());
+        }
+        if self.in_table_caption {
+            if self.cur_table_unclosed && matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
+                self.flush_table()?;
+            }
+            return Ok(());
+        }
+        if matches!(
+            tag,
+            "tr" | "td" | "th" | "thead" | "tbody" | "tfoot" | "caption"
+        ) {
+            self.table_foreign_depth = 0;
+            return Ok(());
+        }
+        let is_stray_block = is_block_container_tag(tag)
+            || matches!(
+                tag,
+                "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "ol" | "ul" | "hr"
+            );
+        if !self.cur_table_unclosed {
+            if is_stray_block || tag == "li" {
+                self.close_table_stray()?;
+            }
+            return Ok(());
+        }
+        if matches!(
+            tag,
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "ol" | "ul" | "hr"
+        ) {
+            self.flush_table()?;
+        } else if !is_void && is_block_container_tag(tag) {
+            self.close_table_stray()?;
+            self.table_foreign_depth += 1;
+        }
         Ok(())
     }
 
@@ -1023,6 +1344,16 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         Ok(())
     }
 
+    fn pop_open_block_stacks(&mut self) {
+        if let Some(bt) = self.open_block_stack_tag.take() {
+            self.align_stack.truncate_to_last_tag(bt);
+            self.dir_stack.truncate_to_last_tag(bt);
+            if self.has_complex_css() {
+                self.ancestors.truncate_to_last_tag(bt, self.content_budget);
+            }
+        }
+    }
+
     /// Pop dangling alignment, direction, and ancestor entries FIRST when lenient HTML implicitly
     /// closes an open `<li>`, `<p>`, or `<h1..h6>` upon entering another block element, so the
     /// new element resolves `dir`, `text-align: end`, and complex selectors cleanly without stale state.
@@ -1058,25 +1389,15 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                     | "ol"
                     | "ul"
                     | "hr"
+                    | "figure"
             )
         {
             return;
         }
-        if self.explicit_para {
-            self.align_stack.remove_last_tag("p");
-            self.dir_stack.remove_last_tag("p");
-            if self.has_complex_css() {
-                self.ancestors.remove_last_tag("p", self.content_budget);
-            }
-        }
-        if let Some(lvl) = self.active_heading {
-            let htag = format!("h{lvl}");
-            self.align_stack.remove_last_tag(&htag);
-            self.dir_stack.remove_last_tag(&htag);
-            if self.has_complex_css() {
-                self.ancestors.remove_last_tag(&htag, self.content_budget);
-            }
-        }
+        // The stack tag, not the paragraph state, says whether frames are still open: after a
+        // fragment anchor split the section inside a `<p>`, the paragraph restarts as an implicit
+        // one while its frames stay.
+        self.pop_open_block_stacks();
     }
 
     fn is_rtl_context(&self, elem_dir: Option<TextDirection>) -> bool {
@@ -1117,11 +1438,12 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
             let note = Inline::Footnote(fn_def.inlines.clone());
             if !self.in_cell
+                && !self.in_table_caption
                 && !self.in_list_item
                 && !self.active_para
                 && self.active_heading.is_none()
             {
-                self.begin_para(false);
+                self.begin_para();
             }
             self.inline_target().push(note);
             self.mark_inline_target_visible();
@@ -1130,9 +1452,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             self.link_depth = self.link_depth.saturating_sub(1);
             // `</a>` returns early via `noteref_depth`, so pop this anchor from ancestor/dir stacks now.
             if self.has_complex_css() {
-                self.ancestors.remove_last_tag("a", self.content_budget);
+                self.ancestors
+                    .truncate_to_last_tag("a", self.content_budget);
             }
-            self.dir_stack.remove_last_tag("a");
+            self.dir_stack.truncate_to_last_tag("a");
             if self.content_budget.take_complex_css_warning() {
                 self.push_complex_css_budget_warning();
             }
@@ -1150,10 +1473,10 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         if !is_non_archive_href {
             self.content_budget
                 .add_path_work(self.input.file_dir.len().saturating_add(href.len()).max(1))?;
-            if href.len() <= MAX_EPUB_PATH_BYTES * 4 {
-                let resolved = resolve_path(self.input.file_dir, &percent_decode(&href));
-                if self.images.zip_index.has_exact(&resolved) {
-                    self.active_link_href = Some(resolved);
+            if trimmed_href.len() <= MAX_EPUB_PATH_BYTES * 4 {
+                let resolved = resolve_href(self.input.file_dir, trimmed_href);
+                if let Some(actual_entry) = self.images.zip_index.resolve(&resolved) {
+                    self.active_link_href = Some(actual_entry.to_string());
                     self.link_depth = 1;
                 }
             }
@@ -1174,27 +1497,29 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         }
     }
 
-    fn begin_para(&mut self, explicit: bool) {
+    fn begin_para(&mut self) {
         self.active_para = true;
-        self.explicit_para = explicit;
         self.active_block_align = self.align_stack.current();
     }
 
     fn begin_para_for_ruby(&mut self) {
         if !self.in_cell
+            && !self.in_table_caption
             && !self.in_list_item
             && self.table_depth == 0
             && !self.active_para
             && self.active_heading.is_none()
         {
-            self.begin_para(false);
+            self.begin_para();
         }
     }
 
-    /// The inline run that takes new content: the open table cell, list item, or text block.
+    /// The inline run that takes new content: the open table cell, table caption, list item, or text block.
     fn inline_target(&mut self) -> &mut Vec<Inline> {
         if self.in_cell {
             &mut self.cell_inlines
+        } else if self.in_table_caption {
+            &mut self.table_caption_inlines
         } else if self.in_list_item {
             &mut self.list_item_inlines
         } else {
@@ -1205,8 +1530,18 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     fn mark_inline_target_visible(&mut self) {
         if self.in_cell {
             self.table_has_visible = true;
+            self.cell_has_visible = true;
+            if !self.cell_had_leading_image {
+                self.table_accepts_leading_images = false;
+            }
+        } else if self.in_table_caption {
+            // Caption text does not break leading-image grouping for the table body.
         } else if self.in_list_item {
             self.list_has_visible = true;
+            self.list_item_has_visible = true;
+            if !self.list_item_had_leading_image {
+                self.list_accepts_leading_images = false;
+            }
         } else if self.table_depth == 0 {
             self.inlines_has_visible = true;
         }
@@ -1217,19 +1552,53 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             return self.ruby.push_text(txt, self.content_budget);
         }
         let visible = has_visible_text(txt);
+        if self.table_depth > 0 && !self.in_cell && !self.in_table_caption {
+            if !self.cur_table_unclosed || self.table_foreign_depth == 0 {
+                // Text directly in the table, a row group, or a row (or inside stray markup in a
+                // closed table) sits between cells. It neither joins a cell nor ends the table.
+                if !visible && self.table_stray_inlines.is_empty() {
+                    return Ok(());
+                }
+                return push_styled_text(
+                    &mut self.table_stray_inlines,
+                    txt,
+                    self.em_depth,
+                    self.strong_depth,
+                    self.sup_depth,
+                    self.sub_depth,
+                    self.content_budget,
+                );
+            }
+            if !visible {
+                return Ok(());
+            }
+            // Visible prose in a block container that follows the rows of an unclosed `<table>`
+            // ends the table instead of dropping the rest of the file until EOF.
+            self.flush_table()?;
+        }
         let target = if self.in_cell {
             if visible {
                 self.table_has_visible = true;
+                self.cell_has_visible = true;
+                if !self.cell_had_leading_image {
+                    self.table_accepts_leading_images = false;
+                }
             }
             &mut self.cell_inlines
+        } else if self.in_table_caption {
+            &mut self.table_caption_inlines
         } else if self.in_list_item {
             if visible {
                 self.list_has_visible = true;
+                self.list_item_has_visible = true;
+                if !self.list_item_had_leading_image {
+                    self.list_accepts_leading_images = false;
+                }
             }
             &mut self.list_item_inlines
         } else if self.table_depth == 0 {
-            if !self.active_para && self.active_heading.is_none() && !txt.trim().is_empty() {
-                self.begin_para(false);
+            if !self.active_para && self.active_heading.is_none() && visible {
+                self.begin_para();
             }
             if !self.active_para && self.active_heading.is_none() {
                 return Ok(());
@@ -1252,10 +1621,43 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         )
     }
 
+    fn separate_inline_container_block(&mut self) -> Result<(), ImportError> {
+        let target = if self.in_cell {
+            &mut self.cell_inlines
+        } else if self.in_table_caption {
+            &mut self.table_caption_inlines
+        } else if self.in_list_item {
+            &mut self.list_item_inlines
+        } else {
+            return Ok(());
+        };
+        if !target.is_empty() && !ends_with_space_or_break(target) {
+            push_styled_text(target, " ", 0, 0, 0, 0, self.content_budget)?;
+        }
+        Ok(())
+    }
+
     fn push_line_break(&mut self) -> Result<(), ImportError> {
         if self.in_cell {
             self.content_budget.add_inlines(1)?;
             self.cell_inlines.push(Inline::LineBreak);
+        } else if self.in_table_caption {
+            self.content_budget.add_inlines(1)?;
+            self.table_caption_inlines.push(Inline::LineBreak);
+        } else if self.table_depth > 0 {
+            if !self.table_stray_inlines.is_empty()
+                && !ends_with_space_or_break(&self.table_stray_inlines)
+            {
+                push_styled_text(
+                    &mut self.table_stray_inlines,
+                    " ",
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.content_budget,
+                )?;
+            }
         } else if self.in_list_item {
             self.content_budget.add_inlines(1)?;
             self.list_item_inlines.push(Inline::LineBreak);
@@ -1305,26 +1707,38 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             return Ok(());
         }
         if self.table_depth > 0 {
-            if !self.table_has_visible || !self.leading_table_blocks.is_empty() {
-                self.leading_table_blocks.extend(emitted);
+            if self.table_accepts_leading_images && !self.cell_has_visible {
+                self.cell_had_leading_image = true;
+                self.leading_table_blocks
+                    .extend(emitted.into_iter().map(|b| (b, None)));
             } else {
-                self.trailing_table_blocks.extend(emitted);
+                self.table_accepts_leading_images = false;
+                self.trailing_table_blocks
+                    .extend(emitted.into_iter().map(|b| (b, None)));
             }
             return Ok(());
         }
         if self.in_list.is_some() {
-            if !self.list_has_visible || !self.leading_list_blocks.is_empty() {
+            if self.list_accepts_leading_images && !self.list_item_has_visible {
+                self.list_item_had_leading_image = true;
                 self.leading_list_blocks.extend(emitted);
             } else {
+                self.list_accepts_leading_images = false;
                 self.trailing_list_blocks.extend(emitted);
             }
             return Ok(());
         }
-        // Inside any open heading or paragraph (including bare text in `<div>`) with visible text
-        // already accumulated, defer the image until the block flushes so headings stay single
-        // blocks and mid-sentence inline glyphs/math never shatter a paragraph into fragments.
-        if (self.active_heading.is_some() || self.active_para) && self.inlines_has_visible {
+        // An image never splits the heading or paragraph it sits in, and the blocks keep source
+        // order. One met after visible text goes out after its block. One met in a heading
+        // before any text goes out ahead of the heading: it waits for the heading to end so
+        // that it moves with the heading when a fragment anchor splits the section. In a
+        // paragraph with no text yet (`<p><img/>Fig. 1</p>`) it goes out at once.
+        if self.inlines_has_visible && (self.active_heading.is_some() || self.active_para) {
             self.pending_post_block_images.extend(emitted);
+            return Ok(());
+        }
+        if self.active_heading.is_some() {
+            self.pending_pre_block_images.extend(emitted);
             return Ok(());
         }
         for blk in emitted {
@@ -1333,12 +1747,112 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         Ok(())
     }
 
+    fn close_table_caption(&mut self) -> Result<(), ImportError> {
+        if self.caption_stack_open {
+            self.caption_stack_open = false;
+            self.align_stack.truncate_to_last_tag("caption");
+            self.dir_stack.truncate_to_last_tag("caption");
+            if self.has_complex_css() {
+                self.ancestors
+                    .truncate_to_last_tag("caption", self.content_budget);
+            }
+        }
+        if self.in_table_caption {
+            self.in_table_caption = false;
+            let align_src = self.table_caption_align.take();
+            let cleaned = normalize_inlines(std::mem::take(&mut self.table_caption_inlines));
+            if has_visible_inlines(&cleaned) {
+                self.content_budget.add_blocks(1)?;
+                let blk = Block::aligned_paragraph(cleaned, align_src.as_ref().map(|s| s.align));
+                let origin = align_src.and_then(|s| s.css_class);
+                if !self.table_has_visible {
+                    self.leading_table_blocks.push((blk, origin));
+                } else {
+                    self.trailing_table_blocks.push((blk, origin));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits text found between rows or cells as a paragraph beside the table: above it while
+    /// no cell has shown text, below it afterwards.
+    fn close_table_stray(&mut self) -> Result<(), ImportError> {
+        if self.table_stray_inlines.is_empty() {
+            return Ok(());
+        }
+        let cleaned = normalize_inlines(std::mem::take(&mut self.table_stray_inlines));
+        if has_visible_inlines(&cleaned) {
+            self.content_budget.add_blocks(1)?;
+            let blk = Block::paragraph(cleaned);
+            if self.table_has_visible {
+                self.trailing_table_blocks.push((blk, None));
+            } else {
+                self.leading_table_blocks.push((blk, None));
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends the open cell. Every table boundary comes through here (a cell, row, row group,
+    /// caption, or the table itself), so text found between cells is settled here too.
     fn close_cell(&mut self) -> Result<(), ImportError> {
+        self.close_table_stray()?;
         if self.in_cell {
             self.in_cell = false;
+            self.cell_has_visible = false;
+            self.cell_had_leading_image = false;
             self.content_budget.add_inlines(1)?;
             self.cur_row
                 .push(normalize_inlines(std::mem::take(&mut self.cell_inlines)));
+        }
+        Ok(())
+    }
+
+    fn close_table_row(&mut self) -> Result<(), ImportError> {
+        self.close_cell()?;
+        let has_text = self.cur_row.iter().any(|c| !c.is_empty());
+        if has_text {
+            self.content_budget.add_blocks(1)?;
+            if self.cur_row_is_header && self.table_headers.is_empty() && self.table_rows.is_empty()
+            {
+                self.table_headers = std::mem::take(&mut self.cur_row);
+            } else {
+                self.table_rows.push(std::mem::take(&mut self.cur_row));
+            }
+        } else {
+            self.cur_row.clear();
+        }
+        self.cur_row_is_header = false;
+        Ok(())
+    }
+
+    fn flush_table(&mut self) -> Result<(), ImportError> {
+        if self.table_depth == 0 {
+            return Ok(());
+        }
+        self.close_table_caption()?;
+        self.close_table_row()?;
+        self.table_depth = 0;
+        self.cur_table_unclosed = false;
+        self.table_foreign_depth = 0;
+        self.table_has_visible = false;
+        self.table_accepts_leading_images = true;
+        self.cell_has_visible = false;
+        self.cell_had_leading_image = false;
+        for (pending, origin) in std::mem::take(&mut self.leading_table_blocks) {
+            self.push_block(pending, origin);
+        }
+        if !self.table_headers.is_empty() || !self.table_rows.is_empty() {
+            self.content_budget.add_blocks(1)?;
+            let tbl = Block::Table {
+                headers: std::mem::take(&mut self.table_headers),
+                rows: std::mem::take(&mut self.table_rows),
+            };
+            self.push_block(tbl, None);
+        }
+        for (pending, origin) in std::mem::take(&mut self.trailing_table_blocks) {
+            self.push_block(pending, origin);
         }
         Ok(())
     }
@@ -1347,6 +1861,8 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         let before = self.inline_target().len();
         let target = if self.in_cell {
             &mut self.cell_inlines
+        } else if self.in_table_caption {
+            &mut self.table_caption_inlines
         } else if self.in_list_item {
             &mut self.list_item_inlines
         } else {
@@ -1370,6 +1886,8 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         let before = self.inline_target().len();
         let target = if self.in_cell {
             &mut self.cell_inlines
+        } else if self.in_table_caption {
+            &mut self.table_caption_inlines
         } else if self.in_list_item {
             &mut self.list_item_inlines
         } else {
@@ -1408,13 +1926,21 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
 
     fn flush_text_block(&mut self) -> Result<(), ImportError> {
         self.inlines_has_visible = false;
+        self.pop_open_block_stacks();
         let align_src = self.active_block_align.take();
         let align = align_src.as_ref().map(|s| s.align);
         let css_cls = align_src.and_then(|s| s.css_class);
         if let Some(level) = self.active_heading.take() {
-            self.explicit_para = false;
             let cleaned = normalize_inlines(std::mem::take(&mut self.inlines));
-            if !cleaned.is_empty() {
+            let visible_heading = has_visible_inlines(&cleaned);
+            for img in std::mem::take(&mut self.pending_pre_block_images) {
+                if !visible_heading || self.in_blockquote {
+                    self.push_block(img, None);
+                } else {
+                    self.push_section_block(img, BlockAlignOrigin::HeadingLeadImage);
+                }
+            }
+            if visible_heading {
                 self.content_budget.add_blocks(1)?;
                 let blk = Block::Heading {
                     level,
@@ -1425,9 +1951,8 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
             }
         } else if self.active_para {
             self.active_para = false;
-            self.explicit_para = false;
             let cleaned = normalize_inlines(std::mem::take(&mut self.inlines));
-            if !cleaned.is_empty() {
+            if has_visible_inlines(&cleaned) {
                 self.content_budget.add_blocks(1)?;
                 let mut plain = String::new();
                 for i in &cleaned {
@@ -1441,7 +1966,6 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
                 self.push_block(blk, origin_cls);
             }
         } else {
-            self.explicit_para = false;
             self.inlines.clear();
         }
         for img in std::mem::take(&mut self.pending_post_block_images) {
@@ -1450,16 +1974,27 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
         Ok(())
     }
 
-    fn flush_list(&mut self) -> Result<(), ImportError> {
-        self.list_has_visible = false;
+    /// Ends the open `<li>`, whether its end tag, the next `<li>`, or the end of the list
+    /// closes it.
+    fn close_list_item(&mut self) -> Result<(), ImportError> {
+        self.list_item_has_visible = false;
+        self.list_item_had_leading_image = false;
         if self.in_list_item {
             self.in_list_item = false;
-            let cleaned = normalize_inlines(std::mem::take(&mut self.list_item_inlines));
+            let mut cleaned = normalize_inlines(std::mem::take(&mut self.list_item_inlines));
+            strip_leading_list_bullet(&mut cleaned);
             if !cleaned.is_empty() {
                 self.content_budget.add_blocks(1)?;
                 self.list_items.push(cleaned);
             }
         }
+        Ok(())
+    }
+
+    fn flush_list(&mut self) -> Result<(), ImportError> {
+        self.close_list_item()?;
+        self.list_has_visible = false;
+        self.list_accepts_leading_images = true;
         if let Some(ordered) = self.in_list.take() {
             for pending in std::mem::take(&mut self.leading_list_blocks) {
                 self.push_block(pending, None);
@@ -1606,7 +2141,25 @@ impl<'a, R: Read + std::io::Seek> SectionParser<'a, R> {
     }
 }
 
+fn heading_tag_name(level: u8) -> &'static str {
+    match level {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        4 => "h4",
+        5 => "h5",
+        _ => "h6",
+    }
+}
+
+/// Resolves an element's direction override with standard CSS precedence: inline
+/// `style="direction: ..."` overrides HTML presentational `dir="..."`.
 fn element_dir(e: &BytesStart<'_>) -> Option<TextDirection> {
+    if let Some(style) = attr_value(e, "style")
+        && let Some(dir) = parse_inline_style_direction(&style)
+    {
+        return Some(dir);
+    }
     attr_value(e, "dir").and_then(|d| {
         let dl = d.trim().to_ascii_lowercase();
         if dl == "rtl" {
@@ -1637,19 +2190,50 @@ fn push_bounded_utf8(buf: &mut String, txt: &str, max_bytes: usize) -> usize {
     }
 }
 
+fn ends_with_space_or_break(inlines: &[Inline]) -> bool {
+    match inlines.last() {
+        Some(Inline::Text(s)) => s.ends_with(char::is_whitespace),
+        Some(Inline::Emphasis(children) | Inline::Strong(children)) => {
+            ends_with_space_or_break(children)
+        }
+        Some(Inline::LineBreak) => true,
+        _ => false,
+    }
+}
+
+fn has_visible_inlines(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inl| match inl {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => has_visible_text(s),
+        Inline::Ruby { base, annotation } => has_visible_text(base) || has_visible_text(annotation),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            has_visible_inlines(children)
+        }
+        Inline::LineBreak => false,
+    })
+}
+
+/// Whether the text shows any glyph. Whitespace and the format characters that carry no glyph
+/// (zero-width spaces and joiners, bidi marks, embeddings and isolates, the word joiner, the
+/// soft hyphen, and the BOM) do not count, so a stray `&#8206;` between table rows is not prose.
 fn has_visible_text(s: &str) -> bool {
     s.chars().any(|c| {
-        !c.is_whitespace() && !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}')
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
     })
 }
 
 fn capture_doc_meta(e: &BytesStart<'_>, meta: &mut XhtmlDocMeta) {
-    if let Some(dir) = attr_value(e, "dir") {
-        match dir.trim().to_ascii_lowercase().as_str() {
-            "rtl" => meta.dir = Some(TextDirection::Rtl),
-            "ltr" => meta.dir = Some(TextDirection::Ltr),
-            _ => {}
-        }
+    if let Some(dir) = element_dir(e) {
+        meta.dir = Some(dir);
     }
     if let Some(lang) = attr_value(e, "xml:lang").or_else(|| attr_value(e, "lang")) {
         let trimmed = lang.trim();

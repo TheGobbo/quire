@@ -70,10 +70,16 @@ pub fn looks_like_section_heading(title: &str) -> bool {
     prefixes.iter().any(|p| low.starts_with(p))
 }
 
-pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
+/// Returns the exact contiguous block range of duplicate leading heading block(s) to remove for
+/// `title` so callers keeping parallel per-block metadata (such as CSS alignment origins) can
+/// drain the exact matching indices without shifting opener epigraphs or illustrations.
+pub fn duplicate_leading_heading_range(
+    blocks: &[Block],
+    title: &str,
+) -> Option<std::ops::Range<usize>> {
     let norm_title = normalize_heading_compare(title);
     if norm_title.is_empty() {
-        return blocks;
+        return None;
     }
 
     // 1. Handle split 2-line chapter headings (e.g. `<h1>Chapter I.</h1><h2>Down the Rabbit-Hole</h2>`
@@ -84,8 +90,7 @@ pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> V
     {
         let combined = normalize_heading_compare(&format!("{first} {second}"));
         if !combined.is_empty() && combined == norm_title {
-            blocks.drain(0..2);
-            return blocks;
+            return Some(0..2);
         }
     }
 
@@ -93,7 +98,6 @@ pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> V
     //    (e.g. `<h1>Chapter 1</h1><h2>Chapter 1</h2>`). Also strip a leading Heading whose text
     //    duplicates the subtitle suffix of a numbered TOC label (e.g. TOC `"Chapter 1: Loomings"`
     //    or `"I. Loomings"` followed by `<h1>Loomings</h1>`).
-    let mut removed_first = false;
     if let Some(first_block) = blocks.first()
         && let Some(first) = block_heading_plain_text(first_block, 200)
     {
@@ -103,42 +107,49 @@ pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> V
             && matches!(first_block, Block::Heading { .. })
             && heading_matches_numbered_title_suffix(&norm_first, title);
         if is_exact || is_heading_suffix {
-            blocks.remove(0);
-            removed_first = true;
+            if let Some(Block::Heading { content, .. }) = blocks.get(1) {
+                let mut h = String::new();
+                for i in content {
+                    i.plain_text(&mut h);
+                }
+                let norm_next = normalize_heading_compare(&h);
+                if !norm_next.is_empty()
+                    && (norm_next == norm_title
+                        || heading_matches_numbered_title_suffix(&norm_next, title))
+                {
+                    return Some(0..2);
+                }
+            }
+            return Some(0..1);
         }
     }
-    if removed_first && let Some(Block::Heading { content, .. }) = blocks.first() {
+
+    // 3. Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
+    //    epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
+    let first_non_opener = blocks
+        .iter()
+        .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
+    if let Some(idx) = first_non_opener
+        && idx > 0
+        && let Block::Heading { content, .. } = &blocks[idx]
+    {
         let mut h = String::new();
         for i in content {
             i.plain_text(&mut h);
         }
-        let norm_next = normalize_heading_compare(&h);
-        if !norm_next.is_empty()
-            && (norm_next == norm_title || heading_matches_numbered_title_suffix(&norm_next, title))
+        let norm_h = normalize_heading_compare(&h);
+        if !norm_h.is_empty()
+            && (norm_h == norm_title || heading_matches_numbered_title_suffix(&norm_h, title))
         {
-            blocks.remove(0);
+            return Some(idx..(idx + 1));
         }
-    } else if !removed_first {
-        // Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
-        // epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
-        let first_non_opener = blocks
-            .iter()
-            .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
-        if let Some(idx) = first_non_opener
-            && idx > 0
-            && let Block::Heading { content, .. } = &blocks[idx]
-        {
-            let mut h = String::new();
-            for i in content {
-                i.plain_text(&mut h);
-            }
-            let norm_h = normalize_heading_compare(&h);
-            if !norm_h.is_empty()
-                && (norm_h == norm_title || heading_matches_numbered_title_suffix(&norm_h, title))
-            {
-                blocks.remove(idx);
-            }
-        }
+    }
+    None
+}
+
+pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
+    if let Some(range) = duplicate_leading_heading_range(&blocks, title) {
+        blocks.drain(range);
     }
     blocks
 }
@@ -195,7 +206,11 @@ pub fn normalize_heading_compare(s: &str) -> String {
 /// (because the TOC had no fragment anchors) on `<h2>` headings (or `<h1>` if <2 `<h2>`s).
 /// Multi-chapter EPUBs (`chapter_count != 1`) are left completely untouched so subheadings
 /// inside normal chapters are never falsely split.
-pub fn split_single_file_heading_chapters(work: &mut Work) {
+///
+/// `heading_lead_images[i]` lists the blocks of `work.tree[i]` that are images sitting inside
+/// the heading right after them (`<h2><img/>Title</h2>`). A split takes them into the chapter
+/// of that heading. Any other image before a heading stays at the end of the previous chapter.
+pub fn split_single_file_heading_chapters(work: &mut Work, heading_lead_images: &[Vec<usize>]) {
     let chapter_positions: Vec<usize> = work
         .tree
         .iter()
@@ -237,6 +252,24 @@ pub fn split_single_file_heading_chapters(work: &mut Work) {
         }
     };
 
+    // A chapter slice starts at its heading, or at the first image that opens that heading.
+    let blocks_len = work.tree[target_idx].blocks.len();
+    let mut is_lead_image = vec![false; blocks_len];
+    if let Some(indices) = heading_lead_images.get(target_idx) {
+        for &idx in indices {
+            if let Some(slot) = is_lead_image.get_mut(idx) {
+                *slot = true;
+            }
+        }
+    }
+    let slice_start = |heading_idx: usize| {
+        let mut start = heading_idx;
+        while start > 0 && is_lead_image[start - 1] {
+            start -= 1;
+        }
+        start
+    };
+
     // Require at least 2 heading slices to contain actual non-heading body blocks so a
     // bare list of headings / TOC outline is never shattered into empty chapters.
     let blocks_ref = &work.tree[target_idx].blocks;
@@ -246,8 +279,7 @@ pub fn split_single_file_heading_chapters(work: &mut Work) {
         .filter(|(k, start)| {
             let end = split_indices
                 .get(k + 1)
-                .copied()
-                .unwrap_or(blocks_ref.len());
+                .map_or(blocks_ref.len(), |next| slice_start(*next));
             blocks_ref[*start + 1..end]
                 .iter()
                 .any(|b| !matches!(b, Block::Heading { .. }))
@@ -263,12 +295,15 @@ pub fn split_single_file_heading_chapters(work: &mut Work) {
 
     // Slice from back to front using `split_off` so zero blocks are cloned.
     let mut tail_slices: Vec<(String, Vec<Block>)> = Vec::with_capacity(split_indices.len());
-    for &start in split_indices.iter().rev() {
+    for &heading_idx in split_indices.iter().rev() {
+        let start = slice_start(heading_idx);
+        let lead_count = heading_idx - start;
         let mut chunk = blocks.split_off(start);
-        let heading_block = chunk.remove(0);
+        let heading_block = chunk.remove(lead_count);
         let heading_title = collapse_ws(&heading_block.plain_text());
-        let cleaned_blocks = strip_duplicate_leading_heading(chunk, &heading_title);
-        tail_slices.push((heading_title, cleaned_blocks));
+        let body = chunk.split_off(lead_count);
+        chunk.extend(strip_duplicate_leading_heading(body, &heading_title));
+        tail_slices.push((heading_title, chunk));
     }
     tail_slices.reverse();
 
@@ -622,5 +657,57 @@ mod tests {
                 "{back_path} must classify as BackMatter"
             );
         }
+    }
+
+    #[test]
+    fn single_file_heading_split_assigns_lead_images_across_large_chapter_count() {
+        use super::split_single_file_heading_chapters;
+        use crate::model::{AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+
+        const CHAPTERS: usize = 2_500;
+        let mut blocks = Vec::with_capacity(CHAPTERS * 3);
+        let mut lead_images = Vec::with_capacity(CHAPTERS);
+        for i in 0..CHAPTERS {
+            lead_images.push(blocks.len());
+            blocks.push(Block::Image {
+                asset_id: AssetId(format!("img-{i}.png")),
+                alt: format!("Ornament {i}"),
+                caption: None,
+            });
+            blocks.push(Block::Heading {
+                level: 2,
+                content: vec![Inline::Text(format!("Chapter {}", i + 1))],
+                align: None,
+            });
+            blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                "Body of chapter {}.",
+                i + 1
+            ))]));
+        }
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Whole Book".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            ..Work::default()
+        };
+
+        split_single_file_heading_chapters(&mut work, &[lead_images]);
+
+        assert_eq!(work.tree.len(), CHAPTERS);
+        assert_eq!(work.tree[0].title, "Chapter 1");
+        assert!(matches!(
+            &work.tree[0].blocks[0],
+            Block::Image { asset_id, .. } if asset_id.0 == "img-0.png"
+        ));
+        assert_eq!(work.tree[0].blocks[1].plain_text(), "Body of chapter 1.");
+        assert_eq!(work.tree[CHAPTERS - 1].title, format!("Chapter {CHAPTERS}"));
+        assert!(matches!(
+            &work.tree[CHAPTERS - 1].blocks[0],
+            Block::Image { asset_id, .. } if asset_id.0 == format!("img-{}.png", CHAPTERS - 1)
+        ));
     }
 }

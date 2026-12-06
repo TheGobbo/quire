@@ -227,6 +227,19 @@ pub enum WarningDetail {
         path: String,
         image_path: String,
     },
+    EpubRemoteSpineItemOmitted {
+        idref: String,
+        url: String,
+    },
+    EpubComplexCssBudgetReached {
+        path: String,
+    },
+    EpubCssRuleLimitReached {
+        path: String,
+    },
+    EpubWarningsOmitted {
+        count: usize,
+    },
     BookRtlDirectionMismatch {
         lang: String,
         volume_id: u32,
@@ -363,6 +376,26 @@ fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
     Some(&rest[..end_idx])
 }
 
+/// Splits the `idref' references external resource 'url` middle of a remote spine warning.
+///
+/// Both halves come from the EPUB, so the separator text can also occur inside either one. The
+/// URL is what made the item remote, so the separator is the first one a remote scheme follows.
+/// With no such match the last separator is used.
+fn split_remote_spine_item(middle: &str) -> Option<(&str, &str)> {
+    const SEPARATOR: &str = "' references external resource '";
+    let has_remote_scheme = |url: &str| {
+        ["http://", "https://", "data:"].iter().any(|scheme| {
+            url.get(..scheme.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+        })
+    };
+    middle
+        .match_indices(SEPARATOR)
+        .map(|(at, _)| (&middle[..at], &middle[at + SEPARATOR.len()..]))
+        .find(|(_, url)| has_remote_scheme(url))
+        .or_else(|| middle.rsplit_once(SEPARATOR))
+}
+
 fn parse_leading_usize(s: &str) -> Option<(usize, &str)> {
     let trimmed = s.trim_start();
     let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
@@ -482,6 +515,20 @@ fn parse_path_led_epub_warning(raw: &str) -> Option<WarningDetail> {
         return Some(WarningDetail::EpubMissingImage {
             path: path.to_string(),
             image_path: image_path.to_string(),
+        });
+    }
+    if let Some(path) = raw.strip_suffix(
+        ": complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
+    ) {
+        return Some(WarningDetail::EpubComplexCssBudgetReached {
+            path: path.to_string(),
+        });
+    }
+    if let Some(path) = raw.strip_suffix(
+        ": CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped",
+    ) {
+        return Some(WarningDetail::EpubCssRuleLimitReached {
+            path: path.to_string(),
         });
     }
     if let Some(value) = between(
@@ -951,6 +998,21 @@ fn parse_general_detail(raw: &str) -> Option<WarningDetail> {
             path: path.to_string(),
         });
     }
+    if let Some(rest) = raw.strip_prefix("spine item '")
+        && let Some(middle) = rest.strip_suffix("' which is not fetched offline and was skipped")
+        && let Some((idref, url)) = split_remote_spine_item(middle)
+    {
+        return Some(WarningDetail::EpubRemoteSpineItemOmitted {
+            idref: idref.to_string(),
+            url: url.to_string(),
+        });
+    }
+    if let Some(rest) = raw.strip_prefix("... and ")
+        && let Some((count, after_count)) = parse_leading_usize(rest)
+        && after_count == " additional import warning(s) omitted"
+    {
+        return Some(WarningDetail::EpubWarningsOmitted { count });
+    }
     if let Some(rest) = raw.strip_prefix("OPF metadata declares language '")
         && let Some((opf_lang, after_opf)) = rest.split_once("', but chapter XHTML declares '")
         && let Some((xhtml_lang, _)) = after_opf.split_once('\'')
@@ -1083,6 +1145,41 @@ mod tests {
                     path: "trim_marks is enabled, bad.xhtml".into(),
                     image_path: "fig.png".into(),
                 },
+            ),
+            (
+                "trim_marks is enabled, ch1.xhtml: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
+                WarningCode::General,
+                WarningDetail::EpubComplexCssBudgetReached {
+                    path: "trim_marks is enabled, ch1.xhtml".into(),
+                },
+            ),
+            (
+                "trim_marks is enabled, style.css: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped",
+                WarningCode::General,
+                WarningDetail::EpubCssRuleLimitReached {
+                    path: "trim_marks is enabled, style.css".into(),
+                },
+            ),
+            (
+                "spine item 'remote1' references external resource 'https://example.test/ch.xhtml' which is not fetched offline and was skipped",
+                WarningCode::General,
+                WarningDetail::EpubRemoteSpineItemOmitted {
+                    idref: "remote1".into(),
+                    url: "https://example.test/ch.xhtml".into(),
+                },
+            ),
+            (
+                "spine item 'remote1' references external resource 'https://example.test/a' references external resource 'b.xhtml' which is not fetched offline and was skipped",
+                WarningCode::General,
+                WarningDetail::EpubRemoteSpineItemOmitted {
+                    idref: "remote1".into(),
+                    url: "https://example.test/a' references external resource 'b.xhtml".into(),
+                },
+            ),
+            (
+                "... and 14 additional import warning(s) omitted",
+                WarningCode::General,
+                WarningDetail::EpubWarningsOmitted { count: 14 },
             ),
             (
                 "trim_marks is enabled, bad.xhtml declares unrecognized primary-writing-mode='sideways-lr'; ignoring",

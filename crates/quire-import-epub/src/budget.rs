@@ -18,6 +18,12 @@ pub(crate) const MAX_EPUB_BLOCKS: usize = 500_000;
 pub(crate) const MAX_EPUB_INLINES: usize = 2_000_000;
 /// Maximum words across an EPUB (> 11x the 450,000-word single-volume compile limit).
 pub(crate) const MAX_EPUB_WORDS: usize = 5_000_000;
+/// Maximum XML start/empty elements across an entire EPUB import (caps empty-tag bombs such as
+/// millions of `<span/>` elements that emit zero blocks or words). `encryption.xml`,
+/// `container.xml`, OPF, NCX, and Nav parsers charge their own elements, and the prescan that
+/// reads every spine document ahead of the section parser charges the elements of that document
+/// once per spine visit (a Nav document also listed in the spine is charged in both passes).
+pub(crate) const MAX_EPUB_XML_ELEMENTS: usize = 5_000_000;
 /// Maximum byte length of a single archive entry path or resolved internal EPUB path.
 pub(crate) const MAX_EPUB_PATH_BYTES: usize = 2048;
 /// Maximum cumulative bytes stored across OPF manifest IDs and resolved paths.
@@ -189,6 +195,7 @@ pub(crate) struct ImportContentBudget {
     blocks: usize,
     inlines: usize,
     words: usize,
+    xml_elements: usize,
     text_bytes: usize,
     spine_work: usize,
     path_work: usize,
@@ -197,6 +204,7 @@ pub(crate) struct ImportContentBudget {
     complex_css_work: usize,
     complex_css_exhausted: bool,
     complex_css_warning_emitted: bool,
+    css_rule_cap_warning_emitted: bool,
 }
 
 impl ImportContentBudget {
@@ -263,6 +271,17 @@ impl ImportContentBudget {
             )));
         }
         self.words = next;
+        Ok(())
+    }
+
+    pub(crate) fn add_xml_element(&mut self) -> Result<(), ImportError> {
+        let next = self.xml_elements.saturating_add(1);
+        if next > MAX_EPUB_XML_ELEMENTS {
+            return Err(ImportError::InvalidStructure(format!(
+                "EPUB exceeds import content limit (maximum {MAX_EPUB_XML_ELEMENTS} XML elements); simplify or split the source EPUB first"
+            )));
+        }
+        self.xml_elements = next;
         Ok(())
     }
 
@@ -345,6 +364,17 @@ impl ImportContentBudget {
     pub(crate) fn take_complex_css_warning(&mut self) -> bool {
         if self.complex_css_exhausted && !self.complex_css_warning_emitted {
             self.complex_css_warning_emitted = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Records that a CSS alignment rule cap was reached in any stylesheet or `<style>` block,
+    /// returning `true` only the first time per EPUB import so at most one summary warning emits.
+    pub(crate) fn note_css_rule_cap_reached(&mut self) -> bool {
+        if !self.css_rule_cap_warning_emitted {
+            self.css_rule_cap_warning_emitted = true;
             true
         } else {
             false

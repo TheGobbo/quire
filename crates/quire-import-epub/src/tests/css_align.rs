@@ -1,0 +1,857 @@
+use super::*;
+
+#[test]
+fn epub_importer_preserves_semantic_alignment_and_suppresses_dominant_body_boilerplate() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Aligned Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/styles.css", opts).unwrap();
+        zw.write_all(
+            br#"
+                body { text-align: left; }
+                p { text-align: left; }
+                .calibre1 { text-align: left; }
+                .centered { text-align: center; }
+                p.attr { text-align: right; }
+                .just { text-align: justify; }
+                .verse { text-align: left; }
+                @media print { .centered { text-align: right; } }
+                "#,
+        )
+        .unwrap();
+
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+                br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One</title><style>.head-end { text-align: end; }</style></head><body>
+                <h2 class="centered">Part One</h2>
+                <center>To my dear reader</center>
+                <blockquote>
+                  <p><i>All happy families are alike.</i></p>
+                  <p class="attr">-- Tolstoy</p>
+                </blockquote>
+                <p class="calibre1">Body paragraph one.</p>
+                <p class="calibre1">Body paragraph two.</p>
+                <p class="calibre1">Body paragraph three.</p>
+                <p class="calibre1">Body paragraph four.</p>
+                <p class="calibre1">Body paragraph five.</p>
+                <p class="calibre1">Body paragraph six.</p>
+                <p class="calibre1">Body paragraph seven.</p>
+                <p class="calibre1">Body paragraph eight.</p>
+                <p class="calibre1">Body paragraph nine.</p>
+                <p class="calibre1">Body paragraph ten.</p>
+                <p class="verse">Flush left verse line.</p>
+                <p style="text-align: left">Explicit flush left.</p>
+                <p class="just">Justified maps to inherit.</p>
+                <p class="head-end">Dateline at end edge.</p>
+                </body></html>"#,
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter.import(&buf.into_inner()).expect("import ok");
+    let ch = &work.tree[0];
+    let by_text = |needle: &str| {
+        ch.blocks
+            .iter()
+            .find(|b| b.plain_text().contains(needle))
+            .unwrap_or_else(|| panic!("missing block containing {needle:?}"))
+    };
+
+    assert_eq!(by_text("Part One").align(), Some(TextAlign::Center));
+    assert_eq!(
+        by_text("To my dear reader").align(),
+        Some(TextAlign::Center)
+    );
+
+    // Blockquote preserves nested right-aligned attribution while leaving epigraph inherit.
+    let Block::BlockQuote(qblocks) = by_text("All happy families") else {
+        panic!("expected blockquote");
+    };
+    assert_eq!(qblocks.len(), 2);
+    assert_eq!(qblocks[0].align(), None);
+    assert_eq!(qblocks[1].align(), Some(TextAlign::Right));
+
+    // Dominant .calibre1 (>50% of paragraphs, start-edge Left) is suppressed to None.
+    assert_eq!(by_text("Body paragraph one.").align(), None);
+    assert_eq!(by_text("Body paragraph ten.").align(), None);
+
+    // Minority .verse class, explicit inline style, and CSS end/justify behave accurately.
+    assert_eq!(
+        by_text("Flush left verse line.").align(),
+        Some(TextAlign::Left)
+    );
+    assert_eq!(
+        by_text("Explicit flush left.").align(),
+        Some(TextAlign::Left)
+    );
+    assert_eq!(by_text("Justified maps to inherit.").align(), None);
+    assert_eq!(
+        by_text("Dateline at end edge.").align(),
+        Some(TextAlign::Right)
+    );
+}
+
+#[test]
+fn epub_importer_resolves_rtl_end_alignment_and_suppresses_rtl_body_boilerplate() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+                br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>RTL Aligned</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>"#,
+            )
+            .unwrap();
+
+        zw.start_file("OEBPS/styles.css", opts).unwrap();
+        zw.write_all(
+            br#"
+                .rtlbody { text-align: right; }
+                .sig { text-align: end; }
+                "#,
+        )
+        .unwrap();
+
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" xml:lang="ar"><head><title>الفصل</title></head><body>
+                <p class="rtlbody">فقرة أولى.</p>
+                <p class="rtlbody">فقرة ثانية.</p>
+                <p class="rtlbody">فقرة ثالثة.</p>
+                <p class="rtlbody">فقرة رابعة.</p>
+                <p class="sig">التوقيع</p>
+                </body></html>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter.import(&buf.into_inner()).expect("import ok");
+    let ch = &work.tree[0];
+    assert_eq!(ch.blocks[0].align(), None);
+    assert_eq!(ch.blocks[3].align(), None);
+    // In RTL, text-align: end resolves to Left (opposite edge).
+    assert_eq!(ch.blocks[4].align(), Some(TextAlign::Left));
+}
+
+#[test]
+fn epub_importer_handles_css_quoted_braces_inherit_important_unclosed_p_entities_and_rtl_edges() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let build_zip = |files: &[(&str, &str)]| -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                )
+                .unwrap();
+            for &(name, content) in files {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(content.as_bytes()).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    // Case 1: CSS quoted "{", uppercase !IMPORTANT, text-align: inherit, unclosed <p>, bare <center>&ldquo;...
+    let bytes1 = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>CSS Edge</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/s.css",
+            r#".q::before { content: "{"; }
+.after-brace { text-align: center; }
+.imp { text-align: right!IMPORTANT; }"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p class="after-brace">After brace</p>
+                <p class="imp">Important right</p>
+                <div style="text-align: center"><p style="text-align: inherit">Inherited center</p></div>
+                <p style="text-align: right">Unclosed aligned
+                <p>Next closed para</p>
+                <h2>Next heading</h2>
+                <center>&ldquo;Quoted center&rdquo;</center>
+                </body></html>"#,
+        ),
+    ]);
+    let w1 = EpubImporter.import(&bytes1).expect("import 1 ok");
+    let b1 = &w1.tree[0].blocks;
+    assert_eq!(b1[0].align(), Some(TextAlign::Center));
+    assert_eq!(b1[1].align(), Some(TextAlign::Right));
+    assert_eq!(b1[2].align(), Some(TextAlign::Center));
+    assert_eq!(b1[3].align(), Some(TextAlign::Right));
+    assert_eq!(b1[4].align(), None, "unclosed <p> must not leak alignment");
+    assert_eq!(
+        b1[5].align(),
+        None,
+        "unclosed <p> must not leak into heading"
+    );
+    assert_eq!(b1[6].align(), Some(TextAlign::Center));
+    assert_eq!(b1[6].plain_text(), "“Quoted center”");
+
+    // Case 2: Minority dir="rtl" appendix inside a 4-chapter English EPUB keeps book LTR.
+    let bytes2 = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Mixed</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="c3.xhtml" media-type="application/xhtml+xml"/><item id="c4" href="c4.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/><itemref idref="c4"/></spine></package>"#,
+        ),
+        ("OEBPS/s.css", ".body { text-align: left; }"),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body><p class="body">One.</p><p class="body">Two.</p></body></html>"#,
+        ),
+        (
+            "OEBPS/c2.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 2</title></head><body><p class="body">Three.</p><p class="body">Four.</p></body></html>"#,
+        ),
+        (
+            "OEBPS/c3.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 3</title></head><body><p class="body">Five.</p></body></html>"#,
+        ),
+        (
+            "OEBPS/c4.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="ar"><head><title>Appendix</title></head><body><p>ملحق.</p></body></html>"#,
+        ),
+    ]);
+    let w2 = EpubImporter.import(&bytes2).expect("import 2 ok");
+    assert_ne!(
+        w2.source_writing_mode,
+        Some(SourceWritingMode::HorizontalRtl)
+    );
+    assert_eq!(
+        w2.tree[0].blocks[0].align(),
+        None,
+        "dominant left class suppressed in LTR book"
+    );
+
+    // Case 3: RTL declared ONLY via <html lang="ar"> (no OPF language, no dir="rtl").
+    let bytes3 = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Arabic HTML Lang Only</dc:title></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/s.css",
+            ".rtlbody { text-align: right; } .rtlend { text-align: end; }",
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" lang="ar"><head><title>الفصل</title></head><body>
+                <p class="rtlbody">أولى.</p>
+                <p class="rtlbody">ثانية.</p>
+                <p class="rtlbody">ثالثة.</p>
+                <p class="rtlbody">رابعة.</p>
+                <p class="rtlend">النهاية.</p>
+                </body></html>"#,
+        ),
+    ]);
+    let w3 = EpubImporter.import(&bytes3).expect("import 3 ok");
+    assert_eq!(
+        w3.source_writing_mode,
+        Some(SourceWritingMode::HorizontalRtl)
+    );
+    assert_eq!(
+        w3.tree[0].blocks[0].align(),
+        None,
+        "dominant right class suppressed in lang=ar book"
+    );
+    assert_eq!(
+        w3.tree[0].blocks[4].align(),
+        Some(TextAlign::Left),
+        "end resolves to Left in lang=ar book"
+    );
+}
+
+#[test]
+fn epub_importer_suppresses_inline_and_html_align_boilerplate_and_honors_tiebreak_dir_important_case()
+ {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let build_zip = |files: &[(&str, &str)]| -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                    br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                )
+                .unwrap();
+            for &(name, content) in files {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(content.as_bytes()).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    // Case 1: Dominant inline `style="text-align:left"` and HTML `align="left"` boilerplate are
+    // suppressed (>50%, >=4 paragraphs), while minority overrides, `!important`, and case-sensitive classes hold.
+    let bytes_inline = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Inline Boilerplate</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/s.css",
+            r#".imp { text-align: center !important; }
+.imp { text-align: right; }
+.Upper { text-align: center; }"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p style="text-align:left">Boilerplate 1</p>
+                <p style="text-align:left">Boilerplate 2</p>
+                <p style="text-align:left">Boilerplate 3</p>
+                <p style="text-align:left">Boilerplate 4</p>
+                <p style="text-align:left">Boilerplate 5</p>
+                <p style="text-align:left">Boilerplate 6</p>
+                <p style="text-align:right">Explicit right</p>
+                <p class="imp">Important wins</p>
+                <p style="text-align: center !important; text-align: right">Inline important wins</p>
+                <p class="Upper">Matches Upper</p>
+                <p class="upper">Does not match Upper</p>
+                </body></html>"#,
+        ),
+    ]);
+    let w_inline = EpubImporter
+        .import(&bytes_inline)
+        .expect("import inline ok");
+    let b_in = &w_inline.tree[0].blocks;
+    assert_eq!(b_in[0].align(), None, "dominant inline left suppressed");
+    assert_eq!(b_in[5].align(), None, "dominant inline left suppressed");
+    assert_eq!(b_in[6].align(), Some(TextAlign::Right));
+    assert_eq!(b_in[7].align(), Some(TextAlign::Center));
+    assert_eq!(b_in[8].align(), Some(TextAlign::Center));
+    assert_eq!(b_in[9].align(), Some(TextAlign::Center));
+    assert_eq!(
+        b_in[10].align(),
+        None,
+        "CSS class selectors must stay case-sensitive"
+    );
+
+    let bytes_attr = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Attr Boilerplate</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p align="left">Attr 1</p>
+                <p align="left">Attr 2</p>
+                <p align="left">Attr 3</p>
+                <p align="left">Attr 4</p>
+                <p align="center">Attr center</p>
+                </body></html>"#,
+        ),
+    ]);
+    let w_attr = EpubImporter.import(&bytes_attr).expect("import attr ok");
+    assert_eq!(w_attr.tree[0].blocks[0].align(), None);
+    assert_eq!(w_attr.tree[0].blocks[3].align(), None);
+    assert_eq!(w_attr.tree[0].blocks[4].align(), Some(TextAlign::Center));
+
+    // Case 2: 50/50 bilingual tie (1 EN + 1 HE) stays LTR and keeps OPF `en`.
+    let bytes_tie = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Bilingual Tie</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>English</title></head><body><p>Hello world.</p></body></html>"#,
+        ),
+        (
+            "OEBPS/c2.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="he"><head><title>Hebrew</title></head><body><p>שלום עולם.</p></body></html>"#,
+        ),
+    ]);
+    let w_tie = EpubImporter.import(&bytes_tie).expect("import tie ok");
+    assert_ne!(
+        w_tie.source_writing_mode,
+        Some(SourceWritingMode::HorizontalRtl),
+        "50/50 EN/HE tie must stay LTR"
+    );
+    assert_eq!(w_tie.effective_language(), Some("en"));
+
+    // Case 3: Element-level `dir="ltr"` inside an RTL book resolves `text-align: end` to Right.
+    let bytes_dir = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Element Dir</dc:title><dc:language>he</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" lang="he"><head><title>פרק</title></head><body>
+                <p style="text-align:end">סוף עברי</p>
+                <p dir="ltr" style="text-align:end">LTR end</p>
+                </body></html>"#,
+        ),
+    ]);
+    let w_dir = EpubImporter.import(&bytes_dir).expect("import dir ok");
+    assert_eq!(w_dir.tree[0].blocks[0].align(), Some(TextAlign::Left));
+    assert_eq!(w_dir.tree[0].blocks[1].align(), Some(TextAlign::Right));
+
+    // Case 4: CSS cascade edges: sheet `!important` beats normal inline style, class beats HTML
+    // `align` attribute, `! important` with whitespace is recognized, and unclosed `<p dir="rtl">`
+    // does not corrupt `text-align: end` on the following paragraph.
+    let bytes_cascade = build_zip(&[
+        (
+            "OEBPS/content.opf",
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Cascade Edges</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="s.css" media-type="text/css"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/s.css",
+            r#".imp { text-align: center ! important; }
+.cls { text-align: center; }"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title></head><body>
+                <p class="imp" style="text-align: right">Sheet important beats inline</p>
+                <p class="imp" style="text-align: right ! important">Inline important beats sheet</p>
+                <p class="cls" align="right">Class beats align attr</p>
+                <p dir="rtl">Unclosed RTL paragraph
+                <p style="text-align: end">Following LTR end paragraph</p>
+                </body></html>"#,
+        ),
+    ]);
+    let w_cas = EpubImporter
+        .import(&bytes_cascade)
+        .expect("import cascade ok");
+    let b_cas = &w_cas.tree[0].blocks;
+    assert_eq!(b_cas[0].align(), Some(TextAlign::Center));
+    assert_eq!(b_cas[1].align(), Some(TextAlign::Right));
+    assert_eq!(b_cas[2].align(), Some(TextAlign::Center));
+    assert_eq!(b_cas[4].align(), Some(TextAlign::Right));
+}
+
+/// Imports `body_html` as the only chapter of a book and returns the blocks of that chapter.
+
+#[test]
+fn css_descendant_child_and_multiclass_alignment_selectors_respect_specificity_and_boilerplate() {
+    let css = r#"
+        div p { text-align: left; }
+        .book p { text-align: left; }
+        .poem p { text-align: center; }
+        .left { text-align: left; }
+        div.epigraph > p { text-align: right; }
+        .poem .stanza p { text-align: center; }
+        p.a.b { text-align: right; }
+        .poem p.override { text-align: right; }
+        .imp p { text-align: center !important; }
+    "#;
+    let body = r#"<div class="book">
+        <p>Body 1</p><p>Body 2</p><p>Body 3</p><p>Body 4</p><p>Body 5</p><p>Body 6</p>
+        <div class="poem">
+            <p>Poem line</p>
+            <p class="left">Poem beats .left by specificity</p>
+            <p class="override">Poem override</p>
+            <div class="stanza"><p>Nested stanza</p></div>
+        </div>
+        <div class="epigraph">
+            <p>Direct child epigraph</p>
+            <div><p>Grandchild does not match child combinator</p></div>
+        </div>
+        <p class="a b">Multi-class right</p>
+        <p class="a">Single class stays body</p>
+        <div class="imp"><p style="text-align: left">Sheet important wins</p></div>
+    </div>"#;
+    let ch1 = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch 1</title><style>{css}</style></head><body>{body}</body></html>"#
+    );
+    let mut buf = Cursor::new(Vec::new());
+    {
+        use std::io::Write;
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default();
+        let opf = r#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>Descendant CSS</dc:title><dc:language>en</dc:language></metadata>
+  <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#;
+        let files: &[(&str, &[u8])] = &[
+            (
+                "META-INF/container.xml",
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            ),
+            ("OEBPS/content.opf", opf.as_bytes()),
+            ("OEBPS/ch1.xhtml", ch1.as_bytes()),
+        ];
+        for (name, content) in files {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(content).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import succeeds");
+    let ch = work.chapter_nodes()[0];
+    let align_of = |needle: &str| {
+        ch.blocks
+            .iter()
+            .find(|b| b.plain_text().contains(needle))
+            .unwrap_or_else(|| panic!("missing block containing {needle:?}"))
+            .align()
+    };
+
+    // Dominant `.book p { text-align: left }` (>50% of paragraphs) is stripped as body boilerplate.
+    assert_eq!(align_of("Body 1"), None);
+    // `.poem p` matches descendants and outranks `.left` ((1,1) > (1,0)).
+    assert_eq!(align_of("Poem line"), Some(TextAlign::Center));
+    assert_eq!(align_of("Poem beats .left"), Some(TextAlign::Center));
+    // `.poem p.override` ((2,1)) outranks `.poem p` ((1,1)).
+    assert_eq!(align_of("Poem override"), Some(TextAlign::Right));
+    assert_eq!(align_of("Nested stanza"), Some(TextAlign::Center));
+    // Child combinator `div.epigraph > p` matches direct child only, not grandchild.
+    assert_eq!(align_of("Direct child epigraph"), Some(TextAlign::Right));
+    assert_eq!(align_of("Grandchild does not match"), None);
+    // Multi-class `p.a.b` requires both classes.
+    assert_eq!(align_of("Multi-class right"), Some(TextAlign::Right));
+    assert_eq!(align_of("Single class stays body"), None);
+    // `!important` on descendant selector beats non-important inline style.
+    assert_eq!(align_of("Sheet important wins"), Some(TextAlign::Center));
+}
+
+/// Imports one chapter beside a manifest stylesheet and returns the work.
+fn import_styled_chapter(css: &str, chapter_xhtml: &str) -> quire_core::model::Work {
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Styled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/styles.css", css.as_bytes()),
+            ("OEBPS/ch1.xhtml", chapter_xhtml.as_bytes()),
+        ]))
+        .expect("styled chapter import")
+}
+
+fn align_of(blocks: &[Block], text: &str) -> Option<TextAlign> {
+    blocks
+        .iter()
+        .find(|b| b.plain_text() == text)
+        .unwrap_or_else(|| panic!("missing block {text:?} in {blocks:?}"))
+        .align()
+}
+
+#[test]
+fn style_media_escaped_selectors_and_direction_precedence_resolve_like_a_reader() {
+    // 1. `<style media>`: only an unconditional `all` or `screen` sheet applies. `print` and
+    //    conditional queries are skipped.
+    let media = import_styled_chapter(
+        "",
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Media</title>
+        <style media="print">.m-print { text-align: right; }</style>
+        <style media="screen">.m-screen { text-align: right; }</style>
+        <style media="ALL">.m-all { text-align: center; }</style>
+        <style media="screen and (min-width: 600px)">.m-wide { text-align: center; }</style>
+        <style media="print, screen">.m-list { text-align: center; }</style>
+        </head><body>
+        <p class="m-print">Print only</p>
+        <p class="m-screen">Screen</p>
+        <p class="m-all">All</p>
+        <p class="m-wide">Wide screens</p>
+        <p class="m-list">Print or screen</p>
+        </body></html>"#,
+    );
+    let blocks = &media.tree[0].blocks;
+    assert_eq!(align_of(blocks, "Print only"), None);
+    assert_eq!(align_of(blocks, "Screen"), Some(TextAlign::Right));
+    assert_eq!(align_of(blocks, "All"), Some(TextAlign::Center));
+    assert_eq!(align_of(blocks, "Wide screens"), None);
+    assert_eq!(align_of(blocks, "Print or screen"), Some(TextAlign::Center));
+
+    // 2. Escaped selector syntax names the class the reader would match: `\.`, a hex escape with
+    //    its terminating space, an escaped comma inside a selector list, and an escaped `:`.
+    let escaped = import_styled_chapter(
+        r".a\.b { text-align: center; }
+          .\31 st { text-align: right; }
+          p.x\,y, .z { text-align: center; }
+          .q\:r > p { text-align: right; }
+          .broken\",
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Escapes</title></head><body>
+        <p class="a.b">Dotted class</p>
+        <p class="a">Plain a</p>
+        <p class="1st">Digit class</p>
+        <p class="x,y">Comma class</p>
+        <p class="z">After the comma</p>
+        <div class="q:r"><p>Colon parent</p></div>
+        </body></html>"#,
+    );
+    let blocks = &escaped.tree[0].blocks;
+    assert_eq!(align_of(blocks, "Dotted class"), Some(TextAlign::Center));
+    assert_eq!(align_of(blocks, "Plain a"), None, "`.a\\.b` is not `.a.b`");
+    assert_eq!(align_of(blocks, "Digit class"), Some(TextAlign::Right));
+    assert_eq!(align_of(blocks, "Comma class"), Some(TextAlign::Center));
+    assert_eq!(align_of(blocks, "After the comma"), Some(TextAlign::Center));
+    assert_eq!(align_of(blocks, "Colon parent"), Some(TextAlign::Right));
+
+    // 3. Inline `direction` outranks the `dir` attribute on the same element, and descendants
+    //    inherit the winner.
+    let dirs = import_chapter_blocks(
+        r#"<p dir="rtl" style="direction: ltr; text-align: end">Style wins</p>
+        <div dir="ltr" style="direction: rtl"><p style="text-align: end">Inherits style</p></div>
+        <p dir="rtl" style="text-align: end">Attribute alone</p>
+        <p style="direction: rtl; direction: ltr !important; direction: rtl; text-align: end">Important wins</p>"#,
+    );
+    assert_eq!(align_of(&dirs, "Style wins"), Some(TextAlign::Right));
+    assert_eq!(align_of(&dirs, "Inherits style"), Some(TextAlign::Left));
+    assert_eq!(align_of(&dirs, "Attribute alone"), Some(TextAlign::Left));
+    assert_eq!(align_of(&dirs, "Important wins"), Some(TextAlign::Right));
+
+    // 4. An unclosed `<p dir="rtl">` ends with its container: the direction does not leak and
+    //    the text after the container is a paragraph of its own.
+    let unclosed = import_chapter_blocks(
+        r#"<div><p dir="rtl" style="text-align: end">Rtl end</div>Bare tail<p style="text-align: end">Ltr end</p>"#,
+    );
+    assert_eq!(
+        block_texts(&unclosed),
+        vec!["Rtl end", "Bare tail", "Ltr end"]
+    );
+    assert_eq!(unclosed[0].align(), Some(TextAlign::Left));
+    assert_eq!(unclosed[1].align(), None);
+    assert_eq!(unclosed[2].align(), Some(TextAlign::Right));
+
+    // 5. A late `<head>` inside `<body>` is ignored: its `<title>` and `<style>` are neither
+    //    prose nor rules, and an unclosed one cannot swallow the rest of the chapter.
+    let late_head = import_chapter_blocks(
+        r#"<p>Before</p><head><title>Late Title</title><style>.late { text-align: center; }</style></head><p class="late">After</p>"#,
+    );
+    assert_eq!(block_texts(&late_head), vec!["Before", "After"]);
+    assert_eq!(late_head[1].align(), None);
+    let unclosed_head = import_chapter_blocks("<p>Before</p><head><p>After unclosed head</p>");
+    assert_eq!(
+        block_texts(&unclosed_head),
+        vec!["Before", "After unclosed head"]
+    );
+}
+
+#[test]
+fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
+    use quire_core::diagnostics::{WarningDetail, classify_warnings};
+
+    let over_cap = |prefix: &str| {
+        (0..css::MAX_COMPLEX_ALIGN_RULES + 8)
+            .map(|i| format!(".{prefix}{i} p {{ text-align: center; }}\n"))
+            .collect::<String>()
+    };
+    let chapter = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Caps</title><style>{}</style></head><body><p>Body</p></body></html>"#,
+        over_cap("local")
+    );
+    let work = import_styled_chapter(&over_cap("sheet"), &chapter);
+    let details: Vec<WarningDetail> = classify_warnings(&work.import_warnings)
+        .into_iter()
+        .filter_map(|w| w.detail)
+        .collect();
+    assert_eq!(
+        details,
+        vec![WarningDetail::EpubCssRuleLimitReached {
+            path: "OEBPS/styles.css".into()
+        }],
+        "single book-level summary warning when manifest and local styles both hit the cap: {:?}",
+        work.import_warnings
+    );
+
+    // A chapter `<style>` alone hitting the cap names that chapter once.
+    let local_only = import_styled_chapter("", &chapter);
+    let local_details: Vec<WarningDetail> = classify_warnings(&local_only.import_warnings)
+        .into_iter()
+        .filter_map(|w| w.detail)
+        .collect();
+    assert_eq!(
+        local_details,
+        vec![WarningDetail::EpubCssRuleLimitReached {
+            path: "OEBPS/ch1.xhtml".into()
+        }],
+        "{:?}",
+        local_only.import_warnings
+    );
+
+    // One over-cap stylesheet followed by 300 single-rule sheets emits exactly one summary
+    // warning instead of 301 per-sheet warnings bypassing MAX_IMPORT_WARNINGS.
+    let mut manifest = String::from(
+        r#"<item id="a0" href="a000.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>"#,
+    );
+    let mut owned_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(302);
+    owned_entries.push(("OEBPS/a000.css".into(), over_cap("a").into_bytes()));
+    for i in 1..=300 {
+        manifest.push_str(&format!(
+            r#"<item id="s{i}" href="s{i:03}.css" media-type="text/css"/>"#
+        ));
+        owned_entries.push((
+            format!("OEBPS/s{i:03}.css"),
+            format!(".extra{i} p {{ text-align: left; }}").into_bytes(),
+        ));
+    }
+    let opf = format!(
+        r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Sheets</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine><itemref idref="c1"/></spine></package>"#
+    );
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("OEBPS/content.opf", opf.as_bytes()),
+        (
+            "OEBPS/ch1.xhtml",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Sheets</title></head><body><p>Body</p></body></html>"#,
+        ),
+    ];
+    for (p, b) in &owned_entries {
+        entries.push((p.as_str(), b.as_slice()));
+    }
+    let sheets = EpubImporter
+        .import(&build_epub(&entries))
+        .expect("multi-sheet import");
+    let capped: Vec<WarningDetail> = classify_warnings(&sheets.import_warnings)
+        .into_iter()
+        .filter_map(|w| w.detail)
+        .collect();
+    assert_eq!(
+        capped,
+        vec![WarningDetail::EpubCssRuleLimitReached {
+            path: "OEBPS/a000.css".into()
+        }],
+        "{:?}",
+        sheets.import_warnings
+    );
+
+    // A stylesheet exactly at the cap applies every rule and stays silent.
+    let at_cap: String = (0..css::MAX_COMPLEX_ALIGN_RULES)
+        .map(|i| format!(".c{i} p {{ text-align: center; }}\n"))
+        .collect();
+    let quiet = import_styled_chapter(
+        &at_cap,
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Caps</title></head><body><div class="c0"><p>First</p></div><div class="c1023"><p>Last</p></div></body></html>"#,
+    );
+    assert!(
+        quiet.import_warnings.is_empty(),
+        "{:?}",
+        quiet.import_warnings
+    );
+    assert_eq!(
+        align_of(&quiet.tree[0].blocks, "First"),
+        Some(TextAlign::Center)
+    );
+    assert_eq!(
+        align_of(&quiet.tree[0].blocks, "Last"),
+        Some(TextAlign::Center)
+    );
+}
+
+#[test]
+fn unclosed_caption_and_bodyless_unclosed_head_do_not_leak_or_swallow() {
+    // N4: An unclosed `<caption>` closed implicitly by `<tr>` pops its alignment and direction
+    // frames so following paragraphs outside the table stay unaligned.
+    let cap_blocks = import_chapter_blocks(
+        r#"<table><caption style="text-align:center">Cap<tr><td>a</td></tr></table><p>after</p><p>after2</p>"#,
+    );
+    assert_eq!(cap_blocks.len(), 4, "{cap_blocks:?}");
+    assert_eq!(cap_blocks[0].plain_text(), "Cap");
+    assert_eq!(cap_blocks[0].align(), Some(TextAlign::Center));
+    assert!(matches!(&cap_blocks[1], Block::Table { .. }));
+    assert_eq!(cap_blocks[2].plain_text(), "after");
+    assert_eq!(cap_blocks[2].align(), None);
+    assert_eq!(cap_blocks[3].plain_text(), "after2");
+    assert_eq!(cap_blocks[3].align(), None);
+
+    // P14: An unclosed `<head>` with no `<body>` tag still recovers body blocks and empty
+    // body-content elements (`<hr/>`).
+    let no_body = import_document_blocks("<html><head><title>T</title><p>para</p></html>");
+    assert_eq!(block_texts(&no_body), vec!["para"]);
+    let no_body_hr =
+        import_document_blocks("<html><head><title>T</title><hr/><p>after hr</p></html>");
+    assert_eq!(no_body_hr.len(), 2, "{no_body_hr:?}");
+    assert!(matches!(&no_body_hr[0], Block::SceneBreak));
+    assert_eq!(no_body_hr[1].plain_text(), "after hr");
+
+    // M-1: `<script>` and `<noscript>` inside `<head>` do not trigger implicit head close when
+    // they contain body-like markup such as `<p>` or `<img/>`.
+    use base64::Engine as _;
+    let png = base64::engine::general_purpose::STANDARD.encode(MINIMAL_PNG_BYTES);
+    let script_head = import_styled_chapter(
+        "",
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><script>document.write("<p>hello</p>");</script><title>Real Title</title><style>.c{text-align:center}</style></head><body><p class="c">one</p></body></html>"#,
+    );
+    assert_eq!(script_head.tree.len(), 1);
+    assert_eq!(script_head.tree[0].title, "Real Title");
+    assert_eq!(block_texts(&script_head.tree[0].blocks), vec!["one"]);
+    assert_eq!(
+        align_of(&script_head.tree[0].blocks, "one"),
+        Some(TextAlign::Center)
+    );
+    let noscript_head = import_document_blocks(&format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><noscript><img src="data:image/png;base64,{png}" alt="px"/></noscript><title>Real Title</title></head><body><p>one</p></body></html>"#
+    ));
+    assert_eq!(block_texts(&noscript_head), vec!["one"]);
+}
+
+#[test]
+fn opener_blockquote_keeps_start_edge_stripping_after_duplicate_heading_removal() {
+    // The duplicate `<h1>` sits after the epigraph, so removing it must drop the heading's own
+    // alignment origin and leave the epigraph paired with its `.body` origin.
+    let body: String = (1..=6)
+        .map(|i| format!(r#"<p class="body">Body paragraph {i}.</p>"#))
+        .collect();
+    let chapter = format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter One</title></head><body>
+        <blockquote><p class="body">Epigraph line.</p></blockquote>
+        <h1>Chapter One</h1>{body}</body></html>"#
+    );
+    let work = import_styled_chapter(".body { text-align: left; }", &chapter);
+    let blocks = &work.tree[0].blocks;
+    assert_eq!(work.tree[0].title, "Chapter One");
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::Heading { .. })),
+        "duplicate heading removed: {blocks:?}"
+    );
+    let Block::BlockQuote(epigraph) = &blocks[0] else {
+        panic!("expected opener blockquote, got {blocks:?}");
+    };
+    assert_eq!(
+        epigraph[0].align(),
+        None,
+        "dominant `.body` stripped in the epigraph"
+    );
+    assert_eq!(align_of(blocks, "Body paragraph 1."), None);
+    assert_eq!(align_of(blocks, "Body paragraph 6."), None);
+}
