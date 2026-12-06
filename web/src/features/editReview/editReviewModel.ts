@@ -1,0 +1,446 @@
+import type {
+  ChangeOccurrence,
+  DiffSegment,
+  NodeMatchCount,
+  NodeSummary,
+  NodeTypographyCount,
+  RuleSamplePair,
+  SampleLocationKind,
+  SmartRule,
+  TypographyDiffSample,
+} from '@/client/types';
+import type { EditTextMark } from '@/state/store/types';
+
+/** Every Smart Typography rule, in the order the engine reports them. */
+export const SMART_RULES: readonly SmartRule[] = [
+  'ellipsis',
+  'dashes',
+  'double_quotes',
+  'single_quotes',
+  'primes',
+  'hebrew',
+  'spaces',
+];
+
+/** Fallback example pairs before the first dry run or when a rule has 0 changes in scope. */
+export const RULE_FALLBACK_EXAMPLES: Record<SmartRule, string> = {
+  ellipsis: '... → …',
+  dashes: '-- → —',
+  double_quotes: '"a" → “a”',
+  single_quotes: "'a' → ‘a’",
+  primes: `5'11" → 5′11″`,
+  hebrew: 'צה"ל → צה״ל',
+  spaces: 'a␣␣b → a␣b',
+};
+
+export interface SampleOccurrenceItem {
+  key: string;
+  nodeId: number;
+  blockIndex: number | null;
+  ordinal: number;
+  locationKind: SampleLocationKind;
+  rule?: SmartRule;
+  leftContext: string;
+  before: string;
+  after: string;
+  rightContext: string;
+  isFirstInSample: boolean;
+  marks: EditTextMark[];
+}
+
+export interface ReviewGroupRow {
+  nodeId: number;
+  title: string;
+  count: number;
+}
+
+export type ReviewTreeRow =
+  | {
+      kind: 'group';
+      key: string;
+      nodeId: number;
+      title: string;
+      count: number;
+      skippedInGroup: number;
+      open: boolean;
+      containerPath: string | null;
+    }
+  | {
+      kind: 'loading';
+      key: string;
+      nodeId: number;
+    }
+  | {
+      kind: 'change';
+      key: string;
+      item: SampleOccurrenceItem;
+      skipped: boolean;
+    }
+  | {
+      kind: 'more';
+      key: string;
+      nodeId: number;
+      remaining: number;
+    };
+
+/** Stable occurrence key matching `ChangeOccurrence` (`ED-1`). */
+export function occurrenceKey(
+  nodeId: number,
+  blockIndex: number | null | undefined,
+  ordinal: number,
+): string {
+  return `${nodeId}:${blockIndex ?? 'title'}:${ordinal}`;
+}
+
+export function parseOccurrenceKey(key: string): ChangeOccurrence | null {
+  const parts = key.split(':');
+  if (parts.length !== 3) return null;
+  const nodeId = Number(parts[0]);
+  const blockIndex = parts[1] === 'title' ? null : Number(parts[1]);
+  const ordinal = Number(parts[2]);
+  if (!Number.isInteger(nodeId) || !Number.isInteger(ordinal)) return null;
+  if (blockIndex !== null && !Number.isInteger(blockIndex)) return null;
+  return { node_id: nodeId, block_index: blockIndex, ordinal };
+}
+
+export function buildOccurrenceList(
+  keys: readonly string[],
+  filterNodeId?: number,
+): ChangeOccurrence[] {
+  const out: ChangeOccurrence[] = [];
+  for (const key of keys) {
+    const parsed = parseOccurrenceKey(key);
+    if (!parsed) continue;
+    if (filterNodeId !== undefined && parsed.node_id !== filterNodeId) continue;
+    out.push(parsed);
+  }
+  return out;
+}
+
+/** Shows whitespace in change chips where a bare space or empty replacement would read as nothing. */
+export function visibleWhitespace(text: string): string {
+  if (text.length === 0) return '∅';
+  if (/^[ \t\n\r]+$/.test(text)) {
+    return text.replace(/ /g, '␣').replace(/\t/g, '⇥').replace(/\r?\n/g, '↵');
+  }
+  return text.replace(/\r?\n/g, '↵');
+}
+
+/** True when a before/after pair reads best as compact glyph boxes rather than word-level del/ins. */
+export function isGlyphChange(before: string, after: string): boolean {
+  const maxLen = Math.max(before.length, after.length);
+  if (maxLen <= 3) return true;
+  if (maxLen <= 6 && !/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
+  return false;
+}
+
+/** True when Case Sensitive has no effect on `query` (e.g. digits, spaces, punctuation only). */
+export function findNoEffectCase(query: string): boolean {
+  if (query.length === 0) return false;
+  return query.toLowerCase() === query.toUpperCase();
+}
+
+/** True when Whole Word has no effect on `query` (no word characters at all). */
+export function findNoEffectWholeWord(query: string): boolean {
+  if (query.length === 0) return false;
+  return !/[\p{L}\p{N}_]/u.test(query);
+}
+
+/** Maps `by_node` entries (including `ED-12` container subtree sums) to a fast lookup table. */
+export function buildNodeMatchCounts(
+  entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
+): Record<number, number> {
+  const out: Record<number, number> = {};
+  for (const entry of entries) {
+    const count = 'substitutions' in entry ? entry.substitutions : entry.count;
+    if (count > 0) out[entry.node_id] = count;
+  }
+  return out;
+}
+
+/** Filters `by_node` to leaf chapter rows only (excluding container aggregates) for review groups. */
+export function buildReviewGroups(
+  entries: ReadonlyArray<NodeMatchCount | NodeTypographyCount>,
+): ReviewGroupRow[] {
+  const rows: ReviewGroupRow[] = [];
+  for (const entry of entries) {
+    if (entry.is_container) continue;
+    const count = 'substitutions' in entry ? entry.substitutions : entry.count;
+    if (count <= 0) continue;
+    rows.push({
+      nodeId: entry.node_id,
+      title: entry.title,
+      count,
+    });
+  }
+  return rows;
+}
+
+/** Trims leading/trailing context around a change so one-line rows stay scannable. */
+function trimContext(text: string, side: 'left' | 'right', maxChars = 28): string {
+  const clean = text.replace(/\s+/g, ' ');
+  if (clean.length <= maxChars) return clean;
+  if (side === 'left') {
+    const slice = clean.slice(clean.length - maxChars);
+    const spaceIdx = slice.indexOf(' ');
+    return spaceIdx > 2 && spaceIdx < 12 ? `…${slice.slice(spaceIdx + 1)}` : `…${slice}`;
+  }
+  const slice = clean.slice(0, maxChars);
+  const spaceIdx = slice.lastIndexOf(' ');
+  return spaceIdx > maxChars - 12 ? `${slice.slice(0, spaceIdx)}…` : `${slice}…`;
+}
+
+/** Expands one `TypographyDiffSample` into individual clickable/skippable occurrence rows. */
+export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOccurrenceItem[] {
+  const segments: DiffSegment[] =
+    sample.segments && sample.segments.length > 0
+      ? sample.segments
+      : [{ text: sample.before, after: sample.after, ordinal: 0 }];
+  const blockIndex = sample.block_index ?? null;
+  const items: SampleOccurrenceItem[] = [];
+  let fallbackOrdinal = 0;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.after === undefined) continue;
+    const ordinal = seg.ordinal ?? fallbackOrdinal;
+    fallbackOrdinal += 1;
+
+    const prevText = i > 0 && segments[i - 1].after === undefined ? segments[i - 1].text : '';
+    const nextText =
+      i + 1 < segments.length && segments[i + 1].after === undefined ? segments[i + 1].text : '';
+
+    const key = occurrenceKey(sample.node_id, blockIndex, ordinal);
+    const marks: EditTextMark[] = [];
+    if (blockIndex !== null) {
+      if (seg.marks && seg.marks.length > 0) {
+        for (const m of seg.marks) {
+          marks.push({
+            key,
+            nodeId: sample.node_id,
+            blockIndex,
+            ordinal,
+            leaf: m.leaf,
+            start: m.start,
+            end: m.end,
+            plainStart: seg.plain_start,
+            plainEnd: seg.plain_end,
+            skipped: false,
+            current: false,
+          });
+        }
+      } else if (seg.plain_start != null && seg.plain_end != null) {
+        marks.push({
+          key,
+          nodeId: sample.node_id,
+          blockIndex,
+          ordinal,
+          start: seg.plain_start,
+          end: seg.plain_end,
+          plainStart: seg.plain_start,
+          plainEnd: seg.plain_end,
+          skipped: false,
+          current: false,
+        });
+      }
+    }
+
+    items.push({
+      key,
+      nodeId: sample.node_id,
+      blockIndex,
+      ordinal,
+      locationKind: sample.location_kind,
+      rule: seg.rule,
+      leftContext: trimContext(prevText, 'left'),
+      before: seg.text,
+      after: seg.after,
+      rightContext: trimContext(nextText, 'right'),
+      isFirstInSample: items.length === 0,
+      marks,
+    });
+  }
+  return items;
+}
+
+/** Builds the active chapter's `ED-2` mark table keyed by block index for `InlineRuns`. */
+export function buildChapterMarks(
+  samples: readonly TypographyDiffSample[],
+  activeNodeId: number | null,
+  currentOccurrenceKey: string | null,
+  skippedSet: ReadonlySet<string>,
+): Record<number, EditTextMark[]> {
+  if (activeNodeId === null || samples.length === 0) return {};
+  const out: Record<number, EditTextMark[]> = {};
+  for (const sample of samples) {
+    if (sample.node_id !== activeNodeId || sample.block_index == null) continue;
+    const occs = extractSampleOccurrences(sample);
+    for (const occ of occs) {
+      if (occ.marks.length === 0) continue;
+      const list = out[sample.block_index] ?? [];
+      for (const m of occ.marks) {
+        list.push({
+          ...m,
+          skipped: skippedSet.has(occ.key),
+          current: occ.key === currentOccurrenceKey,
+        });
+      }
+      out[sample.block_index] = list;
+    }
+  }
+  return out;
+}
+
+/** Formats a Smart Typography rule's real first sample (`ED-11`) or fallback example pair. */
+export function formatRulePair(
+  rule: SmartRule,
+  firstSamples?: Partial<Record<SmartRule, RuleSamplePair>>,
+): { before: string; after: string } {
+  const real = firstSamples?.[rule];
+  if (real) {
+    return {
+      before: visibleWhitespace(real.before),
+      after: visibleWhitespace(real.after),
+    };
+  }
+  const fallback = RULE_FALLBACK_EXAMPLES[rule];
+  const parts = fallback.split(' → ');
+  return {
+    before: parts[0] ?? fallback,
+    after: parts[1] ?? '',
+  };
+}
+
+/** Maps each leaf node ID to its parent container breadcrumb (e.g. `Part I › Book 1`). */
+export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const walk = (nodes: readonly NodeSummary[], trail: string[]) => {
+    for (const node of nodes) {
+      if (node.children.length > 0) {
+        walk(node.children, [...trail, node.title]);
+      } else if (trail.length > 0) {
+        out.set(node.id, trail.join(' › '));
+      }
+    }
+  };
+  walk(tree, []);
+  return out;
+}
+
+/** Collects every valid `ED-1` occurrence key present in `samples`. */
+export function collectOccurrenceKeys(samples: readonly TypographyDiffSample[]): Set<string> {
+  const keys = new Set<string>();
+  for (const sample of samples) {
+    for (const occ of extractSampleOccurrences(sample)) {
+      keys.add(occ.key);
+    }
+  }
+  return keys;
+}
+
+/** Returns the distinct node IDs referenced by `skippedKeys`. */
+export function skippedNodeIds(skippedKeys: readonly string[]): number[] {
+  const seen = new Set<number>();
+  for (const key of skippedKeys) {
+    const parsed = parseOccurrenceKey(key);
+    if (parsed) seen.add(parsed.node_id);
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Drops skipped keys for `nodeId` that no longer exist after a targeted chapter rescan or apply,
+ * preserving skips in every other chapter untouched.
+ */
+export function pruneSkippedKeysForNode(
+  skippedKeys: readonly string[],
+  nodeId: number,
+  validKeysInNode: ReadonlySet<string> | null,
+): { nextSkipped: string[]; prunedCount: number } {
+  const prefix = `${nodeId}:`;
+  const nextSkipped: string[] = [];
+  let prunedCount = 0;
+  for (const key of skippedKeys) {
+    if (!key.startsWith(prefix)) {
+      nextSkipped.push(key);
+      continue;
+    }
+    if (validKeysInNode && validKeysInNode.has(key)) {
+      nextSkipped.push(key);
+    } else {
+      prunedCount += 1;
+    }
+  }
+  return { nextSkipped, prunedCount };
+}
+
+/**
+ * Prunes skipped keys across one or more rescanned nodes using their freshly computed valid
+ * occurrence key sets, preserving skips in every untouched chapter.
+ */
+export function pruneSkippedKeysForNodes(
+  skippedKeys: readonly string[],
+  validKeysByNode: ReadonlyMap<number, ReadonlySet<string> | null>,
+): { nextSkipped: string[]; prunedCount: number; prunedNodeIds: number[] } {
+  let running = [...skippedKeys];
+  let totalPruned = 0;
+  const prunedNodeIds: number[] = [];
+  for (const [nodeId, validKeys] of validKeysByNode) {
+    const res = pruneSkippedKeysForNode(running, nodeId, validKeys);
+    running = res.nextSkipped;
+    if (res.prunedCount > 0) {
+      totalPruned += res.prunedCount;
+      prunedNodeIds.push(nodeId);
+    }
+  }
+  return { nextSkipped: running, prunedCount: totalPruned, prunedNodeIds };
+}
+
+/**
+ * Drops skipped keys on a specific edited block (`nodeId`, `blockIndex`), where inline edits can
+ * shift occurrence ordinals inside that block without touching sibling blocks.
+ */
+export function pruneSkippedKeysForBlock(
+  skippedKeys: readonly string[],
+  nodeId: number,
+  blockIndex: number,
+): { nextSkipped: string[]; prunedCount: number } {
+  const prefix = `${nodeId}:${blockIndex}:`;
+  const nextSkipped: string[] = [];
+  let prunedCount = 0;
+  for (const key of skippedKeys) {
+    if (key.startsWith(prefix)) {
+      prunedCount += 1;
+    } else {
+      nextSkipped.push(key);
+    }
+  }
+  return { nextSkipped, prunedCount };
+}
+
+/**
+ * Drops skipped keys at or after `minBlockIndex` inside `nodeId` after blocks are deleted and
+ * later block indices shift downward, preserving earlier blocks and other chapters.
+ */
+export function pruneSkippedKeysFromBlockIndex(
+  skippedKeys: readonly string[],
+  nodeId: number,
+  minBlockIndex: number,
+): { nextSkipped: string[]; prunedCount: number } {
+  const nextSkipped: string[] = [];
+  let prunedCount = 0;
+  for (const key of skippedKeys) {
+    const parsed = parseOccurrenceKey(key);
+    if (
+      parsed &&
+      parsed.node_id === nodeId &&
+      parsed.block_index != null &&
+      parsed.block_index >= minBlockIndex
+    ) {
+      prunedCount += 1;
+    } else {
+      nextSkipped.push(key);
+    }
+  }
+  return { nextSkipped, prunedCount };
+}

@@ -1,7 +1,8 @@
 import { Search, X } from '@/ui/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { resolveDefaultBookPagesTarget } from '@/features/bookPages';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
 import { QBadge, QDialog } from '@/ui';
 import styles from './CommandPalette.module.css';
@@ -35,6 +36,7 @@ export function foldSearch(s: string): string {
 export function CommandPalette() {
   const { t } = useI18n();
   const { toggle: toggleTheme } = useTheme();
+  const storeApi = useStudioStoreApi();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -48,7 +50,9 @@ export function CommandPalette() {
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
+    openQuickFind,
     setImagesModalOpen,
+    setPageDesignTarget,
     setAssetsOpen,
     setBookshelfOpen,
     setSettingsOpen,
@@ -76,7 +80,9 @@ export function CommandPalette() {
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     setRightToolPanel: s.setRightToolPanel,
+    openQuickFind: s.openQuickFind,
     setImagesModalOpen: s.setImagesModalOpen,
+    setPageDesignTarget: s.setPageDesignTarget,
     setAssetsOpen: s.setAssetsOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     setSettingsOpen: s.setSettingsOpen,
@@ -529,7 +535,7 @@ export function CommandPalette() {
         requiresCapability: 'can_edit_text',
         run: () => {
           setRibbonTab('edit');
-          setRightToolPanel('find');
+          openQuickFind();
         },
       },
       {
@@ -541,6 +547,27 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_edit_text',
         run: () => setImagesModalOpen(true),
+      },
+      {
+        id: 'book-pages',
+        label: t('palette.cmd.bookPages.label'),
+        group: gEdit,
+        hint: t('palette.cmd.bookPages.hint'),
+        keywords: 'book pages title page end page divider dedication epigraph half title credits colophon artwork front matter',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => {
+          const s = storeApi.getState();
+          setPageDesignTarget(
+            resolveDefaultBookPagesTarget({
+              canvasView: s.canvasView,
+              activeSpreadPage: s.activeSpreadPage,
+              diagnostics: s.diagnostics,
+              selectedNodeId: s.selectedNodeId,
+              tree: s.structure?.tree,
+            }),
+          );
+        },
       },
       {
         id: 'text-view',
@@ -668,7 +695,9 @@ export function CommandPalette() {
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     setRightToolPanel,
+    openQuickFind,
     setImagesModalOpen,
+    setPageDesignTarget,
     setCanvasView,
     openSplitEditor,
     requestExportPdf,
@@ -682,6 +711,7 @@ export function CommandPalette() {
     imposeActiveVolume,
     downloadCalibrationSheet,
     pulseSpotlight,
+    storeApi,
   ]);
 
   const haystacks = useMemo(

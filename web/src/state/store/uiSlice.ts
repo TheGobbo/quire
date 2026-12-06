@@ -24,6 +24,7 @@ import type {
   StudioActions,
   StudioDeps,
   StudioRuntime,
+  StudioState,
 } from './types';
 
 export type UiSliceActions = Pick<
@@ -58,6 +59,11 @@ export type UiSliceActions = Pick<
   | 'setSignaturesDialogOpen'
   | 'setPageDesignTarget'
   | 'setRightToolPanel'
+  | 'openQuickFind'
+  | 'closeQuickFind'
+  | 'closeEditReview'
+  | 'patchEditTool'
+  | 'triggerEditToolRescan'
   | 'setCommandPaletteOpen'
   | 'noteCommandPaletteSearch'
   | 'pulseSpotlight'
@@ -89,6 +95,37 @@ export function createUiSlice(
   h: RuntimeHelpers,
   internals: StoreInternals,
 ): UiSliceActions {
+  /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
+  const closeEditToolPatch = (
+    state: StudioState,
+    opts: { closeQuickFind?: boolean; returnToQuick?: boolean } = {},
+  ) => {
+    const returnToQuick = Boolean(opts.returnToQuick && state.rightToolPanel === 'find');
+    const restoreLeftPane = state.rightToolPanel !== null && state.editTool.leftPaneAutoOpened;
+    return {
+      rightToolPanel: null as RightToolPanel,
+      editFindBarOpen: returnToQuick
+        ? true
+        : opts.closeQuickFind
+          ? false
+          : state.editFindBarOpen,
+      ...(restoreLeftPane ? { leftPaneOpen: false } : {}),
+      editTool: {
+        ...state.editTool,
+        leftPaneAutoOpened: false,
+        skippedKeys: [] as string[],
+        skipsResetChapter: null,
+        ...(!returnToQuick
+          ? {
+              nodeMatchCounts: {},
+              activeChapterMarks: {},
+              currentOccurrenceKey: null,
+            }
+          : {}),
+      },
+    };
+  };
+
   return {
     setMemoryProfile: (profile: MemoryProfile) => {
       if (profile === 'low_memory') {
@@ -188,10 +225,11 @@ export function createUiSlice(
       }
 
       writeRibbonCollapsed(deps.localStorage, false);
+      const leavingEdit = tab !== 'edit' || nextCanvasView !== 'edit';
       set({
         ribbonTab: tab,
         ribbonCollapsed: false,
-        rightToolPanel: tab !== 'edit' ? null : state.rightToolPanel,
+        ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
         canvasView: nextCanvasView,
       });
       if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
@@ -200,10 +238,15 @@ export function createUiSlice(
     },
 
     setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
-      const prev = get().canvasView;
-      if (view === 'edit' && !get().capabilities.can_edit_text) return;
-      if (view === 'imposed' && !get().capabilities.can_impose) return;
-      set({ canvasView: view });
+      const state = get();
+      const prev = state.canvasView;
+      if (view === 'edit' && !state.capabilities.can_edit_text) return;
+      if (view === 'imposed' && !state.capabilities.can_impose) return;
+      const leavingEdit = view !== 'edit';
+      set({
+        canvasView: view,
+        ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
+      });
       if (opts?.syncPosition !== false && prev !== view) {
         internals.syncReadingPosition(prev, view);
       }
@@ -224,7 +267,14 @@ export function createUiSlice(
     },
 
     setLeftPaneTab: (tab: LeftPaneTab) => set({ leftPaneTab: tab }),
-    setLeftPaneOpen: (open: boolean) => set({ leftPaneOpen: open }),
+    setLeftPaneOpen: (open: boolean) =>
+      set((s) => ({
+        leftPaneOpen: open,
+        // Manual pane toggle overrides auto-restore on review close (Edit spec 2.3).
+        editTool: s.editTool.leftPaneAutoOpened
+          ? { ...s.editTool, leftPaneAutoOpened: false }
+          : s.editTool,
+      })),
     setInspectorOpen: (open: boolean) => {
       if (open) {
         get().openInspector();
@@ -285,7 +335,7 @@ export function createUiSlice(
           : s.inspectorReveal;
         return {
           inspectorOpen: true,
-          rightToolPanel: null,
+          ...(s.rightToolPanel !== null ? closeEditToolPatch(s, { returnToQuick: true }) : {}),
           inspectorHasOpened: true,
           inspectorOpenSections: nextSections,
           inspectorReveal: nextReveal,
@@ -468,6 +518,7 @@ export function createUiSlice(
       target: PageDesignTarget | null,
       opts?: { skipReturnToBookOptions?: boolean },
     ) => {
+      if (target !== null && !get().capabilities.can_typeset) return;
       const prev = get().pageDesignTarget;
       set({ pageDesignTarget: target });
       if (prev === null || target !== null) return;
@@ -483,10 +534,74 @@ export function createUiSlice(
       }
     },
 
-    setRightToolPanel: (panel: RightToolPanel) =>
+    setRightToolPanel: (panel: RightToolPanel) => {
+      const state = get();
+      if (panel !== null) {
+        if (!state.structure || !state.capabilities.can_edit_text) return;
+        const prevCanvasView = state.canvasView;
+        const needLeftPane = !state.leftPaneOpen && deps.getViewportWidth() > 720;
+        const switchingMode = state.rightToolPanel !== panel;
+        writeRibbonCollapsed(deps.localStorage, false);
+        set((s) => ({
+          ribbonTab: 'edit',
+          ribbonCollapsed: false,
+          canvasView: 'edit',
+          rightToolPanel: panel,
+          editFindBarOpen: false,
+          inspectorOpen: false,
+          leftPaneOpen: needLeftPane ? true : s.leftPaneOpen,
+          editTool: {
+            ...s.editTool,
+            leftPaneAutoOpened: needLeftPane ? true : s.editTool.leftPaneAutoOpened,
+            skipsResetChapter: null,
+            ...(switchingMode ? { skippedKeys: [], currentOccurrenceKey: null } : {}),
+          },
+        }));
+        if (prevCanvasView !== 'edit') {
+          internals.syncReadingPosition(prevCanvasView, 'edit');
+        }
+        return;
+      }
+      set((s) => closeEditToolPatch(s));
+    },
+
+    openQuickFind: () => {
+      const state = get();
+      if (!state.structure || !state.capabilities.can_edit_text) return;
+      const prevCanvasView = state.canvasView;
+      writeRibbonCollapsed(deps.localStorage, false);
       set((s) => ({
-        rightToolPanel: panel,
-        inspectorOpen: panel !== null ? false : s.inspectorOpen,
+        ribbonTab: 'edit',
+        ribbonCollapsed: false,
+        canvasView: 'edit',
+        ...closeEditToolPatch(s, { returnToQuick: false }),
+        editFindBarOpen: true,
+      }));
+      if (prevCanvasView !== 'edit') {
+        internals.syncReadingPosition(prevCanvasView, 'edit');
+      }
+    },
+
+    closeQuickFind: () => {
+      set((s) => closeEditToolPatch(s, { closeQuickFind: true }));
+    },
+
+    closeEditReview: (mode: 'close' | 'return_to_quick' = 'close') => {
+      set((s) => closeEditToolPatch(s, { returnToQuick: mode === 'return_to_quick' }));
+    },
+
+    patchEditTool: (patch) =>
+      set((s) => ({
+        editTool: { ...s.editTool, ...patch },
+      })),
+
+    triggerEditToolRescan: (nodeId = null) =>
+      set((s) => ({
+        editTool: {
+          ...s.editTool,
+          rescanToken: s.editTool.rescanToken + 1,
+          rescanNodeId: nodeId,
+        },
       })),
     setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
     noteCommandPaletteSearch: () => {

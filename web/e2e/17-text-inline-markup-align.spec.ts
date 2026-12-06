@@ -92,12 +92,12 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       await expect(cjkHint).toHaveCount(0);
     }
 
-    // Block with ruby + <br/> shows both kinds in Plain mode.
+    // Block with ruby + <br/> shows both compact corner pills in Plain mode.
     await rubyProse.click();
     const rubyCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
     await expect(rubyCue).toBeVisible();
     await expect(rubyCue).toContainText(/ruby/i);
-    await expect(rubyCue).toContainText(/line breaks/i);
+    await expect(rubyCue).toContainText('↵');
     await page.keyboard.press('Escape');
 
     await firstProse.click();
@@ -105,7 +105,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(firstEditor).toBeVisible();
     const plainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
     await expect(plainCue).toBeVisible();
-    await expect(plainCue).toContainText(/footnotes/i);
+    await expect(plainCue).toContainText(/note/i);
     const plainValue = await firstEditor.inputValue();
     expect(plainValue).not.toContain('<i>');
     const multiEditedPlain = plainValue
@@ -189,7 +189,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await firstProse.click();
     const richPlainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
     await expect(richPlainCue).toBeVisible();
-    await expect(richPlainCue).toContainText(/footnotes/i);
+    await expect(richPlainCue).toContainText(/note/i);
     await expect(richPlainCue).toContainText(/ruby/i);
     await page.keyboard.press('Escape');
     await centeredProse.click();
@@ -232,11 +232,11 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     const unsavedDraft = `${draftOriginal} (unsaved draft)`;
     await centeredEditor.fill(unsavedDraft);
 
-    // Edit panel tools disclose active unsaved drafts while a draft is open.
+    // Edit review tools disclose active unsaved drafts while a draft is open.
     await page.getByTestId('ribbon-tab-edit').click();
-    await page.getByTestId('ribbon-find-replace').click();
+    await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('edit-panel-drafts-note')).toBeVisible();
-    await page.getByTestId('ribbon-find-replace').click();
+    await page.getByTestId('ribbon-smart-typography').click();
 
     await activeEditBar.locator('[data-testid^="block-align-right-"]').click();
     await expect(activeEditBar.locator('[data-testid^="block-align-right-"]')).toHaveAttribute(

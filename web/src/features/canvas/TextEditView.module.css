@@ -1,21 +1,38 @@
 /* Text Edit View */
+.textViewShell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.edTextHead {
+  display: flex;
+  justify-content: center;
+  padding: 12px 20px 8px;
+  background: var(--q-bg-workbench);
+  border-block-end: 1px solid var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
 .editorContainer {
   width: min(760px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .editorHeader {
-  position: sticky;
-  inset-block-start: -16px;
-  z-index: 3;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  min-height: 44px;
-  padding: 8px 16px;
+  min-height: 40px;
+  padding: 6px 14px;
   border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
@@ -55,19 +72,29 @@
 
 /* Text Edit: one continuous manuscript sheet; block controls sit inside each block's padded margins so moving laterally never breaks :hover. */
 .manuscriptStage {
-  padding-block-start: 16px;
-  scroll-padding-top: 76px;
+  flex: 1 1 0;
+  min-height: 0;
+  padding-block-start: 14px;
+  scroll-padding-top: 24px;
   container-type: inline-size;
   container-name: manuscript;
 }
 
 @container canvas-area (max-width: 860px) {
+  .edTextHead {
+    padding-inline: 12px;
+  }
+
   .manuscriptStage {
     padding-inline: 12px;
   }
 }
 
 @container canvas-area (max-width: 480px) {
+  .edTextHead {
+    padding: 8px 8px 6px;
+  }
+
   .manuscriptStage {
     padding-inline: 8px;
   }
@@ -410,6 +437,121 @@
   color: var(--q-ink-secondary);
 }
 
+.inlineLineBreak {
+  display: inline;
+  margin-inline-start: 2px;
+  font-family: var(--q-font-mono);
+  font-size: 0.72em;
+  color: var(--q-ink-muted);
+  user-select: none;
+}
+
+/* Exact ED-2 review marks inside reading prose (zero padding/reflow) */
+.edHit {
+  background: var(--q-accent-subtle);
+  color: inherit;
+  border-radius: 2px;
+  box-shadow: inset 0 -1.5px 0 var(--q-accent);
+  cursor: pointer;
+}
+
+.edHitCurrent {
+  background: color-mix(in oklch, var(--q-accent) 26%, transparent);
+  box-shadow: 0 0 0 1.5px var(--q-accent);
+}
+
+.edHitSkipped {
+  background: transparent;
+  box-shadow: inset 0 -1.5px 0 var(--q-border-strong);
+  color: var(--q-ink-secondary);
+}
+
+.msTextareaHost {
+  position: relative;
+}
+
+.msPlainCornerCues {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.msCuePill {
+  border: 1px solid var(--q-border-strong);
+  border-radius: 999px;
+  padding: 1px 6px;
+  background: var(--q-bg-surface);
+  color: var(--q-ink-secondary);
+  font-family: var(--q-font-ui);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease;
+}
+
+.msCuePill:hover:not(:disabled) {
+  border-color: var(--q-accent);
+  color: var(--q-accent);
+}
+
+.msCuePill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.fmtBold {
+  font-weight: 700;
+}
+
+.fmtItalic {
+  font-style: italic;
+}
+
+.msFmtGroupCompact {
+  display: none;
+}
+
+.msFmtDrawer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 4px 2px;
+  border-top: 1px dashed var(--q-border-subtle);
+}
+
+@container manuscript (max-width: 460px) {
+  .msFmtGroupDesktop {
+    display: none;
+  }
+
+  .msFmtGroupCompact {
+    display: inline-flex;
+  }
+}
+
+.msTouchedWarn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+}
+
+.msExitSlot {
+  display: inline-flex;
+  justify-content: flex-end;
+  min-width: 78px;
+}
+
 /* Inline edit bar beneath active block editor */
 .msEditBar {
   display: flex;
@@ -444,22 +586,6 @@
   align-items: center;
   gap: 6px;
   margin-inline-start: auto;
-}
-
-.msMarkupHint {
-  padding: 3px 4px 2px;
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  line-height: 1.45;
-}
-
-.msPlainInlineCue {
-  padding: 3px 4px 2px;
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-  line-height: 1.45;
 }
 
 .msCjkHint {

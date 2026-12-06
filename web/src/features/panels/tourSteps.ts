@@ -259,7 +259,10 @@ export function resolveStep(
       let selectors: string[] = ['[data-testid="view-mode-edit"]'];
       if (inEdit && !removed) {
         body = 'tour.step2.bodyEdit';
-        selectors = ['[data-testid^="save-block-"]', '[data-testid^="block-card-"]'];
+        selectors = [
+          '[data-testid^="save-block-"]:not([aria-disabled="true"]):not(:disabled)',
+          '[data-testid^="block-card-"]',
+        ];
       } else if (removed) {
         body = 'tour.step2.bodyQuotes';
         selectors =

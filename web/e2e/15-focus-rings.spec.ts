@@ -170,8 +170,8 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
 
   await expectUnclippedFocusRing(
     page,
-    imagesDialog.locator('[data-testid^="image-card-"]').first(),
-    'Images filmstrip first card',
+    imagesDialog.locator('[data-testid^="image-rail-card-"]').first(),
+    'Images rail first card',
   );
   await expectUnclippedFocusRing(
     page,
@@ -179,13 +179,14 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
     'Images placement segmented item',
   );
 
-  // Compact viewport: focusing B&W Grayscale switch inside scrolling controls pane keeps outward ring unclipped.
+  // Compact viewport: focusing B&W Grayscale switch inside Tone tab keeps outward ring unclipped.
   await page.setViewportSize({ width: 760, height: 700 });
-  const bwSwitch = imagesDialog.getByRole('switch', { name: 'B&W Grayscale' });
+  await imagesDialog.getByTestId('image-tab-tone').click();
+  const bwSwitch = imagesDialog.getByTestId('image-grayscale-switch');
   const compactSwitchReport = await inspectFocusRing(page, bwSwitch, { center: false });
   expect(
     compactSwitchReport.clipViolations,
-    'compact ImagesDialog B&W switch ring stays unclipped after focus-scroll',
+    'compact IllustrationsDialog B&W switch ring stays unclipped after focus-scroll',
   ).toEqual([]);
   await page.setViewportSize({ width: 1366, height: 768 });
 

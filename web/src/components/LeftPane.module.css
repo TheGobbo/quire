@@ -239,6 +239,10 @@
   text-decoration: line-through;
 }
 
+.treeZeroMatch {
+  color: var(--q-ink-muted);
+}
+
 .treeTrailing {
   display: inline-flex;
   align-items: center;

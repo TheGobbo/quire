@@ -98,6 +98,8 @@
   /* Non-printing guides (fold, trim, margins) follow the accent on paper and on the workbench. */
   --q-guide-nonprint: var(--q-accent);
   --q-guide-nonprint-bench: var(--q-accent);
+  /* Light casing behind dotted/solid crop and DPI guides over arbitrary raster artwork. */
+  --q-figure-casing: rgba(255, 255, 255, 0.7);
 
   /* Typography */
   --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;

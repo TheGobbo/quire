@@ -1,5 +1,6 @@
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
 import {
+  formatByteLimit,
   formatStructuredWarning,
   humanizeWarningText,
   MEMORY_PROFILE_LIMITS,
@@ -10,6 +11,7 @@ import {
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   findFirstLeafNodeId,
+  initialEditToolState,
   slugFile,
   sniffDroppedFileKind,
   structureSlicePatch,
@@ -143,6 +145,8 @@ export function createProjectSlice(
     splitEditorRequest: null,
     exportPreflight: null,
     rightToolPanel: null,
+    editFindBarOpen: false,
+    editTool: initialEditToolState(),
     tutorialConfirmOpen: false,
   });
 
@@ -1057,6 +1061,16 @@ export function createProjectSlice(
       const gen = get().projectGen;
       const ok = await h.runAction(async (client) => {
         const existed = Boolean(get().localAssets?.[category]?.includes(assetId));
+        const maxAssetBytes = get().structure?.bounds?.image?.max_asset_bytes;
+        if (typeof maxAssetBytes === 'number' && file.size > maxAssetBytes) {
+          h.pushToast(
+            'danger',
+            deps.i18n.t('errors.imageTooLarge', {
+              size: formatByteLimit(maxAssetBytes, deps.i18n.t),
+            }),
+          );
+          return false;
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         try {
           await client.registerCraftAsset(category, assetId, file.name, bytes, overwrite);

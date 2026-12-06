@@ -729,7 +729,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
               <span>QScrollCue renders a non-interactive bottom fade while content sits below the fold.</span>
               <span>Line 2: Scroll down inside this container to watch the chevron disappear at the bottom.</span>
               <span>Line 3: Matches surface or subtle surface tokens with pointer-events: none.</span>
-              <span>Line 4: Used in QDialog, ImposeOptionsDialog, BookOptionsDialog, and ImagesDialog.</span>
+              <span>Line 4: Used in QDialog, ImposeOptionsDialog, BookOptionsDialog, and IllustrationsDialog.</span>
               <span>Line 5: Bottom reached.</span>
             </div>
             <QScrollCue visible={canScrollBottom} />

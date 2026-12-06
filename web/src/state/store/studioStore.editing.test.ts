@@ -879,4 +879,73 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     handle.dispose();
   });
+
+  it('prunes stale edit-review skip keys on block edit/delete and clears skips across every review-close transition', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('skips.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // Open Smart Typography review with skips across blocks and chapters.
+    store.getState().setRightToolPanel('smart');
+    store.getState().patchEditTool({
+      skippedKeys: ['1:0:0', '1:2:0', '2:0:0'],
+      skipsResetChapter: null,
+    });
+
+    // Editing block 0 in node 1 drops 1:0:0 (preventing ordinal shift), keeps 1:2:0 & 2:0:0, and records chapter title.
+    await store.getState().editBlock(1, 0, 'Updated paragraph');
+    expect(store.getState().editTool.skippedKeys).toEqual(['1:2:0', '2:0:0']);
+    expect(store.getState().editTool.skipsResetChapter).toBe('Chapter 1');
+    expect(store.getState().editTool.rescanNodeId).toBe(1);
+
+    // Deleting block 1 in node 1 drops shifted block >= 1 (1:2:0) while preserving chapter 2.
+    store.getState().patchEditTool({ skipsResetChapter: null });
+    await store.getState().deleteBlock(1, 1);
+    expect(store.getState().editTool.skippedKeys).toEqual(['2:0:0']);
+    expect(store.getState().editTool.skipsResetChapter).toBe('Chapter 1');
+
+    // Undoing delete_block in node 1 drops stale skips in node 1 while preserving chapter 2.
+    store.getState().patchEditTool({
+      skippedKeys: ['1:0:0', '2:0:0'],
+      skipsResetChapter: null,
+    });
+    vi.mocked(mockClient.undo).mockResolvedValueOnce({
+      reverted_action: 'delete_block',
+      remaining_undo_depth: 1,
+      redo_depth: 1,
+    });
+    await store.getState().undo();
+    expect(store.getState().editTool.skippedKeys).toEqual(['2:0:0']);
+    expect(store.getState().editTool.skipsResetChapter).toBe('Chapter 1');
+
+    // Switching from Smart review to Find review clears skips.
+    store.getState().setRightToolPanel('find');
+    expect(store.getState().editTool.skippedKeys).toEqual([]);
+
+    // Closing review via every close path clears skips consistently.
+    for (const closeAction of [
+      () => store.getState().closeEditReview('close'),
+      () => store.getState().closeEditReview('return_to_quick'),
+      () => store.getState().setRightToolPanel(null),
+      () => store.getState().openQuickFind(),
+      () => store.getState().closeQuickFind(),
+      () => store.getState().setCanvasView('spread'),
+      () => store.getState().setRibbonTab('typeset'),
+    ]) {
+      store.getState().setRightToolPanel('find');
+      store.getState().patchEditTool({ skippedKeys: ['2:0:0'], skipsResetChapter: 'Chapter 2' });
+      closeAction();
+      expect(store.getState().editTool.skippedKeys).toEqual([]);
+      expect(store.getState().editTool.skipsResetChapter).toBeNull();
+    }
+
+    handle.dispose();
+  });
 });

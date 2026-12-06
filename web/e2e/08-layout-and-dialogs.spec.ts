@@ -93,9 +93,11 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(smartPanel).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
 
-    // 4. Pressing Escape with Settings open over Find & Replace closes only Settings.
+    // 4. Pressing Escape with Settings open over Find & Replace closes only Settings; next Escape returns to Quick Find, then closes it.
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
     const findPanel = page.getByTestId('find-replace-dialog');
     await expect(findPanel).toBeVisible();
     await page.getByTestId('btn-settings').click();
@@ -113,6 +115,9 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(findPanel).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(findPanel).toHaveCount(0);
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-find-bar')).toHaveCount(0);
 
     await expect(studio).toHaveAttribute('data-quire-runtime', /browser_wasm|local_native/);
   });
@@ -136,10 +141,13 @@ test.describe('Pass 1 — Layout Invariants, Dialog Geometry & Unsaved-Work Guar
     await expect(page.getByTestId('image-preview-zoom-pill')).toBeVisible();
 
     const inlineBox = await imgDialog.boundingBox();
-    const sliderAlign = await page.getByTestId('image-slider-width').evaluate((thumb) => {
+    const sliderAlign = await page.evaluate(() => {
+      const thumb = document.querySelector<HTMLElement>('[data-testid="image-width-thumb"]');
+      const track = document.querySelector<HTMLElement>('[data-testid="image-width-track"]');
+      if (!thumb || !track) return 999;
       const t = thumb.getBoundingClientRect();
-      const track = thumb.parentElement!.getBoundingClientRect();
-      return Math.abs(t.top + t.height / 2 - (track.top + track.height / 2));
+      const tr = track.getBoundingClientRect();
+      return Math.abs(t.top + t.height / 2 - (tr.top + tr.height / 2));
     });
     expect(sliderAlign).toBeLessThanOrEqual(2);
 
@@ -559,25 +567,36 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
-    // Page Design (hybrid): Close, Escape, and the header dismiss all ask; Apply text enables only when dirty.
+    // Book Pages (live commit-on-blur): subtitle saves on blur/close with no dirty guard and returns to Book Options.
     await page.getByTestId('ribbon-tab-typeset').click();
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await page.getByTestId('book-options-customize-pages').click();
     const pageDesign = page.getByTestId('page-design-dialog');
     await expect(pageDesign).toBeVisible();
-    await expect(page.getByTestId('page-design-save-text')).toBeDisabled();
     const subtitle = page.getByTestId('page-design-subtitle-input');
     const savedSubtitle = await subtitle.inputValue();
-    await subtitle.fill('Draft Subtitle');
-    await expect(page.getByTestId('page-design-save-text')).toBeEnabled();
+    await subtitle.fill('Committed Subtitle');
     await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
-    await expectGuardKeeps(page, pageDesign, subtitle, 'Draft Subtitle');
-    await subtitle.focus();
-    await page.keyboard.press('Escape');
-    await expect(pageDesign.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await expect(pageDesign).toBeHidden();
+    await expect(bookOptions).toBeVisible();
+    await page.getByTestId('book-options-customize-pages').click();
+    await expect(subtitle).toHaveValue('Committed Subtitle');
+    await subtitle.fill(savedSubtitle);
+    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(pageDesign).toBeHidden();
+    await expect(bookOptions).toBeVisible();
 
-    // The guard bar reads and fits in Light and Dark at desktop and compact sizes.
+    // Fonts & Ornaments: a typed craft ID asks on Escape; guard bar stays clean in Light/Dark across viewports.
+    await page.getByTestId('book-options-open-assets').click();
+    const assets = page.getByTestId('assets-dialog');
+    await expect(assets).toBeVisible();
+    await page.getByTestId('assets-craft-id').fill('draft-fleuron');
+    await page.keyboard.press('Escape');
+    await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
+    await page.keyboard.press('Escape');
+    await expect(assets.getByTestId('dialog-dirty-guard')).toBeVisible();
+
     await page.emulateMedia({ reducedMotion: 'reduce' });
     for (const theme of ['light', 'dark'] as const) {
       await page.evaluate((t) => {
@@ -604,25 +623,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.setViewportSize({ width: 1366, height: 860 });
 
     await page.keyboard.press('Escape');
-    await expect(pageDesign.getByTestId('dialog-dirty-guard')).toBeHidden();
-    await expect(pageDesign).toBeVisible();
-    await dismissButton(pageDesign).click();
-    await discardFromGuard(pageDesign);
-    await expect(bookOptions).toBeVisible();
-    await page.getByTestId('book-options-customize-pages').click();
-    await expect(subtitle).toHaveValue(savedSubtitle);
-    await pageDesign.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(pageDesign).toBeHidden();
-    await expect(bookOptions).toBeVisible();
-
-    // Fonts & Ornaments: a typed craft ID asks on Escape; Discard clears it and returns to Book Options.
-    await page.getByTestId('book-options-open-assets').click();
-    const assets = page.getByTestId('assets-dialog');
-    await expect(assets).toBeVisible();
-    await page.getByTestId('assets-craft-id').fill('draft-fleuron');
-    await page.keyboard.press('Escape');
-    await expectGuardKeeps(page, assets, page.getByTestId('assets-craft-id'), 'draft-fleuron');
-    await page.keyboard.press('Escape');
+    await expect(assets.getByTestId('dialog-dirty-guard')).toBeHidden();
+    await dismissButton(assets).click();
     await discardFromGuard(assets);
     await expect(bookOptions).toBeVisible();
     await page.getByTestId('book-options-open-assets').click();
@@ -633,21 +635,20 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await bookOptions.getByRole('button', { name: 'Close' }).click();
     await expect(bookOptions).toBeHidden();
 
-    // Illustrations: a caption draft asks on Close and on Escape.
+    // Illustrations (live commit-on-blur): caption commits cleanly on close with no dirty guard.
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-open-images').click();
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
     const caption = page.getByTestId('image-caption-input');
     const savedCaption = await caption.inputValue();
-    await caption.fill('Draft caption');
-    await images.getByRole('button', { name: 'Close Illustrations' }).click();
-    await expectGuardKeeps(page, images, caption, 'Draft caption');
-    await page.keyboard.press('Escape');
-    await discardFromGuard(images);
+    await caption.fill('Committed caption');
+    await images.getByRole('button', { name: 'Close' }).click();
+    await expect(images).toBeHidden();
     await page.getByTestId('ribbon-open-images').click();
-    await expect(caption).toHaveValue(savedCaption);
-    await images.getByRole('button', { name: 'Close Illustrations' }).click();
+    await expect(caption).toHaveValue('Committed caption');
+    await caption.fill(savedCaption);
+    await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
     // Impose Options (hybrid): a custom signatures draft asks on Close and on a backdrop press.
@@ -774,11 +775,9 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(pageDesign).toBeVisible();
     await expect(bookOptions).toBeHidden();
 
-    // Switching slots keeps the way back.
-    await page.getByTestId('page-design-slot-select').click();
-    await page.getByRole('option', { name: 'End-of-Book Page' }).click();
-    await page.getByTestId('page-design-slot-select').click();
-    await page.getByRole('option', { name: 'Title Page' }).click();
+    // Switching pages in the Book Pages rail keeps the way back.
+    await page.getByTestId('book-pages-card-end').click();
+    await page.getByTestId('book-pages-card-title').click();
     await page.keyboard.press('Escape');
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeVisible();
@@ -873,8 +872,16 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
     await expectZeroContrast('illustrations studio');
-    await images.getByRole('button', { name: 'Close Illustrations' }).click();
+    await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
+
+    // 4b. Book Pages dialog.
+    await page.getByTestId('ribbon-book-pages').click();
+    const bookPages = page.getByTestId('page-design-dialog');
+    await expect(bookPages).toBeVisible();
+    await expectZeroContrast('book pages dialog');
+    await bookPages.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(bookPages).toBeHidden();
 
     // 5. Impose Options dialog.
     await page.getByTestId('ribbon-tab-impose').click();

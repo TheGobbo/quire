@@ -631,7 +631,8 @@
   color: var(--q-ink-on-accent);
 }
 
-.checkboxRoot[data-checked] {
+.checkboxRoot[data-checked],
+.checkboxRoot[data-indeterminate] {
   background: var(--q-accent-fill);
   border-color: var(--q-accent-fill);
 }
@@ -2125,7 +2126,17 @@
   pointer-events: none;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.previewCornerSlot {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .previewCornerBottom {

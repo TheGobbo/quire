@@ -14,7 +14,45 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
-import type { CachedVolumeCompile, StorageLike } from './types';
+import type { CachedVolumeCompile, EditToolState, StorageLike } from './types';
+import type { SmartRule } from '@/client/types';
+
+export const ALL_SMART_RULES: readonly SmartRule[] = [
+  'double_quotes',
+  'single_quotes',
+  'dashes',
+  'ellipsis',
+  'primes',
+  'hebrew',
+  'spaces',
+];
+
+export function initialEditToolState(): EditToolState {
+  return {
+    findQuery: '',
+    replaceText: '',
+    caseSensitive: true,
+    wholeWord: false,
+    includeTitles: false,
+    currentChapterOnly: false,
+    enabledRules: [...ALL_SMART_RULES],
+    activeRuleFilter: 'all',
+    skippedKeys: [],
+    skipsResetChapter: null,
+    currentOccurrenceKey: null,
+    nodeMatchCounts: {},
+    activeChapterMarks: {},
+    smartByRule: {},
+    smartRuleExamples: {},
+    findTotalCount: null,
+    findScannedQuery: '',
+    findScannedReplacement: '',
+    scanPending: false,
+    rescanToken: 0,
+    rescanNodeId: null,
+    leftPaneAutoOpened: false,
+  };
+}
 
 /** Bundled public-domain 1906 tutorial book (Oscar Wilde / Wallace Goldsmith, Project Gutenberg #14522). */
 export const TUTORIAL_BOOK_URL = '/samples/canterville-ghost.epub';
@@ -527,6 +565,9 @@ export function applyOptimisticTypography(
       ...patch.end_page_framing,
     };
   }
+  if (patch.added_pages !== undefined) {
+    nextLayout.added_pages = patch.added_pages;
+  }
   if (patch.drop_cap !== undefined) nextLayout.drop_cap = patch.drop_cap;
   if (patch.clear_chapter_overrides) {
     nextLayout.chapter_overrides = {};
@@ -657,6 +698,7 @@ const STRUCTURE_AFFECTING_TYPO_KEYS = new Set<keyof TypographyPatch>([
   'chapter_top_space_mm',
   'include_title_page',
   'include_end_page',
+  'added_pages',
   'include_toc',
   'toc',
   'title',

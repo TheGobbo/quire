@@ -1,4 +1,5 @@
-import { Image as ImageIcon, Quote, Replace } from '@/ui/icons';
+import { Image as ImageIcon, PageFrame, Quote, Replace } from '@/ui/icons';
+import { resolveDefaultBookPagesTarget } from '@/features/bookPages';
 import { filterImagesForVolume } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -10,16 +11,36 @@ export function EditTab() {
     structure,
     activeVolumeId,
     images,
+    canvasView,
+    activeSpreadPage,
+    diagnostics,
+    selectedNodeId,
+    canTypeset,
+    editFindBarOpen,
     rightToolPanel,
     setRightToolPanel,
+    openQuickFind,
+    closeQuickFind,
+    closeEditReview,
     setImagesModalOpen,
+    setPageDesignTarget,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
     images: s.images,
+    canvasView: s.canvasView,
+    activeSpreadPage: s.activeSpreadPage,
+    diagnostics: s.diagnostics,
+    selectedNodeId: s.selectedNodeId,
+    canTypeset: s.capabilities.can_typeset,
+    editFindBarOpen: s.editFindBarOpen,
     rightToolPanel: s.rightToolPanel,
     setRightToolPanel: s.setRightToolPanel,
+    openQuickFind: s.openQuickFind,
+    closeQuickFind: s.closeQuickFind,
+    closeEditReview: s.closeEditReview,
     setImagesModalOpen: s.setImagesModalOpen,
+    setPageDesignTarget: s.setPageDesignTarget,
   }));
 
   const hasProject = Boolean(structure);
@@ -29,6 +50,19 @@ export function EditTab() {
   const scopedImages = filterImagesForVolume(images, activeNodeIds);
   const lowDpiCount = scopedImages.filter((i) => i.severity !== 'ok' && i.placement !== 'hidden').length;
   const lowDpiText = lowDpiCount > 0 ? tp('images.lowDpiCount', lowDpiCount) : '';
+  const findActive = editFindBarOpen || rightToolPanel === 'find';
+
+  const openBookPages = () => {
+    setPageDesignTarget(
+      resolveDefaultBookPagesTarget({
+        canvasView,
+        activeSpreadPage,
+        diagnostics,
+        selectedNodeId,
+        tree: structure?.tree,
+      }),
+    );
+  };
 
   return (
     <QToolbar
@@ -42,11 +76,18 @@ export function EditTab() {
           variant="ribbon"
           icon={<Replace size={17} />}
           title={t('tip.findReplace')}
-          active={rightToolPanel === 'find'}
-          pressed={rightToolPanel === 'find'}
+          active={findActive}
+          pressed={findActive}
           disabled={!hasProject}
           testId="ribbon-find-replace"
-          onClick={() => setRightToolPanel(rightToolPanel === 'find' ? null : 'find')}
+          onClick={() => {
+            if (findActive) {
+              closeQuickFind();
+              closeEditReview('close');
+            } else {
+              openQuickFind();
+            }
+          }}
         >
           {t('edit.findReplace')}
         </QButton>
@@ -58,7 +99,13 @@ export function EditTab() {
           pressed={rightToolPanel === 'smart'}
           disabled={!hasProject}
           testId="ribbon-smart-typography"
-          onClick={() => setRightToolPanel(rightToolPanel === 'smart' ? null : 'smart')}
+          onClick={() => {
+            if (rightToolPanel === 'smart') {
+              closeEditReview('close');
+            } else {
+              setRightToolPanel('smart');
+            }
+          }}
         >
           {t('edit.smartTypography')}
         </QButton>
@@ -84,6 +131,16 @@ export function EditTab() {
           onClick={() => setImagesModalOpen(true)}
         >
           {t('edit.openIllustrations')}
+        </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<PageFrame size={17} />}
+          title={t('tip.bookPages')}
+          disabled={!hasProject || !canTypeset}
+          testId="ribbon-book-pages"
+          onClick={openBookPages}
+        >
+          {t('pageDesign.dialogTitle')}
         </QButton>
       </QToolbarGroup>
     </QToolbar>

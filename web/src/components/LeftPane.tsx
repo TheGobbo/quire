@@ -1,6 +1,7 @@
 import { Book, ChevronRight, Eye, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
+import { EditRulesPane } from '@/features/editReview';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
 import { pageRefFormatter, useI18n } from '@/i18n';
@@ -260,6 +261,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     leftPaneTab,
     activeVolumeId,
     projectGen,
+    rightToolPanel,
     setLeftPaneTab,
     setActiveSpreadPage,
     setActiveSheetIndex,
@@ -274,6 +276,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,
     projectGen: s.projectGen,
+    rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
     setActiveSpreadPage: s.setActiveSpreadPage,
     setActiveSheetIndex: s.setActiveSheetIndex,
@@ -459,6 +462,8 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
         </div>
       </div>
 
+      {structure && rightToolPanel !== null && <EditRulesPane mode={rightToolPanel} />}
+
       <div className={styles.leftPaneScroll}>
         {!structure ? (
           <div style={{ padding: 14, fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
@@ -539,6 +544,9 @@ function ChaptersView({
   const {
     activeVolumeId,
     selectedNodeId,
+    editFindBarOpen,
+    rightToolPanel,
+    nodeMatchCounts,
     selectNode,
     selectVolume,
     toggleNodeExcluded,
@@ -547,12 +555,17 @@ function ChaptersView({
   } = useStudioShallow((s) => ({
     activeVolumeId: s.activeVolumeId,
     selectedNodeId: s.selectedNodeId,
+    editFindBarOpen: s.editFindBarOpen,
+    rightToolPanel: s.rightToolPanel,
+    nodeMatchCounts: s.editTool.nodeMatchCounts,
     selectNode: s.selectNode,
     selectVolume: s.selectVolume,
     toggleNodeExcluded: s.toggleNodeExcluded,
     loadMoreTreeNodes: s.loadMoreTreeNodes,
     loadAllTreeNodes: s.loadAllTreeNodes,
   }));
+  const showMatchBadges = editFindBarOpen || rightToolPanel !== null;
+  const hasAnyMatchCounts = showMatchBadges && Object.keys(nodeMatchCounts).length > 0;
   const { shelves, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
     folders;
 
@@ -624,6 +637,8 @@ function ChaptersView({
       active={selectedNodeId === node.id && !opts.cont}
       boilerplate={boilerplateIds.has(node.id)}
       pending={pendingExclude.includes(node.id)}
+      matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
+      muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
       onToggleExclude={toggleExcluded}
     >
       {opts.children}
@@ -870,6 +885,8 @@ interface ChapterRowProps {
   active: boolean;
   boilerplate: boolean;
   pending: boolean;
+  matchCount: number | null;
+  muteZeroMatch: boolean;
   onToggleExclude: (nodeId: number) => Promise<void>;
   children?: ReactNode;
 }
@@ -888,6 +905,8 @@ const ChapterRow = memo(function ChapterRow({
   active,
   boilerplate,
   pending,
+  matchCount,
+  muteZeroMatch,
   onToggleExclude,
   children,
 }: ChapterRowProps) {
@@ -926,11 +945,17 @@ const ChapterRow = memo(function ChapterRow({
             </>
           )}
           <span className="q-sr-only"> · </span>
-          <span
-            className={`${styles.nodeMeta} ${styles.treeWords} ${excluded ? styles.nodeMetaExcluded : ''}`}
-          >
-            {formatNumber(words, 0)}
-          </span>
+          {matchCount !== null && matchCount > 0 ? (
+            <QBadge tone="accent" testId={`tree-match-badge-${node.id}`}>
+              {formatNumber(matchCount, 0)}
+            </QBadge>
+          ) : (
+            <span
+              className={`${styles.nodeMeta} ${styles.treeWords} ${excluded ? styles.nodeMetaExcluded : ''} ${muteZeroMatch ? styles.treeZeroMatch : ''}`}
+            >
+              {formatNumber(words, 0)}
+            </span>
+          )}
           {!isContainer && (
             <button
               type="button"

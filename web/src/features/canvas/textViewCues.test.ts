@@ -3,19 +3,20 @@ import type { ChapterView, StructuredWarning } from '@/client/types';
 import {
   chapterHasCjk,
   findRichInlineKinds,
+  findTouchedPlainSpans,
   hasCjkMissingGlyphWarning,
   shouldShowBrowserCjkHint,
 } from './textViewCues';
 
 describe('findRichInlineKinds', () => {
-  it('detects footnotes, ruby, and line breaks including nested spans', () => {
-    expect(findRichInlineKinds(null)).toEqual({ footnote: false, ruby: false, lineBreak: false });
+  it('counts footnotes, ruby, and line breaks including nested spans', () => {
+    expect(findRichInlineKinds(null)).toEqual({ footnote: 0, ruby: 0, lineBreak: 0 });
     expect(
       findRichInlineKinds([
         { type: 'text', data: 'Hello ' },
         { type: 'strong', data: [{ type: 'emphasis', data: [{ type: 'text', data: 'world' }] }] },
       ]),
-    ).toEqual({ footnote: false, ruby: false, lineBreak: false });
+    ).toEqual({ footnote: 0, ruby: 0, lineBreak: 0 });
 
     expect(
       findRichInlineKinds([
@@ -23,11 +24,27 @@ describe('findRichInlineKinds', () => {
         { type: 'emphasis', data: [{ type: 'ruby', data: { base: '漢字', annotation: 'かんじ' } }] },
         { type: 'footnote', data: [{ type: 'text', data: 'Note' }] },
       ]),
-    ).toEqual({ footnote: true, ruby: true, lineBreak: true });
+    ).toEqual({ footnote: 1, ruby: 1, lineBreak: 1 });
 
     expect(
-      findRichInlineKinds([{ type: 'footnote', data: [{ type: 'line_break' }] }]),
-    ).toEqual({ footnote: true, ruby: false, lineBreak: true });
+      findRichInlineKinds([
+        { type: 'footnote', data: [{ type: 'line_break' }] },
+        { type: 'footnote', data: [{ type: 'text', data: 'Second' }] },
+      ]),
+    ).toEqual({ footnote: 2, ruby: 0, lineBreak: 1 });
+  });
+});
+
+describe('findTouchedPlainSpans', () => {
+  it('detects overlapped ED-7 spans in UTF-16 coordinates and ignores untouched edits', () => {
+    const spans = [
+      { kind: 'ruby' as const, start: 6, end: 8, annotation: 'かんじ' },
+      { kind: 'footnote' as const, start: 12, end: 12 },
+    ];
+    expect(findTouchedPlainSpans('Hello 漢字 end.', 'Hello 漢字 end.', spans)).toEqual([]);
+    expect(findTouchedPlainSpans('Hello 漢字 end.', 'Hi 漢字 end.', spans)).toEqual([]);
+    expect(findTouchedPlainSpans('Hello 漢字 end.', 'Hello X end.', spans)).toEqual([spans[0]]);
+    expect(findTouchedPlainSpans('Hello 漢字 end.', 'Hello 漢字 end!', spans)).toEqual([spans[1]]);
   });
 });
 

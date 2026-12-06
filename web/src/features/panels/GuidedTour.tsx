@@ -894,7 +894,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
       if (e.key !== 'Escape') return;
       if (
         document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="left-pane-drawer"]',
+          '[role="dialog"], [role="alertdialog"], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="quick-find-bar"], [data-testid="left-pane-drawer"]',
         )
       ) {
         return;

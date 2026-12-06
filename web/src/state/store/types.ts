@@ -2,6 +2,8 @@ import type { ProblemEntry } from '@/client/diagnosticReport';
 import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
+  AssetBatchApplyReport,
+  AssetBatchStageReport,
   BookDiagnostics,
   BookshelfEntry,
   BootProgress,
@@ -23,8 +25,11 @@ import type {
   QuireClient,
   ReplaceReport,
   ReplaceTextOptions,
+  RuleSamplePair,
   RuntimeInfo,
+  SmartRule,
   SmartTypographyOptions,
+  StagedBatchFilePayload,
   StructureReport,
   TextFormat,
   TypographyCleanReport,
@@ -52,12 +57,72 @@ export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
 }
 
-/** `returnToBookOptions` reopens Book Options when Page Design closes. */
+/** `returnToBookOptions` reopens Book Options when Book Pages closes. */
 export type PageDesignTarget = (
   | { kind: 'title_page' }
   | { kind: 'divider_page'; nodeId: number; title: string }
+  | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
 ) & { returnToBookOptions?: boolean };
+
+export interface EditTextMark {
+  /** Stable occurrence key (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`). */
+  key: string;
+  nodeId: number;
+  blockIndex: number;
+  ordinal: number;
+  leaf?: readonly number[];
+  start: number;
+  end: number;
+  plainStart?: number | null;
+  plainEnd?: number | null;
+  skipped: boolean;
+  current: boolean;
+}
+
+export interface EditToolState {
+  findQuery: string;
+  replaceText: string;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  includeTitles: boolean;
+  currentChapterOnly: boolean;
+  /** Rules currently enabled for Smart Typography (all 7 enabled by default). */
+  enabledRules: SmartRule[];
+  /** Active rule filter in Smart Typography review (`'all'` or a specific rule). */
+  activeRuleFilter: SmartRule | 'all';
+  /** Skipped occurrence keys (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`) for the active scan. */
+  skippedKeys: string[];
+  /** Chapter title announced when a rescan had to drop stale skips after an edit/apply. */
+  skipsResetChapter: string | null;
+  /** Currently highlighted occurrence key synced between list, find bar, and Text view marks. */
+  currentOccurrenceKey: string | null;
+  /** Match counts per node ID (including `ED-12` container sums) shown as badges in LeftPane. */
+  nodeMatchCounts: Record<number, number>;
+  /** Exact `ED-2` marks for the active chapter keyed by block index. */
+  activeChapterMarks: Record<number, EditTextMark[]>;
+  /** `by_rule` counts from the latest Smart Typography dry run. */
+  smartByRule: Partial<Record<SmartRule, number>>;
+  /** First example pair per rule (`ED-11`) from the latest Smart Typography dry run. */
+  smartRuleExamples: Partial<Record<SmartRule, RuleSamplePair>>;
+  /** Total matched changes for the latest Find & Replace scan (for rule card preview). */
+  findTotalCount: number | null;
+  /** Last scanned Find query/replacement (so the rule row never disagrees with its count). */
+  findScannedQuery: string;
+  findScannedReplacement: string;
+  /** Whether a scan is currently in flight (keeps rule row `aria-busy`). */
+  scanPending: boolean;
+  /** Monotonic token bumped by manual Rescan or after block edits/undo/redo. */
+  rescanToken: number;
+  /** Node ID for targeted per-node automatic rescan, or `null` for full-scope rescan. */
+  rescanNodeId: number | null;
+  /** Whether opening a review auto-opened a previously closed LeftPane. */
+  leftPaneAutoOpened: boolean;
+}
+
+export type ApplyBookAssetBatchResult =
+  | { ok: true; report: AssetBatchApplyReport }
+  | { ok: false; code?: string };
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
@@ -179,6 +244,8 @@ export interface StudioState {
   signaturesReturnToImposeOptions: boolean;
   pageDesignTarget: PageDesignTarget | null;
   rightToolPanel: RightToolPanel;
+  editFindBarOpen: boolean;
+  editTool: EditToolState;
   commandPaletteOpen: boolean;
   spotlight: SpotlightTarget | null;
   exportPreflight: ExportPreflightState | null;
@@ -340,6 +407,11 @@ export interface StudioActions {
     opts?: { skipReturnToBookOptions?: boolean },
   ) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
+  openQuickFind: () => void;
+  closeQuickFind: () => void;
+  closeEditReview: (mode?: 'close' | 'return_to_quick') => void;
+  patchEditTool: (patch: Partial<EditToolState>) => void;
+  triggerEditToolRescan: (nodeId?: number | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   noteCommandPaletteSearch: () => void;
   pulseSpotlight: (selector: string, label?: string) => void;
@@ -453,6 +525,15 @@ export interface StudioActions {
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;
+  stageBookAssetBatchZip: (file: File) => Promise<AssetBatchStageReport | null>;
+  stageBookAssetBatchFiles: (
+    files: StagedBatchFilePayload[],
+  ) => Promise<AssetBatchStageReport | null>;
+  applyBookAssetBatch: (
+    batchId: string,
+    opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+  ) => Promise<ApplyBookAssetBatchResult>;
+  discardBookAssetBatch: (batchId?: string) => Promise<boolean>;
   downloadBookAsset: (assetId: string) => Promise<void>;
   downloadAllBookAssetsZip: () => Promise<void>;
   showImageInView: (

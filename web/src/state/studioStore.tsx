@@ -49,7 +49,7 @@ export {
   type StudioStoreHandle,
 };
 
-const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
+export const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
 
 /** Browser-only side effects isolated here so StudioProvider itself never re-renders children. */
 function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {

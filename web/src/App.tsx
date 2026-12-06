@@ -3,21 +3,21 @@ import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { BookPagesDialog } from '@/features/bookPages';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { ImposedSheetView } from '@/features/canvas/ImposedSheetView';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
+import { EditReviewPanel } from '@/features/editReview';
+import { IllustrationsDialog } from '@/features/illustrations';
 import { CraftInspectorDock } from '@/features/inspector';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
 import { CommandPalette } from '@/features/panels/CommandPalette';
 import { DownloadView } from '@/features/panels/DownloadView';
-import { EditToolPanel } from '@/features/panels/EditToolPanel';
 import { ExportPreflightDialog } from '@/features/panels/ExportPreflightDialog';
-import { ImagesDialog } from '@/features/panels/ImagesDialog';
-import { PageDesignDialog } from '@/features/panels/PageDesignDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
 import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
 import { SplitBooksDialog } from '@/features/splits';
@@ -174,34 +174,72 @@ function ReplaceBookConfirmDialog() {
   );
 }
 
-/** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit tools, and busy card. */
+/** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
 function CanvasArea() {
-  const { canvasView, canEditText } = useStudioShallow((s) => ({
+  const { t } = useI18n();
+  const { canvasView, canEditText, rightToolPanel } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
+    rightToolPanel: s.rightToolPanel,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
+  const isCompactReview = useMediaQuery('(max-width: 720px)');
+  const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
+
+  const canvasColumn = (
+    <div className={styles.canvasColumn} data-testid="canvas-area">
+      {canvasView !== 'edit' && <OversizeGuidance />}
+      {canvasView !== 'edit' && <MissingGlyphBanner />}
+      {canvasView === 'edit' && canEditText ? (
+        <TextEditView
+          dismissedCjkHintKey={dismissedCjkHintKey}
+          onDismissCjkHint={setDismissedCjkHintKey}
+        />
+      ) : canvasView === 'imposed' ? (
+        <ImposedSheetView />
+      ) : (
+        <SpreadView />
+      )}
+      <BusyOverlay />
+    </div>
+  );
+
   return (
     <div className={styles.canvasHost}>
-      <div className={styles.canvasRow}>
-        <div className={styles.canvasColumn} data-testid="canvas-area">
-          {canvasView !== 'edit' && <OversizeGuidance />}
-          {canvasView !== 'edit' && <MissingGlyphBanner />}
-          {canvasView === 'edit' && canEditText ? (
-            <TextEditView
-              dismissedCjkHintKey={dismissedCjkHintKey}
-              onDismissCjkHint={setDismissedCjkHintKey}
-            />
-          ) : canvasView === 'imposed' ? (
-            <ImposedSheetView />
-          ) : (
-            <SpreadView />
-          )}
-          <BusyOverlay />
-        </div>
-        {canEditText && <EditToolPanel />}
-        <CraftInspectorDock />
-      </div>
+      <QSplitPane
+        orientation={isCompactReview ? 'vertical' : 'horizontal'}
+        autoSaveId={showEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
+        className={styles.mainSplit}
+      >
+        {showEditReview && (
+          <QSplitPanel
+            key="edit-review-pane"
+            id="edit-review-pane"
+            defaultSize={isCompactReview ? 54 : 42}
+            minSize={isCompactReview ? '200px' : '260px'}
+            maxSize={isCompactReview ? 75 : 64}
+          >
+            <EditReviewPanel showInlineRules={isCompactReview} />
+          </QSplitPanel>
+        )}
+        {showEditReview && (
+          <QSplitHandle
+            key="edit-review-handle"
+            orientation={isCompactReview ? 'vertical' : 'horizontal'}
+            ariaLabel={t('edit.resizeReview')}
+          />
+        )}
+        <QSplitPanel
+          key="edit-text-pane"
+          id="edit-text-pane"
+          minSize={showEditReview ? (isCompactReview ? '180px' : '260px') : undefined}
+        >
+          <div className={styles.canvasRow}>
+            {canvasColumn}
+            {!showEditReview && <CraftInspectorDock />}
+          </div>
+        </QSplitPanel>
+      </QSplitPane>
     </div>
   );
 }
@@ -321,8 +359,8 @@ function StudioOverlays() {
 
   return (
     <>
-      {imagesModalOpen && <ImagesDialog />}
-      {pageDesignOpen && <PageDesignDialog />}
+      {imagesModalOpen && <IllustrationsDialog />}
+      {pageDesignOpen && <BookPagesDialog />}
       {bookshelfOpen && <BookshelfDialog />}
       {assetsOpen && <AssetsDialog />}
       {settingsOpen && <SettingsDialog />}

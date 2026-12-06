@@ -251,6 +251,7 @@ export const Maximize = makeIcon(
     <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
   </>,
 );
+export const Minus = makeIcon(<path d="M5 12h14" />);
 export const Moon = makeIcon(<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />);
 export const MoveHorizontal = makeIcon(
   <>

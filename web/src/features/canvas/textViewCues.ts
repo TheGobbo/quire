@@ -1,32 +1,74 @@
-import type { ChapterView, Inline, RuntimeMode, StructuredWarning } from '@/client/types';
+import type {
+  ChapterView,
+  Inline,
+  PlainInlineSpan,
+  RuntimeMode,
+  StructuredWarning,
+} from '@/client/types';
 
-export interface RichInlineKinds {
-  footnote: boolean;
-  ruby: boolean;
-  lineBreak: boolean;
+export interface RichInlineCounts {
+  footnote: number;
+  ruby: number;
+  lineBreak: number;
 }
 
-/** Walks an `Inline[]` AST recursively and flags structures hidden or collapsed in Plain mode. */
-export function findRichInlineKinds(inlines?: readonly Inline[] | null): RichInlineKinds {
-  const found: RichInlineKinds = { footnote: false, ruby: false, lineBreak: false };
-  if (!inlines || inlines.length === 0) return found;
+/** Walks an `Inline[]` AST recursively and counts structures hidden or collapsed in Plain mode. */
+export function findRichInlineKinds(inlines?: readonly Inline[] | null): RichInlineCounts {
+  const counts: RichInlineCounts = { footnote: 0, ruby: 0, lineBreak: 0 };
+  if (!inlines || inlines.length === 0) return counts;
   const walk = (nodes: readonly Inline[]) => {
     for (const node of nodes) {
       if (node.type === 'footnote') {
-        found.footnote = true;
+        counts.footnote += 1;
         walk(node.data);
       } else if (node.type === 'ruby') {
-        found.ruby = true;
+        counts.ruby += 1;
       } else if (node.type === 'line_break') {
-        found.lineBreak = true;
+        counts.lineBreak += 1;
       } else if (node.type === 'strong' || node.type === 'emphasis') {
         walk(node.data);
       }
-      if (found.footnote && found.ruby && found.lineBreak) return;
     }
   };
   walk(inlines);
-  return found;
+  return counts;
+}
+
+/**
+ * Compares `baseline` and `draft` via common prefix/suffix (UTF-16 code units) and returns
+ * any `ED-7` `PlainInlineSpan` overlapped by the changed range.
+ */
+export function findTouchedPlainSpans(
+  baseline: string,
+  draft: string,
+  plainSpans?: readonly PlainInlineSpan[] | null,
+): PlainInlineSpan[] {
+  if (!plainSpans || plainSpans.length === 0 || baseline === draft) return [];
+  const baseLen = baseline.length;
+  const draftLen = draft.length;
+  let prefix = 0;
+  const minLen = Math.min(baseLen, draftLen);
+  while (prefix < minLen && baseline.charCodeAt(prefix) === draft.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    baseline.charCodeAt(baseLen - 1 - suffix) === draft.charCodeAt(draftLen - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  const editStart = prefix;
+  const editEnd = baseLen - suffix;
+  return plainSpans.filter((span) => {
+    // Point spans (e.g. zero-length footnote anchor) are touched when strictly inside the replaced range,
+    // or at the exact insertion point if text was inserted/deleted at that anchor.
+    if (span.start === span.end) {
+      return editStart <= span.start && span.start <= editEnd && (editStart < editEnd || span.start === editStart);
+    }
+    // Non-empty spans (e.g. ruby base text or line-break space) are touched on any overlap.
+    return editStart < span.end && editEnd > span.start;
+  });
 }
 
 /** Matches Han ideographs (BMP + Ext-A + Compatibility + Ext-B..F), Kana, and Hangul syllables. */

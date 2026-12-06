@@ -81,6 +81,8 @@ export interface QPreviewStageProps<TView extends string = string> {
   pendingLabel?: string;
   /** Corner inside the stage where the delayed spinner renders. */
   spinnerCorner?: 'top-end' | 'bottom-end';
+  /** Optional status chip rendered beside the reserved corner spinner slot (e.g. "Not printed"). */
+  cornerExtra?: React.ReactNode;
   /** Optional reserved status/reason/warning slot under the stage so layout never jumps. */
   reasonSlot?: React.ReactNode;
   /** Hide the stage body (e.g. collapsed preview on compact phones). */
@@ -110,6 +112,7 @@ export function QPreviewStage<TView extends string = string>({
   pending = false,
   pendingLabel,
   spinnerCorner = 'top-end',
+  cornerExtra,
   reasonSlot,
   collapsed = false,
   agentWatch = true,
@@ -165,18 +168,21 @@ export function QPreviewStage<TView extends string = string>({
             className={`${styles.previewCorner} ${
               spinnerCorner === 'bottom-end' ? styles.previewCornerBottom : ''
             }`}
-            aria-hidden={!showSpinner ? 'true' : undefined}
+            aria-hidden={!showSpinner && !cornerExtra ? 'true' : undefined}
           >
-            {showSpinner && (
-              <span
-                className={styles.previewSpinnerChip}
-                role="status"
-                aria-label={pendingLabel}
-                data-testid="preview-pending-spinner"
-              >
-                <span className={styles.previewSpinner} aria-hidden="true" />
-              </span>
-            )}
+            <span className={styles.previewCornerSlot}>
+              {showSpinner && (
+                <span
+                  className={styles.previewSpinnerChip}
+                  role="status"
+                  aria-label={pendingLabel}
+                  data-testid="preview-pending-spinner"
+                >
+                  <span className={styles.previewSpinner} aria-hidden="true" />
+                </span>
+              )}
+            </span>
+            {cornerExtra}
           </div>
         </div>
       )}

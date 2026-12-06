@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import type { ImageDiagnostic } from '@/client/types';
+import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import {
+  computeBoundaryRect,
+  computeCropRect,
+  cropPixelDimensions,
+  imageResetDefaults,
+  isImageModified,
+  resizeCropFromHandle,
+  type ImageSpecValues,
+} from './illustrationsModel';
+
+const sampleDiag: ImageDiagnostic = {
+  role: 'illustration',
+  asset_id: 'fig-1.png',
+  mime: 'image/png',
+  size_bytes: 120_000,
+  width_px: 1200,
+  height_px: 900,
+  placement: 'inline',
+  grayscale: false,
+  contrast: 1,
+  brightness: 0,
+  width_percent: 85,
+  cap_to_natural_size: true,
+  rotation: 'deg0',
+  alignment: 'center',
+  plate_fit: 'margins',
+  zoom: 1,
+  offset_x: 0,
+  offset_y: 0,
+  effective_dpi: 240,
+  effective_width_percent: 85,
+  severity: 'ok',
+  limits: {
+    dpi_marks: [
+      { dpi: 200, width_pct: 80, zoom: 1.5, severity_below: 'low', is_cap: false },
+      { dpi: 150, width_pct: 100, zoom: 2.0, severity_below: 'critical', is_cap: true },
+    ],
+    column_width_mm: 116,
+    width_pct_page_height: 100,
+    width_pct_minimum: 9,
+    min_width_mm: 10,
+    held_by: 'none',
+    visible_px: 1200,
+  },
+};
+
+const defaultValues: ImageSpecValues = {
+  placement: 'inline',
+  grayscale: false,
+  contrast: 1,
+  brightness: 0,
+  widthPercent: 85,
+  capToNaturalSize: true,
+  rotation: 'deg0',
+  alignment: 'center',
+  plateFit: 'margins',
+  zoom: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
+describe('illustrationsModel', () => {
+  it('computes crop frame and pixel dimensions from uniform zoom and offset', () => {
+    const full = computeCropRect({
+      placement: 'inline',
+      plateFit: 'margins',
+      rotation: 'deg0',
+      srcW: 1200,
+      srcH: 900,
+      frameW: 200,
+      frameH: 150,
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+      minZoom: 1,
+    });
+    expect(full.left).toBeCloseTo(0, 5);
+    expect(full.top).toBeCloseTo(0, 5);
+    expect(full.width).toBeCloseTo(1, 5);
+    expect(full.height).toBeCloseTo(1, 5);
+
+    const zoomed = computeCropRect({
+      placement: 'inline',
+      plateFit: 'margins',
+      rotation: 'deg0',
+      srcW: 1200,
+      srcH: 900,
+      frameW: 200,
+      frameH: 150,
+      zoom: 2,
+      offsetX: 0.5,
+      offsetY: -0.5,
+      minZoom: 1,
+    });
+    expect(zoomed.width).toBeCloseTo(0.5, 5);
+    expect(zoomed.height).toBeCloseTo(0.5, 5);
+    expect(zoomed.left).toBeGreaterThan(0.25);
+    expect(zoomed.top).toBeLessThan(0.25);
+
+    const dims = cropPixelDimensions(sampleDiag, 'deg0', zoomed);
+    expect(dims).toEqual({ width: 600, height: 450 });
+  });
+
+  it('computes 150 DPI boundary rect and resizes crop handles within bounds', () => {
+    const startCrop = computeCropRect({
+      placement: 'inline',
+      plateFit: 'margins',
+      rotation: 'deg0',
+      srcW: 1200,
+      srcH: 900,
+      frameW: 200,
+      frameH: 150,
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+      minZoom: 1,
+    });
+    const bound = computeBoundaryRect({
+      zCap: 2.0,
+      crop: startCrop,
+      placement: 'inline',
+      capToNaturalSize: true,
+      zoomMin: 1,
+      zoomMax: 4,
+    });
+    expect(bound).not.toBeNull();
+    expect(bound!.width).toBeCloseTo(0.5, 5);
+
+    const resized = resizeCropFromHandle({
+      handle: 'se',
+      startCrop,
+      pointerNormX: 0.6,
+      pointerNormY: 0.6,
+      boxW: 200,
+      boxH: 150,
+      zCap: 2.0,
+      zoomBounds: { min: 1, max: 4, default: 1 },
+      offsetBounds: { min: -1, max: 1, default: 0 },
+    });
+    expect(resized.zoom).toBeGreaterThan(1);
+    expect(resized.zoom).toBeLessThanOrEqual(4);
+  });
+
+  it('detects modified state against reset defaults', () => {
+    const defaults = imageResetDefaults(TEST_CONTRACT_BOUNDS);
+    expect(defaults.width_percent).toBe(TEST_CONTRACT_BOUNDS.image.width_percent.default);
+    expect(isImageModified(sampleDiag, defaultValues, TEST_CONTRACT_BOUNDS)).toBe(false);
+    expect(
+      isImageModified(sampleDiag, { ...defaultValues, grayscale: true }, TEST_CONTRACT_BOUNDS),
+    ).toBe(true);
+    expect(
+      isImageModified(sampleDiag, { ...defaultValues, widthPercent: 65 }, TEST_CONTRACT_BOUNDS),
+    ).toBe(true);
+  });
+});

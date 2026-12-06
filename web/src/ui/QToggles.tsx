@@ -8,7 +8,7 @@ import {
   SliderTrack,
 } from '@ui-sdk/react/slider';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
-import { Check } from './icons';
+import { Check, Minus } from './icons';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { scrollElementIntoContainer } from './scroll';
 import { useMediaQuery } from './useMediaQuery';
@@ -20,12 +20,22 @@ export interface QSwitchProps {
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   title?: string;
+  ariaDescribedBy?: string;
   testId?: string;
   /** Mark the row with a warn bar (the tip says why); takes no layout space. */
   warn?: boolean;
 }
 
-export function QSwitch({ label, checked, onChange, disabled = false, title, testId, warn = false }: QSwitchProps) {
+export function QSwitch({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+  title,
+  ariaDescribedBy,
+  testId,
+  warn = false,
+}: QSwitchProps) {
   return (
     <label
       className={styles.switchRow}
@@ -38,6 +48,7 @@ export function QSwitch({ label, checked, onChange, disabled = false, title, tes
         checked={checked}
         disabled={disabled}
         aria-label={label}
+        aria-describedby={ariaDescribedBy}
         data-testid={testId}
         className={styles.switchRoot}
         onCheckedChange={(next) => onChange(Boolean(next))}
@@ -52,6 +63,8 @@ export function QSwitch({ label, checked, onChange, disabled = false, title, tes
 export interface QCheckboxProps {
   label: string;
   checked: boolean;
+  /** Mixed / partial selection state (renders minus bar and `aria-checked="mixed"`). */
+  indeterminate?: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   title?: string;
@@ -63,6 +76,7 @@ export interface QCheckboxProps {
 export function QCheckbox({
   label,
   checked,
+  indeterminate = false,
   onChange,
   disabled = false,
   title,
@@ -77,15 +91,20 @@ export function QCheckbox({
       data-q-tip={title ?? undefined}
     >
       <Checkbox
-        checked={checked}
+        checked={indeterminate ? 'indeterminate' : checked}
         disabled={disabled}
         aria-label={label}
         data-testid={testId}
+        data-indeterminate={indeterminate ? '' : undefined}
         className={styles.checkboxRoot}
         onCheckedChange={(next) => onChange(next === true)}
       >
         <CheckboxIndicator>
-          <Check size={11} strokeWidth={3} aria-hidden="true" />
+          {indeterminate ? (
+            <Minus size={11} strokeWidth={3} aria-hidden="true" />
+          ) : (
+            <Check size={11} strokeWidth={3} aria-hidden="true" />
+          )}
         </CheckboxIndicator>
       </Checkbox>
       <span className={hideLabel ? 'q-sr-only' : undefined}>{label}</span>

@@ -74,19 +74,25 @@ test.describe('Proof Book Studio Walk', () => {
     await expect(smart).toBeHidden();
 
     await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
     const find = page.getByTestId('find-replace-dialog');
+    const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
-    await find.getByTestId('input-find-text').fill('thread');
-    // Find & Replace defaults to case-sensitive (`28`); unchecking it matches `any_case` (`30`).
+    await rulesPane.getByTestId('input-find-text').fill('thread');
+    // Find & Replace defaults to case-sensitive (`28`); toggling it off matches `any_case` (`30`).
     await expect
       .poll(() => totalOf(find), { timeout: 30_000 })
       .toBe(EXPECTED.replace_thread.case_sensitive);
-    await find.getByRole('checkbox', { name: /case sensitive/i }).click();
+    await rulesPane.getByTestId('find-case-sensitive').click();
     await expect
       .poll(() => totalOf(find), { timeout: 30_000 })
       .toBe(EXPECTED.replace_thread.any_case);
     await page.keyboard.press('Escape');
     await expect(find).toBeHidden();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-find-bar')).toBeHidden();
 
     // 3. Edit one paragraph in Plain mode (`1. Plain Prose`) and one in Markup mode (`2. Every Inline`).
     await treeNodes.filter({ hasText: '1. Plain Prose' }).first().click();

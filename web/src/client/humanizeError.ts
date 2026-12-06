@@ -66,7 +66,7 @@ export function parseOversizeError(raw: string): OversizeDetails | null {
 }
 
 /** A byte limit in whole KB below 1 MiB, else in MB with at most one decimal. */
-function formatByteLimit(bytes: number, t: Translate): string {
+export function formatByteLimit(bytes: number, t: Translate): string {
   const mib = bytes / (1024 * 1024);
   if (mib >= 1) {
     return t('common.sizeMb', {
@@ -437,7 +437,12 @@ export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
     return generic(t('errors.assetNotFound'));
   }
   if (/image file exceeds maximum size/i.test(raw)) {
-    return generic(t('errors.imageTooLarge'));
+    const capMatch = /(\d+)\s*(?:MiB|MB|bytes)/i.exec(raw);
+    const size =
+      capMatch && /bytes/i.test(capMatch[0])
+        ? formatByteLimit(Number(capMatch[1]), t)
+        : formatByteLimit((capMatch ? Number(capMatch[1]) : 64) * 1024 * 1024, t);
+    return generic(t('errors.imageTooLarge', { size }));
   }
   m =
     /(?:caption_override(?:\s+on image '.+?')?|(?:\bimage\s+)?caption(?:\s+on image '.+?')?)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(

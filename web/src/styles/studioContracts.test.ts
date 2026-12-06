@@ -235,12 +235,14 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
     'features/panels/SignaturesMapDialog.tsx': 'Instant-apply signature layout inspection dialog',
     'features/bookOptions/BookOptionsDialog.tsx': 'Instant-apply commit-on-blur typography dialog (flushes on close)',
+    'features/illustrations/IllustrationsDialog.tsx': 'Instant-apply commit-on-blur illustrations dialog (flushes caption on close)',
+    'features/illustrations/ReplaceAllDialog.tsx': 'Staged batch replacement preview dialog (apply or discard without local form draft)',
+    'features/bookPages/BookPagesDialog.tsx': 'Instant-apply commit-on-blur book pages dialog (flushes text on close)',
+    'features/bookPages/BookPagesBody.tsx': 'Confirmation alert dialogs for replacing artwork or removing an added page',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.
   const PASSIVE_OR_MODAL_KEYDOWN_ALLOWLIST: Record<string, string> = {
-    'features/panels/ImagePreviewStage.tsx': 'Cancels an active pointer drag-pan on Escape inside ImagesDialog',
-    'features/panels/PageArtworkPreview.tsx': 'Cancels an active pointer drag-pan on Escape inside PageDesignDialog',
     'features/panels/SpotlightLayer.tsx': 'Dismisses ephemeral spotlight beacon overlay on Escape',
     'ui/HoverTipLayer.tsx': 'Clears transient hover tooltip on any keypress',
     'ui/useDragFrame.ts': 'Cancels an active direct-manipulation drag on Escape before enclosing modal handles Escape',

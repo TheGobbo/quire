@@ -8,7 +8,7 @@ import styles from './Inspector.module.css';
 
 /**
  * Craft Inspector right-hand workspace dock (`Variant A`, `DA-10`).
- * Shares the single right-hand workspace slot with EditToolPanel and mounts pure `InspectorBody`.
+ * Mutually exclusive with `EditReviewPanel` and mounts pure `InspectorBody`.
  */
 export function CraftInspectorDock() {
   const { t } = useI18n();

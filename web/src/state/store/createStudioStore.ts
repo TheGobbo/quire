@@ -10,6 +10,7 @@ import { defaultTranslator } from '@/i18n';
 import { createEditorSlice } from './editorSlice';
 import {
   EMPTY_CAPABILITIES,
+  initialEditToolState,
   isDownloadPathname,
   readCompileLimitOverride,
   readMemoryProfile,
@@ -217,6 +218,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       signaturesReturnToImposeOptions: false,
       pageDesignTarget: null,
       rightToolPanel: null,
+      editFindBarOpen: false,
+      editTool: initialEditToolState(),
       commandPaletteOpen: false,
       spotlight: null,
       exportPreflight: null,

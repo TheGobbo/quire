@@ -86,6 +86,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect
       .poll(async () => imgEl.evaluate((el: HTMLImageElement) => el.naturalWidth))
       .toBeGreaterThan(0);
+    await page.getByTestId('image-tab-tone').click();
     await page.getByTestId('images-dialog').getByRole('switch', { name: 'B&W Grayscale' }).click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'idle');
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();

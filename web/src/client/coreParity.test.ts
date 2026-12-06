@@ -12,7 +12,7 @@ import {
   sheetLocationForPage,
 } from '@/features/canvas/spreadMath';
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
-import { IMAGE_RESET_DEFAULTS } from '@/features/panels/ImagesDialog';
+import { imageResetDefaults } from '@/features/illustrations';
 import { BOOK_OPTIONS_ENUM_DEFAULTS } from '@/features/bookOptions';
 import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/ImposeOptionsDialog';
 import { markDash, markInk } from '@/features/ribbon/ImposePreview';
@@ -20,6 +20,7 @@ import { frameAt } from '@/features/ribbon/imposePreviewStage';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import { ENGINE_MAX_UNDO_DEPTH, sheetSizeSlug } from '@/state/store/helpers';
 import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
+import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -260,21 +261,22 @@ describe('quire-core mirror parity', () => {
       layoutRust.indexOf('impl Default for ImageSpec'),
       layoutRust.indexOf('pub struct LayoutSpec'),
     );
+    const resetDefaults = imageResetDefaults(TEST_CONTRACT_BOUNDS);
     expect(imageDefault).toContain('placement: ImagePlacement::Inline');
-    expect(imageDefault).toContain(`grayscale: ${IMAGE_RESET_DEFAULTS.grayscale}`);
-    expect(imageDefault).toContain(`contrast: ${IMAGE_RESET_DEFAULTS.contrast}.0`);
-    expect(imageDefault).toContain(`brightness: ${IMAGE_RESET_DEFAULTS.brightness}.0`);
-    expect(imageDefault).toContain(`width_percent: ${IMAGE_RESET_DEFAULTS.width_percent}.0`);
+    expect(imageDefault).toContain(`grayscale: ${resetDefaults.grayscale}`);
+    expect(imageDefault).toContain(`contrast: ${resetDefaults.contrast}.0`);
+    expect(imageDefault).toContain(`brightness: ${resetDefaults.brightness}.0`);
+    expect(imageDefault).toContain(`width_percent: ${resetDefaults.width_percent}.0`);
     expect(imageDefault).toContain(
-      `cap_to_natural_size: ${IMAGE_RESET_DEFAULTS.cap_to_natural_size}`,
+      `cap_to_natural_size: ${resetDefaults.cap_to_natural_size}`,
     );
     expect(imageDefault).toContain('caption_override: None');
     expect(imageDefault).toContain('rotation: ImageRotation::Deg0');
     expect(imageDefault).toContain('alignment: ImageAlignment::Center');
     expect(imageDefault).toContain('plate_fit: PageArtworkFit::Margins');
-    expect(imageDefault).toContain(`zoom: ${IMAGE_RESET_DEFAULTS.zoom}.0`);
-    expect(imageDefault).toContain(`offset_x: ${IMAGE_RESET_DEFAULTS.offset_x}.0`);
-    expect(imageDefault).toContain(`offset_y: ${IMAGE_RESET_DEFAULTS.offset_y}.0`);
+    expect(imageDefault).toContain(`zoom: ${resetDefaults.zoom}.0`);
+    expect(imageDefault).toContain(`offset_x: ${resetDefaults.offset_x}.0`);
+    expect(imageDefault).toContain(`offset_y: ${resetDefaults.offset_y}.0`);
 
     const sewingDefault = impositionRust.slice(
       impositionRust.indexOf('impl Default for SewingMarksSpec'),
@@ -631,28 +633,22 @@ describe('quire-core mirror parity', () => {
       'creep_mm',
     );
 
-    // ImageControlsForm.tsx slider bounds vs ImageSpecPatch schemars ranges
-    assertWithin(
-      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-width'),
-      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub width_percent/),
-      'image.width_percent',
+    // Illustrations & Book Pages read numeric bounds from ContractBounds (no hardcoded mirrors).
+    assertReadsContractBound(
+      'web/src/features/illustrations/IllustrationsBody.tsx',
+      'image-slider-contrast',
+      'contrastBounds',
     );
-    assertWithin(
-      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-contrast'),
-      parseRange(layoutRust, /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub contrast/),
-      'image.contrast',
+    assertReadsContractBound(
+      'web/src/features/illustrations/IllustrationsBody.tsx',
+      'image-slider-brightness',
+      'brightnessBounds',
     );
-    assertWithin(
-      readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-brightness'),
-      parseRange(layoutRust, /schemars\(range\(min = (-?[0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub brightness/),
-      'image.brightness',
-    );
-    const uiZoom = readBounds('web/src/features/panels/ImageControlsForm.tsx', 'image-slider-zoom');
-    const rustZoom = parseRange(
-      layoutRust,
-      /schemars\(range\(min = ([0-9.]+), max = ([0-9.]+)\)\)\)\]\s*\n\s*pub zoom/,
-    );
-    assertWithin({ min: uiZoom.min / 100, max: uiZoom.max / 100 }, rustZoom, 'image.zoom');
+    const widthTrackSrc = readRust('web/src/features/illustrations/WidthTrackControl.tsx');
+    expect(widthTrackSrc).toContain('widthBounds.min');
+    expect(widthTrackSrc).toContain('widthBounds.max');
+    const bookPagesControlsSrc = readRust('web/src/features/bookPages/BookPagesControls.tsx');
+    expect(bookPagesControlsSrc).toContain('bounds.page_artwork');
 
     // Parse `crates/quire-core/src/impose/plan.rs::sheet_size_slug` directly so every Rust branch
     // and every SheetControls preset stays in lockstep with `helpers.ts::sheetSizeSlug`.

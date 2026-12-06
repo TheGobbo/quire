@@ -454,6 +454,13 @@ export function InspectorBody() {
           });
         }
         return;
+      case 'added_page':
+        if (img.added_page_id) {
+          setPageDesignTarget({ kind: 'added_page', id: img.added_page_id });
+        } else {
+          setPageDesignTarget({ kind: 'title_page' });
+        }
+        return;
       case 'scene_break':
         setAssetsOpen(true);
         return;

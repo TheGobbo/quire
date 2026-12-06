@@ -239,20 +239,23 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(smart).toBeVisible();
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
 
-    // One checkbox per rule that has changes, each with its count.
+    // One checkbox per rule in LeftPane's Rules section, each with its count.
+    const rulesPane = page.getByTestId('edit-rules-pane');
     for (const rule of ['ellipsis', 'dashes', 'double_quotes'] as const) {
-      const box = smart.getByTestId(`smart-rule-${rule}`);
+      const box = rulesPane.getByTestId(`smart-rule-${rule}`);
       await expect(box).toBeChecked();
       await expect(box.locator('xpath=ancestor::div[1]')).toContainText(/\d+/);
     }
     const allRules = await totalOf(smart);
     expect(allRules).toBeGreaterThan(2_000);
 
-    // Every chapter has its own group; the last one opens and loads its cards.
-    expect(await groupToggles(smart).count()).toBeGreaterThanOrEqual(230);
-    const lastGroup = groupToggles(smart).last();
-    await lastGroup.scrollIntoViewIfNeeded();
-    await expect(lastGroup).toContainText('Chapter 230');
+    // Virtualized tree scrolls cleanly to Chapter 230, opens it, and loads its change rows.
+    const reviewTree = smart.getByTestId('edit-review-tree');
+    await reviewTree.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const lastGroup = groupToggles(smart).filter({ hasText: 'Chapter 230' }).first();
+    await expect(lastGroup).toBeVisible({ timeout: 15_000 });
     await expect(lastGroup).toHaveAttribute('aria-expanded', 'false');
     await lastGroup.click();
     await expect(lastGroup).toHaveAttribute('aria-expanded', 'true');
@@ -262,22 +265,28 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
 
     // Unticking a rule lowers the total; ticking it again restores it.
-    await smart.getByTestId('smart-rule-double_quotes').click();
-    await expect(smart.getByTestId('smart-rule-double_quotes')).not.toBeChecked();
+    await rulesPane.getByTestId('smart-rule-double_quotes').click();
+    await expect(rulesPane.getByTestId('smart-rule-double_quotes')).not.toBeChecked();
     await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBeLessThan(allRules);
     await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBeGreaterThan(0);
-    await smart.getByTestId('smart-rule-double_quotes').click();
+    await rulesPane.getByTestId('smart-rule-double_quotes').click();
     await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBe(allRules);
 
-    // Find & Replace groups its matches the same way.
+    // Find & Replace opens Quick Find first, then Review groups its matches across 230 chapters.
     await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
     const find = page.getByTestId('find-replace-dialog');
     await expect(find).toBeVisible();
-    await find.getByTestId('input-find-text').fill('craftsperson');
+    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
     await expect.poll(() => totalOf(find), { timeout: 30_000 }).toBe(460);
-    expect(await groupToggles(find).count()).toBe(230);
-    await expect(groupToggles(find).last()).toContainText('Chapter 230');
-    await expect(groupToggles(find).last()).toContainText('2 changes');
+    const findTree = find.getByTestId('edit-review-tree');
+    await findTree.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const lastFindGroup = groupToggles(find).filter({ hasText: 'Chapter 230' }).first();
+    await expect(lastFindGroup).toBeVisible({ timeout: 15_000 });
+    await expect(lastFindGroup).toContainText('2');
   });
 
   test('Text view refreshes blocks beyond index 80 after Smart Typography and Find & Replace', async ({
@@ -309,12 +318,15 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 15_000 });
 
-    // Apply Find & Replace -> block 85 refreshes live again without losing loaded blocks.
+    // Apply Find & Replace via Review -> block 85 refreshes live again without losing loaded blocks.
     await page.getByTestId('ribbon-find-replace').click();
+    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
+    await page.getByTestId('btn-quick-find-review').click();
     const find = page.getByTestId('find-replace-dialog');
+    const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
-    await find.getByTestId('input-find-text').fill('craftsperson');
-    await find.getByTestId('input-replace-text').fill('bookbinder');
+    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
+    await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
     await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
     await find.getByTestId('btn-replace-apply').click();
     await expect(find).toBeHidden({ timeout: 20_000 });

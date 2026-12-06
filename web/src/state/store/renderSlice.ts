@@ -552,6 +552,10 @@ export function createRenderSlice(
           });
           return;
         }
+        if (special.kind === 'added_page' && special.added_page_id) {
+          get().setPageDesignTarget({ kind: 'added_page', id: special.added_page_id });
+          return;
+        }
         if (special.kind === 'end_page') {
           get().setPageDesignTarget({ kind: 'end_page' });
           return;

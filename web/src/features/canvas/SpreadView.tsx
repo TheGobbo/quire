@@ -586,8 +586,8 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
               variant="secondary"
               size="xs"
               icon={<PageFrame size={12} />}
-              ariaLabel={t('canvas.customizePage')}
-              title={t('canvas.customizePageTip')}
+              ariaLabel={t('pageDesign.dialogTitle')}
+              title={t('tip.bookPages')}
               testId="btn-customize-special-page"
               onClick={() => {
                 if (visibleSpecialPage.kind === 'title_page') {
@@ -601,12 +601,22 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
                     nodeId: visibleSpecialPage.node_id,
                     title: visibleSpecialPage.title,
                   });
+                } else if (
+                  visibleSpecialPage.kind === 'added_page' &&
+                  visibleSpecialPage.added_page_id
+                ) {
+                  setPageDesignTarget({
+                    kind: 'added_page',
+                    id: visibleSpecialPage.added_page_id,
+                  });
                 } else if (visibleSpecialPage.kind === 'end_page') {
                   setPageDesignTarget({ kind: 'end_page' });
+                } else {
+                  setPageDesignTarget({ kind: 'title_page' });
                 }
               }}
             >
-              <span className={studioStyles.pillBtnLabel}>{t('canvas.customizePage')}</span>
+              <span className={studioStyles.pillBtnLabel}>{t('pageDesign.dialogTitle')}</span>
             </QButton>
             <PillDivider />
           </>
@@ -873,6 +883,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
               variant="secondary"
               size="xs"
               icon={<PageFrame size={12} />}
+              title={t('tip.bookPages')}
               testId="btn-customize-divider-page"
               onClick={() =>
                 setPageDesignTarget({
@@ -882,7 +893,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                 })
               }
             >
-              {t('canvas.customizePage')}
+              {t('pageDesign.dialogTitle')}
             </QButton>
             {firstChildLeafId !== undefined && (
               <QButton

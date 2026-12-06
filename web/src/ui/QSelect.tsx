@@ -169,7 +169,11 @@ export function QSelect<T extends string = string>({
           )}
           <ChevronDown size={13} aria-hidden="true" />
         </SelectTrigger>
-        <SelectContent className={styles.selectContent} sideOffset={4}>
+        <SelectContent
+          className={styles.selectContent}
+          data-q-slot="select-content"
+          sideOffset={4}
+        >
           {sections.map((section, i) =>
             section.group === undefined ? (
               section.options.map(renderItem)

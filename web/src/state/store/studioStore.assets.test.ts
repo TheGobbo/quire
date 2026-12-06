@@ -539,4 +539,43 @@ describe('createStudioStore (assets, fonts & images)', () => {
 
     handle.dispose();
   });
+
+  it('returns typed { ok, code } results from applyBookAssetBatch for stale_preview handling', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('batch.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    vi.mocked(mockClient.applyBookAssetBatch).mockResolvedValueOnce({
+      replaced_count: 2,
+      replaced_asset_ids: ['img-1', 'img-2'],
+      diagnostics: [],
+      state_version: 2,
+    });
+    const okRes = await store.getState().applyBookAssetBatch('batch-1', {
+      selectedAssetIds: ['img-1', 'img-2'],
+      expectedStateVersion: 1,
+    });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.report.replaced_count).toBe(2);
+    }
+
+    vi.mocked(mockClient.applyBookAssetBatch).mockRejectedValueOnce(
+      new QuireError('Project state changed', 'stale_preview'),
+    );
+    const staleRes = await store.getState().applyBookAssetBatch('batch-1', {
+      selectedAssetIds: ['img-1'],
+      expectedStateVersion: 1,
+    });
+    expect(staleRes).toEqual({ ok: false, code: 'stale_preview' });
+
+    handle.dispose();
+  });
 });

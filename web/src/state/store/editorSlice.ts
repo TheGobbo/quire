@@ -1,14 +1,21 @@
 import { MEMORY_PROFILE_LIMITS, humanizeWarningText } from '@/client/humanizeError';
 import {
   QuireError,
+  type AssetBatchApplyReport,
   type ChapterPreview,
   type EditBlockOptions,
   type ImageSpecPatch,
   type QuireClient,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
+  type StagedBatchFilePayload,
   type TextFormat,
 } from '@/client/types';
+import {
+  pruneSkippedKeysForBlock,
+  pruneSkippedKeysForNodes,
+  pruneSkippedKeysFromBlockIndex,
+} from '@/features/editReview/editReviewModel';
 import {
   blockIndexToSpreadPage,
   chapterForSpreadPage,
@@ -39,6 +46,7 @@ import {
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  ApplyBookAssetBatchResult,
   CanvasViewMode,
   StoreGet,
   StoreInternals,
@@ -66,6 +74,7 @@ const HISTORY_ACTION_MAP = {
   replace_text: 'toast.action.replace_text',
   apply_smart_typography: 'toast.action.apply_smart_typography',
   replace_book_asset: 'toast.action.replace_book_asset',
+  replace_book_asset_batch: 'toast.action.replace_book_asset_batch',
   configure_image: 'toast.action.configure_image',
 } as const satisfies Record<string, MessageKey>;
 
@@ -112,6 +121,10 @@ export type EditorSliceActions = Pick<
   | 'redo'
   | 'configureImage'
   | 'replaceBookAsset'
+  | 'stageBookAssetBatchZip'
+  | 'stageBookAssetBatchFiles'
+  | 'applyBookAssetBatch'
+  | 'discardBookAssetBatch'
   | 'downloadBookAsset'
   | 'downloadAllBookAssetsZip'
   | 'showImageInView'
@@ -292,8 +305,59 @@ export function createEditorSlice(
           { fromHistory: true },
         );
         if (!refreshed || gen !== get().projectGen) return;
-        if (actionName === 'replace_book_asset') {
+        if (actionName === 'replace_book_asset' || actionName === 'replace_book_asset_batch') {
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
+        }
+        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
+          const cur = get();
+          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+            const singleNode =
+              affectedNodeIds && affectedNodeIds.length === 1 ? affectedNodeIds[0] : null;
+            if (cur.editTool.skippedKeys.length > 0) {
+              let nextSkipped: string[] = cur.editTool.skippedKeys;
+              let prunedCount = 0;
+              let firstPrunedNodeId: number | null = singleNode;
+              if (affectedNodeIds === null) {
+                const parsed = Number(nextSkipped[0]?.split(':')[0]);
+                firstPrunedNodeId = Number.isFinite(parsed) ? parsed : null;
+                prunedCount = nextSkipped.length;
+                nextSkipped = [];
+              } else if (affectedBlockKeys && affectedBlockKeys.length > 0) {
+                for (const key of affectedBlockKeys) {
+                  const parsed = parseDraftKey(key);
+                  if (!parsed) continue;
+                  const res = pruneSkippedKeysForBlock(
+                    nextSkipped,
+                    parsed.nodeId,
+                    parsed.blockIndex,
+                  );
+                  if (res.prunedCount > 0 && firstPrunedNodeId === null) {
+                    firstPrunedNodeId = parsed.nodeId;
+                  }
+                  nextSkipped = res.nextSkipped;
+                  prunedCount += res.prunedCount;
+                }
+              } else if (affectedNodeIds.length > 0) {
+                const invalidByNode = new Map<number, ReadonlySet<string> | null>();
+                for (const nid of affectedNodeIds) invalidByNode.set(nid, null);
+                const res = pruneSkippedKeysForNodes(nextSkipped, invalidByNode);
+                nextSkipped = res.nextSkipped;
+                prunedCount = res.prunedCount;
+                if (res.prunedNodeIds.length > 0) firstPrunedNodeId = res.prunedNodeIds[0];
+              }
+              if (prunedCount > 0) {
+                const chapterTitle =
+                  firstPrunedNodeId !== null && cur.structure
+                    ? (findNodeSummary(cur.structure.tree, firstPrunedNodeId)?.title ?? null)
+                    : null;
+                cur.patchEditTool({
+                  skippedKeys: nextSkipped,
+                  skipsResetChapter: chapterTitle,
+                });
+              }
+            }
+            cur.triggerEditToolRescan(singleNode);
+          }
         }
         const volId = refreshed.volumeId;
         const nodeId = refreshed.selectedNodeId;
@@ -980,6 +1044,17 @@ export function createEditorSlice(
             }
             return null;
           }
+          if (err instanceof QuireError && err.code === 'plain_newline_unsupported') {
+            if (gen === get().projectGen) {
+              set((s) => ({
+                textBlockErrors: {
+                  ...s.textBlockErrors,
+                  [draftKey]: deps.i18n.t('errors.plainNewlineUnsupported'),
+                },
+              }));
+            }
+            return null;
+          }
           throw err;
         }
         if (gen !== get().projectGen) return res;
@@ -1008,6 +1083,28 @@ export function createEditorSlice(
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return res;
         await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+        if (opts.newText !== undefined) {
+          const cur = get();
+          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+            if (cur.editTool.skippedKeys.length > 0) {
+              const { nextSkipped, prunedCount } = pruneSkippedKeysForBlock(
+                cur.editTool.skippedKeys,
+                nodeId,
+                blockIndex,
+              );
+              if (prunedCount > 0) {
+                const chapterTitle = cur.structure
+                  ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                  : null;
+                cur.patchEditTool({
+                  skippedKeys: nextSkipped,
+                  skipsResetChapter: chapterTitle,
+                });
+              }
+            }
+            cur.triggerEditToolRescan(nodeId);
+          }
+        }
         if (res.warnings && res.warnings.length > 0) {
           for (const w of res.warnings) {
             h.pushToast('warn', humanizeWarningText(w, deps.i18n.t));
@@ -1046,6 +1143,26 @@ export function createEditorSlice(
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
         await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+        const cur = get();
+        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          if (cur.editTool.skippedKeys.length > 0) {
+            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
+              cur.editTool.skippedKeys,
+              nodeId,
+              blockIndex,
+            );
+            if (prunedCount > 0) {
+              const chapterTitle = cur.structure
+                ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                : null;
+              cur.patchEditTool({
+                skippedKeys: nextSkipped,
+                skipsResetChapter: chapterTitle,
+              });
+            }
+          }
+          cur.triggerEditToolRescan(nodeId);
+        }
       });
     },
 
@@ -1078,6 +1195,26 @@ export function createEditorSlice(
         await internals.refreshStructureAndSettings();
         if (gen !== get().projectGen) return;
         await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
+        const cur = get();
+        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
+            const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
+              cur.editTool.skippedKeys,
+              nodeId,
+              Math.min(...indices),
+            );
+            if (prunedCount > 0) {
+              const chapterTitle = cur.structure
+                ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                : null;
+              cur.patchEditTool({
+                skippedKeys: nextSkipped,
+                skipsResetChapter: chapterTitle,
+              });
+            }
+          }
+          cur.triggerEditToolRescan(nodeId);
+        }
         h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', n));
       });
     },
@@ -1267,6 +1404,112 @@ export function createEditorSlice(
         deps.i18n.t('busy.replaceImage'),
         'structural',
       );
+    },
+
+    stageBookAssetBatchZip: async (file: File) => {
+      return h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const volId = get().activeVolumeId;
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const report = await client.stageBookAssetBatchZip(file.name, bytes, volId);
+          if (gen !== get().projectGen) return report;
+          const skipped = Math.max(0, report.total_files - report.matched_count);
+          set({
+            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
+          });
+          return report;
+        },
+        deps.i18n.t('busy.checkImages'),
+        'structural',
+      );
+    },
+
+    stageBookAssetBatchFiles: async (files: StagedBatchFilePayload[]) => {
+      return h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const volId = get().activeVolumeId;
+          const report = await client.stageBookAssetBatchFiles(files, volId);
+          if (gen !== get().projectGen) return report;
+          const skipped = Math.max(0, report.total_files - report.matched_count);
+          set({
+            dryRunSummary: `replace_book_assets dry-run: ${report.matched_count} to replace, ${skipped} skipped`,
+          });
+          return report;
+        },
+        deps.i18n.t('busy.checkImages'),
+        'structural',
+      );
+    },
+
+    applyBookAssetBatch: async (
+      batchId: string,
+      opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
+    ): Promise<ApplyBookAssetBatchResult> => {
+      let errorCode: string | undefined;
+      const report = await h.runAction(
+        async (client) => {
+          const gen = get().projectGen;
+          const volId = get().activeVolumeId;
+          const prevUndoDepth = get().structure?.undo_depth ?? 0;
+          let applied: AssetBatchApplyReport;
+          try {
+            applied = await client.applyBookAssetBatch(batchId, opts);
+          } catch (err) {
+            if (err instanceof QuireError) errorCode = err.code;
+            throw err;
+          }
+          if (gen !== get().projectGen) return applied;
+          const [imgs, struct, settings] = await Promise.all([
+            client.inspectImages(volId),
+            client.inspectStructure(0, get().treeLimit),
+            client.getVolumeSettings(volId),
+          ]);
+          if (gen !== get().projectGen) return applied;
+          if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
+            h.recordUndoScope('replace_book_asset_batch', []);
+          }
+          const sameVol = get().activeVolumeId === volId;
+          set((s) => ({
+            ...(sameVol
+              ? {
+                  images: imgs,
+                  volumeSettings: h.withQueuedOptimistic(volId, settings),
+                }
+              : {}),
+            ...structureSlicePatch(struct),
+            assetVersion: s.assetVersion + 1,
+            dryRunSummary: null,
+          }));
+          h.markUnsaved();
+          const s = get();
+          if (s.activeVolumeId === volId) {
+            if (s.imagesModalOpen) {
+              rt.pendingPreviewRefresh = true;
+              await internals.invalidateCompiled(false, volId, s.selectedNodeId);
+            } else {
+              await internals.invalidateCompiled(true, volId, s.selectedNodeId);
+            }
+          }
+          h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
+          h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
+          return applied;
+        },
+        deps.i18n.t('busy.replaceImages'),
+        'structural',
+      );
+      return report ? { ok: true, report } : { ok: false, code: errorCode };
+    },
+
+    discardBookAssetBatch: async (batchId?: string): Promise<boolean> => {
+      const client = get().client;
+      if (!client) return false;
+      try {
+        return await client.discardBookAssetBatch(batchId);
+      } catch {
+        return false;
+      }
     },
 
     downloadBookAsset: async (assetId: string) => {

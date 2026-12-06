@@ -6,6 +6,8 @@ import styles from './ui.module.css';
 export interface QInputProps {
   /** Id for the input, for a `<label htmlFor>` the caller renders itself. */
   id?: string;
+  /** Optional ref forwarded to the underlying `<input>` element. */
+  inputRef?: React.Ref<HTMLInputElement>;
   label?: string;
   value: string;
   onChange: (value: string) => void;
@@ -19,13 +21,16 @@ export interface QInputProps {
   invalid?: boolean;
   type?: 'text' | 'search' | 'url';
   ariaLabel?: string;
+  ariaDescribedBy?: string;
   title?: string;
   testId?: string;
   className?: string;
+  onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
 }
 
 export function QInput({
   id: idProp,
+  inputRef,
   label,
   value,
   onChange,
@@ -36,9 +41,11 @@ export function QInput({
   invalid = false,
   type = 'text',
   ariaLabel,
+  ariaDescribedBy,
   title,
   testId,
   className,
+  onKeyDown,
 }: QInputProps) {
   const generatedId = useId();
   const id = idProp ?? generatedId;
@@ -55,11 +62,13 @@ export function QInput({
         </label>
       )}
       <Input
+        ref={inputRef}
         id={id}
         type={type}
         value={value}
         disabled={disabled}
         aria-invalid={invalid ? true : undefined}
+        aria-describedby={ariaDescribedBy}
         placeholder={placeholder}
         aria-label={ariaLabel ?? label}
         data-testid={testId}
@@ -67,8 +76,10 @@ export function QInput({
         onValueChange={(next) => onChange(next)}
         onBlur={onBlur ? () => onBlur() : undefined}
         onKeyDown={
-          onEnter
+          onEnter || onKeyDown
             ? (e) => {
+                onKeyDown?.(e);
+                if (e.defaultPrevented || !onEnter) return;
                 if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
                 e.preventDefault();
                 onEnter();
@@ -84,11 +95,15 @@ export interface QTextareaProps {
   label?: string;
   value: string;
   onChange: (value: string) => void;
+  onBlur?: () => void;
+  onKeyDown?: React.KeyboardEventHandler<HTMLTextAreaElement>;
   placeholder?: string;
   disabled?: boolean;
   invalid?: boolean;
   rows?: number;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  title?: string;
   testId?: string;
   className?: string;
   dir?: 'ltr' | 'rtl' | 'auto';
@@ -98,11 +113,15 @@ export function QTextarea({
   label,
   value,
   onChange,
+  onBlur,
+  onKeyDown,
   placeholder,
   disabled = false,
   invalid = false,
   rows = 3,
   ariaLabel,
+  ariaDescribedBy,
+  title,
   testId,
   className,
   dir,
@@ -113,6 +132,7 @@ export function QTextarea({
       className={`${styles.field} ${className ?? ''}`}
       data-q-slot="textarea-field"
       data-disabled={disabled ? '' : undefined}
+      data-q-tip={title ?? undefined}
     >
       {label && (
         <label htmlFor={id} className={styles.fieldLabel}>
@@ -124,6 +144,7 @@ export function QTextarea({
         value={value}
         disabled={disabled}
         aria-invalid={invalid ? true : undefined}
+        aria-describedby={ariaDescribedBy}
         placeholder={placeholder}
         rows={rows}
         dir={dir}
@@ -131,6 +152,8 @@ export function QTextarea({
         data-testid={testId}
         className={styles.textarea}
         onValueChange={(next) => onChange(next)}
+        onBlur={onBlur ? () => onBlur() : undefined}
+        onKeyDown={onKeyDown}
       />
     </div>
   );

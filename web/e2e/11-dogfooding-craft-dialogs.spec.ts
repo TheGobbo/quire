@@ -168,7 +168,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
       mimeType: 'image/svg+xml',
       buffer: FULL_PAGE_SVG,
     });
-    await expect(page.getByTestId('page-design-artwork-preview')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('book-pages-stage-paper').locator('img')).toBeVisible({ timeout: 15_000 });
     await pageDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(pageDialog).toBeHidden();
 
@@ -370,21 +370,21 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(imgDialog).toBeVisible();
     await expect(imgDialog).toContainText('150 DPI');
     await expect(imgDialog).toContainText(/Capped at \d+% width \(150 DPI; 200\+ DPI recommended\)/);
-    const capCheckbox = imgDialog.getByRole('checkbox', { name: /Cap to natural DPI/i });
-    await expect(capCheckbox).toBeChecked();
+    const capSwitch = page.getByTestId('image-cap-natural-switch');
+    await expect(capSwitch).toHaveAttribute('aria-checked', 'true');
 
     const widthSlider = page.getByTestId('image-slider-width').locator('input[type="range"]');
     await widthSlider.fill('50');
     await widthSlider.dispatchEvent('change');
     // Wait for debounced patch to settle; cap must stay checked and DPI must never fall below 150.
-    await expect(capCheckbox).toBeChecked();
+    await expect(capSwitch).toHaveAttribute('aria-checked', 'true');
     await expect(imgDialog).toContainText('150 DPI');
     await expect(imgDialog).not.toContainText(/Below 150 DPI/);
 
     await widthSlider.fill('10');
     await widthSlider.dispatchEvent('change');
     await expect(imgDialog).toContainText(/2\d\d DPI/, { timeout: 10_000 });
-    await expect(capCheckbox).toBeChecked();
+    await expect(capSwitch).toHaveAttribute('aria-checked', 'true');
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
 
@@ -773,25 +773,18 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await page.getByTestId('dialog-dirty-discard').click();
     await expect(imposeDialog).toBeHidden();
 
-    // 3. 0 ms edit-to-Escape dirty guard in ImagesDialog (caption input).
+    // 3. IllustrationsDialog flushes caption cleanly on Escape (commit-on-blur, no dirty guard).
     await page.getByTestId('ribbon-tab-edit').click();
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
     const captionInput = page.getByTestId('image-caption-input');
-    await captionInput.focus();
-    await captionInput.evaluate((node) => {
-      const input = node as HTMLInputElement;
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-      setter.call(input, 'Instant caption draft');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-      );
-    });
-    await expect(imgDialog).toBeVisible();
-    await expect(page.getByTestId('dialog-dirty-discard')).toBeVisible();
-    await page.getByTestId('dialog-dirty-discard').click();
+    await captionInput.fill('Committed on Escape caption');
+    await page.keyboard.press('Escape');
+    await expect(imgDialog).toBeHidden();
+    await page.getByTestId('ribbon-open-images').click();
+    await expect(captionInput).toHaveValue('Committed on Escape caption');
+    await imgDialog.getByRole('button', { name: 'Close' }).click();
     await expect(imgDialog).toBeHidden();
   });
 
@@ -926,8 +919,7 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     await expect(imgDialog).toBeVisible();
     const captionInput = page.getByTestId('image-caption-input');
     await captionInput.fill('Linked caption preview');
-    await page.getByTestId('image-caption-save').click();
-    await expect(page.getByTestId('image-caption-save')).toBeDisabled();
+    await captionInput.press('Enter');
     const previewCaption = page.getByTestId('image-preview-caption');
     await expect(previewCaption).toBeVisible();
     await previewCaption.click();

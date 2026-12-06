@@ -1,0 +1,161 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { StudioStoreContext } from '@/state/studioStore';
+import { FindOptionsBar } from './FindOptionsBar';
+import { QuickFindBar } from './QuickFindBar';
+
+describe('FindOptionsBar & QuickFindBar skip invalidation (W2B-01)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.useRealTimers();
+  });
+
+  it('clears skippedKeys on every Find option toggle (Aa, ab, T, current chapter)', async () => {
+    const client = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('find-opts.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().patchEditTool({
+      findQuery: 'Word',
+      skippedKeys: ['1:0:0', '2:1:0'],
+      skipsResetChapter: 'Chapter 1',
+    });
+
+    const onOptionChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <FindOptionsBar onOptionChange={onOptionChange} />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    for (const testId of [
+      'find-case-sensitive',
+      'find-whole-word',
+      'find-include-titles',
+      'find-scope-current',
+    ]) {
+      store.getState().patchEditTool({
+        skippedKeys: ['1:0:0'],
+        skipsResetChapter: 'Chapter 1',
+      });
+      const btn = container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+      expect(btn, `${testId} should mount`).not.toBeNull();
+      act(() => {
+        btn!.click();
+      });
+      expect(store.getState().editTool.skippedKeys, `${testId} must clear skippedKeys`).toEqual([]);
+      expect(store.getState().editTool.skipsResetChapter).toBeNull();
+    }
+    expect(onOptionChange).toHaveBeenCalledTimes(4);
+
+    act(() => {
+      root.unmount();
+    });
+    handle.dispose();
+  });
+
+  it('clears skippedKeys on Quick Find Replace-one', async () => {
+    vi.useFakeTimers();
+    const replaceText = vi.fn(async (opts: { dryRun?: boolean }) => ({
+      dry_run: Boolean(opts.dryRun),
+      replacements: 1,
+      affected_nodes: [1],
+      by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, is_container: false }],
+      samples_total: 1,
+      samples: opts.dryRun
+        ? [
+            {
+              node_id: 1,
+              block_index: 0,
+              location_kind: 'paragraph' as const,
+              before: 'Old word',
+              after: 'New word',
+              count: 1,
+              segments: [
+                { text: 'Old', after: 'New', ordinal: 0 },
+                { text: ' word' },
+              ],
+            },
+          ]
+        : [],
+      state_version: opts.dryRun ? 1 : 2,
+    }));
+    const client = createMockClient({ replaceText });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importEpub(makeFile('qf.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().openQuickFind();
+    store.getState().patchEditTool({
+      findQuery: 'Old',
+      replaceText: 'New',
+      skippedKeys: ['1:0:0', '2:0:0'],
+      skipsResetChapter: null,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <QuickFindBar />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    // Advance past Quick Find's 180ms debounce so dry run resolves and enables Replace-one.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+
+    const replaceOneBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="btn-quick-find-replace-one"]',
+    );
+    expect(replaceOneBtn).not.toBeNull();
+    expect(replaceOneBtn!.disabled).toBe(false);
+
+    await act(async () => {
+      replaceOneBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(store.getState().editTool.skippedKeys).toEqual([]);
+    expect(store.getState().editTool.skipsResetChapter).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    handle.dispose();
+  });
+});

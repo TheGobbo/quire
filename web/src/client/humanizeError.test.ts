@@ -6,6 +6,7 @@ import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import {
+  formatByteLimit,
   formatStructuredWarning,
   humanizeError,
   humanizeMarkupError,
@@ -359,7 +360,9 @@ describe('humanizeError', () => {
         tr.t,
       );
       expect(hugeImg.localized).toBe(true);
-      expect(hugeImg.message).toBe(tr.t('errors.imageTooLarge'));
+      expect(hugeImg.message).toBe(
+        tr.t('errors.imageTooLarge', { size: formatByteLimit(67108864, tr.t) }),
+      );
       expectCleanTranslated(code, hugeImg.message);
 
       const badSvg = humanizeError(
