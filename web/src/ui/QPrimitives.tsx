@@ -1,5 +1,5 @@
 import { ChevronRight, X } from './icons';
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { useUiLabels } from './labels';
 import { useTopLayer } from './topLayer';
 import styles from './ui.module.css';
@@ -94,9 +94,13 @@ export interface QCollapsibleSectionProps {
   title: string;
   open: boolean;
   onToggle: () => void;
+  /** Disabled (`aria-disabled="true"`) section head (focusable for its reason tip, cannot expand). */
+  disabled?: boolean;
+  /** Optional hover/focus/long-press tip on the section head (e.g. why a section is disabled). */
+  tip?: string;
   /** Accessible name on the toggle button (e.g. "Image DPI, 4"). Defaults to `title`. */
   ariaLabel?: string;
-  /** Fixed 32px right-aligned count slot content (a `QBadge` or empty). */
+  /** Fixed right-aligned count slot content (a `QBadge` or empty). */
   countSlot?: React.ReactNode;
   headRef?: React.Ref<HTMLButtonElement>;
   headTestId?: string;
@@ -114,6 +118,8 @@ export function QCollapsibleSection({
   title,
   open,
   onToggle,
+  disabled = false,
+  tip,
   ariaLabel,
   countSlot,
   headRef,
@@ -129,24 +135,28 @@ export function QCollapsibleSection({
         ref={headRef}
         type="button"
         className={styles.panelSectionHead}
-        aria-expanded={open}
+        aria-expanded={disabled ? false : open}
         aria-controls={bodyId}
+        aria-disabled={disabled ? 'true' : undefined}
         aria-label={ariaLabel ?? title}
+        data-q-tip={tip || undefined}
         data-testid={headTestId}
         data-q-slot="panel-section-head"
-        onClick={onToggle}
+        onClick={() => {
+          if (!disabled) onToggle();
+        }}
       >
         <ChevronRight
           size={13}
           aria-hidden="true"
-          className={`${styles.panelSectionChevron} ${open ? styles.panelSectionChevronOpen : ''}`}
+          className={`${styles.panelSectionChevron} ${!disabled && open ? styles.panelSectionChevronOpen : ''}`}
         />
         <span className={styles.panelSectionTitle}>{title}</span>
         <span className={styles.panelSectionCount} aria-hidden="true">
           {countSlot}
         </span>
       </button>
-      {open && (
+      {!disabled && open && (
         <div
           id={bodyId}
           className={styles.panelSectionBody}
@@ -276,14 +286,47 @@ function useDialogFooterLift(ref: React.RefObject<HTMLElement | null>, active: b
 export function QToastStack({
   toasts,
   onDismiss,
+  onPauseChange,
 }: {
   toasts: ToastNotice[];
   onDismiss: (id: number) => void;
+  onPauseChange?: (paused: boolean) => void;
 }) {
   const labels = useUiLabels();
   const stackRef = useRef<HTMLDivElement | null>(null);
+  const hoverRef = useRef(false);
+  const focusRef = useRef(false);
   useTopLayer(stackRef, toasts.length > 0, 4);
   useDialogFooterLift(stackRef, toasts.length > 0, toasts);
+
+  const syncPause = () => {
+    onPauseChange?.(hoverRef.current || focusRef.current);
+  };
+
+  useEffect(() => {
+    if (toasts.length === 0) {
+      hoverRef.current = false;
+      focusRef.current = false;
+      onPauseChange?.(false);
+    } else if (focusRef.current) {
+      const stack = stackRef.current;
+      const active = document.activeElement;
+      if (!stack || !active || !stack.contains(active)) {
+        focusRef.current = false;
+        onPauseChange?.(hoverRef.current);
+      }
+    }
+  }, [toasts, onPauseChange]);
+
+  const dismissOne = (id: number) => {
+    // Release pointer pause after dismissing so any remaining toast sliding under a stationary
+    // pointer keeps its normal auto-dismiss timer unless the pointer actively moves over it.
+    hoverRef.current = false;
+    focusRef.current = false;
+    onPauseChange?.(false);
+    onDismiss(id);
+  };
+
   // Mounted while empty (hidden by CSS) so dialogs that open first keep it persistent; see QOverlays.
   return (
     <div
@@ -292,11 +335,34 @@ export function QToastStack({
       role="region"
       aria-live="polite"
       data-testid="toast-stack"
+      onMouseEnter={() => {
+        hoverRef.current = true;
+        syncPause();
+      }}
+      onMouseMove={() => {
+        if (hoverRef.current) return;
+        hoverRef.current = true;
+        syncPause();
+      }}
+      onMouseLeave={() => {
+        hoverRef.current = false;
+        syncPause();
+      }}
+      onFocus={() => {
+        focusRef.current = true;
+        syncPause();
+      }}
+      onBlur={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        focusRef.current = false;
+        syncPause();
+      }}
     >
       {toasts.map((toast) => (
         <div
           key={toast.id}
           role={toast.tone === 'danger' ? 'alert' : 'status'}
+          tabIndex={0}
           data-testid={`toast-${toast.tone}`}
           // Marked on each toast (not the stack) so clicks keep modals open and layoutAudit keeps its TOAST_QUERY check.
           data-q-persistent-overlay=""
@@ -309,7 +375,7 @@ export function QToastStack({
               data-testid={`toast-action-${toast.tone}`}
               onClick={() => {
                 toast.action?.onClick();
-                onDismiss(toast.id);
+                dismissOne(toast.id);
               }}
               className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']}`}
             >
@@ -319,7 +385,7 @@ export function QToastStack({
           <button
             type="button"
             aria-label={labels.dismissNotice}
-            onClick={() => onDismiss(toast.id)}
+            onClick={() => dismissOne(toast.id)}
             className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-xs']} ${styles['btn-iconOnly']}`}
           >
             <X size={13} aria-hidden="true" />

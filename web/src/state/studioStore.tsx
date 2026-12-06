@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { StoreApi } from 'zustand/vanilla';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
+import { isBackDismissPopState } from '@/ui';
 import { createStudioStore, type StudioStoreHandle } from './store/createStudioStore';
 import {
   TUTORIAL_BOOK_COVER_URL,
@@ -16,6 +17,7 @@ import type {
   CanvasViewMode,
   CompileState,
   ExportPreflightState,
+  InspectorPeekItem,
   InspectorTabId,
   LeftPaneTab,
   PageDesignTarget,
@@ -37,6 +39,7 @@ export {
   type CanvasViewMode,
   type CompileState,
   type ExportPreflightState,
+  type InspectorPeekItem,
   type InspectorTabId,
   type LeftPaneTab,
   type PageDesignTarget,
@@ -70,9 +73,10 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     document.title = route === 'download' ? t('app.docTitleDownload') : t('app.docTitleStudio');
   }, [route, t]);
 
-  // Follow browser back/forward navigation.
+  // Follow browser back/forward navigation (ignoring transient phone sheet layer entries).
   useEffect(() => {
-    const onPop = () => {
+    const onPop = (event: PopStateEvent) => {
+      if (isBackDismissPopState(event)) return;
       store.getState().syncRouteFromLocation(window.location.pathname);
     };
     window.addEventListener('popstate', onPop);

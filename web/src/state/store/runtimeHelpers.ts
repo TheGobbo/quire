@@ -49,6 +49,7 @@ export interface RuntimeHelpers {
     action?: ToastNotice['action'],
   ) => void;
   dismissToast: (id: number) => void;
+  setToastsPaused: (paused: boolean) => void;
   reportProblem: (errOrRaw: unknown, context: string | null, shown?: string) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
@@ -126,7 +127,47 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(timer);
       rt.toastTimers.delete(id);
     }
+    rt.toastDeadlines.delete(id);
     set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
+  };
+
+  const scheduleToastTimer = (id: number, delayMs: number) => {
+    if (rt.disposed) return;
+    rt.toastDeadlines.set(id, { remainingMs: delayMs, startedAt: Date.now() });
+    if (rt.toastPaused) return;
+    const timer = globalThis.setTimeout(() => {
+      rt.toastTimers.delete(id);
+      rt.toastDeadlines.delete(id);
+      set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
+    }, delayMs);
+    rt.toastTimers.set(id, timer);
+  };
+
+  const setToastsPaused = (paused: boolean) => {
+    if (rt.toastPaused === paused) return;
+    rt.toastPaused = paused;
+    const now = Date.now();
+    if (paused) {
+      for (const [id, timer] of rt.toastTimers) {
+        globalThis.clearTimeout(timer);
+        const entry = rt.toastDeadlines.get(id);
+        if (entry) {
+          const elapsed = now - entry.startedAt;
+          entry.remainingMs = Math.max(800, entry.remainingMs - elapsed);
+        }
+      }
+      rt.toastTimers.clear();
+    } else if (!rt.disposed) {
+      for (const [id, entry] of rt.toastDeadlines) {
+        entry.startedAt = now;
+        const timer = globalThis.setTimeout(() => {
+          rt.toastTimers.delete(id);
+          rt.toastDeadlines.delete(id);
+          set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
+        }, entry.remainingMs);
+        rt.toastTimers.set(id, timer);
+      }
+    }
   };
 
   const pushToast = (
@@ -161,17 +202,9 @@ export function createRuntimeHelpers(
         globalThis.clearTimeout(prevTimer);
         rt.toastTimers.delete(oldId);
       }
+      rt.toastDeadlines.delete(oldId);
     }
-    if (!rt.disposed) {
-      const timer = globalThis.setTimeout(
-        () => {
-          rt.toastTimers.delete(id);
-          set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
-        },
-        tone === 'danger' || tone === 'warn' ? 7000 : 4500,
-      );
-      rt.toastTimers.set(id, timer);
-    }
+    scheduleToastTimer(id, tone === 'danger' || tone === 'warn' ? 7000 : 4500);
   };
 
   const reportProblem = (errOrRaw: unknown, context: string | null, shown?: string) => {
@@ -457,6 +490,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(timer);
     }
     rt.toastTimers.clear();
+    rt.toastDeadlines.clear();
   };
 
   return {
@@ -465,6 +499,7 @@ export function createRuntimeHelpers(
     runAction,
     pushToast,
     dismissToast,
+    setToastsPaused,
     reportProblem,
     syncDirtyFlag,
     markUnsaved,

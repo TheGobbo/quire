@@ -13,7 +13,6 @@ import {
   QToolbarGroup,
   QToolbarSeparator,
 } from '@/ui';
-import { BookOptionsDialog } from '@/features/bookOptions';
 
 const TRIM_PRESETS = [
   { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },
@@ -22,25 +21,19 @@ const TRIM_PRESETS = [
   { id: 'royal', labelKey: 'typeset.trimRoyal', w: 156, h: 234 },
 ] as const;
 
-export function TypesetTab() {
+export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
   const { t } = useI18n();
   const {
-    loadedStructureFonts,
-    loadedAssetFonts,
     layout,
     compileState,
     structuralBusy,
-    bookOptionsOpen,
     setBookOptionsOpen,
     updateTypography,
     compileActiveVolume,
   } = useStudioShallow((s) => ({
-    loadedStructureFonts: s.structure?.loaded_font_families,
-    loadedAssetFonts: s.localAssets?.loaded_font_families,
     layout: s.volumeSettings?.layout,
     compileState: s.compileState,
     structuralBusy: s.structuralBusy,
-    bookOptionsOpen: s.bookOptionsOpen,
     setBookOptionsOpen: s.setBookOptionsOpen,
     updateTypography: s.updateTypography,
     compileActiveVolume: s.compileActiveVolume,
@@ -48,14 +41,6 @@ export function TypesetTab() {
   const [customTrimForced, setCustomTrimForced] = useState(false);
 
   const disabled = !layout;
-
-  const fontFamilies = Array.from(
-    new Set([
-      ...(loadedStructureFonts ?? []),
-      ...(loadedAssetFonts ?? []),
-      layout?.font_family ?? DEFAULT_FONT_FAMILY,
-    ]),
-  ).sort();
 
   const matchedTrimPreset = !layout
     ? 'a5'
@@ -68,13 +53,12 @@ export function TypesetTab() {
   const currentTrimPreset = customTrimForced && layout ? 'custom' : matchedTrimPreset;
 
   return (
-    <>
-      <QToolbar
-        ariaLabel={t('ribbon.tab.typeset')}
-        testId="ribbon-panel-typeset"
-        scrollLeftLabel={t('ribbon.scrollLeft')}
-        scrollRightLabel={t('ribbon.scrollRight')}
-      >
+    <QToolbar
+      ariaLabel={t('ribbon.tab.typeset')}
+      testId="ribbon-panel-typeset"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
         <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
           {/* mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::validate) */}
           <div className={styles.ribbonCol}>
@@ -294,7 +278,7 @@ export function TypesetTab() {
           </div>
           <QButton
             variant="ribbon"
-            icon={<SlidersHorizontal size={17} />}
+            icon={<SlidersHorizontal />}
             title={t('tip.bookOptions')}
             disabled={disabled}
             testId="btn-more-typeset-options"
@@ -306,9 +290,10 @@ export function TypesetTab() {
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled} pinned>
+        <QToolbarGroup label={t('typeset.group.compile')} disabled={disabled} pinned sheetFooterOnly>
           <QButton
             variant="ribbonPrimary"
+            sheetFooter
             icon={<Play size={15} />}
             title={t('tip.compileBook')}
             disabled={disabled || structuralBusy}
@@ -320,8 +305,5 @@ export function TypesetTab() {
           </QButton>
         </QToolbarGroup>
       </QToolbar>
-
-      {bookOptionsOpen && <BookOptionsDialog fontFamilies={fontFamilies} />}
-    </>
   );
 }

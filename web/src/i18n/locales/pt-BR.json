@@ -1170,8 +1170,8 @@
   "tour.step1.body": "Clique no botão › destacado (ou pressione →) para ir à primeira dupla.",
   "tour.step1.bodyTouch": "Toque no botão › destacado (ou deslize para a esquerda) para virar a página.",
   "tour.step2.title": "Edite o texto e curve as aspas",
-  "tour.step2.bodySwitch": "Clique em Texto para editar os parágrafos.",
-  "tour.step2.bodyEdit": "Apague REMOVE ME do parágrafo 1 e clique em Salvar.",
+  "tour.step2.bodySwitch": "Abra Texto para editar os parágrafos.",
+  "tour.step2.bodyEdit": "Apague REMOVE ME do parágrafo 1 e salve.",
   "tour.step2.bodyQuotes": "Abra Tipografia inteligente para ver as mudanças e aplique para curvar as aspas retas.",
   "tour.step2.checkRemove": "Apagar \"REMOVE ME\" e salvar",
   "tour.step2.checkQuotes": "Aplicar tipografia inteligente",
@@ -1949,5 +1949,8 @@
   "palette.cmd.bookPages.label": "Páginas do Livro",
   "toast.action.replace_book_asset_batch": "substituição em lote de imagens",
   "toast.imagesReplaced.one": "{count} ilustração substituída",
-  "toast.imagesReplaced.other": "{count} ilustrações substituídas"
+  "toast.imagesReplaced.other": "{count} ilustrações substituídas",
+  "common.back": "Voltar",
+  "common.more": "Mais",
+  "canvas.pageShort": "{pages} / {total}"
 }

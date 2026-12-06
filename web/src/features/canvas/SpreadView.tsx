@@ -1,4 +1,14 @@
-import { BookOpen, ChevronLeft, ChevronRight, FileText, PageFrame, Play, Printer, X } from '@/ui/icons';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  MoveHorizontal,
+  PageFrame,
+  Play,
+  Printer,
+  X,
+} from '@/ui/icons';
 import {
   type ReactNode,
   type UIEvent,
@@ -10,11 +20,11 @@ import {
 } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
-import type { PageDirection } from '@/client/types';
+import type { BookDiagnostics, PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { adjacentReadingNodeId, collectLeafIds, findNodeSummary } from '@/state/structureTree';
-import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton } from '@/ui';
+import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
+import { QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -29,7 +39,14 @@ import {
   usePageTurnKeys,
   useSwipeTurn,
 } from './canvasHooks';
-import { CanvasPill, PillDivider, ZoomControls } from './CanvasPill';
+import {
+  CanvasPill,
+  PillDivider,
+  PillMoreButton,
+  PillMoreRow,
+  usePillMoreSheet,
+  ZoomControls,
+} from './CanvasPill';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import {
   nextSinglePage,
@@ -246,6 +263,7 @@ function SpreadIndicator({
   visibleMin,
   visibleMax,
   estimated,
+  compact = false,
 }: {
   page: number;
   numPages: number;
@@ -255,6 +273,8 @@ function SpreadIndicator({
   visibleMax?: number;
   /** `numPages` is the core's page estimate, not a typeset count. */
   estimated?: boolean;
+  /** Phone compact readout (`12 / 32`) with full sentence in `aria-label` and tip. */
+  compact?: boolean;
 }) {
   const { t } = useI18n();
   const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
@@ -266,22 +286,31 @@ function SpreadIndicator({
   const safeStart = Math.min(start, end);
   const safeEnd = Math.max(start, end);
   const total = estimated ? t('canvas.totalEst', { total: numPages }) : numPages;
+  const fullLabel =
+    safeStart === safeEnd
+      ? t('canvas.spreadPage', { page: safeStart, total })
+      : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total });
+  const shortLabel = t('canvas.pageShort', {
+    pages: safeStart === safeEnd ? String(safeStart) : `${safeStart}–${safeEnd}`,
+    total,
+  });
   return (
     <span
       className={studioStyles.pageIndicator}
       data-testid="spread-indicator"
+      aria-label={compact ? fullLabel : undefined}
       data-q-tip={
-        singlePage
-          ? t('canvas.spreadPage', { page: safeStart, total })
-          : t('canvas.spreadOf', {
-              index: spreadIndex(page, numPages),
-              count: spreadCount(numPages),
-            })
+        compact
+          ? fullLabel
+          : singlePage
+            ? t('canvas.spreadPage', { page: safeStart, total })
+            : t('canvas.spreadOf', {
+                index: spreadIndex(page, numPages),
+                count: spreadCount(numPages),
+              })
       }
     >
-      {safeStart === safeEnd
-        ? t('canvas.spreadPage', { page: safeStart, total })
-        : t('canvas.spreadPages', { left: safeStart, right: safeEnd, total })}
+      {compact ? shortLabel : fullLabel}
     </span>
   );
 }
@@ -304,6 +333,7 @@ function SpreadPager({
   visibleMin,
   visibleMax,
   estimated,
+  compact,
   canPrev,
   canNext,
   onPrev,
@@ -316,6 +346,7 @@ function SpreadPager({
   visibleMin?: number;
   visibleMax?: number;
   estimated?: boolean;
+  compact?: boolean;
   canPrev?: boolean;
   canNext?: boolean;
   onPrev: () => void;
@@ -348,6 +379,7 @@ function SpreadPager({
         visibleMin={visibleMin}
         visibleMax={visibleMax}
         estimated={estimated}
+        compact={compact}
       />
       <QButton
         variant="ghost"
@@ -464,8 +496,23 @@ export function SpreadView() {
   return <PreviewSpread isExcluded={selectedExcluded} />;
 }
 
+function specialPageDesignTarget(
+  page: NonNullable<BookDiagnostics['special_pages']>[number],
+): PageDesignTarget {
+  if (page.kind === 'title_page') return { kind: 'title_page' };
+  if (page.kind === 'divider_page' && page.node_id !== undefined) {
+    return { kind: 'divider_page', nodeId: page.node_id, title: page.title };
+  }
+  if (page.kind === 'added_page' && page.added_page_id) {
+    return { kind: 'added_page', id: page.added_page_id };
+  }
+  if (page.kind === 'end_page') return { kind: 'end_page' };
+  return { kind: 'title_page' };
+}
+
 function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: number }) {
   const { t } = useI18n();
+  const isPhone = usePhoneLayout();
   const {
     isPdfProject,
     volumeSettings,
@@ -474,6 +521,8 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     setActiveSpreadPage,
     jumpToPageChapter,
     setPageDesignTarget,
+    ribbonSheetOpen,
+    leftPaneOpen,
   } = useStudioShallow((s) => ({
     isPdfProject: s.isPdfProject,
     volumeSettings: s.volumeSettings,
@@ -482,8 +531,11 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
     setActiveSpreadPage: s.setActiveSpreadPage,
     jumpToPageChapter: s.jumpToPageChapter,
     setPageDesignTarget: s.setPageDesignTarget,
+    ribbonSheetOpen: s.ribbonSheetOpen,
+    leftPaneOpen: s.leftPaneOpen,
   }));
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const zoomState = useFitZoom();
   const pageSize = usePdfPageSize(doc) ?? A5_PT;
@@ -556,83 +608,134 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
           'data-quire-spread-left-page': spread?.leftPage ?? '',
           'data-quire-spread-right-page': spread?.rightPage ?? '',
         }}
+        trailing={
+          isPhone ? (
+            <>
+              <PillDivider />
+              <PillMoreButton
+                open={moreOpen}
+                hasContextDot={!isPdfProject && Boolean(visibleSpecialPage)}
+                onClick={() => setMoreOpen((v) => !v)}
+              />
+            </>
+          ) : undefined
+        }
       >
         <SpreadPager
           page={activeSpreadPage}
           numPages={numPages}
           dir={dir}
           singlePage={singlePage}
+          compact={isPhone}
           onPrev={goPrev}
           onNext={goNext}
         />
-        <SpreadLayoutToggle
-          stageWidth={stageWidth}
-          singlePage={singlePage}
-          hasOverride={layoutOverride !== null}
-          onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
-        />
+        {!isPhone && (
+          <SpreadLayoutToggle
+            stageWidth={stageWidth}
+            singlePage={singlePage}
+            hasOverride={layoutOverride !== null}
+            onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
+          />
+        )}
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
           scale={scale}
           relative={relative}
           fitLabel={t('canvas.zoomFitLabel')}
-          fitWidth
+          fitWidth={!isPhone}
         />
-        <PillDivider />
-        {!isPdfProject && visibleSpecialPage && (
+        {!isPhone && (
           <>
-            <QButton
-              variant="secondary"
-              size="xs"
-              icon={<PageFrame size={12} />}
-              ariaLabel={t('pageDesign.dialogTitle')}
-              title={t('tip.bookPages')}
-              testId="btn-customize-special-page"
-              onClick={() => {
-                if (visibleSpecialPage.kind === 'title_page') {
-                  setPageDesignTarget({ kind: 'title_page' });
-                } else if (
-                  visibleSpecialPage.kind === 'divider_page' &&
-                  visibleSpecialPage.node_id !== undefined
-                ) {
-                  setPageDesignTarget({
-                    kind: 'divider_page',
-                    nodeId: visibleSpecialPage.node_id,
-                    title: visibleSpecialPage.title,
-                  });
-                } else if (
-                  visibleSpecialPage.kind === 'added_page' &&
-                  visibleSpecialPage.added_page_id
-                ) {
-                  setPageDesignTarget({
-                    kind: 'added_page',
-                    id: visibleSpecialPage.added_page_id,
-                  });
-                } else if (visibleSpecialPage.kind === 'end_page') {
-                  setPageDesignTarget({ kind: 'end_page' });
-                } else {
-                  setPageDesignTarget({ kind: 'title_page' });
-                }
-              }}
-            >
-              <span className={studioStyles.pillBtnLabel}>{t('pageDesign.dialogTitle')}</span>
-            </QButton>
             <PillDivider />
+            {!isPdfProject && visibleSpecialPage && (
+              <>
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<PageFrame size={12} />}
+                  ariaLabel={t('pageDesign.dialogTitle')}
+                  title={t('tip.bookPages')}
+                  testId="btn-customize-special-page"
+                  onClick={() => setPageDesignTarget(specialPageDesignTarget(visibleSpecialPage))}
+                >
+                  <span className={studioStyles.pillBtnLabel}>{t('pageDesign.dialogTitle')}</span>
+                </QButton>
+                <PillDivider />
+              </>
+            )}
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Printer size={13} />}
+              ariaLabel={t('canvas.testPrintBtn')}
+              title={t('canvas.testPrintTip')}
+              testId="btn-open-test-print"
+              onClick={() => setTestPrintOpen(true)}
+            >
+              <span className={studioStyles.pillBtnLabel}>{t('canvas.testPrintBtn')}</span>
+            </QButton>
           </>
         )}
-        <QButton
-          variant="ghost"
-          size="xs"
-          icon={<Printer size={13} />}
-          ariaLabel={t('canvas.testPrintBtn')}
-          title={t('canvas.testPrintTip')}
-          testId="btn-open-test-print"
-          onClick={() => setTestPrintOpen(true)}
-        >
-          <span className={studioStyles.pillBtnLabel}>{t('canvas.testPrintBtn')}</span>
-        </QButton>
       </CanvasPill>
+      {isPhone && (
+        <QSheet
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          size="auto"
+          id="pill-more-sheet"
+          testId="pill-more-sheet"
+          title={t('canvas.pillLabel')}
+          closeAriaLabel={t('common.close')}
+          returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+        >
+          <div className={studioStyles.pillMoreList}>
+            {!isPdfProject && visibleSpecialPage && (
+              <PillMoreRow
+                icon={<PageFrame size={16} />}
+                label={t('pageDesign.dialogTitle')}
+                tip={t('tip.bookPages')}
+                accent
+                testId="canvas-customize-page"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setPageDesignTarget(specialPageDesignTarget(visibleSpecialPage));
+                }}
+              />
+            )}
+            <PillMoreRow
+              icon={singlePage ? <BookOpen size={16} /> : <FileText size={16} />}
+              label={singlePage ? t('canvas.switchToTwoPage') : t('canvas.switchToSinglePage')}
+              testId="toggle-spread-layout"
+              onClick={() => {
+                setLayoutOverride(singlePage ? 'spread' : 'single');
+                setMoreOpen(false);
+              }}
+            />
+            <PillMoreRow
+              icon={<MoveHorizontal size={16} />}
+              label={t('canvas.zoomFitWidth')}
+              active={zoomState.mode === 'width'}
+              testId="btn-zoom-width"
+              onClick={() => {
+                zoomState.zoomWidth();
+                setMoreOpen(false);
+              }}
+            />
+            <PillMoreRow
+              icon={<Printer size={16} />}
+              label={t('canvas.testPrintBtn')}
+              tip={t('canvas.testPrintTip')}
+              testId="btn-open-test-print"
+              onClick={() => {
+                setMoreOpen(false);
+                setTestPrintOpen(true);
+              }}
+            />
+          </div>
+        </QSheet>
+      )}
       <TestPrintDialog
         open={testPrintOpen}
         onOpenChange={setTestPrintOpen}
@@ -651,6 +754,7 @@ function CompiledSpread({ doc, numPages }: { doc: PDFDocumentProxy; numPages: nu
 
 function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const { t, tp } = useI18n();
+  const isPhone = usePhoneLayout();
   const {
     structure,
     activeVolumeId,
@@ -665,6 +769,8 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     toggleNodeExcluded,
     setPageDesignTarget,
     memoryProfile,
+    ribbonSheetOpen,
+    leftPaneOpen,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
@@ -679,8 +785,11 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     toggleNodeExcluded: s.toggleNodeExcluded,
     setPageDesignTarget: s.setPageDesignTarget,
     memoryProfile: s.memoryProfile,
+    ribbonSheetOpen: s.ribbonSheetOpen,
+    leftPaneOpen: s.leftPaneOpen,
   }));
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const [dismissedExcludedNodeId, setDismissedExcludedNodeId] = useState<number | null>(null);
   const selectedSummary = useMemo(
@@ -1020,8 +1129,20 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           'data-quire-spread-right-page':
             spread?.rightPage && isLoaded(spread.rightPage) ? spread.rightPage : '',
         }}
+        trailing={
+          isPhone ? (
+            <>
+              <PillDivider />
+              <PillMoreButton
+                open={moreOpen}
+                hasContextDot={hasPrevWindow || hasMoreAfterWindow}
+                onClick={() => setMoreOpen((v) => !v)}
+              />
+            </>
+          ) : undefined
+        }
       >
-        {hasPrevWindow && (
+        {!isPhone && hasPrevWindow && (
           <QButton
             variant="ghost"
             size="xs"
@@ -1041,6 +1162,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           visibleMin={shownStart}
           visibleMax={shownEnd}
           estimated={totalPagesEstimated}
+          compact={isPhone}
           canPrev={
             prevChapterId !== null ||
             (singlePage
@@ -1057,7 +1179,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           onPrev={goPrev}
           onNext={goNext}
         />
-        {hasMoreAfterWindow && (
+        {!isPhone && hasMoreAfterWindow && (
           <QButton
             variant="secondary"
             size="xs"
@@ -1068,21 +1190,23 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
             {t('canvas.previewNextWindowShort', { count: nextBatch })}
           </QButton>
         )}
-        <SpreadLayoutToggle
-          stageWidth={stageWidth}
-          singlePage={singlePage}
-          hasOverride={layoutOverride !== null}
-          onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
-        />
+        {!isPhone && (
+          <SpreadLayoutToggle
+            stageWidth={stageWidth}
+            singlePage={singlePage}
+            hasOverride={layoutOverride !== null}
+            onToggle={() => setLayoutOverride(singlePage ? 'spread' : 'single')}
+          />
+        )}
         <PillDivider />
         <ZoomControls
           zoomState={zoomState}
           scale={scale}
           relative={relative}
           fitLabel={t('canvas.zoomFitLabel')}
-          fitWidth
+          fitWidth={!isPhone}
         />
-        {numPages > 0 && chapterPreview && (
+        {!isPhone && numPages > 0 && chapterPreview && (
           <>
             <PillDivider />
             <QButton
@@ -1099,6 +1223,75 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           </>
         )}
       </CanvasPill>
+      {isPhone && (
+        <QSheet
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          size="auto"
+          id="pill-more-sheet"
+          testId="pill-more-sheet"
+          title={t('canvas.pillLabel')}
+          closeAriaLabel={t('common.close')}
+          returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+        >
+          <div className={studioStyles.pillMoreList}>
+            {hasPrevWindow && (
+              <PillMoreRow
+                icon={<ChevronLeft size={16} />}
+                label={t('canvas.previewPrevWindow')}
+                testId="pill-preview-prev-window"
+                onClick={() => {
+                  setMoreOpen(false);
+                  loadPrevWindow();
+                }}
+              />
+            )}
+            {hasMoreAfterWindow && (
+              <PillMoreRow
+                icon={<ChevronRight size={16} />}
+                label={tp('canvas.previewNextWindow', nextBatch)}
+                accent
+                testId="pill-preview-next-window"
+                onClick={() => {
+                  setMoreOpen(false);
+                  loadNextWindow();
+                }}
+              />
+            )}
+            <PillMoreRow
+              icon={singlePage ? <BookOpen size={16} /> : <FileText size={16} />}
+              label={singlePage ? t('canvas.switchToTwoPage') : t('canvas.switchToSinglePage')}
+              testId="toggle-spread-layout"
+              onClick={() => {
+                setLayoutOverride(singlePage ? 'spread' : 'single');
+                setMoreOpen(false);
+              }}
+            />
+            <PillMoreRow
+              icon={<MoveHorizontal size={16} />}
+              label={t('canvas.zoomFitWidth')}
+              active={zoomState.mode === 'width'}
+              testId="btn-zoom-width"
+              onClick={() => {
+                zoomState.zoomWidth();
+                setMoreOpen(false);
+              }}
+            />
+            {numPages > 0 && chapterPreview && (
+              <PillMoreRow
+                icon={<Printer size={16} />}
+                label={t('canvas.testPrintBtn')}
+                tip={t('canvas.testPrintTip')}
+                testId="btn-open-test-print"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setTestPrintOpen(true);
+                }}
+              />
+            )}
+          </div>
+        </QSheet>
+      )}
       {chapterPreview && (
         <TestPrintDialog
           open={testPrintOpen}

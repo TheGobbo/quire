@@ -33,9 +33,25 @@ function findScrollAncestor(target: Element, axis: 'y' | 'x'): HTMLElement | nul
   return null;
 }
 
+/** True when an ancestor establishes a containing block for `position: fixed` descendants. */
+export function isFixedContainingBlock(style: CSSStyleDeclaration): boolean {
+  if (style.transform !== 'none' || style.filter !== 'none' || style.perspective !== 'none') {
+    return true;
+  }
+  if (style.backdropFilter && style.backdropFilter !== 'none') return true;
+  const contain = style.contain;
+  return (
+    contain.includes('paint') ||
+    contain.includes('layout') ||
+    contain === 'strict' ||
+    contain === 'content'
+  );
+}
+
 /**
  * Intersects `rect` with every ancestor that clips overflow so overlay beacons never paint
- * outside a scroll track or on top of pinned sibling controls.
+ * outside a scroll track or on top of pinned sibling controls, stopping at viewport-anchored
+ * `position: fixed` boundaries unless a further ancestor creates a fixed containing block.
  */
 export function clipRectToScrollAncestors(
   el: Element,
@@ -45,22 +61,35 @@ export function clipRectToScrollAncestors(
   let left = rect.left;
   let right = rect.right;
   let bottom = rect.bottom;
+  let fixedPending = window.getComputedStyle(el).position === 'fixed';
 
-  for (let cur = el.parentElement; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+  for (
+    let cur = el.parentElement;
+    cur && cur !== document.body && cur !== document.documentElement;
+    cur = cur.parentElement
+  ) {
     const style = window.getComputedStyle(cur);
+    if (fixedPending) {
+      if (!isFixedContainingBlock(style)) continue;
+      fixedPending = false;
+    }
     const clipX = isClipOverflow(style.overflowX);
     const clipY = isClipOverflow(style.overflowY);
-    if (!clipX && !clipY) continue;
-    const cRect = cur.getBoundingClientRect();
-    if (clipX) {
-      left = Math.max(left, cRect.left);
-      right = Math.min(right, cRect.right);
+    if (clipX || clipY) {
+      const cRect = cur.getBoundingClientRect();
+      if (clipX) {
+        left = Math.max(left, cRect.left);
+        right = Math.min(right, cRect.right);
+      }
+      if (clipY) {
+        top = Math.max(top, cRect.top);
+        bottom = Math.min(bottom, cRect.bottom);
+      }
+      if (right <= left + 1 || bottom <= top + 1) return null;
     }
-    if (clipY) {
-      top = Math.max(top, cRect.top);
-      bottom = Math.min(bottom, cRect.bottom);
+    if (style.position === 'fixed') {
+      fixedPending = true;
     }
-    if (right <= left + 1 || bottom <= top + 1) return null;
   }
 
   return { top, left, right, bottom, width: right - left, height: bottom - top };

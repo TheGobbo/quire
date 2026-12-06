@@ -236,10 +236,12 @@ export function IllustrationsStage({
           return { w, h };
         })();
 
-  // Image view fitted box geometry (spec 2.4)
+  // Image view fitted box geometry (spec 2.4 & phone/spec.md §2.10)
   const imageBox = useMemo(() => {
-    const availW = Math.max(120, (stageSize.width || 560) - (isCoarse ? 232 : 224));
-    const availH = Math.max(120, (stageSize.height || 440) - (isCoarse ? 88 : 68));
+    const stageW = stageSize.width || 560;
+    const horizPad = stageW < 520 ? 48 : isCoarse ? 232 : 224;
+    const availW = Math.max(120, stageW - horizPad);
+    const availH = Math.max(120, (stageSize.height || 440) - (stageW < 520 ? 52 : isCoarse ? 88 : 68));
     const aspect = rotW / Math.max(1e-3, rotH);
     let w = availW;
     let h = w / aspect;
@@ -784,6 +786,14 @@ export function IllustrationsStage({
                       {...cropDragProps}
                     >
                       {ALL_HANDLES.map((h) => {
+                        // On touch/phone screens, hide edge midpoint handles when the side is too short
+                        // for 36px hit targets without overlapping the corner handles (§2.10).
+                        if (isCoarse && h.edgeAxis === 'x' && crop.height * imageBox.h < 108) {
+                          return null;
+                        }
+                        if (isCoarse && h.edgeAxis === 'y' && crop.width * imageBox.w < 108) {
+                          return null;
+                        }
                         const inactive =
                           (h.edgeAxis === 'x' && !crop.clipsX) ||
                           (h.edgeAxis === 'y' && !crop.clipsY);

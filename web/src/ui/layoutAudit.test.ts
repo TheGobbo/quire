@@ -4,6 +4,7 @@ import { ACCENT_PRESETS, DEFAULT_ACCENT } from '@/theme/accents';
 import {
   composite,
   contrastRatio,
+  findNonScrollableClipIndex,
   groupContrastIssues,
   intersection,
   isPointScrolledAway,
@@ -402,5 +403,27 @@ describe('isPointScrolledAway', () => {
     expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(false);
     // Horizontal scroller does not excuse vertical overflow past a clipped Y axis.
     expect(isPointScrolledAway(200, 540, [{ rect: pane, overflowX: 'auto', overflowY: 'clip' }])).toBe(false);
+  });
+});
+
+describe('findNonScrollableClipIndex', () => {
+  const outer = { left: 0, top: 0, right: 600, bottom: 500 };
+  const bar = { left: 0, top: 0, right: 320, bottom: 44 };
+
+  it('detects controls clipped past non-scrollable hidden or clip boxes', () => {
+    expect(findNonScrollableClipIndex(350, 20, [{ rect: bar, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(0);
+    expect(findNonScrollableClipIndex(160, 56, [{ rect: bar, overflowX: 'clip', overflowY: 'clip' }])).toBe(0);
+    expect(
+      findNonScrollableClipIndex(160, 56, [
+        { rect: outer, overflowX: 'hidden', overflowY: 'hidden' },
+        { rect: bar, overflowX: 'hidden', overflowY: 'hidden' },
+      ]),
+    ).toBe(1);
+  });
+
+  it('ignores controls inside clip boxes or clipped only along a scrollable axis', () => {
+    expect(findNonScrollableClipIndex(160, 22, [{ rect: bar, overflowX: 'hidden', overflowY: 'hidden' }])).toBe(-1);
+    expect(findNonScrollableClipIndex(350, 22, [{ rect: bar, overflowX: 'auto', overflowY: 'hidden' }])).toBe(-1);
+    expect(findNonScrollableClipIndex(160, 56, [{ rect: bar, overflowX: 'hidden', overflowY: 'auto' }])).toBe(-1);
   });
 });

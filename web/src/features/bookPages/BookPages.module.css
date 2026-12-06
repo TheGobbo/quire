@@ -811,3 +811,124 @@
   font-weight: 600;
   color: var(--q-ink-primary);
 }
+
+/* Portrait phone Book Pages studio (§2.11) */
+.phonePickerBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.phonePickerTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 10px;
+  border: 1px solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.phonePickerTrigger:hover {
+  background: var(--q-bg-hover);
+}
+
+.phonePickerTrigger:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+.phonePickerTitle {
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phoneAddSheetBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 640px) and (min-height: 501px) {
+  .studioBody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .stageCol {
+    height: clamp(220px, calc(100dvh - 483px), 320px);
+    flex-shrink: 0;
+  }
+
+  .controlsCol {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    overflow: hidden;
+  }
+
+  .identityHeader {
+    height: auto;
+    min-height: 36px;
+    flex-shrink: 0;
+  }
+
+  .controlsTabs {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .controlsTabs [data-q-slot='tabs-list'] > * {
+    flex: 1 1 0;
+  }
+
+  .tabPanelScroll {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .dialogFooterSpread {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .metricsGroup {
+    gap: 6px;
+    overflow: hidden;
+  }
+
+  :global(:root[data-kb-open='true']) .studioBody {
+    overflow-y: auto;
+  }
+
+  :global(:root[data-kb-open='true']) .controlsCol {
+    flex: none;
+    overflow: visible;
+  }
+
+  :global(:root[data-kb-open='true']) .tabPanelScroll {
+    overflow: visible;
+  }
+}

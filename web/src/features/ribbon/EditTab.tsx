@@ -74,7 +74,7 @@ export function EditTab() {
       <QToolbarGroup label={t('edit.group.tools')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
-          icon={<Replace size={17} />}
+          icon={<Replace />}
           title={t('tip.findReplace')}
           active={findActive}
           pressed={findActive}
@@ -93,7 +93,7 @@ export function EditTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<Quote size={17} />}
+          icon={<Quote />}
           title={t('tip.smartTypography')}
           active={rightToolPanel === 'smart'}
           pressed={rightToolPanel === 'smart'}
@@ -113,7 +113,7 @@ export function EditTab() {
           variant="ribbon"
           icon={
             <QBadgedIcon
-              icon={<ImageIcon size={17} />}
+              icon={<ImageIcon />}
               count={lowDpiCount}
               testId="images-low-dpi-badge"
             />
@@ -134,7 +134,7 @@ export function EditTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<PageFrame size={17} />}
+          icon={<PageFrame />}
           title={t('tip.bookPages')}
           disabled={!hasProject || !canTypeset}
           testId="ribbon-book-pages"

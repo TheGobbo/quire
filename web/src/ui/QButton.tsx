@@ -1,5 +1,6 @@
 import { Button } from '@ui-sdk/react/button';
 import React from 'react';
+import { useToolbarContext } from './QToolbar';
 import styles from './ui.module.css';
 
 /** `ribbonPrimary` is reserved for a tab's single output action (Compile Book, Download PDF). */
@@ -25,11 +26,17 @@ export interface QButtonProps {
   held?: boolean;
   /** Reserve the spinner slot width while idle so going busy never shifts neighboring controls. */
   reserveBusyWidth?: boolean;
+  /** In `QToolbar variant="sheet"`, lift this command into the pinned sheet footer. */
+  sheetFooter?: boolean;
+  /** In `QToolbar variant="sheet"`, override button style when lifted into the footer (`primary` | `secondary`). */
+  sheetFooterTone?: 'primary' | 'secondary';
   type?: 'button' | 'submit' | 'reset';
   href?: string;
   title?: string;
   ariaLabel?: string;
   ariaDescribedBy?: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
   testId?: string;
   agentConfirm?: string;
   className?: string;
@@ -47,30 +54,75 @@ export function QButton({
   busy = false,
   held = false,
   reserveBusyWidth = false,
+  sheetFooter = false,
+  sheetFooterTone,
   type = 'button',
   href,
   title,
   ariaLabel,
   ariaDescribedBy,
+  ariaExpanded,
+  ariaControls,
   testId,
   agentConfirm,
   className,
   onClick,
 }: QButtonProps) {
-  const isIconOnly = !children && Boolean(icon);
+  const { variant: toolbarVariant, onSheetAction } = useToolbarContext();
   const isRibbon = variant === 'ribbon' || variant === 'ribbonPrimary';
-  const cls = [
-    styles.btn,
-    isRibbon ? styles['btn-ribbon'] : styles[`btn-${size}`],
-    styles[`btn-${variant === 'ribbonPrimary' ? 'primary' : variant}`],
-    active ? styles['btn-active'] : '',
-    isIconOnly ? styles['btn-iconOnly'] : '',
-    className ?? '',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const inSheet = toolbarVariant === 'sheet' && isRibbon;
+  const isIconOnly = !children && Boolean(icon);
+
+  let cls: string;
+  let effectiveVariant: QButtonVariant = variant;
+  if (inSheet && sheetFooter) {
+    const tone = sheetFooterTone ?? (variant === 'ribbonPrimary' ? 'primary' : 'secondary');
+    effectiveVariant = tone;
+    cls = [
+      styles.btn,
+      styles['btn-md'],
+      styles[`btn-${tone}`],
+      styles.sheetFooterBtn,
+      className ?? '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  } else if (inSheet) {
+    const tone = variant === 'ribbonPrimary' ? 'primary' : 'secondary';
+    effectiveVariant = tone;
+    cls = [
+      styles.btn,
+      styles['btn-md'],
+      styles[`btn-${tone}`],
+      styles.sheetCmdBtn,
+      active ? styles['btn-active'] : '',
+      className ?? '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  } else {
+    cls = [
+      styles.btn,
+      isRibbon ? styles['btn-ribbon'] : styles[`btn-${size}`],
+      styles[`btn-${variant === 'ribbonPrimary' ? 'primary' : variant}`],
+      active ? styles['btn-active'] : '',
+      isIconOnly ? styles['btn-iconOnly'] : '',
+      className ?? '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
 
   const isDisabled = disabled || busy || held;
+
+  const handleClick = onClick
+    ? () => {
+        if (inSheet && onSheetAction) {
+          onSheetAction();
+        }
+        onClick();
+      }
+    : undefined;
 
   // One root in every state: a button that turns busy or disabled under the pointer stays the
   // same node, so it keeps keyboard focus and its tip suppression (aria-disabled, still hoverable).
@@ -85,13 +137,15 @@ export function QButton({
       data-q-tip={title || undefined}
       aria-label={ariaLabel}
       aria-describedby={ariaDescribedBy}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
       aria-pressed={pressed}
       data-testid={testId}
       data-q-slot="button"
-      data-q-variant={variant}
+      data-q-variant={effectiveVariant}
       data-agent-confirm={agentConfirm}
       className={cls}
-      onClick={onClick ? () => onClick() : undefined}
+      onClick={handleClick}
     >
       {busy ? (
         <span className={styles.btnSpinner} aria-hidden="true" />
@@ -100,10 +154,12 @@ export function QButton({
       ) : reserveBusyWidth ? (
         <span className={styles.btnSpinnerReserve} aria-hidden="true" />
       ) : null}
-      {isRibbon && children !== undefined ? (
+      {isRibbon && !inSheet && children !== undefined ? (
         <span className={styles.ribbonLabel} data-q-slot="ribbon-label">
           {children}
         </span>
+      ) : inSheet && children !== undefined ? (
+        <span className={styles.sheetCmdLabel}>{children}</span>
       ) : (
         children
       )}

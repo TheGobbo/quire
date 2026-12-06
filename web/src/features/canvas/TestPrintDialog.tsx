@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, QSegmentedControl } from '@/ui';
+import { QButton, QDialog, QSectionHeading, QSegmentedControl } from '@/ui';
 import styles from './SpreadView.module.css';
 
 /**
@@ -83,7 +83,7 @@ export function TestPrintDialog({
         )}
 
         <div className={studioStyles.blockCard}>
-          <h3 className={studioStyles.optSectionTitle}>{t('canvas.testPrintSingleTitle')}</h3>
+          <QSectionHeading>{t('canvas.testPrintSingleTitle')}</QSectionHeading>
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSingleHint')}
           </p>
@@ -102,9 +102,9 @@ export function TestPrintDialog({
         </div>
 
         <div className={studioStyles.blockCard}>
-          <h3 className={studioStyles.optSectionTitle}>
+          <QSectionHeading>
             {t('canvas.testPrintSheetTitle', { sheet: sheetDesc })}
-          </h3>
+          </QSectionHeading>
           <p className={`${studioStyles.optHint} ${styles.testPrintCardHint}`}>
             {t('canvas.testPrintSheetHint')}
           </p>

@@ -1,10 +1,10 @@
-import { FileEdit, Ruler, TriangleAlert } from '@/ui/icons';
+import { ChevronUp, FileEdit, Ruler, TriangleAlert } from '@/ui/icons';
 import styles from './StatusBar.module.css';
 import { useI18n } from '@/i18n';
 import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { parseDraftKey } from '@/features/canvas/readingSync';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton } from '@/ui';
+import { QBadge, QButton, usePhoneLayout } from '@/ui';
 import { activeImageWarnings, collectEngineWarnings } from './inspectorWarnings';
 
 export function StatusBar() {
@@ -52,6 +52,7 @@ export function StatusBar() {
     jumpToTextDraft: s.jumpToTextDraft,
   }));
   const oversize = useOversizeInfo();
+  const isPhone = usePhoneLayout();
 
   const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const pages =
@@ -153,8 +154,18 @@ export function StatusBar() {
   };
 
   return (
-    <footer className={styles.statusBar} role="status" aria-live="polite" data-testid="status-bar">
-      <div className={styles.statusMetrics} data-testid="status-telemetry" {...telemetry}>
+    <footer
+      className={styles.statusBar}
+      role="status"
+      aria-live="polite"
+      data-testid="status-bar"
+    >
+      <div
+        className={styles.statusMetrics}
+        data-testid="status-telemetry"
+        data-q-sheet-inert-target=""
+        {...telemetry}
+      >
         {busyLabel ? (
           <span className={styles.statusBusy} data-testid="status-busy">
             <span className={styles.spinner} aria-hidden="true" />
@@ -195,15 +206,19 @@ export function StatusBar() {
                 data-seg="sigs"
                 data-q-tip={estimateTip}
               >
-                <button
-                  type="button"
-                  className={`${styles.statusLink} ${styles.statusLinkOpen}`}
-                  data-testid="status-open-signatures-map"
-                  data-q-tip={t('sig.openMapTip')}
-                  onClick={() => setSignaturesDialogOpen(true)}
-                >
-                  {tp('status.sigs', sigCount)}
-                </button>
+                {isPhone ? (
+                  <span>{tp('status.sigs', sigCount)}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className={`${styles.statusLink} ${styles.statusLinkOpen}`}
+                    data-testid="status-open-signatures-map"
+                    data-q-tip={t('sig.openMapTip')}
+                    onClick={() => setSignaturesDialogOpen(true)}
+                  >
+                    {tp('status.sigs', sigCount)}
+                  </button>
+                )}
               </span>
             )}
             {sheetCount > 0 && (
@@ -238,7 +253,7 @@ export function StatusBar() {
                 {t('status.spine', { mm: formatNumber(spineMm, 1) })}
               </span>
             )}
-            {diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
+            {!isPhone && diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
               <span
                 className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
                 data-seg="layout"
@@ -274,7 +289,7 @@ export function StatusBar() {
         )}
       </div>
 
-      <div className={styles.statusActions}>
+      <div className={styles.statusActions} data-q-sheet-inert-target="">
         {showDraftsPill && (
           <button
             type="button"
@@ -324,12 +339,18 @@ export function StatusBar() {
             size="xs"
             active={inspectorOpen}
             pressed={inspectorOpen}
-            title={t('tip.inspector')}
+            ariaLabel={t('status.inspectorToggle')}
+            title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
             testId="status-inspector-toggle"
-            icon={<Ruler size={13} />}
+            className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
+            icon={<Ruler size={isPhone ? 14 : 13} />}
             onClick={() => setInspectorOpen(!inspectorOpen)}
           >
-            {t('status.inspectorToggle')}
+            {isPhone ? (
+              <ChevronUp size={13} aria-hidden="true" />
+            ) : (
+              t('status.inspectorToggle')
+            )}
           </QButton>
         )}
       </div>

@@ -7,11 +7,14 @@ import {
   DialogTitle,
 } from '@ui-sdk/react/dialog';
 import { Button } from '@ui-sdk/react/button';
-import { ChevronDown, X } from './icons';
+import { ArrowLeft, ChevronDown, X } from './icons';
 import { useUiLabels } from './labels';
 import { QButton } from './QButton';
+import { useBackDismiss } from './useBackDismiss';
+import { isPhoneLayout } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
+import { createPortal } from 'react-dom';
 import styles from './ui.module.css';
 
 export interface QScrollCueProps {
@@ -226,6 +229,14 @@ export function QDialog({
     afterConfirm?.();
   };
 
+  useBackDismiss(open && isPhoneLayout(), () => {
+    if (confirmingDiscard) {
+      keepEditing();
+    } else {
+      requestClose();
+    }
+  });
+
   const resolvedSize: QDialogSize = size ?? (wide ? 'lg' : 'md');
   const sizeClass =
     resolvedSize === 'xl'
@@ -247,7 +258,10 @@ export function QDialog({
         if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
           return;
         }
-        if (details.reason === 'escape-key' && confirmingDiscard) {
+        if (
+          (details.reason === 'escape-key' || details.reason === 'back') &&
+          confirmingDiscard
+        ) {
           keepEditing();
         } else {
           askToDiscard(true, undefined);
@@ -280,7 +294,7 @@ export function QDialog({
         className={`${styles.dialogContent} ${sizeClass}`}
       >
         <div className={styles.dialogHeader}>
-          <div>
+          <div className={styles.dialogHeaderText}>
             <DialogTitle className={styles.dialogTitle}>{title}</DialogTitle>
             {description && (
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
@@ -303,7 +317,10 @@ export function QDialog({
           <QScrollCue visible={bodyScroll.canScrollBottom} />
         </div>
         {(footerContent || showGuard) && (
-          <div className={styles.dialogFooter} data-q-dialog-footer="">
+          <div
+            className={`${styles.dialogFooter} ${showGuard ? styles.dialogFooterGuard : ''}`}
+            data-q-dialog-footer=""
+          >
             {showGuard && dirtyGuard ? (
               <div
                 role="alert"
@@ -328,6 +345,334 @@ export function QDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Ref-counted `inert` toggle for shell regions covered by a non-modal `QSheet size="auto"`. */
+let activeShellAutoSheets = 0;
+
+function syncShellAutoSheetInert(delta: 1 | -1) {
+  if (typeof document === 'undefined') return;
+  activeShellAutoSheets = Math.max(0, activeShellAutoSheets + delta);
+  const targets = document.querySelectorAll<HTMLElement>('[data-q-sheet-inert-target]');
+  for (const el of targets) {
+    el.inert = activeShellAutoSheets > 0;
+  }
+}
+
+function hasVisibleFloatingMenu(): boolean {
+  if (typeof document === 'undefined') return false;
+  const menus = document.querySelectorAll<HTMLElement>(
+    '[data-q-slot="select-content"], [role="menu"], [role="listbox"][data-floating], [role="listbox"][data-open]',
+  );
+  for (const menu of menus) {
+    if (menu.hidden) continue;
+    const rect = menu.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
+}
+
+export interface QSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** `full`: full-screen modal sheet under tour banner; `auto`: bottom-anchored non-modal sheet. */
+  size: 'full' | 'auto';
+  title: string;
+  icon?: React.ReactNode;
+  /** Optional back button in the 48px header (e.g. Rules view or picker sheets). */
+  onBack?: () => void;
+  backLabel?: string;
+  /** Optional handler specifically for the header X close button (defaults to closing via `onOpenChange(false)`). */
+  onCloseClick?: () => void;
+  /** Optional right-aligned header readout (e.g. `~32 pp`, `8 sheets`). */
+  readout?: React.ReactNode;
+  /** Reserve the 88px readout slot width even when `readout` is empty. */
+  reserveReadout?: boolean;
+  /** Optional action buttons placed before Close in the 48px header. */
+  headerActions?: React.ReactNode;
+  /** Optional pinned 56px footer (+ safe-area-inset-bottom). */
+  footer?: React.ReactNode;
+  /** Stacking layer for `size="auto"`: `'shell'` leaves TopBar reachable; `'modal'` stacks above a dialog. */
+  layer?: 'shell' | 'modal';
+  /** Custom `max-height` override for `size="auto"`. */
+  maxHeight?: string;
+  /** When false, children manage their own internal scrolling & footer layout. */
+  bodyScrollable?: boolean;
+  id?: string;
+  testId?: string;
+  closeTestId?: string;
+  closeAriaLabel?: string;
+  ariaBusy?: boolean;
+  bodyClassName?: string;
+  contentClassName?: string;
+  returnFocusTo?: HTMLElement | null | (() => HTMLElement | null);
+  children: React.ReactNode;
+}
+
+/**
+ * Shared phone sheet primitive (`DA-10`, `phone/spec.md` §2.1.3):
+ * - `size="full"`: modal dialog starting at `--q-tour-dock-top` with focus trap and return focus.
+ * - `size="auto"`: bottom-anchored `role="region"` with transparent canvas tap catcher, `inert`
+ *   covered workspace, and reachable top bar.
+ */
+export function QSheet({
+  open,
+  onOpenChange,
+  size,
+  title,
+  icon,
+  onBack,
+  backLabel,
+  onCloseClick,
+  readout,
+  reserveReadout = false,
+  headerActions,
+  footer,
+  layer = 'shell',
+  maxHeight,
+  bodyScrollable = true,
+  id,
+  testId,
+  closeTestId,
+  closeAriaLabel,
+  ariaBusy,
+  bodyClassName,
+  contentClassName,
+  returnFocusTo,
+  children,
+}: QSheetProps) {
+  const labels = useUiLabels();
+  const [sheetEl, setSheetEl] = React.useState<HTMLElement | null>(null);
+  const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
+  const bodyScroll = useVerticalScrollEdges(bodyEl, open && bodyScrollable);
+  const openerRef = React.useRef<HTMLElement | null>(null);
+  const wasOpenRef = React.useRef(false);
+  const [catcherTop, setCatcherTop] = React.useState<number>(83);
+  const useModalDialog = size === 'full' || layer === 'modal';
+
+  const restoreFocus = React.useCallback(() => {
+    const resolved =
+      typeof returnFocusTo === 'function' ? returnFocusTo() : (returnFocusTo ?? openerRef.current);
+    if (resolved && resolved.isConnected) {
+      window.requestAnimationFrame(() => {
+        if (resolved.isConnected) resolved.focus({ preventScroll: true });
+      });
+    }
+  }, [returnFocusTo]);
+
+  const closeSheet = React.useCallback(() => {
+    flushFocusedNumberInput(sheetEl);
+    onOpenChange(false);
+    if (!useModalDialog) restoreFocus();
+  }, [sheetEl, onOpenChange, useModalDialog, restoreFocus]);
+
+  const handleCloseButtonClick = React.useCallback(() => {
+    flushFocusedNumberInput(sheetEl);
+    if (onCloseClick) {
+      onCloseClick();
+      if (!useModalDialog) restoreFocus();
+    } else {
+      onOpenChange(false);
+      if (!useModalDialog) restoreFocus();
+    }
+  }, [sheetEl, onCloseClick, onOpenChange, useModalDialog, restoreFocus]);
+
+  // System Back dismisses one level at a time (`onBack` when nested, else closes sheet).
+  useBackDismiss(open, () => {
+    if (onBack) onBack();
+    else closeSheet();
+  });
+
+  // Capture opener only once per `closed -> open` transition.
+  React.useEffect(() => {
+    if (open && !wasOpenRef.current && !useModalDialog) {
+      const active = document.activeElement;
+      openerRef.current = active instanceof HTMLElement ? active : null;
+    }
+    wasOpenRef.current = open;
+  }, [open, useModalDialog]);
+
+  // Inert covered shell inner wrappers while a non-modal shell auto sheet is open.
+  React.useEffect(() => {
+    if (!open || useModalDialog) return;
+    syncShellAutoSheetInert(1);
+    return () => {
+      syncShellAutoSheetInert(-1);
+    };
+  }, [open, useModalDialog]);
+
+  // For non-modal shell `auto` sheets: measure top-bar bottom and bind capture-phase Escape
+  // so shell sheets intercept Escape before bubble listeners such as QuickFindBar.
+  React.useEffect(() => {
+    if (!open || useModalDialog) return;
+
+    const measureTop = () => {
+      const topBar = document.querySelector<HTMLElement>('[data-testid="top-bar"]');
+      const bottom = topBar ? Math.round(topBar.getBoundingClientRect().bottom) : 83;
+      setCatcherTop(Math.max(0, bottom));
+    };
+    measureTop();
+    window.addEventListener('resize', measureTop);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (modalDialogOpen(e)) return;
+      if (hasVisibleFloatingMenu()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (onBack) onBack();
+      else closeSheet();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => {
+      window.removeEventListener('resize', measureTop);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, useModalDialog, onBack, closeSheet]);
+
+  const dismissLabel = closeAriaLabel ?? labels.dismissDialog;
+
+  const headerNode = (
+    <div className={styles.sheetHeader} data-q-sheet-header="">
+      {onBack && (
+        <Button
+          type="button"
+          aria-label={backLabel ?? labels.back}
+          data-q-tip={backLabel ?? undefined}
+          data-testid="sheet-back"
+          className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
+          onClick={onBack}
+        >
+          <ArrowLeft size={16} aria-hidden="true" />
+        </Button>
+      )}
+      {icon && (
+        <span className={styles.sheetHeaderIcon} aria-hidden="true">
+          {icon}
+        </span>
+      )}
+      {useModalDialog ? (
+        <DialogTitle className={styles.sheetTitle}>{title}</DialogTitle>
+      ) : (
+        <h2 className={styles.sheetTitle}>{title}</h2>
+      )}
+      {(reserveReadout || readout !== undefined) && (
+        <div className={styles.sheetReadout} data-q-sheet-readout="">
+          {readout}
+        </div>
+      )}
+      {headerActions && <div className={styles.sheetHeaderActions}>{headerActions}</div>}
+      <Button
+        type="button"
+        aria-label={dismissLabel}
+        data-q-dialog-dismiss=""
+        data-testid={closeTestId}
+        className={`${styles.btn} ${styles['btn-ghost']} ${styles['btn-sm']} ${styles['btn-iconOnly']} ${styles.sheetHeaderBtn}`}
+        onClick={handleCloseButtonClick}
+      >
+        <X size={16} aria-hidden="true" />
+      </Button>
+    </div>
+  );
+
+  const bodyNode = bodyScrollable ? (
+    <div className={styles.dialogBodyWrap}>
+      <div
+        ref={setBodyEl}
+        className={`${styles.sheetBody} ${bodyClassName ?? ''}`}
+        data-q-dialog-body=""
+      >
+        {children}
+      </div>
+      <QScrollCue visible={bodyScroll.canScrollBottom} />
+    </div>
+  ) : (
+    <div className={`${styles.sheetBodyFlex} ${bodyClassName ?? ''}`} data-q-dialog-body="">
+      {children}
+    </div>
+  );
+
+  const footerNode = footer ? (
+    <div className={styles.sheetFooter} data-q-dialog-footer="">
+      {footer}
+    </div>
+  ) : null;
+
+  if (useModalDialog) {
+    return (
+      <Dialog
+        open={open}
+        persistentElements={DIALOG_PERSISTENT_ELEMENTS}
+        onOpenChange={(next, details) => {
+          if (next) {
+            onOpenChange(true);
+            return;
+          }
+          if (details.reason === 'outside-press' && isEventInPersistentOverlay(details.event)) {
+            details.cancel();
+            return;
+          }
+          if ((details.reason === 'escape-key' || details.reason === 'back') && onBack) {
+            details.cancel();
+            onBack();
+            return;
+          }
+          flushFocusedNumberInput(sheetEl);
+          onOpenChange(false);
+        }}
+      >
+        {size === 'auto' && <DialogBackdrop className={styles.sheetCatcherModal} />}
+        <DialogContent
+          ref={setSheetEl}
+          id={id}
+          data-testid={testId}
+          data-q-slot="dialog"
+          data-q-sheet={size}
+          aria-busy={ariaBusy ? true : undefined}
+          className={`${styles.sheet} ${
+            size === 'full' ? styles.sheetFull : `${styles.sheetAuto} ${styles.sheetAutoModal}`
+          } ${contentClassName ?? ''}`}
+          style={size === 'auto' && maxHeight ? { maxHeight } : undefined}
+        >
+          {headerNode}
+          {bodyNode}
+          {footerNode}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <>
+      <div
+        className={styles.sheetCatcher}
+        style={{ top: `${catcherTop}px` }}
+        data-q-sheet-catcher=""
+        data-testid={testId ? `${testId}-catcher` : 'sheet-catcher'}
+        aria-hidden="true"
+        onClick={closeSheet}
+      />
+      <section
+        ref={setSheetEl}
+        id={id}
+        role="region"
+        aria-label={title}
+        aria-busy={ariaBusy ? true : undefined}
+        data-testid={testId}
+        data-q-sheet="auto"
+        className={`${styles.sheet} ${styles.sheetAuto} ${contentClassName ?? ''}`}
+        style={maxHeight ? { maxHeight } : undefined}
+      >
+        {headerNode}
+        {bodyNode}
+        {footerNode}
+      </section>
+    </>,
+    document.body,
   );
 }
 

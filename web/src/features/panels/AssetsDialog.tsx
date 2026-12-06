@@ -17,7 +17,7 @@ import { useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput, QNumberInput, QSelect, QSeparator } from '@/ui';
+import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect, QSeparator } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
@@ -806,9 +806,9 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div className={localStyles.fontHeaderText}>
-                <h3 className={styles.optSectionTitle}>
-                  <Type size={15} aria-hidden="true" /> {t('assets.fontsSection')}
-                </h3>
+                <QSectionHeading ruled icon={<Type size={15} aria-hidden="true" />}>
+                  {t('assets.fontsSection')}
+                </QSectionHeading>
                 <div className={styles.optHint}>{t('assets.fontsHint')}</div>
               </div>
               <div className={styles.ribbonRow}>
@@ -891,9 +891,9 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div>
-                <h3 className={styles.optSectionTitle}>
-                  <Fleuron size={15} aria-hidden="true" /> {t('assets.ornamentsSection')}
-                </h3>
+                <QSectionHeading ruled icon={<Fleuron size={15} aria-hidden="true" />}>
+                  {t('assets.ornamentsSection')}
+                </QSectionHeading>
                 <div className={styles.optHint}>{t('assets.ornamentsHint')}</div>
               </div>
             </div>
@@ -997,9 +997,9 @@ export function AssetsDialog() {
           <section className={styles.assetSection}>
             <div className={styles.blockCardHeader}>
               <div>
-                <h3 className={styles.optSectionTitle}>
-                  <DropCap size={15} aria-hidden="true" /> {t('assets.initialsSection')}
-                </h3>
+                <QSectionHeading ruled icon={<DropCap size={15} aria-hidden="true" />}>
+                  {t('assets.initialsSection')}
+                </QSectionHeading>
                 <div className={styles.optHint}>{t('assets.initialsHint')}</div>
               </div>
               {canTypeset && initials.length > 0 && (

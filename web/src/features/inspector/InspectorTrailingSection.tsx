@@ -6,7 +6,7 @@ import type {
 } from '@/client/types';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { type InspectorPeekItem, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QNumberInput } from '@/ui';
 import { FoldVertical, Pencil, SlidersHorizontal } from '@/ui/icons';
 import { CappedSectionList, formatSignedDelta, InspectorRow } from './InspectorRow';
@@ -24,6 +24,7 @@ export interface InspectorTrailingSectionProps {
   holdTip: string;
   onRunNudge: (dryRun: boolean) => Promise<void>;
   onTuneChapter: (nodeId: number, seed?: { leadingDeltaPt: number; trackingEm: number }) => void;
+  onPeek?: (items: InspectorPeekItem[], index: number) => void;
   activeSpreadPage: number | null;
   resetKey: string;
 }
@@ -45,6 +46,7 @@ export function InspectorTrailingSection({
   holdTip,
   onRunNudge,
   onTuneChapter,
+  onPeek,
   activeSpreadPage,
   resetKey,
 }: InspectorTrailingSectionProps) {
@@ -202,7 +204,7 @@ export function InspectorTrailingSection({
         activeIndex={activeIndex}
         resetKey={resetKey}
         showMoreTestId="inspector-trailing-show-more"
-        renderRow={(item) => {
+        renderRow={(item, idx) => {
           const action = actionByNode.get(item.node_id);
           const leadingWorded = action
             ? t('inspector.overrideLeadingVal', {
@@ -248,6 +250,10 @@ export function InspectorTrailingSection({
                     onClick={() => {
                       setActiveSpreadPage(item.page);
                       switchCanvasView('spread', { syncPosition: false });
+                      onPeek?.(
+                        items.map((s) => ({ kind: 'spread', page: s.page })),
+                        idx,
+                      );
                     }}
                   >
                     {tp('inspector.trailingLines', item.trailing_lines, {
@@ -290,7 +296,13 @@ export function InspectorTrailingSection({
                     ariaLabel={t('inspector.editText')}
                     title={t('inspector.editText')}
                     testId={`trailing-edit-${item.node_id}`}
-                    onClick={() => void selectNode(item.node_id, true)}
+                    onClick={() => {
+                      void selectNode(item.node_id, true);
+                      onPeek?.(
+                        items.map((s) => ({ kind: 'text', nodeId: s.node_id, blockIndex: 0 })),
+                        idx,
+                      );
+                    }}
                   />
                 </>
               }

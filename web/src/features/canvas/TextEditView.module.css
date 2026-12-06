@@ -748,3 +748,63 @@
   font-style: italic;
   color: var(--q-ink-secondary);
 }
+
+/* Phone 36px Key Bar portaled into the unified bottom slot (§2.5.3) */
+.phoneKeyBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.phoneKeyBarScroll {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.phoneKeyBarScroll::-webkit-scrollbar {
+  display: none;
+}
+
+.phoneKeyBarDiv {
+  width: 1px;
+  height: 18px;
+  background: var(--q-border-subtle);
+  flex-shrink: 0;
+}
+
+.phoneKeyBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* Phone keyboard-open block editor: single scrolling 40px bar + whole-line textarea cap (§2.5.3) */
+@media (max-width: 640px) and (min-height: 501px) {
+  :global(:root[data-kb-open='true']) .msEditBar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    min-height: 40px;
+    scrollbar-width: none;
+  }
+
+  :global(:root[data-kb-open='true']) .msEditBar::-webkit-scrollbar {
+    display: none;
+  }
+
+  :global(:root[data-kb-open='true']) .msBlock textarea {
+    max-height: calc(5 * 1.65em + 2px);
+    padding-bottom: 2px;
+    overflow-y: auto;
+  }
+}

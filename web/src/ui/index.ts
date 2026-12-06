@@ -11,7 +11,19 @@ export {
   useVerticalScrollEdges,
   type VerticalScrollEdges,
 } from './useVerticalScrollEdges';
-export { matchesMedia, useMediaQuery } from './useMediaQuery';
+export {
+  isPhoneLayout,
+  matchesMedia,
+  PHONE_LAYOUT_MEDIA_QUERY,
+  useMediaQuery,
+  usePhoneLayout,
+} from './useMediaQuery';
+export {
+  KEYBOARD_INSET_THRESHOLD_PX,
+  useKeyboardInset,
+  type KeyboardInsetState,
+} from './useKeyboardInset';
+export { isBackDismissPopState, useBackDismiss } from './useBackDismiss';
 export {
   findPreviewLink,
   isPreviewLinkActive,
@@ -42,11 +54,13 @@ export {
   QDialog,
   QLightbox,
   QScrollCue,
+  QSheet,
   type QDialogActions,
   type QDialogDirtyGuard,
   type QDialogProps,
   type QLightboxProps,
   type QScrollCueProps,
+  type QSheetProps,
 } from './QOverlays';
 export {
   PREVIEW_SPINNER_DELAY_MS,
@@ -72,6 +86,7 @@ export {
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';
 export { QSelect, type QSelectOption, type QSelectProps } from './QSelect';
 export {
+  clampSplitSizes,
   createSplitController,
   QSplitHandle,
   QSplitPane,
@@ -91,7 +106,15 @@ export {
   type QSliderProps,
   type QSwitchProps,
 } from './QToggles';
-export { QToolbar, QToolbarGroup, QToolbarSeparator } from './QToolbar';
+export {
+  QToolbar,
+  QToolbarGroup,
+  QToolbarSeparator,
+  QToolbarVariantProvider,
+  useToolbarContext,
+  type QToolbarGroupProps,
+  type QToolbarVariant,
+} from './QToolbar';
 export { QTree, QTreeItem, type QTreeItemProps, type QTreeProps } from './QTree';
 export {
   QWindowedList,

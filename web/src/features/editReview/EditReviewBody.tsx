@@ -27,6 +27,7 @@ import {
   QCheckbox,
   QPendingSpinner,
   QWindowedList,
+  type QWindowedListHandle,
   useDelayedPending,
   useSingleFlightDryRun,
 } from '@/ui';
@@ -91,6 +92,22 @@ export interface EditReviewBodyProps {
   onClose: () => void;
   /** Mounts `EditRulesPane` inline above the list (for narrow/phone sheets without a docked LeftPane). */
   showInlineRules?: boolean;
+  /** Phone full-sheet layout: header is owned by `QSheet`, Rule Line drills into Rules view, row taps peek. */
+  phoneMode?: boolean;
+  /** When `phoneMode` is true, renders the Rules sub-view inside the sheet body while keeping the same pinned footer. */
+  rulesView?: boolean;
+  /** Opens the Rules sub-view from the 44px Rule Line button in `phoneMode`. */
+  onOpenRules?: () => void;
+  /** External rescan counter bumped by the phone `QSheet` header Rescan button. */
+  rescanRequest?: number;
+  /** Reports delayed pending state so the phone `QSheet` header Rescan button shows a spinner. */
+  onScanPendingChange?: (pending: boolean) => void;
+  /** Initial expanded chapter node IDs restored across phone peek/return. */
+  initialOpenNodes?: ReadonlySet<number> | null;
+  /** Notifies parent when expanded chapter node IDs change (preserved across phone peek/return). */
+  onOpenNodesChange?: (nodes: ReadonlySet<number>) => void;
+  /** Called in `phoneMode` after jumping to a match/draft so the sheet steps aside into the Return bar. */
+  onJumpPeek?: () => void;
 }
 
 /**
@@ -98,7 +115,19 @@ export interface EditReviewBodyProps {
  * Renders the center Review column (or phone sheet body) for Smart Typography and Find & Replace,
  * backed by `useSingleFlightDryRun`, `QWindowedList`, `ED-1` per-change skip/only, and `ED-2` marks.
  */
-export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditReviewBodyProps) {
+export function EditReviewBody({
+  mode,
+  onClose,
+  showInlineRules = false,
+  phoneMode = false,
+  rulesView = false,
+  onOpenRules,
+  rescanRequest = 0,
+  onScanPendingChange,
+  initialOpenNodes = null,
+  onOpenNodesChange,
+  onJumpPeek,
+}: EditReviewBodyProps) {
   const { t, tp, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const {
@@ -144,14 +173,32 @@ export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditR
   const applyingRef = useRef(false);
   const [manualRescan, setManualRescan] = useState(0);
   const [openNodes, setOpenNodes] = useState<ReadonlySet<number>>(
-    () => new Set(activeNodeId !== null ? [activeNodeId] : []),
+    () =>
+      initialOpenNodes
+        ? new Set(initialOpenNodes)
+        : new Set(activeNodeId !== null ? [activeNodeId] : []),
   );
   const [nodePages, setNodePages] = useState<Record<number, LoadedNodePage>>({});
   const [visibleFirst, setVisibleFirst] = useState(0);
+  const listRef = useRef<QWindowedListHandle | null>(null);
+  const restoredScrollRef = useRef(false);
+  const lastPeekSigRef = useRef('');
   const lastRescanTokenRef = useRef(editTool.rescanToken);
   const lastManualRescanRef = useRef(0);
+  const lastExternalRescanRef = useRef(rescanRequest);
   const pendingRescanScopeRef = useRef<Set<number> | 'all' | null>(null);
   const validatedScanKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    if (rescanRequest !== lastExternalRescanRef.current) {
+      lastExternalRescanRef.current = rescanRequest;
+      setManualRescan((n) => n + 1);
+    }
+  }, [rescanRequest]);
+
+  useEffect(() => {
+    onOpenNodesChange?.(openNodes);
+  }, [openNodes, onOpenNodesChange]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -209,6 +256,10 @@ export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditR
   });
 
   const showRescanSpinner = useDelayedPending(dryRun.pending, 400);
+
+  useEffect(() => {
+    onScanPendingChange?.(showRescanSpinner);
+  }, [showRescanSpinner, onScanPendingChange]);
 
   // Trigger single-flight dry run on query/filter/scope/rescan changes.
   useEffect(() => {
@@ -620,6 +671,38 @@ export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditR
     return rows;
   }, [groups, openNodes, nodePages, scanKey, skippedSet, editTool.skippedKeys, editTool.activeRuleFilter, mode, containerPaths]);
 
+  // Restore saved list scroll offset when returning from phone peek once rows are populated.
+  useEffect(() => {
+    if (!phoneMode || rulesView || restoredScrollRef.current || treeRows.length === 0) return;
+    const savedTop = storeApi.getState().editTool.listScrollTop;
+    restoredScrollRef.current = true;
+    if (savedTop <= 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      const el = listRef.current?.element;
+      if (el) el.scrollTop = savedTop;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [phoneMode, rulesView, treeRows.length, storeApi]);
+
+  // Keep ordered visible occurrences synced in store so the phone Return bar can step Prev/Next.
+  useEffect(() => {
+    if (!phoneMode) return;
+    const nextItems: Array<{ key: string; nodeId: number; blockIndex: number | null }> = [];
+    for (const row of treeRows) {
+      if (row.kind === 'change') {
+        nextItems.push({
+          key: row.item.key,
+          nodeId: row.item.nodeId,
+          blockIndex: row.item.blockIndex,
+        });
+      }
+    }
+    const sig = `${nextItems.length}:${nextItems[0]?.key ?? ''}:${nextItems[nextItems.length - 1]?.key ?? ''}`;
+    if (sig === lastPeekSigRef.current) return;
+    lastPeekSigRef.current = sig;
+    patchEditTool({ peekItems: nextItems });
+  }, [phoneMode, treeRows, patchEditTool]);
+
   // Sticky group header when scrolled inside an expanded chapter.
   const stickyGroup = useMemo(() => {
     if (visibleFirst <= 0 || treeRows.length === 0) return null;
@@ -939,6 +1022,11 @@ export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditR
     formatNumber,
   ]);
 
+  const saveListScrollForPeek = useCallback(() => {
+    const top = listRef.current?.element?.scrollTop ?? 0;
+    patchEditTool({ listScrollTop: top });
+  }, [patchEditTool]);
+
   const title = mode === 'smart' ? t('edit.smartTypography') : t('edit.findReplace');
   const applyDisabled =
     (mode === 'find' && !editTool.findQuery) ||
@@ -948,262 +1036,296 @@ export function EditReviewBody({ mode, onClose, showInlineRules = false }: EditR
 
   return (
     <div
-      className={styles.reviewBody}
-      data-testid={mode === 'smart' ? 'smart-typography-dialog' : 'find-replace-dialog'}
+      className={`${styles.reviewBody} ${phoneMode ? styles.reviewBodyPhone : ''}`}
+      data-testid={phoneMode ? undefined : mode === 'smart' ? 'smart-typography-dialog' : 'find-replace-dialog'}
     >
-      <div className={styles.reviewHeader}>
-        <div className={styles.reviewHeaderTitle}>
-          {mode === 'smart' ? (
-            <Quote size={15} aria-hidden="true" />
-          ) : (
-            <Replace size={15} aria-hidden="true" />
-          )}
-          <h2 className={styles.reviewTitle}>{title}</h2>
-        </div>
-        <div className={styles.reviewHeaderActions}>
-          <QButton
-            variant="ghost"
-            size="xs"
-            disabled={mode === 'find' && !editTool.findQuery}
-            icon={
-              showRescanSpinner ? (
-                <QPendingSpinner pending={showRescanSpinner} variant="compact" label={t('common.loading')} />
-              ) : (
-                <RefreshCw size={12} />
-              )
-            }
-            ariaLabel={t('edit.dryRun')}
-            title={t('edit.dryRun')}
-            testId={mode === 'smart' ? 'btn-smart-dry-run' : 'btn-replace-dry-run'}
-            onClick={() => setManualRescan((n) => n + 1)}
-          />
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<X size={14} />}
-            ariaLabel={t('common.colonPair', { a: t('common.close'), b: title })}
-            title={t('common.close')}
-            testId="btn-edit-review-close"
-            onClick={onClose}
-          />
-        </div>
-      </div>
-
-      {showInlineRules && <EditRulesPane mode={mode} />}
-
-      <div className={styles.reviewRuleLine}>
-        {!showInlineRules && !leftPaneOpen && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<PanelLeft size={13} />}
-            ariaLabel={t('edit.openRulesPane')}
-            title={t('edit.openRulesPane')}
-            testId="btn-edit-open-rules"
-            onClick={() => setLeftPaneOpen(true)}
-          />
-        )}
-        <span className={styles.reviewRuleSummary} title={ruleLineSummary}>
-          {ruleLineSummary}
-        </span>
-      </div>
-
-      <div className={styles.reviewTotalsRow} aria-busy={dryRun.pending} data-testid="edit-totals">
-        {totalParagraphs === null ? (
-          <span>{dryRun.pending ? t('common.loading') : mode === 'find' ? t('edit.findPlaceholder') : null}</span>
-        ) : totalRawChanges === 0 ? (
-          <span>{t('edit.noChanges')}</span>
-        ) : (
-          <>
-            <QBadge tone="accent">{tp('edit.matchesSummary', includedCount)}</QBadge>
-            <span>{tp('edit.paragraphsCount', totalParagraphs)}</span>
-            {skippedCount > 0 && (
-              <QBadge tone="neutral" testId="edit-skipped-badge">
-                {tp('edit.skippedCount', skippedCount)}
-              </QBadge>
+      {!phoneMode && (
+        <div className={styles.reviewHeader}>
+          <div className={styles.reviewHeaderTitle}>
+            {mode === 'smart' ? (
+              <Quote size={15} aria-hidden="true" />
+            ) : (
+              <Replace size={15} aria-hidden="true" />
             )}
-          </>
-        )}
-        {editTool.skipsResetChapter && (
-          <span className={styles.reviewStatusNote} role="status" data-testid="edit-skips-reset-note">
-            {t('edit.skipsResetIn', { chapter: editTool.skipsResetChapter })}
-          </span>
-        )}
-        {textDraftCount > 0 && (
-          <button
-            type="button"
-            className={styles.reviewDraftsBtn}
-            data-testid="edit-panel-drafts-note"
-            onClick={jumpToTextDraft}
-          >
-            {tp('edit.unsavedDraftsShort', textDraftCount)}
-          </button>
-        )}
-      </div>
-
-      <div className={styles.reviewListHost}>
-        {stickyGroup && (
-          <div className={styles.reviewStickyHead} aria-hidden="true">
-            {renderGroupRow(stickyGroup, true)}
+            <h2 className={styles.reviewTitle}>{title}</h2>
           </div>
-        )}
-
-        {treeRows.length === 0 ? (
-          <div className={styles.reviewEmpty}>
-            {dryRun.pending
-              ? t('common.loading')
-              : mode === 'find' && !editTool.findQuery
-                ? t('edit.findPlaceholder')
-                : t('edit.noChanges')}
+          <div className={styles.reviewHeaderActions}>
+            <QButton
+              variant="ghost"
+              size="xs"
+              disabled={mode === 'find' && !editTool.findQuery}
+              icon={
+                showRescanSpinner ? (
+                  <QPendingSpinner pending={showRescanSpinner} variant="compact" label={t('common.loading')} />
+                ) : (
+                  <RefreshCw size={12} />
+                )
+              }
+              ariaLabel={t('edit.dryRun')}
+              title={t('edit.dryRun')}
+              testId={mode === 'smart' ? 'btn-smart-dry-run' : 'btn-replace-dry-run'}
+              onClick={() => setManualRescan((n) => n + 1)}
+            />
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<X size={14} />}
+              ariaLabel={t('common.colonPair', { a: t('common.close'), b: title })}
+              title={t('common.close')}
+              testId="btn-edit-review-close"
+              onClick={onClose}
+            />
           </div>
-        ) : (
-          <QWindowedList
-            items={treeRows}
-            rowHeight={CHANGE_ROW_HEIGHT}
-            getRowHeight={(row) => (row.kind === 'group' ? GROUP_ROW_HEIGHT : CHANGE_ROW_HEIGHT)}
-            overscan={4}
-            role="tree"
-            ariaLabel={title}
-            className={styles.reviewTree}
-            testId="edit-review-tree"
-            itemKey={(row) => row.key}
-            onVisibleRangeChange={({ first }) => setVisibleFirst(first)}
-            renderItem={(row) => {
-              if (row.kind === 'group') {
-                return renderGroupRow(row, false);
-              }
-              if (row.kind === 'loading') {
-                return <div className={styles.moreRow}>{t('common.loading')}</div>;
-              }
-              if (row.kind === 'more') {
-                return (
-                  <div className={styles.moreRow}>
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      testId={`edit-group-more-${row.nodeId}`}
-                      onClick={() => void loadMoreForNode(row.nodeId)}
-                    >
-                      {t('edit.showMore')} ({formatNumber(row.remaining, 0)})
-                    </QButton>
-                  </div>
-                );
-              }
+        </div>
+      )}
 
-              const { item, skipped } = row;
-              const isCurrent = editTool.currentOccurrenceKey === item.key;
-              const useGlyph = isGlyphChange(item.before, item.after);
-              const locIcon =
-                item.locationKind === 'title' ? (
-                  <Type size={11} aria-hidden="true" />
-                ) : item.locationKind === 'caption' || item.locationKind === 'caption_override' ? (
-                  <ImageIcon size={11} aria-hidden="true" />
-                ) : null;
-              const locText =
-                item.locationKind === 'title'
-                  ? ''
-                  : item.blockIndex !== null
-                    ? `¶${item.blockIndex + 1}`
-                    : '';
+      {phoneMode && rulesView ? (
+        <div className={styles.reviewRulesHost}>
+          <EditRulesPane mode={mode} />
+        </div>
+      ) : (
+        <>
+          {showInlineRules && !phoneMode && <EditRulesPane mode={mode} />}
 
-              return (
-                <div
-                  className={`${styles.changeRow} ${isCurrent ? styles.changeRowCurrent : ''} ${
-                    skipped ? styles.changeRowSkipped : ''
-                  }`}
-                  role="treeitem"
-                  aria-level={2}
-                  aria-selected={isCurrent}
-                  data-testid={
-                    item.isFirstInSample
-                      ? `diff-card-${item.nodeId}-${item.blockIndex ?? 'title'}`
-                      : undefined
+          {phoneMode ? (
+            <button
+              type="button"
+              className={styles.reviewRuleLineBtn}
+              data-testid="btn-edit-open-rules"
+              onClick={onOpenRules}
+            >
+              <span className={styles.reviewRuleSummary} title={ruleLineSummary}>
+                {ruleLineSummary}
+              </span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          ) : (
+            <div className={styles.reviewRuleLine}>
+              {!showInlineRules && !leftPaneOpen && (
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<PanelLeft size={13} />}
+                  ariaLabel={t('edit.openRulesPane')}
+                  title={t('edit.openRulesPane')}
+                  testId="btn-edit-open-rules"
+                  onClick={() => setLeftPaneOpen(true)}
+                />
+              )}
+              <span className={styles.reviewRuleSummary} title={ruleLineSummary}>
+                {ruleLineSummary}
+              </span>
+            </div>
+          )}
+
+          <div className={styles.reviewTotalsRow} aria-busy={dryRun.pending} data-testid="edit-totals">
+            {totalParagraphs === null ? (
+              <span>{dryRun.pending ? t('common.loading') : mode === 'find' ? t('edit.findPlaceholder') : null}</span>
+            ) : totalRawChanges === 0 ? (
+              <span>{t('edit.noChanges')}</span>
+            ) : (
+              <>
+                <QBadge tone="accent">{tp('edit.matchesSummary', includedCount)}</QBadge>
+                <span>{tp('edit.paragraphsCount', totalParagraphs)}</span>
+                {skippedCount > 0 && (
+                  <QBadge tone="neutral" testId="edit-skipped-badge">
+                    {tp('edit.skippedCount', skippedCount)}
+                  </QBadge>
+                )}
+              </>
+            )}
+            {editTool.skipsResetChapter && (
+              <span className={styles.reviewStatusNote} role="status" data-testid="edit-skips-reset-note">
+                {t('edit.skipsResetIn', { chapter: editTool.skipsResetChapter })}
+              </span>
+            )}
+            {textDraftCount > 0 && (
+              <button
+                type="button"
+                className={styles.reviewDraftsBtn}
+                data-testid="edit-panel-drafts-note"
+                onClick={() => {
+                  if (phoneMode) saveListScrollForPeek();
+                  jumpToTextDraft();
+                  if (phoneMode) onJumpPeek?.();
+                }}
+              >
+                {tp('edit.unsavedDraftsShort', textDraftCount)}
+              </button>
+            )}
+          </div>
+
+          <div className={styles.reviewListHost}>
+            {stickyGroup && (
+              <div className={styles.reviewStickyHead} aria-hidden="true">
+                {renderGroupRow(stickyGroup, true)}
+              </div>
+            )}
+
+            {treeRows.length === 0 ? (
+              <div className={styles.reviewEmpty}>
+                {dryRun.pending
+                  ? t('common.loading')
+                  : mode === 'find' && !editTool.findQuery
+                    ? t('edit.findPlaceholder')
+                    : t('edit.noChanges')}
+              </div>
+            ) : (
+              <QWindowedList
+                listRef={listRef}
+                items={treeRows}
+                rowHeight={CHANGE_ROW_HEIGHT}
+                getRowHeight={(row) => (row.kind === 'group' ? GROUP_ROW_HEIGHT : CHANGE_ROW_HEIGHT)}
+                overscan={4}
+                role="tree"
+                ariaLabel={title}
+                className={styles.reviewTree}
+                testId="edit-review-tree"
+                itemKey={(row) => row.key}
+                onVisibleRangeChange={({ first }) => setVisibleFirst(first)}
+                renderItem={(row) => {
+                  if (row.kind === 'group') {
+                    return renderGroupRow(row, false);
                   }
-                >
-                  <QCheckbox
-                    label={t('edit.includeChangeAria')}
-                    hideLabel
-                    checked={!skipped}
-                    testId={`edit-occ-check-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
-                    onChange={(checked) => toggleSkipOccurrence(item.key, checked)}
-                  />
-                  <span
-                    className={styles.changeLoc}
-                    title={
-                      item.locationKind === 'title'
-                        ? t('edit.titleItem')
-                        : item.locationKind === 'caption' ||
-                            item.locationKind === 'caption_override'
-                          ? t('edit.captionItem')
-                          : locText
-                    }
-                  >
-                    {locIcon}
-                    {locText}
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.changeMainBtn}
-                    dir={bookDir}
-                    data-q-tip={t('edit.clickToJump')}
-                    onClick={() => {
-                      patchEditTool({ currentOccurrenceKey: item.key });
-                      void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
-                    }}
-                  >
-                    {item.leftContext && (
-                      <span className={styles.changeCtxLeft}>{item.leftContext}</span>
-                    )}
-                    <span className={styles.changePairCell}>
-                      {useGlyph ? (
-                        <>
-                          <span
-                            className={`${styles.glyphBoxBefore} ${skipped ? styles.glyphBoxSkipped : ''}`}
-                          >
-                            {visibleWhitespace(item.before)}
-                          </span>
-                          <span className={styles.changeArrow} aria-hidden="true">
-                            →
-                          </span>
-                          <span
-                            className={`${styles.glyphBoxAfter} ${skipped ? styles.glyphBoxSkipped : ''}`}
-                          >
-                            {visibleWhitespace(item.after)}
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <del className={styles.wordDel}>{visibleWhitespace(item.before)}</del>
-                          <span className={styles.changeArrow} aria-hidden="true">
-                            →
-                          </span>
-                          <ins className={styles.wordIns}>{visibleWhitespace(item.after)}</ins>
-                        </>
-                      )}
-                    </span>
-                    {item.rightContext && (
-                      <span className={styles.changeCtxRight}>{item.rightContext}</span>
-                    )}
-                  </button>
-                  <span className={styles.changeRowAction}>
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      disabled={applying || !scanCurrent}
-                      testId={`edit-occ-apply-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
-                      onClick={() => applySingleOccurrence(item.key, item.nodeId)}
-                    >
-                      {mode === 'find' ? t('edit.replaceOne') : t('common.apply')}
-                    </QButton>
-                  </span>
-                </div>
-              );
-            }}
-          />
-        )}
-      </div>
+                  if (row.kind === 'loading') {
+                    return <div className={styles.moreRow}>{t('common.loading')}</div>;
+                  }
+                  if (row.kind === 'more') {
+                    return (
+                      <div className={styles.moreRow}>
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          testId={`edit-group-more-${row.nodeId}`}
+                          onClick={() => void loadMoreForNode(row.nodeId)}
+                        >
+                          {t('edit.showMore')} ({formatNumber(row.remaining, 0)})
+                        </QButton>
+                      </div>
+                    );
+                  }
 
-      <div className={styles.reviewFooter}>
+                  const { item, skipped } = row;
+                  const isCurrent = editTool.currentOccurrenceKey === item.key;
+                  const useGlyph = isGlyphChange(item.before, item.after);
+                  const locIcon =
+                    item.locationKind === 'title' ? (
+                      <Type size={11} aria-hidden="true" />
+                    ) : item.locationKind === 'caption' || item.locationKind === 'caption_override' ? (
+                      <ImageIcon size={11} aria-hidden="true" />
+                    ) : null;
+                  const locText =
+                    item.locationKind === 'title'
+                      ? ''
+                      : item.blockIndex !== null
+                        ? `¶${item.blockIndex + 1}`
+                        : '';
+
+                  return (
+                    <div
+                      className={`${styles.changeRow} ${isCurrent ? styles.changeRowCurrent : ''} ${
+                        skipped ? styles.changeRowSkipped : ''
+                      }`}
+                      role="treeitem"
+                      aria-level={2}
+                      aria-selected={isCurrent}
+                      data-testid={
+                        item.isFirstInSample
+                          ? `diff-card-${item.nodeId}-${item.blockIndex ?? 'title'}`
+                          : undefined
+                      }
+                    >
+                      <QCheckbox
+                        label={t('edit.includeChangeAria')}
+                        hideLabel
+                        checked={!skipped}
+                        testId={`edit-occ-check-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
+                        onChange={(checked) => toggleSkipOccurrence(item.key, checked)}
+                      />
+                      <span
+                        className={styles.changeLoc}
+                        title={
+                          item.locationKind === 'title'
+                            ? t('edit.titleItem')
+                            : item.locationKind === 'caption' ||
+                                item.locationKind === 'caption_override'
+                              ? t('edit.captionItem')
+                              : locText
+                        }
+                      >
+                        {locIcon}
+                        {locText}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.changeMainBtn}
+                        dir={bookDir}
+                        data-q-tip={t('edit.clickToJump')}
+                        onClick={() => {
+                          if (phoneMode) saveListScrollForPeek();
+                          patchEditTool({ currentOccurrenceKey: item.key });
+                          void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
+                          if (phoneMode) onJumpPeek?.();
+                        }}
+                      >
+                        {item.leftContext && (
+                          <span className={styles.changeCtxLeft}>{item.leftContext}</span>
+                        )}
+                        <span className={styles.changePairCell}>
+                          {useGlyph ? (
+                            <>
+                              <span
+                                className={`${styles.glyphBoxBefore} ${skipped ? styles.glyphBoxSkipped : ''}`}
+                              >
+                                {visibleWhitespace(item.before)}
+                              </span>
+                              <span className={styles.changeArrow} aria-hidden="true">
+                                →
+                              </span>
+                              <span
+                                className={`${styles.glyphBoxAfter} ${skipped ? styles.glyphBoxSkipped : ''}`}
+                              >
+                                {visibleWhitespace(item.after)}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <del className={styles.wordDel}>{visibleWhitespace(item.before)}</del>
+                              <span className={styles.changeArrow} aria-hidden="true">
+                                →
+                              </span>
+                              <ins className={styles.wordIns}>{visibleWhitespace(item.after)}</ins>
+                            </>
+                          )}
+                        </span>
+                        {item.rightContext && (
+                          <span className={styles.changeCtxRight}>{item.rightContext}</span>
+                        )}
+                      </button>
+                      <span className={styles.changeRowAction}>
+                        <QButton
+                          variant="ghost"
+                          size="xs"
+                          disabled={applying || !scanCurrent}
+                          testId={`edit-occ-apply-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
+                          onClick={() => applySingleOccurrence(item.key, item.nodeId)}
+                        >
+                          {mode === 'find' ? t('edit.replaceOne') : t('common.apply')}
+                        </QButton>
+                      </span>
+                    </div>
+                  );
+                }}
+              />
+            )}
+          </div>
+        </>
+      )}
+
+      <div
+        className={`${styles.reviewFooter} ${phoneMode ? styles.reviewFooterPhone : ''}`}
+        data-q-dialog-footer={phoneMode ? '' : undefined}
+      >
         <QButton variant="secondary" size="sm" onClick={onClose}>
           {t('common.close')}
         </QButton>

@@ -201,3 +201,50 @@
     padding-block: 4px;
   }
 }
+
+.statusInspectorPhoneBtn {
+  min-width: 48px;
+  min-height: 36px;
+  padding-inline: 8px;
+  gap: 3px;
+}
+
+/* Portrait phone (§2.11): drop whole metric segments cleanly instead of clipping mid-word with a fade mask. */
+@media (max-width: 640px) and (min-height: 501px) {
+  .statusBar {
+    gap: 6px;
+    padding-inline: 8px 4px;
+  }
+
+  .statusMetrics {
+    flex-wrap: wrap;
+    align-content: flex-start;
+    height: var(--q-statusbar-h);
+    overflow: hidden;
+    gap: 0 6px;
+    mask-image: none;
+    -webkit-mask-image: none;
+  }
+
+  .statusMetrics > * {
+    height: var(--q-statusbar-h);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .statusSeg {
+    gap: 6px;
+  }
+
+  .statusSegCompact,
+  .statusSegLow,
+  .statusSegMid {
+    display: inline-flex;
+  }
+
+  .statusWarnings,
+  .statusDrafts {
+    min-height: 28px;
+    padding-inline: 8px;
+  }
+}

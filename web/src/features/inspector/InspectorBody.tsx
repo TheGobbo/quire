@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ImageDiagnostic, NodeSummary, NudgeReport } from '@/client/types';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import {
@@ -16,7 +16,7 @@ import {
 } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { findNodeSummary } from '@/state/structureTree';
-import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
+import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
   Check,
@@ -62,7 +62,7 @@ function formatBadgeCount(count: number, formatNumber: (n: number, d?: number) =
  * Mounts identically inside the desktop right-hand dock (`CraftInspectorDock`) and Wave 3's phone
  * inspector sheet with zero duplicated state or business logic.
  */
-export function InspectorBody() {
+export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {}) {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const {
@@ -83,12 +83,15 @@ export function InspectorBody() {
     selectedNodeId,
     inspectorOpenSections,
     inspectorReveal,
+    inspectorScrollTop,
     inspectorNudgeMaxLeading,
     inspectorNudgeMaxTracking,
     inspectorNudgeState,
     toggleInspectorSection,
     clearInspectorReveal,
     openInspector,
+    setInspectorPeek,
+    setInspectorScrollTop,
     setInspectorNudgeLimits,
     setInspectorNudgeState,
     seedInspectorOverride,
@@ -103,6 +106,7 @@ export function InspectorBody() {
     setAssetsOpen,
     showImageInView,
     setRibbonTab,
+    setRibbonSheetOpen,
     setImposeOptionsOpen,
     pulseSpotlight,
     openSplitEditor,
@@ -125,12 +129,15 @@ export function InspectorBody() {
     selectedNodeId: s.selectedNodeId,
     inspectorOpenSections: s.inspectorOpenSections,
     inspectorReveal: s.inspectorReveal,
+    inspectorScrollTop: s.inspectorScrollTop,
     inspectorNudgeMaxLeading: s.inspectorNudgeMaxLeading,
     inspectorNudgeMaxTracking: s.inspectorNudgeMaxTracking,
     inspectorNudgeState: s.inspectorNudgeState,
     toggleInspectorSection: s.toggleInspectorSection,
     clearInspectorReveal: s.clearInspectorReveal,
     openInspector: s.openInspector,
+    setInspectorPeek: s.setInspectorPeek,
+    setInspectorScrollTop: s.setInspectorScrollTop,
     setInspectorNudgeLimits: s.setInspectorNudgeLimits,
     setInspectorNudgeState: s.setInspectorNudgeState,
     seedInspectorOverride: s.seedInspectorOverride,
@@ -145,6 +152,7 @@ export function InspectorBody() {
     setAssetsOpen: s.setAssetsOpen,
     showImageInView: s.showImageInView,
     setRibbonTab: s.setRibbonTab,
+    setRibbonSheetOpen: s.setRibbonSheetOpen,
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
@@ -152,11 +160,35 @@ export function InspectorBody() {
   }));
 
   const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const handleScrollerRef = useCallback((el: HTMLDivElement | null) => {
+    scrollerRef.current = el;
+    setScrollerEl(el);
+  }, []);
   const { canScrollBottom } = useVerticalScrollEdges(scrollerEl);
   const headRefs = useRef<Partial<Record<InspectorTabId, HTMLButtonElement | null>>>({});
   const stateCardRef = useRef<HTMLDivElement | null>(null);
+  const restoredScrollRef = useRef(false);
   const [nudgeBusyMode, setNudgeBusyMode] = useState<'preview' | 'apply' | null>(null);
   const wasUncompiledRef = useRef(!diagnostics);
+
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!phoneMode || !el || restoredScrollRef.current) return;
+    restoredScrollRef.current = true;
+    if (inspectorScrollTop > 0) {
+      el.scrollTop = inspectorScrollTop;
+    }
+  }, [phoneMode, scrollerEl, inspectorScrollTop]);
+
+  const enterPhonePeek = useCallback(
+    (items: InspectorPeekItem[], index: number) => {
+      if (!phoneMode) return;
+      setInspectorScrollTop(scrollerRef.current?.scrollTop ?? 0);
+      setInspectorPeek({ items, index });
+    },
+    [phoneMode, setInspectorScrollTop, setInspectorPeek],
+  );
 
   const canTypeset = capabilities.can_typeset;
   const isCompiled = Boolean(diagnostics);
@@ -509,7 +541,7 @@ export function InspectorBody() {
   return (
     <div className={styles.bodyWrap}>
       <div
-        ref={setScrollerEl}
+        ref={handleScrollerRef}
         className={styles.bodyScroller}
         data-testid="craft-inspector-body"
       >
@@ -550,48 +582,59 @@ export function InspectorBody() {
           </div>
         )}
 
-        {/* 1. Short Trailing Pages (compiled EPUB only) */}
-        {canTypeset && isCompiled && bounds && (
+        {/* 1. Short Trailing Pages (compiled EPUB, or disabled header before compile on phone) */}
+        {canTypeset && ((isCompiled && bounds) || phoneMode) && (
           <QCollapsibleSection
             id="trailing"
             title={t('inspector.tab.trailing')}
-            ariaLabel={headAria(t('inspector.tab.trailing'), shortTrailing.length)}
-            open={openSet.has('trailing')}
-            onToggle={() => toggleInspectorSection('trailing')}
-            countSlot={renderCountBadge(shortTrailing.length, 'warn', true)}
+            ariaLabel={headAria(t('inspector.tab.trailing'), isCompiled ? shortTrailing.length : null)}
+            open={isCompiled && openSet.has('trailing')}
+            disabled={!isCompiled}
+            tip={!isCompiled ? t('inspector.notCompiled') : undefined}
+            onToggle={() => {
+              if (isCompiled) toggleInspectorSection('trailing');
+            }}
+            countSlot={isCompiled ? renderCountBadge(shortTrailing.length, 'warn', true) : null}
             headRef={(el) => {
               headRefs.current.trailing = el;
             }}
             headTestId="inspector-tab-trailing"
             bodyTestId="inspector-section-trailing"
           >
-            <InspectorTrailingSection
-              items={shortTrailing}
-              bounds={bounds.nudge}
-              maxLeading={maxLeading}
-              maxTracking={maxTracking}
-              onLimitsChange={(l, tr) => setInspectorNudgeLimits(l, tr)}
-              nudgePreview={nudgePreview}
-              busyMode={nudgeBusyMode}
-              held={structuralBusy || isCompiling}
-              holdTip={holdTip}
-              onRunNudge={handleRunNudge}
-              onTuneChapter={handleTuneChapter}
-              activeSpreadPage={spreadPageForCurrent}
-              resetKey={resetKey}
-            />
+            {isCompiled && bounds && (
+              <InspectorTrailingSection
+                items={shortTrailing}
+                bounds={bounds.nudge}
+                maxLeading={maxLeading}
+                maxTracking={maxTracking}
+                onLimitsChange={(l, tr) => setInspectorNudgeLimits(l, tr)}
+                nudgePreview={nudgePreview}
+                busyMode={nudgeBusyMode}
+                held={structuralBusy || isCompiling}
+                holdTip={holdTip}
+                onRunNudge={handleRunNudge}
+                onTuneChapter={handleTuneChapter}
+                onPeek={phoneMode ? enterPhonePeek : undefined}
+                activeSpreadPage={spreadPageForCurrent}
+                resetKey={resetKey}
+              />
+            )}
           </QCollapsibleSection>
         )}
 
-        {/* 2. Widows & Orphans (compiled EPUB only) */}
-        {canTypeset && isCompiled && (
+        {/* 2. Widows & Orphans (compiled EPUB, or disabled header before compile on phone) */}
+        {canTypeset && (isCompiled || phoneMode) && (
           <QCollapsibleSection
             id="widows"
             title={t('inspector.tab.widows')}
-            ariaLabel={headAria(t('inspector.tab.widows'), widows.length)}
-            open={openSet.has('widows')}
-            onToggle={() => toggleInspectorSection('widows')}
-            countSlot={renderCountBadge(widows.length, 'warn', true)}
+            ariaLabel={headAria(t('inspector.tab.widows'), isCompiled ? widows.length : null)}
+            open={isCompiled && openSet.has('widows')}
+            disabled={!isCompiled}
+            tip={!isCompiled ? t('inspector.notCompiled') : undefined}
+            onToggle={() => {
+              if (isCompiled) toggleInspectorSection('widows');
+            }}
+            countSlot={isCompiled ? renderCountBadge(widows.length, 'warn', true) : null}
             headRef={(el) => {
               headRefs.current.widows = el;
             }}
@@ -635,6 +678,10 @@ export function InspectorBody() {
                           onClick={() => {
                             setActiveSpreadPage(item.page);
                             switchCanvasView('spread', { syncPosition: false });
+                            enterPhonePeek(
+                              widows.map((w) => ({ kind: 'spread', page: w.page })),
+                              idx,
+                            );
                           }}
                         >
                           {t('preflight.breakItem', { kind: kindLabel, page: item.page })}
@@ -665,6 +712,21 @@ export function InspectorBody() {
                                 } else {
                                   void selectNode(nodeId, true);
                                 }
+                                const textItems: InspectorPeekItem[] = widows
+                                  .map((w) => {
+                                    const nid = w.node_id ?? chapterByPage.get(w.page)?.nodeId ?? null;
+                                    return nid !== null
+                                      ? { kind: 'text' as const, nodeId: nid, blockIndex: w.block_index ?? 0 }
+                                      : null;
+                                  })
+                                  .filter((x): x is NonNullable<typeof x> => x !== null);
+                                const peekIdx = Math.max(
+                                  0,
+                                  textItems.findIndex(
+                                    (it) => it.nodeId === nodeId && it.blockIndex === (item.block_index ?? 0),
+                                  ),
+                                );
+                                enterPhonePeek(textItems, peekIdx);
                               }}
                             />
                           </>
@@ -774,9 +836,22 @@ export function InspectorBody() {
                               className={styles.rowLink}
                               aria-label={`${targetChapterTitle} (${img.asset_id})`}
                               data-q-tip={t('images.showInSpread')}
-                              onClick={() =>
-                                void showImageInView(img.asset_id, 'spread', targetNodeId, img.page)
-                              }
+                              onClick={() => {
+                                void showImageInView(img.asset_id, 'spread', targetNodeId, img.page);
+                                if (img.page != null) {
+                                  const pagedImages = imageWarnings.filter((i) => i.page != null);
+                                  const peekIdx = Math.max(
+                                    0,
+                                    pagedImages.findIndex(
+                                      (i) => i.asset_id === img.asset_id && i.page === img.page,
+                                    ),
+                                  );
+                                  enterPhonePeek(
+                                    pagedImages.map((i) => ({ kind: 'spread', page: i.page! })),
+                                    peekIdx,
+                                  );
+                                }
+                              }}
                             >
                               {targetChapterTitle}
                             </button>
@@ -927,9 +1002,10 @@ export function InspectorBody() {
                                   120,
                                 );
                               } else {
+                                if (phoneMode) setRibbonSheetOpen(true);
                                 window.setTimeout(
                                   () => pulseSpotlight(act.selector, act.beaconLabel),
-                                  60,
+                                  phoneMode ? 120 : 60,
                                 );
                               }
                             }}

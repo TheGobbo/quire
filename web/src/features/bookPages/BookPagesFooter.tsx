@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useI18n } from '@/i18n';
-import { QBadge, QButton, QSeparator } from '@/ui';
+import { QBadge, QButton, QSeparator, usePhoneLayout } from '@/ui';
 import { BookOpen } from '@/ui/icons';
 import type { BookPagesBodyHandle, BookPagesFooterState } from './BookPagesBody';
 import styles from './BookPages.module.css';
@@ -55,6 +55,7 @@ export interface BookPagesFooterProps {
  */
 export function BookPagesFooter({ bodyRef, state, onRequestClose }: BookPagesFooterProps) {
   const { t, tp, formatNumber } = useI18n();
+  const isPhone = usePhoneLayout();
 
   if (state.pendingRemove) {
     return (
@@ -129,6 +130,7 @@ export function BookPagesFooter({ bodyRef, state, onRequestClose }: BookPagesFoo
           variant="ghost"
           size="sm"
           icon={<BookOpen size={14} />}
+          ariaLabel={isPhone ? t('images.showInSpread') : undefined}
           disabled={!state.canShowInSpread}
           title={
             state.canShowInSpread
@@ -138,7 +140,7 @@ export function BookPagesFooter({ bodyRef, state, onRequestClose }: BookPagesFoo
           testId="book-pages-show-in-spread"
           onClick={() => bodyRef.current?.showInSpread()}
         >
-          {t('images.showInSpread')}
+          {isPhone ? undefined : t('images.showInSpread')}
         </QButton>
         <QSeparator />
         <QButton

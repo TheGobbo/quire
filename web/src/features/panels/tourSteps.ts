@@ -37,11 +37,13 @@ export const TOUR_STEP_TITLES: readonly MessageKey[] = (
 
 /** Bodies written for a dialog the step itself opens; any other open dialog gets the generic hint. */
 export const DIALOG_BODIES: ReadonlySet<MessageKey> = new Set<MessageKey>([
+  'tour.step2.bodyQuotes',
   'tour.step3.bodyDialogOpen',
   'tour.step4.bodyOptionsOpen',
   'tour.step6.bodyOpen',
   'tour.step7.bodyOptionsOpen',
   'tour.step7.bodyMapOpen',
+  'tour.stepStatus.bodyOpen',
   'tour.step9.bodyOpen',
   'tour.step9.bodyDone',
   'tour.step9.bodyDoneTouch',
@@ -155,6 +157,8 @@ export interface StepFlags extends DomFlags {
   seenViews: ReadonlySet<CanvasViewMode>;
   /** True on coarse touch pointers so tour hints use touch wording instead of mouse/keyboard shortcuts. */
   coarsePointer?: boolean;
+  /** True on portrait phone where ribbon commands live inside a tab sheet (`ribbonSheetOpen`). */
+  phoneLayout?: boolean;
 }
 
 /** Subset of StudioStore fields needed to resolve tour steps and focus context. */
@@ -169,6 +173,7 @@ export type TourStudioSlice = Pick<
   | 'leftPaneOpen'
   | 'rightToolPanel'
   | 'ribbonTab'
+  | 'ribbonSheetOpen'
   | 'renamedNodeCount'
   | 'selectedNodeId'
   | 'compileState'
@@ -238,6 +243,9 @@ export function resolveStep(
   studio: TourStudioSlice,
   flags: StepFlags,
 ): ResolvedStep {
+  const tabOpen = (tab: TourStudioSlice['ribbonTab']) =>
+    studio.ribbonTab === tab && (!flags.phoneLayout || studio.ribbonSheetOpen);
+
   switch (stepIndex) {
     case STEP.turnPage: {
       const turned = studio.previewSpreadPage > 1 || studio.activeSpreadPage > 1;
@@ -268,7 +276,7 @@ export function resolveStep(
         selectors =
           !curled && studio.rightToolPanel === 'smart'
             ? ['[data-testid="btn-smart-apply"]']
-            : studio.ribbonTab === 'edit'
+            : tabOpen('edit')
               ? ['[data-testid="ribbon-smart-typography"]']
               : ['[data-testid="ribbon-tab-edit"]'];
       }
@@ -290,7 +298,7 @@ export function resolveStep(
       const hasDraft = (studio.structure?.tree ?? []).some((n) => /\(draft\)/i.test(n.title));
       const renamed = !hasDraft || studio.renamedNodeCount > 0;
       const draftId = draftChapterId(studio);
-      const onStructure = studio.ribbonTab === 'structure';
+      const onStructure = tabOpen('structure');
       const draftSelected = draftId !== null && studio.selectedNodeId === draftId;
 
       let body: MessageKey = 'tour.step3.bodyTab';
@@ -319,7 +327,7 @@ export function resolveStep(
 
     case STEP.typeset: {
       const compiled = studio.compileState === 'ready' && studio.diagnostics !== null;
-      const onTypeset = studio.ribbonTab === 'typeset';
+      const onTypeset = tabOpen('typeset');
 
       let body: MessageKey = 'tour.step4.bodyTab';
       let selectors: string[] = ['[data-testid="ribbon-tab-typeset"]'];
@@ -349,7 +357,7 @@ export function resolveStep(
 
     case STEP.images: {
       const modalOpen = studio.imagesModalOpen;
-      const onEdit = studio.ribbonTab === 'edit';
+      const onEdit = tabOpen('edit');
       return {
         title: 'tour.step6.title',
         body: modalOpen ? 'tour.step6.bodyOpen' : onEdit ? 'tour.step6.body' : 'tour.step6.bodyTab',
@@ -365,7 +373,7 @@ export function resolveStep(
 
     case STEP.impose: {
       const imposed = studio.imposedOutput !== null;
-      const onImpose = studio.ribbonTab === 'impose';
+      const onImpose = tabOpen('impose');
       const optionsOpen = studio.imposeOptionsOpen;
       const mapOpen = studio.signaturesDialogOpen;
       const tab = '[data-testid="ribbon-tab-impose"]';
@@ -439,7 +447,7 @@ export function resolveStep(
     }
 
     case STEP.save: {
-      const onFile = studio.ribbonTab === 'file';
+      const onFile = tabOpen('file');
       return {
         title: 'tour.step8.title',
         body: onFile ? 'tour.step8.body' : 'tour.step8.bodyTab',

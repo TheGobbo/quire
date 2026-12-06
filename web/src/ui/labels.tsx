@@ -1,6 +1,7 @@
 import React, { createContext, useContext } from 'react';
 
 export interface QUiLabels {
+  back: string;
   dismissDialog: string;
   dismissNotice: string;
   increaseValue: (label: string) => string;
@@ -9,6 +10,7 @@ export interface QUiLabels {
 }
 
 const DEFAULT_UI_LABELS: QUiLabels = {
+  back: 'Back',
   dismissDialog: 'Dismiss dialog',
   dismissNotice: 'Dismiss notification',
   increaseValue: (label: string) => `Increase ${label}`,

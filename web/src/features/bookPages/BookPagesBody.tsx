@@ -15,7 +15,7 @@ import type {
 import { computePreviewPlacement, DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useI18n } from '@/i18n';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QDialog } from '@/ui';
+import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import {
   BookPagesControls,
   type BookPagesFieldRefs,
@@ -114,6 +114,7 @@ export function BookPagesBody({
     pushToast: s.pushToast,
   }));
 
+  const isPhone = usePhoneLayout();
   const [view, setView] = useState<BookPagesView>('page');
   const [activeTab, setActiveTab] = useState<BookPagesTab>('text');
   const [addPopoverOpen, setAddPopoverOpen] = useState(false);
@@ -682,6 +683,15 @@ export function BookPagesBody({
       : '',
   ].join('|');
 
+  const activePageTitle =
+    activeTarget.kind === 'title_page'
+      ? t('pageDesign.slotTitle')
+      : activeTarget.kind === 'end_page'
+        ? t('pageDesign.slotEnd')
+        : activeTarget.kind === 'divider_page'
+          ? activeEntry?.title ?? activeTarget.title
+          : activeAddedPage?.name ?? activeEntry?.title ?? '';
+
   return (
     <div className={styles.studioHost}>
       <div className={styles.studioBody} data-testid="book-pages-workspace">
@@ -699,8 +709,10 @@ export function BookPagesBody({
         }}
       />
 
-      {/* Left Rail */}
+      {/* Left Rail (desktop/tablet) or Phone Picker Bar + Sheets */}
       <BookPagesRail
+        phoneMode={isPhone}
+        activeTitle={activePageTitle}
         bookPages={bookPages}
         addedPages={addedPages}
         artworkDiagnostics={volumeSettings.artwork_diagnostics ?? []}

@@ -14,6 +14,7 @@ import {
 } from '@ui-sdk/react/select';
 import { useState } from 'react';
 import { Check, ChevronDown } from './icons';
+import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
 import styles from './ui.module.css';
 
@@ -96,6 +97,11 @@ export function QSelect<T extends string = string>({
 }: QSelectProps<T>) {
   const [controller] = useState(() => createSelectController<T>());
   const [triggerEl, setTriggerEl] = useState<HTMLButtonElement | null>(null);
+  const { variant: toolbarVariant } = useToolbarContext();
+  const inSheet = toolbarVariant === 'sheet';
+  const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
+  const effectiveCompact = inSheet ? false : compact;
+  const effectiveMinWidth = inSheet ? undefined : minWidth;
 
   // Ctrl + wheel steps one enabled option per notch (up = previous, down = next) without wrap-around,
   // only while the pointer is on the trigger and the select is enabled.
@@ -148,13 +154,13 @@ export function QSelect<T extends string = string>({
           }
         }}
       >
-        {label && <SelectLabel className={styles.fieldLabel}>{label}</SelectLabel>}
+        {visibleLabel && <SelectLabel className={styles.fieldLabel}>{visibleLabel}</SelectLabel>}
         <SelectTrigger
           ref={setTriggerEl}
           aria-label={ariaLabel ?? label}
           data-testid={testId}
-          className={`${styles.selectTrigger} ${compact ? styles.selectTriggerSm : ''}`}
-          style={minWidth ? { minWidth } : undefined}
+          className={`${styles.selectTrigger} ${effectiveCompact ? styles.selectTriggerSm : ''}`}
+          style={effectiveMinWidth ? { minWidth: effectiveMinWidth } : undefined}
         >
           {fitOptions ? (
             <span className={styles.selectSizer}>

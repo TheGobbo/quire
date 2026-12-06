@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useI18n } from '@/i18n';
-import { QButton, QSeparator } from '@/ui';
-import { BookOpen, FileText, RotateCcw } from '@/ui/icons';
+import { QButton, QSeparator, usePhoneLayout } from '@/ui';
+import { BookOpen, FileText, RotateCcw, TriangleAlert } from '@/ui/icons';
 import type { IllustrationsBodyHandle, IllustrationsFooterState } from './IllustrationsBody';
 import styles from './Illustrations.module.css';
 
@@ -46,7 +46,9 @@ export function IllustrationsFooter({
   busyLabel,
   onRequestClose,
 }: IllustrationsFooterProps) {
-  const { t, tp } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
+  const isPhone = usePhoneLayout();
+  const lowDpiLabel = state.lowDpiCount > 0 ? tp('images.lowDpiCount', state.lowDpiCount) : '';
 
   return (
     <div className={styles.dialogFooterSpread}>
@@ -55,11 +57,19 @@ export function IllustrationsFooter({
           <button
             type="button"
             className={styles.statusWarnLink}
+            aria-label={lowDpiLabel}
             data-q-tip={t('images.nextLowTip')}
             data-testid="images-next-low-dpi"
             onClick={() => bodyRef.current?.selectNextLowDpi()}
           >
-            {tp('images.lowDpiCount', state.lowDpiCount)}
+            {isPhone ? (
+              <>
+                <TriangleAlert size={13} aria-hidden="true" />
+                <span>{formatNumber(state.lowDpiCount, 0)}</span>
+              </>
+            ) : (
+              lowDpiLabel
+            )}
           </button>
         )}
       </div>
@@ -68,36 +78,39 @@ export function IllustrationsFooter({
           variant="ghost"
           size="sm"
           icon={<FileText size={14} />}
+          ariaLabel={isPhone ? t('images.showInText') : undefined}
           disabled={!state.canShowInBook}
           title={state.canShowInBook ? t('images.showInTextTip') : t('images.unusedTip')}
           testId="image-show-in-text"
           onClick={() => bodyRef.current?.showInView('edit')}
         >
-          {t('images.showInText')}
+          {isPhone ? undefined : t('images.showInText')}
         </QButton>
         <QButton
           variant="ghost"
           size="sm"
           icon={<BookOpen size={14} />}
+          ariaLabel={isPhone ? t('images.showInSpread') : undefined}
           disabled={!state.canShowInBook}
           title={state.canShowInBook ? t('images.showInSpreadTip') : t('images.unusedTip')}
           testId="image-show-in-spread"
           onClick={() => bodyRef.current?.showInView('spread')}
         >
-          {t('images.showInSpread')}
+          {isPhone ? undefined : t('images.showInSpread')}
         </QButton>
         <QSeparator />
         <QButton
           variant="ghost"
           size="sm"
           icon={<RotateCcw size={14} />}
+          ariaLabel={isPhone ? t('images.resetImage') : undefined}
           disabled={!state.isModified}
           held={state.busy}
           title={state.busy && busyLabel ? busyLabel : t('images.resetImageTip')}
           testId="image-reset-defaults"
           onClick={() => void bodyRef.current?.resetSelected()}
         >
-          {t('images.resetImage')}
+          {isPhone ? undefined : t('images.resetImage')}
         </QButton>
         <QButton
           variant="secondary"

@@ -95,32 +95,26 @@ function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
 const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
 
-export function StructureTab() {
-  const { t, tp } = useI18n();
+export interface StructureDialogController {
+  openGroup: () => void;
+  openRename: () => void;
+  dialogs: React.ReactNode;
+}
+
+export function useStructureDialogController(): StructureDialogController {
+  const { t } = useI18n();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const {
     structure,
-    canSplitVolumes,
-    structuralBusy,
     selectedNodeId,
-    splitVolumeAtNode,
-    openSplitEditor,
     organizeGroup,
-    ungroupLiterary,
     updateNode,
-    excludeBoilerplate,
     toggleNodeExcluded,
   } = useStudioShallow((s) => ({
     structure: s.structure,
-    canSplitVolumes: s.capabilities.can_split_volumes,
-    structuralBusy: s.structuralBusy,
     selectedNodeId: s.selectedNodeId,
-    splitVolumeAtNode: s.splitVolumeAtNode,
-    openSplitEditor: s.openSplitEditor,
     organizeGroup: s.organizeGroup,
-    ungroupLiterary: s.ungroupLiterary,
     updateNode: s.updateNode,
-    excludeBoilerplate: s.excludeBoilerplate,
     toggleNodeExcluded: s.toggleNodeExcluded,
   }));
 
@@ -138,13 +132,9 @@ export function StructureTab() {
   const rename = useDirtyForm(EMPTY_RENAME_FORM, renameFormDiffers);
   const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
 
-  const [splitPending, runSplit] = useInFlight();
   const [groupPending, runGroup] = useInFlight();
   const [renamePending, runRename] = useInFlight();
-  const [ungroupPending, runUngroup] = useInFlight();
-  const [excludePending, runExclude] = useInFlight();
 
-  const hasProject = Boolean(structure);
   const selectedNode = useMemo(
     () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
     [structure, selectedNodeId],
@@ -193,18 +183,18 @@ export function StructureTab() {
   );
 
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-  const boilerplateCount = useMemo(() => {
-    const candidates = structure?.boilerplate_candidates ?? [];
-    if (candidates.length === 0) return 0;
-    const assigned = new Set<number>();
-    for (const v of structure?.volumes ?? []) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    if (assigned.size === 0) return candidates.length;
-    return candidates.filter((c) => assigned.has(c.node_id)).length;
-  }, [structure]);
 
-  const openRenameModal = () => {
+  const openGroup = () => {
+    group.reset({
+      kind: groupKind,
+      title: t('structure.groupTitleDefault'),
+      parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
+      selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
+    });
+    setGroupOpen(true);
+  };
+
+  const openRename = () => {
     if (!selectedNode) return;
     const assigned = new Set<number>();
     for (const v of structure?.volumes ?? []) {
@@ -220,8 +210,6 @@ export function StructureTab() {
   };
   const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
 
-  // The Apply and Save buttons and Enter in each title field share these, so a key press obeys
-  // the same guards as the button it stands for.
   const submitGroup = () =>
     runGroup(async () => {
       if (!groupSelectionInfo.isContiguous || !groupTitle.trim()) return;
@@ -255,135 +243,8 @@ export function StructureTab() {
       setRenameOpen(false);
     });
 
-  // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
-  // a chapter that already opens its book has nothing to split.
-  const canSplitHere = useMemo(() => {
-    if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
-    const inVolume = (id: number) => structure.volumes.some((v) => (v.node_ids ?? []).includes(id));
-    let leafId: number | undefined = selectedNodeId;
-    if (!inVolume(selectedNodeId)) {
-      const summary = findNodeSummary(structure.tree, selectedNodeId);
-      // Outside the loaded tree window: let the store load the full tree and decide.
-      if (!summary) return structure.tree_truncated;
-      leafId = collectLeafIds([summary]).find(inVolume);
-    }
-    if (leafId === undefined) return false;
-    const at = leafId;
-    return structure.volumes.some((v) => (v.node_ids ?? []).indexOf(at) > 0);
-  }, [structure, selectedNodeId, canSplitVolumes]);
-
-  return (
+  const dialogs = (
     <>
-      <QToolbar
-        ariaLabel={t('ribbon.tab.structure')}
-        testId="ribbon-panel-structure"
-        scrollLeftLabel={t('ribbon.scrollLeft')}
-        scrollRightLabel={t('ribbon.scrollRight')}
-      >
-        <QToolbarGroup label={t('structure.group.splits')} disabled={!hasProject}>
-          <QButton
-            variant="ribbon"
-            icon={<Split size={17} />}
-            title={structuralBusy ? t('busy.splits') : t('tip.editSplits')}
-            disabled={!hasProject}
-            held={hasProject && structuralBusy}
-            testId="ribbon-split-books"
-            onClick={() => openSplitEditor()}
-          >
-            {t('structure.editSplits')}
-          </QButton>
-          <QButton
-            variant="ribbon"
-            icon={<BookMarked size={17} />}
-            title={t('tip.splitHere')}
-            disabled={!canSplitHere || structuralBusy}
-            busy={splitPending}
-            testId="ribbon-split-here"
-            onClick={() => {
-              if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
-            }}
-          >
-            {t('structure.splitAtCurrent')}
-          </QButton>
-          {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
-          <QButton
-            variant="ribbon"
-            icon={
-              <QBadgedIcon
-                icon={<EyeOff size={17} />}
-                count={boilerplateCount}
-                tone="accent"
-                testId="boilerplate-count-badge"
-              />
-            }
-            title={
-              boilerplateCount > 0
-                ? t('tip.excludeBoilerplate', {
-                    candidates: tp('structure.boilerplateCount', boilerplateCount),
-                  })
-                : t('tip.excludeBoilerplateNone')
-            }
-            ariaLabel={
-              boilerplateCount > 0
-                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
-                : undefined
-            }
-            disabled={boilerplateCount === 0 || structuralBusy}
-            busy={excludePending}
-            testId="ribbon-exclude-boilerplate"
-            onClick={() => void runExclude(excludeBoilerplate)}
-          >
-            {t('structure.excludeBoilerplate')}
-          </QButton>
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
-        <QToolbarGroup label={t('structure.group.literary')} disabled={!hasProject}>
-          <QButton
-            variant="ribbon"
-            icon={<FolderPlus size={17} />}
-            title={t('tip.groupNodes')}
-            disabled={!hasProject || structuralBusy}
-            testId="ribbon-group-nodes"
-            onClick={() => {
-              group.reset({
-                kind: groupKind,
-                title: t('structure.groupTitleDefault'),
-                parentId: structure ? findParentId(structure.tree, selectedNodeId) : null,
-                selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
-              });
-              setGroupOpen(true);
-            }}
-          >
-            {t('structure.groupSelected')}
-          </QButton>
-          <QButton
-            variant="ribbon"
-            icon={<FolderMinus size={17} />}
-            title={t('tip.ungroupNode')}
-            disabled={!isSelectedContainer || structuralBusy}
-            busy={ungroupPending}
-            testId="ribbon-ungroup-node"
-            onClick={() => {
-              if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
-            }}
-          >
-            {t('structure.ungroupSelected')}
-          </QButton>
-          <QButton
-            variant="ribbon"
-            icon={<Pencil size={17} />}
-            title={t('tip.renameNode')}
-            disabled={!selectedNode || structuralBusy}
-            testId="ribbon-rename-node"
-            onClick={openRenameModal}
-          >
-            {t('structure.renameNode')}
-          </QButton>
-        </QToolbarGroup>
-      </QToolbar>
-
       {/* Group Literary Nodes Dialog */}
       <QDialog
         open={groupOpen}
@@ -546,6 +407,179 @@ export function StructureTab() {
         )}
       </QDialog>
     </>
+  );
+
+  return { openGroup, openRename, dialogs };
+}
+
+export function StructureTab({
+  dialogController,
+}: {
+  dialogController: Pick<StructureDialogController, 'openGroup' | 'openRename'>;
+}) {
+  const { t, tp } = useI18n();
+  const {
+    structure,
+    canSplitVolumes,
+    structuralBusy,
+    selectedNodeId,
+    splitVolumeAtNode,
+    openSplitEditor,
+    ungroupLiterary,
+    excludeBoilerplate,
+  } = useStudioShallow((s) => ({
+    structure: s.structure,
+    canSplitVolumes: s.capabilities.can_split_volumes,
+    structuralBusy: s.structuralBusy,
+    selectedNodeId: s.selectedNodeId,
+    splitVolumeAtNode: s.splitVolumeAtNode,
+    openSplitEditor: s.openSplitEditor,
+    ungroupLiterary: s.ungroupLiterary,
+    excludeBoilerplate: s.excludeBoilerplate,
+  }));
+
+  const { openGroup, openRename } = dialogController;
+
+  const [splitPending, runSplit] = useInFlight();
+  const [ungroupPending, runUngroup] = useInFlight();
+  const [excludePending, runExclude] = useInFlight();
+
+  const hasProject = Boolean(structure);
+  const selectedNode = useMemo(
+    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
+    [structure, selectedNodeId],
+  );
+  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
+  const boilerplateCount = useMemo(() => {
+    const candidates = structure?.boilerplate_candidates ?? [];
+    if (candidates.length === 0) return 0;
+    const assigned = new Set<number>();
+    for (const v of structure?.volumes ?? []) {
+      for (const nid of v.node_ids ?? []) assigned.add(nid);
+    }
+    if (assigned.size === 0) return candidates.length;
+    return candidates.filter((c) => assigned.has(c.node_id)).length;
+  }, [structure]);
+
+  // Mirrors the store's splitVolumeAtNode: a container splits at its first printed chapter, and
+  // a chapter that already opens its book has nothing to split.
+  const canSplitHere = useMemo(() => {
+    if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
+    const inVolume = (id: number) => structure.volumes.some((v) => (v.node_ids ?? []).includes(id));
+    let leafId: number | undefined = selectedNodeId;
+    if (!inVolume(selectedNodeId)) {
+      const summary = findNodeSummary(structure.tree, selectedNodeId);
+      // Outside the loaded tree window: let the store load the full tree and decide.
+      if (!summary) return structure.tree_truncated;
+      leafId = collectLeafIds([summary]).find(inVolume);
+    }
+    if (leafId === undefined) return false;
+    const at = leafId;
+    return structure.volumes.some((v) => (v.node_ids ?? []).indexOf(at) > 0);
+  }, [structure, selectedNodeId, canSplitVolumes]);
+
+  return (
+    <QToolbar
+      ariaLabel={t('ribbon.tab.structure')}
+      testId="ribbon-panel-structure"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
+        <QToolbarGroup label={t('structure.group.splits')} disabled={!hasProject}>
+          <QButton
+            variant="ribbon"
+            icon={<Split />}
+            title={structuralBusy ? t('busy.splits') : t('tip.editSplits')}
+            disabled={!hasProject}
+            held={hasProject && structuralBusy}
+            testId="ribbon-split-books"
+            onClick={() => openSplitEditor()}
+          >
+            {t('structure.editSplits')}
+          </QButton>
+          <QButton
+            variant="ribbon"
+            icon={<BookMarked />}
+            title={t('tip.splitHere')}
+            disabled={!canSplitHere || structuralBusy}
+            busy={splitPending}
+            testId="ribbon-split-here"
+            onClick={() => {
+              if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
+            }}
+          >
+            {t('structure.splitAtCurrent')}
+          </QButton>
+          {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
+          <QButton
+            variant="ribbon"
+            icon={
+              <QBadgedIcon
+                icon={<EyeOff />}
+                count={boilerplateCount}
+                tone="accent"
+                testId="boilerplate-count-badge"
+              />
+            }
+            title={
+              boilerplateCount > 0
+                ? t('tip.excludeBoilerplate', {
+                    candidates: tp('structure.boilerplateCount', boilerplateCount),
+                  })
+                : t('tip.excludeBoilerplateNone')
+            }
+            ariaLabel={
+              boilerplateCount > 0
+                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
+                : undefined
+            }
+            disabled={boilerplateCount === 0 || structuralBusy}
+            busy={excludePending}
+            testId="ribbon-exclude-boilerplate"
+            onClick={() => void runExclude(excludeBoilerplate)}
+          >
+            {t('structure.excludeBoilerplate')}
+          </QButton>
+        </QToolbarGroup>
+
+        <QToolbarSeparator />
+
+        <QToolbarGroup label={t('structure.group.literary')} disabled={!hasProject}>
+          <QButton
+            variant="ribbon"
+            icon={<FolderPlus />}
+            title={t('tip.groupNodes')}
+            disabled={!hasProject || structuralBusy}
+            testId="ribbon-group-nodes"
+            onClick={openGroup}
+          >
+            {t('structure.groupSelected')}
+          </QButton>
+          <QButton
+            variant="ribbon"
+            icon={<FolderMinus />}
+            title={t('tip.ungroupNode')}
+            disabled={!isSelectedContainer || structuralBusy}
+            busy={ungroupPending}
+            testId="ribbon-ungroup-node"
+            onClick={() => {
+              if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
+            }}
+          >
+            {t('structure.ungroupSelected')}
+          </QButton>
+          <QButton
+            variant="ribbon"
+            icon={<Pencil />}
+            title={t('tip.renameNode')}
+            disabled={!selectedNode || structuralBusy}
+            testId="ribbon-rename-node"
+            onClick={openRename}
+          >
+            {t('structure.renameNode')}
+          </QButton>
+        </QToolbarGroup>
+      </QToolbar>
   );
 }
 

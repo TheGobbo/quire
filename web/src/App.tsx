@@ -8,7 +8,7 @@ import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { ImposedSheetView } from '@/features/canvas/ImposedSheetView';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { SpreadView } from '@/features/canvas/SpreadView';
-import { TextEditView } from '@/features/canvas/TextEditView';
+import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
 import { EditReviewPanel } from '@/features/editReview';
 import { IllustrationsDialog } from '@/features/illustrations';
@@ -40,9 +40,11 @@ import {
   QToastStack,
   QUiLabelsProvider,
   type QUiLabels,
+  useKeyboardInset,
   useMediaQuery,
+  usePhoneLayout,
 } from '@/ui';
-import { BookOpen, X } from '@/ui/icons';
+import { BookOpen, ChevronDown, ChevronLeft, ChevronUp, X } from '@/ui/icons';
 
 function MissingGlyphBanner() {
   const { t } = useI18n();
@@ -177,6 +179,7 @@ function ReplaceBookConfirmDialog() {
 /** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
 function CanvasArea() {
   const { t } = useI18n();
+  const isPhone = usePhoneLayout();
   const { canvasView, canEditText, rightToolPanel } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
@@ -185,6 +188,7 @@ function CanvasArea() {
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
   const isCompactReview = useMediaQuery('(max-width: 720px)');
   const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
+  const showSplitEditReview = showEditReview && !isPhone;
 
   const canvasColumn = (
     <div className={styles.canvasColumn} data-testid="canvas-area">
@@ -204,14 +208,24 @@ function CanvasArea() {
     </div>
   );
 
+  if (isPhone) {
+    return (
+      <div className={styles.canvasHost}>
+        <div className={styles.canvasRow}>{canvasColumn}</div>
+        {showEditReview && <EditReviewPanel />}
+        <CraftInspectorDock />
+      </div>
+    );
+  }
+
   return (
     <div className={styles.canvasHost}>
       <QSplitPane
         orientation={isCompactReview ? 'vertical' : 'horizontal'}
-        autoSaveId={showEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
+        autoSaveId={showSplitEditReview && !isCompactReview ? 'quire-edit-review-split-v1' : undefined}
         className={styles.mainSplit}
       >
-        {showEditReview && (
+        {showSplitEditReview && (
           <QSplitPanel
             key="edit-review-pane"
             id="edit-review-pane"
@@ -222,7 +236,7 @@ function CanvasArea() {
             <EditReviewPanel showInlineRules={isCompactReview} />
           </QSplitPanel>
         )}
-        {showEditReview && (
+        {showSplitEditReview && (
           <QSplitHandle
             key="edit-review-handle"
             orientation={isCompactReview ? 'vertical' : 'horizontal'}
@@ -232,14 +246,146 @@ function CanvasArea() {
         <QSplitPanel
           key="edit-text-pane"
           id="edit-text-pane"
-          minSize={showEditReview ? (isCompactReview ? '180px' : '260px') : undefined}
+          minSize={showSplitEditReview ? (isCompactReview ? '180px' : '260px') : undefined}
         >
           <div className={styles.canvasRow}>
             {canvasColumn}
-            {!showEditReview && <CraftInspectorDock />}
+            {!showSplitEditReview && <CraftInspectorDock />}
           </div>
         </QSplitPanel>
       </QSplitPane>
+    </div>
+  );
+}
+
+/** Phone 36px Return bar shown when Review or Craft Inspector steps aside to peek at the book. */
+function PhoneReturnBar() {
+  const { t, formatNumber } = useI18n();
+  const {
+    rightToolPanel,
+    editTool,
+    inspectorPeek,
+    patchEditTool,
+    setInspectorPeek,
+    returnToInspectorFromPeek,
+    jumpToBlock,
+    setActiveSpreadPage,
+    switchCanvasView,
+  } = useStudioShallow((s) => ({
+    rightToolPanel: s.rightToolPanel,
+    editTool: s.editTool,
+    inspectorPeek: s.inspectorPeek,
+    patchEditTool: s.patchEditTool,
+    setInspectorPeek: s.setInspectorPeek,
+    returnToInspectorFromPeek: s.returnToInspectorFromPeek,
+    jumpToBlock: s.jumpToBlock,
+    setActiveSpreadPage: s.setActiveSpreadPage,
+    switchCanvasView: s.switchCanvasView,
+  }));
+
+  let config: {
+    label: string;
+    total: number;
+    pos: number;
+    onBack: () => void;
+    onStep: (delta: number) => void;
+  } | null = null;
+
+  if (rightToolPanel !== null && editTool.peeking) {
+    const items = editTool.peekItems;
+    const total = items.length;
+    const curIdx = editTool.currentOccurrenceKey
+      ? items.findIndex((it) => it.key === editTool.currentOccurrenceKey)
+      : -1;
+    const pos = curIdx >= 0 ? curIdx : 0;
+    config = {
+      label: rightToolPanel === 'smart' ? t('edit.smartTypography') : t('edit.findReplace'),
+      total,
+      pos,
+      onBack: () => patchEditTool({ peeking: false }),
+      onStep: (delta: number) => {
+        if (total === 0) return;
+        const next = (pos + delta + total) % total;
+        const item = items[next];
+        if (!item) return;
+        patchEditTool({ currentOccurrenceKey: item.key });
+        void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
+      },
+    };
+  } else if (inspectorPeek) {
+    const items = inspectorPeek.items;
+    const total = items.length;
+    const pos = total > 0 ? Math.max(0, Math.min(inspectorPeek.index, total - 1)) : 0;
+    config = {
+      label: t('status.inspectorToggle'),
+      total,
+      pos,
+      onBack: returnToInspectorFromPeek,
+      onStep: (delta: number) => {
+        if (total === 0) return;
+        const next = (pos + delta + total) % total;
+        const item = items[next];
+        if (!item) return;
+        setInspectorPeek({ items, index: next });
+        if (item.kind === 'spread' && item.page !== undefined) {
+          setActiveSpreadPage(item.page);
+          switchCanvasView('spread', { syncPosition: false });
+        } else if (item.kind === 'text' && item.nodeId !== undefined) {
+          void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
+        }
+      },
+    };
+  }
+
+  if (!config) return null;
+
+  return (
+    <div className={styles.phoneBottomSlot}>
+      <div
+        className={styles.phoneReturnBar}
+        data-testid="phone-return-bar"
+        data-q-sheet-inert-target=""
+      >
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<ChevronLeft size={14} />}
+          className={styles.phoneReturnBack}
+          testId="phone-return-back"
+          onClick={config.onBack}
+        >
+          {config.label}
+        </QButton>
+        <span className={styles.phoneReturnSpacer} />
+        {config.total > 0 && (
+          <>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<ChevronUp size={14} />}
+              ariaLabel={t('edit.findPrev')}
+              disabled={config.total <= 1}
+              testId="phone-return-prev"
+              onClick={() => config.onStep(-1)}
+            />
+            <span className={styles.phoneReturnPos} data-testid="phone-return-pos">
+              {t('edit.findOfTotal', {
+                current: formatNumber(config.pos + 1, 0),
+                total: formatNumber(config.total, 0),
+              })}
+            </span>
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<ChevronDown size={14} />}
+              ariaLabel={t('edit.findNext')}
+              disabled={config.total <= 1}
+              testId="phone-return-next"
+              onClick={() => config.onStep(1)}
+            />
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -261,49 +407,51 @@ function WorkspaceBody({
 
   return (
     <div className={styles.workspaceBody}>
-      {!hasStructure ? (
-        <div className={styles.canvasColumn}>
-          <div className={styles.canvasStage}>
-            <WelcomeDropzone />
+      <div className={styles.workspaceBodyInner} data-q-sheet-inert-target="">
+        {!hasStructure ? (
+          <div className={styles.canvasColumn}>
+            <div className={styles.canvasStage}>
+              <WelcomeDropzone />
+            </div>
+            <BusyOverlay />
           </div>
-          <BusyOverlay />
-        </div>
-      ) : leftPaneOpen && !isMobileDrawer ? (
-        <QSplitPane
-          orientation="horizontal"
-          autoSaveId="quire-main-split-v2"
-          className={styles.mainSplit}
-          controller={navSplit.controller}
-          onLayoutCommit={navSplit.onLayoutCommit}
-        >
-          <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
-            <LeftPane />
-          </QSplitPanel>
-          <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
-          <QSplitPanel id="center-canvas" minSize="200px">
-            <CanvasArea />
-          </QSplitPanel>
-        </QSplitPane>
-      ) : (
-        <>
-          <div className={styles.mainSplit}>
-            <CanvasArea />
-          </div>
-          {leftPaneOpen && isMobileDrawer && (
-            <>
-              <div
-                className={styles.drawerScrim}
-                data-testid="left-pane-scrim"
-                aria-hidden="true"
-                onClick={() => setLeftPaneOpen(false)}
-              />
-              <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
-                <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
-              </div>
-            </>
-          )}
-        </>
-      )}
+        ) : leftPaneOpen && !isMobileDrawer ? (
+          <QSplitPane
+            orientation="horizontal"
+            autoSaveId="quire-main-split-v2"
+            className={styles.mainSplit}
+            controller={navSplit.controller}
+            onLayoutCommit={navSplit.onLayoutCommit}
+          >
+            <QSplitPanel id="left-nav" defaultSize="260px" minSize="160px" maxSize="420px">
+              <LeftPane />
+            </QSplitPanel>
+            <QSplitHandle orientation="horizontal" ariaLabel={t('pane.resizeNav')} />
+            <QSplitPanel id="center-canvas" minSize="200px">
+              <CanvasArea />
+            </QSplitPanel>
+          </QSplitPane>
+        ) : (
+          <>
+            <div className={styles.mainSplit}>
+              <CanvasArea />
+            </div>
+            {leftPaneOpen && isMobileDrawer && (
+              <>
+                <div
+                  className={styles.drawerScrim}
+                  data-testid="left-pane-scrim"
+                  aria-hidden="true"
+                  onClick={() => setLeftPaneOpen(false)}
+                />
+                <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
+                  <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -325,6 +473,7 @@ function StudioOverlays() {
     spotlightActive,
     toasts,
     dismissToast,
+    setToastsPaused,
     setCommandPaletteOpen,
   } = useStudioShallow((s) => ({
     imagesModalOpen: s.imagesModalOpen,
@@ -341,6 +490,7 @@ function StudioOverlays() {
     spotlightActive: s.spotlight !== null,
     toasts: s.toasts,
     dismissToast: s.dismissToast,
+    setToastsPaused: s.setToastsPaused,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
   }));
 
@@ -373,7 +523,7 @@ function StudioOverlays() {
       <GuidedTour />
       {spotlightActive && <SpotlightLayer />}
       <HoverTipLayer />
-      <QToastStack toasts={toasts} onDismiss={dismissToast} />
+      <QToastStack toasts={toasts} onDismiss={dismissToast} onPauseChange={setToastsPaused} />
     </>
   );
 }
@@ -451,6 +601,11 @@ function StudioShell() {
     setLeftPaneOpen,
     busyLabel,
     tourStep,
+    phoneKeyBarActive,
+    phoneFindKeyboardOpen,
+    rightToolPanel,
+    editPeeking,
+    inspectorPeekActive,
     importDroppedFile,
     retryConnect,
   } = useStudioShallow((s) => ({
@@ -476,10 +631,17 @@ function StudioShell() {
     setLeftPaneOpen: s.setLeftPaneOpen,
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
+    phoneKeyBarActive: s.phoneKeyBarActive,
+    phoneFindKeyboardOpen: s.phoneFindKeyboardOpen,
+    rightToolPanel: s.rightToolPanel,
+    editPeeking: s.editTool.peeking,
+    inspectorPeekActive: s.inspectorPeek !== null,
     importDroppedFile: s.importDroppedFile,
     retryConnect: s.retryConnect,
   }));
 
+  const isPhone = usePhoneLayout();
+  useKeyboardInset(isPhone);
   const isMobileDrawer = useMediaQuery('(max-width: 720px)');
   const [windowDragOver, setWindowDragOver] = useState(false);
 
@@ -690,7 +852,20 @@ function StudioShell() {
             setLeftPaneOpen={setLeftPaneOpen}
           />
 
-          <StatusBar />
+          {isPhone && phoneKeyBarActive ? (
+            <div className={styles.phoneBottomSlot}>
+              <div
+                id="q-phone-keybar-host"
+                ref={setPhoneKeyBarHostEl}
+                className={styles.phoneBottomSlotInner}
+                data-q-sheet-inert-target=""
+              />
+            </div>
+          ) : isPhone && ((rightToolPanel !== null && editPeeking) || inspectorPeekActive) ? (
+            <PhoneReturnBar />
+          ) : isPhone && phoneFindKeyboardOpen ? null : (
+            <StatusBar />
+          )}
         </>
       )}
 
@@ -723,6 +898,7 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const uiLabels = useMemo<QUiLabels>(
     () => ({
+      back: t('common.back'),
       dismissDialog: t('common.dismissDialog'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),

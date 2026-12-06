@@ -91,6 +91,8 @@ export function QTabsTab({
   disabled,
   testId,
   title,
+  ariaExpanded,
+  ariaControls,
   onClick,
   onDoubleClick,
 }: {
@@ -101,6 +103,8 @@ export function QTabsTab({
   disabled?: boolean;
   testId?: string;
   title?: string;
+  ariaExpanded?: boolean;
+  ariaControls?: string;
   /** Receives the click count (`event.detail`): 1 for a single click, 2 within a double-click. */
   onClick?: (clickCount: number) => void;
   onDoubleClick?: () => void;
@@ -114,6 +118,8 @@ export function QTabsTab({
       value={value}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
       data-testid={testId}
       data-q-slot="tabs-tab"
       data-has-icon={icon ? '' : undefined}

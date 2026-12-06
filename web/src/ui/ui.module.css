@@ -1297,6 +1297,11 @@
   background: var(--q-bg-chrome);
 }
 
+.dialogHeaderText {
+  min-width: 0;
+  flex: 1;
+}
+
 .lightboxBackdrop {
   position: fixed;
   inset: 0;
@@ -1423,6 +1428,10 @@
   padding-inline: 16px;
   border-block-start: 1px solid var(--q-border-subtle);
   background: var(--q-bg-surface-subtle);
+}
+
+.dialogFooterGuard {
+  position: relative;
 }
 
 .dialogDirtyGuard {
@@ -2195,4 +2204,360 @@
 
 .toast-warn {
   border-inline-start: 4px solid var(--q-warn);
+}
+
+.toastItem:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+/* Disabled collapsible section head (e.g. uncompiled Inspector categories on phone). */
+.panelSectionHead[aria-disabled='true'] {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.panelSectionHead[aria-disabled='true']:hover {
+  background: var(--q-bg-chrome);
+}
+
+/* Phone QSheet primitive (full-screen modal sheet & bottom-anchored auto sheet, §2.1.3) */
+@keyframes q-sheet-in {
+  from {
+    transform: translateY(20px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.sheetCatcher {
+  position: fixed;
+  top: calc(var(--q-tour-dock-top, 0px) + 83px);
+  inset-inline: 0;
+  bottom: var(--q-kb-inset, 0px);
+  z-index: 68;
+  background: transparent;
+}
+
+.sheetCatcherModal {
+  position: fixed;
+  inset: 0;
+  z-index: 94;
+  background: var(--q-bg-backdrop);
+}
+
+.sheet {
+  position: fixed;
+  inset-inline: 0;
+  bottom: var(--q-kb-inset, 0px);
+  display: flex;
+  flex-direction: column;
+  background: var(--q-bg-surface);
+  color: var(--q-ink-primary);
+  border-block-start: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-lg);
+  overflow: clip;
+  animation: q-sheet-in 180ms ease-out;
+}
+
+.sheet[hidden],
+.sheet[data-state='closed'] {
+  display: none;
+}
+
+.sheet:focus-visible {
+  outline: none;
+}
+
+.sheetFull {
+  top: var(--q-tour-dock-top, 0px);
+  z-index: 90;
+  border-block-start: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.sheetAuto {
+  z-index: 70;
+  border-radius: var(--q-radius-lg) var(--q-radius-lg) 0 0;
+  max-height: min(432px, calc(100dvh - var(--q-tour-dock-top, 0px) - 83px - 120px));
+}
+
+.sheetAutoModal {
+  z-index: 96;
+  max-height: min(432px, calc(100dvh - var(--q-tour-dock-top, 0px) - 96px));
+}
+
+.sheetHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  min-height: 48px;
+  flex-shrink: 0;
+  padding-inline: 10px 6px;
+  background: var(--q-bg-chrome);
+  border-block-end: 1px solid var(--q-border-subtle);
+}
+
+.sheetHeaderIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--q-ink-secondary);
+  flex-shrink: 0;
+}
+
+.sheetTitle {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--q-ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheetReadout {
+  min-width: 88px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: var(--q-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
+}
+
+.sheetHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sheetHeaderBtn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+
+.sheetBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheetBodyFlex {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sheetFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-height: 56px;
+  flex-shrink: 0;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--q-bg-surface-subtle);
+  border-block-start: 1px solid var(--q-border-subtle);
+}
+
+.sheetFooterSingle > * {
+  flex: 1;
+}
+
+.sheetFooterSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sheetFooterBtn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
+
+/* QToolbar variant="sheet" (Phone Ribbon Variant A, §2.2.2) */
+.sheetToolbar {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sheetToolbarBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sheetSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheetCmdGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sheetFieldStack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheetFieldStack .switchRow {
+  width: 100%;
+  min-height: 36px;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+}
+
+.sheetFieldStack .numRoot,
+.sheetFieldStack .field {
+  width: 100%;
+  min-width: 0;
+}
+
+.sheetFieldStack .numGroup {
+  width: 100%;
+}
+
+.sheetFieldStack .numControl {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 44px;
+}
+
+.sheetCmdBtn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
+  text-align: start;
+  padding-inline: 10px;
+  padding-block: 6px;
+  gap: 8px;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.sheetCmdLabel {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--q-text-md);
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+/* Portrait phone framing for wide/xl QDialog (§2.9.1) */
+@media (max-width: 640px) and (min-height: 501px) {
+  .dialogWide,
+  .dialogXl {
+    height: calc(100dvh - var(--q-tour-dock-top, 0px) - var(--q-kb-inset, 0px));
+    max-height: calc(100dvh - var(--q-tour-dock-top, 0px) - var(--q-kb-inset, 0px));
+  }
+
+  .dialogWide .dialogHeader,
+  .dialogXl .dialogHeader {
+    min-height: 48px;
+    height: 48px;
+    padding-block: 4px;
+    padding-inline: 12px 6px;
+  }
+
+  .dialogWide .dialogTitle,
+  .dialogXl .dialogTitle {
+    font-size: var(--q-text-lg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dialogWide .dialogDesc,
+  .dialogXl .dialogDesc {
+    display: none;
+  }
+
+  .dialogWide [data-q-dialog-dismiss],
+  .dialogXl [data-q-dialog-dismiss] {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .dialogWide .dialogFooter,
+  .dialogXl .dialogFooter {
+    min-height: 56px;
+    flex-wrap: nowrap;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .dialogWide .dialogFooterGuard,
+  .dialogXl .dialogFooterGuard {
+    overflow: visible;
+  }
+
+  .dialogWide .dialogFooterGuard > .dialogDirtyGuard,
+  .dialogXl .dialogFooterGuard > .dialogDirtyGuard {
+    position: absolute;
+    inset-inline: 8px;
+    inset-block-end: calc(8px + env(safe-area-inset-bottom, 0px));
+    z-index: 10;
+    box-shadow: var(--q-shadow-md);
+  }
+
+  .panelSectionHead {
+    min-height: 44px;
+  }
+
+  .panelSectionCount {
+    width: 36px;
+  }
+}
+
+/* Keyboard open on portrait phone: dialogs end at keyboard and hide footer (§2.9.1) */
+:global(:root[data-kb-open]) .dialogWide .dialogFooter,
+:global(:root[data-kb-open]) .dialogXl .dialogFooter {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet {
+    animation: none;
+  }
+  .hoverTip {
+    animation: none;
+  }
 }

@@ -677,6 +677,58 @@
   }
 }
 
+@media (max-width: 640px) {
+  .controlsRow {
+    gap: 8px 10px;
+  }
+  .targetWrap {
+    width: auto;
+    flex: 1 1 132px;
+    min-width: 0;
+  }
+  .sugSummary {
+    width: auto;
+    flex: 1 1 112px;
+    min-width: 0;
+  }
+  .patternWrap {
+    width: 100%;
+    margin-inline-start: 0;
+  }
+  .statusRow {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .legend {
+    display: none;
+  }
+  .listWrap {
+    min-height: 180px;
+  }
+  .bookRow {
+    height: auto;
+    min-height: 36px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .bookStats {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chapterRow {
+    padding-inline-start: 16px;
+  }
+  .chapterGroup {
+    display: none;
+  }
+  .editInlineRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sugDiamond {
     transition: none;

@@ -1170,8 +1170,8 @@
   "tour.step1.body": "Click the highlighted › button (or press →) to leaf to the first spread.",
   "tour.step1.bodyTouch": "Tap the highlighted › button (or swipe left) to turn to the next page.",
   "tour.step2.title": "Edit text & curl quotes",
-  "tour.step2.bodySwitch": "Click Text to edit paragraphs.",
-  "tour.step2.bodyEdit": "Delete REMOVE ME from paragraph 1 and click Save.",
+  "tour.step2.bodySwitch": "Open Text to edit paragraphs.",
+  "tour.step2.bodyEdit": "Delete REMOVE ME from paragraph 1, then save.",
   "tour.step2.bodyQuotes": "Open Smart Typography to preview the changes, then apply it to curl straight quotes.",
   "tour.step2.checkRemove": "Delete \"REMOVE ME\" & save",
   "tour.step2.checkQuotes": "Apply Smart Typography",
@@ -1949,5 +1949,8 @@
   "palette.cmd.bookPages.label": "Book Pages",
   "toast.action.replace_book_asset_batch": "batch image replacement",
   "toast.imagesReplaced.one": "Replaced {count} illustration",
-  "toast.imagesReplaced.other": "Replaced {count} illustrations"
+  "toast.imagesReplaced.other": "Replaced {count} illustrations",
+  "common.back": "Back",
+  "common.more": "More",
+  "canvas.pageShort": "{pages} / {total}"
 }

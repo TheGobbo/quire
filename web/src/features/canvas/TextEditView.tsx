@@ -10,9 +10,19 @@ import {
   Pencil,
   Trash2,
   TriangleAlert,
+  Undo2,
   X,
 } from '@/ui/icons';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { humanizeMarkupError } from '@/client/humanizeError';
 import type { BlockAlignPatch, PlainSpanKind, TextFormat } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview';
@@ -20,7 +30,13 @@ import { type MessageKey, useI18n } from '@/i18n';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QCheckbox, QTextarea, scrollElementIntoContainer } from '@/ui';
+import {
+  QButton,
+  QCheckbox,
+  QTextarea,
+  scrollElementIntoContainer,
+  usePhoneLayout,
+} from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import { InlineRuns } from './InlineRuns';
 import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
@@ -35,6 +51,27 @@ import styles from './TextEditView.module.css';
 const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
 const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
+
+let phoneKeyBarHostEl: HTMLElement | null = null;
+const phoneKeyBarHostListeners = new Set<() => void>();
+
+/** Ref callback registered on App's `#q-phone-keybar-host` slot so TextEditView portals synchronously. */
+export function setPhoneKeyBarHostEl(el: HTMLElement | null): void {
+  if (phoneKeyBarHostEl === el) return;
+  phoneKeyBarHostEl = el;
+  for (const listener of phoneKeyBarHostListeners) listener();
+}
+
+function subscribePhoneKeyBarHost(listener: () => void): () => void {
+  phoneKeyBarHostListeners.add(listener);
+  return () => {
+    phoneKeyBarHostListeners.delete(listener);
+  };
+}
+
+function getPhoneKeyBarHostSnapshot(): HTMLElement | null {
+  return phoneKeyBarHostEl;
+}
 
 type MarkupToolId = 'b' | 'i' | 'sup' | 'sub' | 'br' | 'fn' | 'ruby';
 
@@ -204,6 +241,9 @@ export function TextEditView({
     toggleKeepWithNext,
     loadMoreBlocks,
     images,
+    editPeeking,
+    inspectorPeekActive,
+    setPhoneKeyBarActive,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     canTypeset: s.capabilities.can_typeset,
@@ -240,7 +280,17 @@ export function TextEditView({
     toggleKeepWithNext: s.toggleKeepWithNext,
     loadMoreBlocks: s.loadMoreBlocks,
     images: s.images,
+    editPeeking: s.rightToolPanel !== null && s.editTool.peeking,
+    inspectorPeekActive: s.inspectorPeek !== null,
+    setPhoneKeyBarActive: s.setPhoneKeyBarActive,
   }));
+
+  const isPhone = usePhoneLayout();
+  const keyBarHost = useSyncExternalStore(
+    subscribePhoneKeyBarHost,
+    getPhoneKeyBarHostSnapshot,
+    () => null,
+  );
 
   const selectedContainer = useMemo(() => {
     if (!structure || selectedNodeId === null) return null;
@@ -453,6 +503,52 @@ export function TextEditView({
     },
     [patchEditTool],
   );
+
+  const phoneKeyBarKey = useMemo(() => {
+    if (!isPhone || !activeChapter) return null;
+    if (activeBlockKey) {
+      const matched = activeChapter.blocks.find(
+        (b) => EDITABLE_KINDS.has(b.kind) && `${activeChapter.node_id}:${b.index}` === activeBlockKey,
+      );
+      if (matched) return activeBlockKey;
+    }
+    // While peeking from Review or Craft Inspector, let the 36px PhoneReturnBar own the bottom
+    // slot unless the user actively opened/focused a block editor (`activeBlockKey !== null`).
+    if (editPeeking || inspectorPeekActive) return null;
+    for (const block of activeChapter.blocks) {
+      if (!EDITABLE_KINDS.has(block.kind)) continue;
+      const key = `${activeChapter.node_id}:${block.index}`;
+      const draft = textDrafts[key];
+      const fmt: TextFormat = draft?.format ?? blockFormatOverrides[key] ?? textEditFormat;
+      const base = fmt === 'markup' ? (block.markup ?? block.text) : block.text;
+      const val = draft ? draft.value : base;
+      const dirty = draft !== undefined && draft.value !== base;
+      const hasErr = (textBlockErrors[key] ?? null) !== null || plainEnterErrorKey === key;
+      const hasMarker = tourStep !== null && val.includes('REMOVE ME');
+      if (dirty || hasErr || hasMarker) return key;
+    }
+    return null;
+  }, [
+    isPhone,
+    activeChapter,
+    activeBlockKey,
+    editPeeking,
+    inspectorPeekActive,
+    textDrafts,
+    blockFormatOverrides,
+    textEditFormat,
+    textBlockErrors,
+    plainEnterErrorKey,
+    tourStep,
+  ]);
+
+  useEffect(() => {
+    setPhoneKeyBarActive(phoneKeyBarKey !== null);
+  }, [phoneKeyBarKey, setPhoneKeyBarActive]);
+
+  useEffect(() => {
+    return () => setPhoneKeyBarActive(false);
+  }, [setPhoneKeyBarActive]);
 
   if (!activeChapter) {
     return (
@@ -725,7 +821,10 @@ export function TextEditView({
                 const card = stageRef.current?.querySelector<HTMLElement>(
                   `[data-testid="block-card-${activeChapter.node_id}-${block.index}"]`,
                 );
-                const hadFocusInside = Boolean(card && card.contains(document.activeElement));
+                const hadFocusInside = Boolean(
+                  (card && card.contains(document.activeElement)) ||
+                    (keyBarHost && keyBarHost.contains(document.activeElement)),
+                );
                 if (discardDraft) {
                   setTextDraft(draftKey, null);
                 }
@@ -748,7 +847,10 @@ export function TextEditView({
                 const card = stageRef.current?.querySelector<HTMLElement>(
                   `[data-testid="block-card-${activeChapter.node_id}-${block.index}"]`,
                 );
-                const hadFocusInside = Boolean(card && card.contains(document.activeElement));
+                const hadFocusInside = Boolean(
+                  (card && card.contains(document.activeElement)) ||
+                    (keyBarHost && keyBarHost.contains(document.activeElement)),
+                );
                 const submittedValue = draftValue;
                 const submittedFormat = effectiveFormat;
                 const res = await editBlock(activeChapter.node_id, block.index, {
@@ -974,7 +1076,7 @@ export function TextEditView({
                         e.preventDefault();
                         e.stopPropagation();
                         // Decision 8: Escape on a dirty block moves focus to the Discard button.
-                        const discardBtn = stageRef.current?.querySelector<HTMLButtonElement>(
+                        const discardBtn = document.querySelector<HTMLButtonElement>(
                           `[data-testid="cancel-block-${activeChapter.node_id}-${block.index}"]`,
                         );
                         discardBtn?.focus();
@@ -1191,36 +1293,40 @@ export function TextEditView({
                             </QButton>
                           </div>
 
-                          <div
-                            className={`${styles.msEditBarGroup} ${styles.msFmtGroupDesktop}`}
-                            role="group"
-                            aria-label={t('edit.markupToolsAria')}
-                          >
-                            <MarkupFormatButtons
-                              tools={markupTools}
-                              effectiveFormat={effectiveFormat}
-                              isDirty={isDirty}
-                              hasActiveSelection={hasActiveSelection}
-                              dirtyTip={t('edit.formatSwitchDirtyTip')}
-                              rubyNeedsSelTip={t('edit.tip.fmtRubyNeedsSelection')}
-                              nodeId={activeChapter.node_id}
-                              blockIndex={block.index}
-                              onTrigger={triggerMarkupTool}
-                            />
-                          </div>
+                          {!isPhone && (
+                            <>
+                              <div
+                                className={`${styles.msEditBarGroup} ${styles.msFmtGroupDesktop}`}
+                                role="group"
+                                aria-label={t('edit.markupToolsAria')}
+                              >
+                                <MarkupFormatButtons
+                                  tools={markupTools}
+                                  effectiveFormat={effectiveFormat}
+                                  isDirty={isDirty}
+                                  hasActiveSelection={hasActiveSelection}
+                                  dirtyTip={t('edit.formatSwitchDirtyTip')}
+                                  rubyNeedsSelTip={t('edit.tip.fmtRubyNeedsSelection')}
+                                  nodeId={activeChapter.node_id}
+                                  blockIndex={block.index}
+                                  onTrigger={triggerMarkupTool}
+                                />
+                              </div>
 
-                          <div className={styles.msFmtGroupCompact}>
-                            <QButton
-                              variant={mobileFormatOpenKey === draftKey ? 'secondary' : 'ghost'}
-                              size="xs"
-                              pressed={mobileFormatOpenKey === draftKey}
-                              onClick={() =>
-                                setMobileFormatOpenKey((cur) => (cur === draftKey ? null : draftKey))
-                              }
-                            >
-                              {t('edit.markupToolsLabel')}
-                            </QButton>
-                          </div>
+                              <div className={styles.msFmtGroupCompact}>
+                                <QButton
+                                  variant={mobileFormatOpenKey === draftKey ? 'secondary' : 'ghost'}
+                                  size="xs"
+                                  pressed={mobileFormatOpenKey === draftKey}
+                                  onClick={() =>
+                                    setMobileFormatOpenKey((cur) => (cur === draftKey ? null : draftKey))
+                                  }
+                                >
+                                  {t('edit.markupToolsLabel')}
+                                </QButton>
+                              </div>
+                            </>
+                          )}
 
                           <div
                             className={styles.msEditBarGroup}
@@ -1257,37 +1363,39 @@ export function TextEditView({
                             </span>
                           )}
 
-                          <div className={styles.msEditBarActions}>
-                            <QButton
-                              variant="primary"
-                              size="xs"
-                              icon={<Check size={13} />}
-                              disabled={!isDirty}
-                              ariaLabel={t('edit.saveBlockAria', { index: block.index })}
-                              title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
-                              testId={`save-block-${activeChapter.node_id}-${block.index}`}
-                              onClick={commitDraft}
-                            >
-                              {t('common.save')}
-                            </QButton>
-                            <span className={styles.msExitSlot}>
-                              {(isDirty || !hasRemoveMe) && (
-                                <QButton
-                                  variant="ghost"
-                                  size="xs"
-                                  icon={<X size={13} />}
-                                  title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
-                                  testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
-                                  onClick={() => closeEditor(true)}
-                                >
-                                  {isDirty ? t('edit.discardBlock') : t('common.close')}
-                                </QButton>
-                              )}
-                            </span>
-                          </div>
+                          {!isPhone && (
+                            <div className={styles.msEditBarActions}>
+                              <QButton
+                                variant="primary"
+                                size="xs"
+                                icon={<Check size={13} />}
+                                disabled={!isDirty}
+                                ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                                title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
+                                testId={`save-block-${activeChapter.node_id}-${block.index}`}
+                                onClick={commitDraft}
+                              >
+                                {t('common.save')}
+                              </QButton>
+                              <span className={styles.msExitSlot}>
+                                {(isDirty || !hasRemoveMe) && (
+                                  <QButton
+                                    variant="ghost"
+                                    size="xs"
+                                    icon={<X size={13} />}
+                                    title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
+                                    testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
+                                    onClick={() => closeEditor(true)}
+                                  >
+                                    {isDirty ? t('edit.discardBlock') : t('common.close')}
+                                  </QButton>
+                                )}
+                              </span>
+                            </div>
+                          )}
                         </div>
 
-                        {mobileFormatOpenKey === draftKey && (
+                        {!isPhone && mobileFormatOpenKey === draftKey && (
                           <div className={styles.msFmtDrawer} role="group" aria-label={t('edit.markupToolsAria')}>
                             <MarkupFormatButtons
                               tools={markupTools}
@@ -1302,6 +1410,60 @@ export function TextEditView({
                             />
                           </div>
                         )}
+
+                        {isPhone &&
+                          draftKey === phoneKeyBarKey &&
+                          keyBarHost &&
+                          createPortal(
+                            <div
+                              className={styles.phoneKeyBar}
+                              role="toolbar"
+                              aria-label={t('edit.markupToolsAria')}
+                              data-testid="phone-key-bar"
+                            >
+                              <div
+                                className={styles.phoneKeyBarScroll}
+                                onPointerDown={(e) => e.preventDefault()}
+                              >
+                                <MarkupFormatButtons
+                                  tools={markupTools}
+                                  effectiveFormat={effectiveFormat}
+                                  isDirty={isDirty}
+                                  hasActiveSelection={hasActiveSelection}
+                                  dirtyTip={t('edit.formatSwitchDirtyTip')}
+                                  rubyNeedsSelTip={t('edit.tip.fmtRubyNeedsSelection')}
+                                  nodeId={activeChapter.node_id}
+                                  blockIndex={block.index}
+                                  onTrigger={triggerMarkupTool}
+                                />
+                              </div>
+                              <span className={styles.phoneKeyBarDiv} aria-hidden="true" />
+                              <div className={styles.phoneKeyBarActions}>
+                                <QButton
+                                  variant="primary"
+                                  size="xs"
+                                  icon={<Check size={14} />}
+                                  disabled={!isDirty}
+                                  ariaLabel={t('edit.saveBlockAria', { index: block.index })}
+                                  title={isDirty ? t('edit.saveBlockTip') : t('edit.tip.nothingToSave')}
+                                  testId={`save-block-${activeChapter.node_id}-${block.index}`}
+                                  onClick={commitDraft}
+                                />
+                                {(isDirty || !hasRemoveMe) && (
+                                  <QButton
+                                    variant="ghost"
+                                    size="xs"
+                                    icon={isDirty ? <Undo2 size={14} /> : <X size={14} />}
+                                    ariaLabel={isDirty ? t('edit.discardBlock') : t('common.close')}
+                                    title={isDirty ? t('edit.discardBlockTip') : t('edit.closeBlockTip')}
+                                    testId={`cancel-block-${activeChapter.node_id}-${block.index}`}
+                                    onClick={() => closeEditor(true)}
+                                  />
+                                )}
+                              </div>
+                            </div>,
+                            keyBarHost,
+                          )}
                       </div>
                     ) : (
                       <div

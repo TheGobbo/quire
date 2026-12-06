@@ -34,6 +34,34 @@
   flex-wrap: wrap;
 }
 
+.diagActionsGrid {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.diagGithubBtn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 640px) {
+  .diagActionsGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .diagActionsGrid > button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .diagGithubBtn {
+    grid-column: 1 / -1;
+  }
+}
+
 .hiddenInput {
   display: none;
 }

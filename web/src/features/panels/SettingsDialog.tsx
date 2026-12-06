@@ -19,7 +19,7 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { ACCENT_PRESETS, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { type ThemePreference, useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QButton, QDialog, QSectionHeading, QSegmentedControl, QSelect, QSeparator, scrollElementIntoContainer } from '@/ui';
+import { QBadge, QButton, QDialog, QSectionHeading, QSegmentedControl, QSelect, scrollElementIntoContainer } from '@/ui';
 import styles from './SettingsDialog.module.css';
 
 type McpProviderId = 'codex' | 'antigravity' | 'claude' | 'json';
@@ -368,12 +368,16 @@ export function SettingsDialog() {
       <div className={styles.stack}>
         {/* Runtime Mode */}
         <section className={styles.section}>
-          <div className={studioStyles.blockCardHeader}>
-            <QSectionHeading>{t('settings.runtime')}</QSectionHeading>
-            <QBadge tone="accent">
-              {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
-            </QBadge>
-          </div>
+          <QSectionHeading
+            ruled
+            badge={
+              <QBadge tone="accent">
+                {isNative ? t('settings.runtimeNative') : t('settings.runtimeBrowser')}
+              </QBadge>
+            }
+          >
+            {t('settings.runtime')}
+          </QSectionHeading>
           {!isNative && (
             <div className={`${studioStyles.banner} ${studioStyles.bannerWarn}`}>
               <span className={styles.bannerText}>{t('settings.browserDisclaimer')}</span>
@@ -392,15 +396,14 @@ export function SettingsDialog() {
           )}
         </section>
 
-        <QSeparator />
-
         {/* Appearance & Language */}
         <section className={studioStyles.formGrid}>
           <div className={styles.sectionTight}>
-            <QSectionHeading>{t('settings.appearance')}</QSectionHeading>
+            <QSectionHeading ruled>{t('settings.appearance')}</QSectionHeading>
             <div>
               <QSegmentedControl<ThemePreference>
                 value={preference}
+                label={t('settings.appearance')}
                 ariaLabel={t('settings.appearance')}
                 testId="settings-theme-control"
                 options={[
@@ -472,7 +475,7 @@ export function SettingsDialog() {
           </div>
 
           <div className={styles.sectionTight}>
-            <QSectionHeading>{t('settings.language')}</QSectionHeading>
+            <QSectionHeading ruled>{t('settings.language')}</QSectionHeading>
             <QSelect
               value={locale}
               ariaLabel={t('settings.language')}
@@ -483,14 +486,13 @@ export function SettingsDialog() {
           </div>
         </section>
 
-        <QSeparator />
-
         {/* Memory & Performance tradeoff */}
         <section className={styles.section}>
-          <QSectionHeading>{t('settings.memoryTitle')}</QSectionHeading>
+          <QSectionHeading ruled>{t('settings.memoryTitle')}</QSectionHeading>
           <div>
             <QSegmentedControl<MemoryProfile>
               value={memoryProfile}
+              label={t('settings.memoryTitle')}
               ariaLabel={t('settings.memoryTitle')}
               testId="settings-memory-profile"
               options={[
@@ -557,212 +559,204 @@ export function SettingsDialog() {
 
         {/* Custom Theme CSS (Local Native) */}
         {isNative && (
-          <>
-            <QSeparator />
-            <section className={styles.section} data-testid="settings-custom-theme">
-              <div className={studioStyles.blockCardHeader}>
-                <div className={studioStyles.ribbonRow}>
-                  <QSectionHeading>{t('settings.customTheme')}</QSectionHeading>
-                  <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
-                    {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
-                  </QBadge>
-                </div>
-                <div className={studioStyles.ribbonRow}>
-                  <input
-                    ref={themeFileInputRef}
-                    type="file"
-                    accept=".css,text/css"
-                    className={styles.hiddenInput}
-                    data-testid="settings-theme-file-input"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadThemeCss(f);
-                      e.currentTarget.value = '';
-                    }}
-                  />
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    icon={<Upload size={12} />}
-                    busy={themeBusy}
-                    title={t('settings.themeUploadTip')}
-                    testId="settings-upload-theme-css"
-                    onClick={() => themeFileInputRef.current?.click()}
-                  >
-                    {t('settings.themeUpload')}
-                  </QButton>
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    icon={<Download size={12} />}
-                    title={t('settings.themeTemplateTip')}
-                    testId="settings-download-theme-template"
-                    onClick={handleDownloadThemeTemplate}
-                  >
-                    {t('settings.themeTemplate')}
-                  </QButton>
-                  {runtime.customThemeCssPresent && (
-                    <QButton
-                      variant="ghost"
-                      size="xs"
-                      icon={<Trash2 size={12} />}
-                      disabled={themeBusy}
-                      title={t('settings.themeResetTip')}
-                      testId="settings-reset-theme-css"
-                      onClick={() => void handleResetThemeCss()}
-                    >
-                      {t('settings.themeReset')}
-                    </QButton>
-                  )}
-                </div>
-              </div>
-              <span className={studioStyles.optHint}>
-                {runtime.customThemeCssPresent
-                  ? t('settings.customThemePresent', {
-                      path: runtime.customThemeCssPath ?? 'theme.css',
-                    })
-                  : t('settings.customThemeHint', {
-                      path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
-                    })}
-              </span>
-            </section>
-          </>
+          <section className={styles.section} data-testid="settings-custom-theme">
+            <QSectionHeading
+              ruled
+              badge={
+                <QBadge tone={runtime.customThemeCssPresent ? 'ok' : 'neutral'}>
+                  {runtime.customThemeCssPresent ? t('settings.themeActive') : t('settings.themeDefault')}
+                </QBadge>
+              }
+            >
+              {t('settings.customTheme')}
+            </QSectionHeading>
+            <div className={styles.actionsRow}>
+              <input
+                ref={themeFileInputRef}
+                type="file"
+                accept=".css,text/css"
+                className={styles.hiddenInput}
+                data-testid="settings-theme-file-input"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleUploadThemeCss(f);
+                  e.currentTarget.value = '';
+                }}
+              />
+              <QButton
+                variant="secondary"
+                size="xs"
+                icon={<Upload size={12} />}
+                busy={themeBusy}
+                title={t('settings.themeUploadTip')}
+                testId="settings-upload-theme-css"
+                onClick={() => themeFileInputRef.current?.click()}
+              >
+                {t('settings.themeUpload')}
+              </QButton>
+              <QButton
+                variant="ghost"
+                size="xs"
+                icon={<Download size={12} />}
+                title={t('settings.themeTemplateTip')}
+                testId="settings-download-theme-template"
+                onClick={handleDownloadThemeTemplate}
+              >
+                {t('settings.themeTemplate')}
+              </QButton>
+              {runtime.customThemeCssPresent && (
+                <QButton
+                  variant="ghost"
+                  size="xs"
+                  icon={<Trash2 size={12} />}
+                  disabled={themeBusy}
+                  title={t('settings.themeResetTip')}
+                  testId="settings-reset-theme-css"
+                  onClick={() => void handleResetThemeCss()}
+                >
+                  {t('settings.themeReset')}
+                </QButton>
+              )}
+            </div>
+            <span className={studioStyles.optHint}>
+              {runtime.customThemeCssPresent
+                ? t('settings.customThemePresent', {
+                    path: runtime.customThemeCssPath ?? 'theme.css',
+                  })
+                : t('settings.customThemeHint', {
+                    path: runtime.customThemeCssPath ?? '~/.local/share/quire/theme.css',
+                  })}
+            </span>
+          </section>
         )}
 
         {/* Local MCP Server */}
         {isNative && (
-          <>
-            <QSeparator />
-            <section className={styles.section} data-testid="settings-mcp-section">
-              <div className={studioStyles.blockCardHeader}>
-                <QSectionHeading>{t('settings.mcpTitle')}</QSectionHeading>
-                <div className={studioStyles.ribbonRow}>
-                  <QButton
-                    variant="ghost"
-                    size="xs"
-                    testId="settings-copy-mcp-url"
-                    icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
-                    onClick={() => void copyText('url', mcpUrl)}
-                  >
-                    {t('settings.copyMcpUrl')}
-                  </QButton>
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    testId="settings-copy-mcp-snippet"
-                    icon={copiedKey === mcpProvider ? <Check size={12} /> : <Copy size={12} />}
-                    onClick={() => {
-                      const snippet =
-                        mcpProvider === 'codex'
-                          ? codexCmd
-                          : mcpProvider === 'antigravity'
-                            ? antigravityJson
-                            : mcpProvider === 'claude'
-                              ? claudeCmd
-                              : mcpJsonSnippet;
-                      void copyText(mcpProvider, snippet);
-                    }}
-                  >
-                    {mcpProvider === 'codex'
-                      ? t('settings.copyCodexCli')
-                      : mcpProvider === 'claude'
-                        ? t('settings.copyClaudeCmd')
-                        : t('settings.copyConfig')}
-                  </QButton>
-                </div>
-              </div>
+          <section className={styles.section} data-testid="settings-mcp-section">
+            <QSectionHeading ruled>{t('settings.mcpTitle')}</QSectionHeading>
+            <div className={styles.actionsRow}>
+              <QButton
+                variant="ghost"
+                size="xs"
+                testId="settings-copy-mcp-url"
+                icon={copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
+                onClick={() => void copyText('url', mcpUrl)}
+              >
+                {t('settings.copyMcpUrl')}
+              </QButton>
+              <QButton
+                variant="secondary"
+                size="xs"
+                testId="settings-copy-mcp-snippet"
+                icon={copiedKey === mcpProvider ? <Check size={12} /> : <Copy size={12} />}
+                onClick={() => {
+                  const snippet =
+                    mcpProvider === 'codex'
+                      ? codexCmd
+                      : mcpProvider === 'antigravity'
+                        ? antigravityJson
+                        : mcpProvider === 'claude'
+                          ? claudeCmd
+                          : mcpJsonSnippet;
+                  void copyText(mcpProvider, snippet);
+                }}
+              >
+                {mcpProvider === 'codex'
+                  ? t('settings.copyCodexCli')
+                  : mcpProvider === 'claude'
+                    ? t('settings.copyClaudeCmd')
+                    : t('settings.copyConfig')}
+              </QButton>
+            </div>
 
-              <div>
-                <QSegmentedControl<McpProviderId>
-                  value={mcpProvider}
-                  ariaLabel={t('settings.mcpProviderAria')}
-                  testId="settings-mcp-provider"
-                  onChange={setMcpProvider}
-                  options={[
-                    { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
-                    {
-                      value: 'antigravity',
-                      label: t('settings.mcpProviderAntigravity'),
-                      testId: 'mcp-provider-antigravity',
-                    },
-                    { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
-                    { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
-                  ]}
-                />
-              </div>
+            <div>
+              <QSegmentedControl<McpProviderId>
+                value={mcpProvider}
+                label={t('settings.mcpProviderAria')}
+                ariaLabel={t('settings.mcpProviderAria')}
+                testId="settings-mcp-provider"
+                onChange={setMcpProvider}
+                options={[
+                  { value: 'codex', label: t('settings.mcpProviderCodex'), testId: 'mcp-provider-codex' },
+                  {
+                    value: 'antigravity',
+                    label: t('settings.mcpProviderAntigravity'),
+                    testId: 'mcp-provider-antigravity',
+                  },
+                  { value: 'claude', label: t('settings.mcpProviderClaude'), testId: 'mcp-provider-claude' },
+                  { value: 'json', label: t('settings.mcpProviderJson'), testId: 'mcp-provider-json' },
+                ]}
+              />
+            </div>
 
-              {mcpProvider === 'codex' && (
-                <>
-                  <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                    {codexCmd}
-                  </pre>
-                  <span className={studioStyles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
-                  <pre className={styles.codeBlock}>{codexToml}</pre>
-                </>
-              )}
-
-              {mcpProvider === 'antigravity' && (
-                <>
-                  <span className={studioStyles.optHint}>
-                    {t('settings.mcpAntigravityHint')}
-                  </span>
-                  <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                    {antigravityJson}
-                  </pre>
-                </>
-              )}
-
-              {mcpProvider === 'claude' && (
+            {mcpProvider === 'codex' && (
+              <>
                 <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                  {claudeCmd}
+                  {codexCmd}
                 </pre>
-              )}
+                <span className={studioStyles.optHint}>{t('settings.mcpCodexTomlHint')}</span>
+                <pre className={styles.codeBlock}>{codexToml}</pre>
+              </>
+            )}
 
-              {mcpProvider === 'json' && (
+            {mcpProvider === 'antigravity' && (
+              <>
+                <span className={studioStyles.optHint}>
+                  {t('settings.mcpAntigravityHint')}
+                </span>
                 <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
-                  {mcpJsonSnippet}
+                  {antigravityJson}
                 </pre>
-              )}
-            </section>
-          </>
+              </>
+            )}
+
+            {mcpProvider === 'claude' && (
+              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                {claudeCmd}
+              </pre>
+            )}
+
+            {mcpProvider === 'json' && (
+              <pre className={styles.codeBlock} data-testid="settings-mcp-url-block">
+                {mcpJsonSnippet}
+              </pre>
+            )}
+          </section>
         )}
-
-        <QSeparator />
 
         {/* Diagnostics: copyable report for failed imports / compiles */}
         <section className={styles.sectionTight} data-testid="settings-diagnostics">
-          <div className={studioStyles.blockCardHeader}>
-            <QSectionHeading>{t('settings.diagnostics')}</QSectionHeading>
-            <div className={styles.actionsRow}>
-              <QButton
-                variant="secondary"
-                size="xs"
-                testId="settings-copy-report"
-                icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
-                onClick={() => void handleCopyReport()}
-              >
-                {t('settings.copyReport')}
-              </QButton>
-              <QButton
-                variant="secondary"
-                size="xs"
-                testId="settings-save-report"
-                icon={<Download size={13} />}
-                onClick={() => void handleSaveReport()}
-              >
-                {t('settings.saveReport')}
-              </QButton>
-              <QButton
-                variant="secondary"
-                size="xs"
-                testId="settings-github-issues"
-                title={t('settings.reportOnGithubTip')}
-                icon={<ExternalLink size={13} />}
-                onClick={handleReportOnGithub}
-              >
-                {t('settings.reportOnGithub')}
-              </QButton>
-            </div>
+          <QSectionHeading ruled>{t('settings.diagnostics')}</QSectionHeading>
+          <div className={styles.diagActionsGrid}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="settings-copy-report"
+              icon={copiedKey === 'report' ? <Check size={13} /> : <Copy size={13} />}
+              onClick={() => void handleCopyReport()}
+            >
+              {t('settings.copyReport')}
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="settings-save-report"
+              icon={<Download size={13} />}
+              onClick={() => void handleSaveReport()}
+            >
+              {t('settings.saveReport')}
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="settings-github-issues"
+              title={t('settings.reportOnGithubTip')}
+              icon={<ExternalLink size={13} />}
+              className={styles.diagGithubBtn}
+              onClick={handleReportOnGithub}
+            >
+              {t('settings.reportOnGithub')}
+            </QButton>
           </div>
           <div className={styles.metaText}>{t('settings.diagnosticsHint')}</div>
 
@@ -803,16 +797,12 @@ export function SettingsDialog() {
           )}
         </section>
 
-        <QSeparator />
-
         {/* Version & Explicit Check for Updates */}
         <section className={styles.section}>
+          <QSectionHeading ruled>{t('settings.versionTitle')}</QSectionHeading>
           <div className={studioStyles.blockCardHeader}>
-            <div>
-              <QSectionHeading>{t('settings.versionTitle')}</QSectionHeading>
-              <div className={styles.metaText}>
-                {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
-              </div>
+            <div className={styles.metaText}>
+              {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
             </div>
             <QButton
               variant="secondary"

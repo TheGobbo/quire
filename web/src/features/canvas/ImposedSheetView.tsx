@@ -1,10 +1,10 @@
-import { ChevronLeft, ChevronRight, Layers, X } from '@/ui/icons';
+import { ChevronLeft, ChevronRight, Layers, MoveHorizontal, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatStructuredWarning } from '@/client/humanizeError';
 import { signatureOfSheet } from '@/features/panels/SignaturesMapDialog';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QSegmentedControl } from '@/ui';
+import { QBadge, QButton, QSegmentedControl, QSheet, QSwitch, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   STAGE_PAD,
@@ -14,7 +14,15 @@ import {
   usePageTurnKeys,
   useSwipeTurn,
 } from './canvasHooks';
-import { CanvasPill, GuidesToggle, PillDivider, ZoomControls } from './CanvasPill';
+import {
+  CanvasPill,
+  GuidesToggle,
+  PillDivider,
+  PillMoreButton,
+  PillMoreRow,
+  usePillMoreSheet,
+  ZoomControls,
+} from './CanvasPill';
 import { useOversizeInfo, useSourceTurnSuggestion } from './OversizeGuidance';
 import { PdfPageCanvas, usePdfDocument, usePdfPageSize } from './PdfPageCanvas';
 import { decodeOutputSide, encodeOutputSide } from './spreadMath';
@@ -31,10 +39,13 @@ let imposedProjectGen: number | null = null;
 export function ImposedSheetView() {
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
+  const isPhone = usePhoneLayout();
   const {
     structure,
     isPdfProject,
     ribbonTab,
+    ribbonSheetOpen,
+    leftPaneOpen,
     volumeSettings,
     imposedOutput,
     diagnostics,
@@ -47,6 +58,7 @@ export function ImposedSheetView() {
     setImposeOptionsOpen,
     signaturesDialogOpen,
     showPrintGuides,
+    setShowPrintGuides,
     projectGen,
     pulseSpotlight,
     updateImposition,
@@ -54,6 +66,8 @@ export function ImposedSheetView() {
     structure: s.structure,
     isPdfProject: s.isPdfProject,
     ribbonTab: s.ribbonTab,
+    ribbonSheetOpen: s.ribbonSheetOpen,
+    leftPaneOpen: s.leftPaneOpen,
     volumeSettings: s.volumeSettings,
     imposedOutput: s.imposedOutput,
     diagnostics: s.diagnostics,
@@ -66,10 +80,12 @@ export function ImposedSheetView() {
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     signaturesDialogOpen: s.signaturesDialogOpen,
     showPrintGuides: s.showPrintGuides,
+    setShowPrintGuides: s.setShowPrintGuides,
     projectGen: s.projectGen,
     pulseSpotlight: s.pulseSpotlight,
     updateImposition: s.updateImposition,
   }));
+  const [moreOpen, setMoreOpen] = usePillMoreSheet(isPhone, ribbonSheetOpen, leftPaneOpen);
   const oversize = useOversizeInfo() !== null;
   // A PDF whose pages would print larger turned 90°: this view's scale banner carries the action.
   const turn = useSourceTurnSuggestion();
@@ -328,6 +344,14 @@ export function ImposedSheetView() {
           testId="imposed-toolbar"
           ariaLabel={t('canvas.pillLabel')}
           attrs={{ 'data-quire-sheet-index': sheetNum, 'data-quire-sheet-side': side }}
+          trailing={
+            isPhone ? (
+              <>
+                <PillDivider />
+                <PillMoreButton open={moreOpen} onClick={() => setMoreOpen((v) => !v)} />
+              </>
+            ) : undefined
+          }
         >
           <QButton
             variant="ghost"
@@ -339,11 +363,25 @@ export function ImposedSheetView() {
             testId="btn-prev-sheet"
             onClick={goPrev}
           />
-          <span className={styles.pageIndicator}>
-            {activeSig > 0
-              ? t('canvas.sheetInSig', { sig: activeSig, sheet: sheetNum, total: totalSheets })
-              : t('canvas.sheetOf', { sheet: sheetNum, total: totalSheets })}
-          </span>
+          {(() => {
+            const fullSheetLabel =
+              activeSig > 0
+                ? t('canvas.sheetInSig', { sig: activeSig, sheet: sheetNum, total: totalSheets })
+                : t('canvas.sheetOf', { sheet: sheetNum, total: totalSheets });
+            const shortSheetLabel = t('canvas.pageShort', {
+              pages: String(sheetNum),
+              total: String(totalSheets),
+            });
+            return (
+              <span
+                className={styles.pageIndicator}
+                aria-label={isPhone ? fullSheetLabel : undefined}
+                data-q-tip={isPhone ? fullSheetLabel : undefined}
+              >
+                {isPhone ? shortSheetLabel : fullSheetLabel}
+              </span>
+            );
+          })()}
           <QButton
             variant="ghost"
             size="xs"
@@ -354,6 +392,7 @@ export function ImposedSheetView() {
             testId="btn-next-sheet"
             onClick={goNext}
           />
+          <PillDivider />
           {canSwitchSide ? (
             <QSegmentedControl<'front' | 'back'>
               ariaLabel={t('canvas.sheetSide')}
@@ -377,26 +416,72 @@ export function ImposedSheetView() {
               {duplexMode === 'fronts_only' ? t('impose.duplexFronts') : t('impose.duplexBacks')}
             </QBadge>
           )}
-          {duplexMode === 'manual_duplex' && (
+          {!isPhone && duplexMode === 'manual_duplex' && (
             <QBadge tone="neutral">
               {side === 'front' ? t('canvas.passFronts') : t('canvas.passBacks')}
             </QBadge>
           )}
-          {isScaled && imposedOutput?.scaleFactor !== undefined && (
+          {!isPhone && isScaled && imposedOutput?.scaleFactor !== undefined && (
             <QBadge tone="warn">
               {t('canvas.scaleBadge', { pct: formatNumber(imposedOutput.scaleFactor * 100, 1, 1) })}
             </QBadge>
           )}
-          <PillDivider />
-          <GuidesToggle />
-          <PillDivider />
-          <ZoomControls
-            zoomState={zoomState}
-            scale={scale}
-            relative={zoomState.zoom}
-            fitLabel={t('canvas.zoomFitSheet')}
-          />
+          {!isPhone && (
+            <>
+              <PillDivider />
+              <GuidesToggle />
+              <PillDivider />
+              <ZoomControls
+                zoomState={zoomState}
+                scale={scale}
+                relative={zoomState.zoom}
+                fitLabel={t('canvas.zoomFitSheet')}
+              />
+            </>
+          )}
         </CanvasPill>
+        {isPhone && (
+          <QSheet
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+            size="auto"
+            id="pill-more-sheet"
+            testId="pill-more-sheet"
+            title={t('canvas.pillLabel')}
+            closeAriaLabel={t('common.close')}
+            returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+          >
+            <div className={styles.pillMoreList}>
+              <PillMoreRow
+                icon={<MoveHorizontal size={16} />}
+                label={t('canvas.zoomFitWidth')}
+                active={zoomState.mode === 'width'}
+                testId="btn-zoom-width"
+                onClick={() => {
+                  zoomState.zoomWidth();
+                  setMoreOpen(false);
+                }}
+              />
+              <div className={styles.pillMoreZoomRow} data-testid="pill-more-zoom-row">
+                <ZoomControls
+                  zoomState={zoomState}
+                  scale={scale}
+                  relative={zoomState.zoom}
+                  fitLabel={t('canvas.zoomFitSheet')}
+                />
+              </div>
+              <div className={styles.pillMoreSwitchRow}>
+                <QSwitch
+                  label={t('canvas.guides')}
+                  title={t('canvas.guidesTip')}
+                  checked={showPrintGuides}
+                  testId="toggle-print-guides"
+                  onChange={setShowPrintGuides}
+                />
+              </div>
+            </div>
+          </QSheet>
+        )}
       </div>
     </>
   );

@@ -575,19 +575,39 @@ function floatingLayout(
     };
   }
 
-  // Target inside a right-side tool panel: sit to its left so the diff cards stay clickable.
-  if (sidePanelRect && target.left >= sidePanelRect.left - 12) {
-    const left = clampX(sidePanelRect.left - TOUR_GAP - cardW);
-    const top = clampY(target.top + target.height / 2 - cardH / 2);
-    return {
-      ring,
-      card: { top, left },
-      placement: 'left',
-      arrow: Math.round(
-        Math.min(Math.max(20, target.top + target.height / 2 - top), Math.max(20, cardH - 20)),
-      ),
-      docked: false,
-    };
+  // Target inside a side/center tool panel: sit to its left when room fits there, otherwise to its
+  // right so the diff cards stay clear and clickable.
+  if (
+    rightPanelRect &&
+    target.left >= rightPanelRect.left - 12 &&
+    target.right <= rightPanelRect.right + 12
+  ) {
+    if (sidePanelRect) {
+      const left = clampX(sidePanelRect.left - TOUR_GAP - cardW);
+      const top = clampY(target.top + target.height / 2 - cardH / 2);
+      return {
+        ring,
+        card: { top, left },
+        placement: 'left',
+        arrow: Math.round(
+          Math.min(Math.max(20, target.top + target.height / 2 - top), Math.max(20, cardH - 20)),
+        ),
+        docked: false,
+      };
+    }
+    if (rightPanelRect.right + TOUR_GAP + cardW + TOUR_MARGIN <= vw) {
+      const left = clampX(rightPanelRect.right + TOUR_GAP);
+      const top = clampY(target.top + target.height / 2 - cardH / 2);
+      return {
+        ring,
+        card: { top, left },
+        placement: 'right',
+        arrow: Math.round(
+          Math.min(Math.max(20, target.top + target.height / 2 - top), Math.max(20, cardH - 20)),
+        ),
+        docked: false,
+      };
+    }
   }
 
   const cx = target.left + target.width / 2;

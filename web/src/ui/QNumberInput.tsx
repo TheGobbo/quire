@@ -9,6 +9,7 @@ import {
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from './icons';
 import { useUiLabels } from './labels';
+import { useToolbarContext } from './QToolbar';
 import { useCtrlWheelStep } from './scroll';
 import styles from './ui.module.css';
 
@@ -214,8 +215,13 @@ export function QNumberInput({
 }: QNumberInputProps) {
   const id = useId();
   const labels = useUiLabels();
+  const { variant: toolbarVariant } = useToolbarContext();
+  const inSheet = toolbarVariant === 'sheet';
+  const visibleLabel = label ?? (inSheet ? ariaLabel : undefined);
+  const visibleUnit = inSheet && !label ? undefined : unit;
   const fieldName = ariaLabel ?? label ?? labels.fallbackValueLabel;
   const tipText = title ?? undefined;
+  const disallowNegative = min !== undefined && min >= 0;
 
   // Track raw typed text so blur/Enter commits exact in-range values (rounded only to display
   // precision, never snapped to `step`). `handledTypedCommitRef` prevents a paired `@ui-sdk`
@@ -349,9 +355,9 @@ export function QNumberInput({
       data-readonly={readOnly ? '' : undefined}
       data-q-tip={tipText}
     >
-      {label && (
+      {visibleLabel && (
         <label htmlFor={id} className={styles.fieldLabel}>
-          {label}
+          {visibleLabel}
         </label>
       )}
       <NumberInputGroup ref={setGroupEl} className={styles.numGroup}>
@@ -363,7 +369,11 @@ export function QNumberInput({
           className={styles.numControl}
           style={width ? { width } : undefined}
           onInput={(e) => {
-            const raw = e.currentTarget.value;
+            let raw = e.currentTarget.value;
+            if (disallowNegative && /[-\u2212\u2012\u2013\uFE63\uFF0D]/.test(raw)) {
+              raw = raw.replace(/[-\u2212\u2012\u2013\uFE63\uFF0D]/g, '');
+              e.currentTarget.value = raw;
+            }
             isTypingRef.current = true;
             rawTextRef.current = raw;
             handledTypedCommitRef.current = false;
@@ -420,12 +430,22 @@ export function QNumberInput({
             }
           }}
           onKeyDown={(e) => {
+            if (
+              disallowNegative &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey &&
+              /^[-\u2212\u2012\u2013\uFE63\uFF0D]$/.test(e.key)
+            ) {
+              e.preventDefault();
+              return;
+            }
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               commitTyped(e.currentTarget.value);
             }
           }}
         />
-        {unit && <span className={styles.numUnit}>{unit}</span>}
+        {visibleUnit && <span className={styles.numUnit}>{visibleUnit}</span>}
         <span className={styles.numSteppers}>
           <NumberInputIncrement
             aria-label={labels.increaseValue(fieldName)}

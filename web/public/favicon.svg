@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <!-- A folded sheet, sewn through the fold: one leaf of a quire. -->
-  <rect width="64" height="64" rx="13" fill="#8f2f22"/>
+  <rect width="64" height="64" rx="13" fill="#83291d"/>
   <path d="M11 18 31 24V52L11 46Z" fill="#fbf8f2"/>
   <path d="M53 18 33 24V52L53 46Z" fill="#eadfcb"/>
   <path d="M27 30.3h10M27 38.3h10M27 46.3h10" stroke="#221d18" stroke-width="2.4" stroke-linecap="round"/>

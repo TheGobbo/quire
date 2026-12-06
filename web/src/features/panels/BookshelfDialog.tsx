@@ -5,7 +5,7 @@ import styles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { type Translate, useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QInput } from '@/ui';
+import { QBadge, QButton, QDialog, QInput, QSectionHeading } from '@/ui';
 
 /** Locale and time zone for checkpoint times. Both default to the viewer's own. */
 export interface CheckpointTimeOptions {
@@ -266,13 +266,9 @@ export function BookshelfDialog() {
                 >
                   <div className={styles.blockCardHeader}>
                     <div className={styles.ribbonRow} style={{ flexWrap: 'wrap', minWidth: 0 }}>
-                      <BookMarked size={15} />
-                      <h3
-                        className={styles.optSectionTitle}
-                        style={{ fontSize: 'var(--q-text-md)', overflowWrap: 'anywhere' }}
-                      >
+                      <QSectionHeading icon={<BookMarked size={15} />}>
                         {entry.title}
-                      </h3>
+                      </QSectionHeading>
                       {entry.source_kind === 'pdf' && <QBadge tone="accent">PDF</QBadge>}
                       <QBadge tone="neutral">{entry.project_id}</QBadge>
                     </div>

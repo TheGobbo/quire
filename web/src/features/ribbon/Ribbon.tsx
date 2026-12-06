@@ -1,14 +1,28 @@
-import { type ReactNode, useRef } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
+import { BookOptionsDialog } from '@/features/bookOptions';
 import { type MessageKey, useI18n } from '@/i18n';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
 import { ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
-import { QTabs, QTabsList, QTabsPanel, QTabsTab, useMediaQuery } from '@/ui';
+import {
+  flushFocusedNumberInput,
+  QPendingSpinner,
+  QSheet,
+  QTabs,
+  QTabsList,
+  QTabsPanel,
+  QTabsTab,
+  QToolbarVariantProvider,
+  useMediaQuery,
+  usePhoneLayout,
+} from '@/ui';
 import { EditTab } from './EditTab';
-import { FileTab } from './FileTab';
+import { FileImportInputs, type FileImportRefs, FileTab } from './FileTab';
+import { ImposeOptionsDialog } from './ImposeOptionsDialog';
 import { ImpositionTab } from './ImpositionTab';
-import { StructureTab } from './StructureTab';
+import { StructureTab, useStructureDialogController } from './StructureTab';
 import { TypesetTab } from './TypesetTab';
 
 const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
@@ -21,133 +35,326 @@ const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
 
 /**
  * The single header row (brand, title, ribbon tabs, view switch, settings) above the command
- * panel. Double-clicking a tab or pressing the chevron folds the panel away for reading.
+ * panel. On desktop, double-clicking a tab or pressing the chevron folds the panel away for
+ * reading. On portrait phones (`usePhoneLayout()`), Variant A tab sheets replace the inline panel:
+ * tapping a tab opens its bottom sheet with full-size labelled controls (`DA-10` shared tab JSX).
  */
 export function Ribbon() {
-  const { t } = useI18n();
+  const { t, tp, formatNumber } = useI18n();
   const {
-    hasStructure,
+    structure,
+    isPdfProject,
+    activeVolumeId,
     capabilities,
     ribbonTab,
     ribbonCollapsed,
+    ribbonSheetOpen,
+    diagnostics,
+    imposedOutput,
+    compileState,
+    typographyPending,
+    bookOptionsOpen,
+    imposeOptionsOpen,
+    loadedStructureFonts,
+    loadedAssetFonts,
+    layoutFontFamily,
     setRibbonTab,
     setRibbonCollapsed,
+    setRibbonSheetOpen,
   } = useStudioShallow((s) => ({
-    hasStructure: s.structure !== null,
+    structure: s.structure,
+    isPdfProject: s.isPdfProject,
+    activeVolumeId: s.activeVolumeId,
     capabilities: s.capabilities,
     ribbonTab: s.ribbonTab,
     ribbonCollapsed: s.ribbonCollapsed,
+    ribbonSheetOpen: s.ribbonSheetOpen,
+    diagnostics: s.diagnostics,
+    imposedOutput: s.imposedOutput,
+    compileState: s.compileState,
+    typographyPending: s.typographyPending,
+    bookOptionsOpen: s.bookOptionsOpen,
+    imposeOptionsOpen: s.imposeOptionsOpen,
+    loadedStructureFonts: s.structure?.loaded_font_families,
+    loadedAssetFonts: s.localAssets?.loaded_font_families,
+    layoutFontFamily: s.volumeSettings?.layout.font_family,
     setRibbonTab: s.setRibbonTab,
     setRibbonCollapsed: s.setRibbonCollapsed,
+    setRibbonSheetOpen: s.setRibbonSheetOpen,
   }));
+
+  const hasStructure = structure !== null;
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
   const gestureExpanded = useRef(false);
+  // True when `QTabs.onChange` just switched tabs in the current click so `onClick` does not toggle closed.
+  const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
+  const isPhone = usePhoneLayout();
+
+  // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
+  const epubInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const archiveInputRef = useRef<HTMLInputElement | null>(null);
+  const fileImportRefs = useMemo<FileImportRefs>(
+    () => ({ epub: epubInputRef, pdf: pdfInputRef, archive: archiveInputRef }),
+    [],
+  );
+  const structureDialogs = useStructureDialogController();
+
+  const fontFamilies = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...(loadedStructureFonts ?? []),
+          ...(loadedAssetFonts ?? []),
+          layoutFontFamily ?? DEFAULT_FONT_FAMILY,
+        ]),
+      ).sort(),
+    [loadedStructureFonts, loadedAssetFonts, layoutFontFamily],
+  );
+
+  // Leaving phone layout closes any open ephemeral phone tab sheet cleanly.
+  useEffect(() => {
+    if (!isPhone && ribbonSheetOpen) {
+      setRibbonSheetOpen(false);
+    }
+  }, [isPhone, ribbonSheetOpen, setRibbonSheetOpen]);
+
+  const activeEstimate = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
+  const pages =
+    diagnostics?.total_pages ??
+    structure?.pdf_source?.page_count ??
+    activeEstimate?.estimated_pages ??
+    null;
+  const plan =
+    diagnostics?.signature_plan ??
+    imposedOutput?.plan ??
+    activeEstimate?.estimated_signature_plan ??
+    null;
+  const sheetCount = plan?.total_sheets ?? 0;
+  const isEstimated = !isPdfProject && !diagnostics;
+  const typesetPending = typographyPending || compileState === 'compiling';
+  const imposePending = compileState === 'imposing';
+
+  const activeTabMeta = TABS.find((tab) => tab.id === ribbonTab) ?? TABS[0];
+
+  const phoneSheetReadout =
+    ribbonTab === 'typeset' && pages !== null && pages > 0 ? (
+      <span
+        className={styles.ribbonSheetReadout}
+        aria-busy={typesetPending || undefined}
+        data-testid="phone-ribbon-readout"
+      >
+        <span className={styles.ribbonSheetSpinnerSlot} aria-hidden={!typesetPending}>
+          <QPendingSpinner pending={typesetPending} variant="compact" label={t('common.loading')} />
+        </span>
+        <span>
+          {t(isEstimated ? 'status.pagesEst' : 'status.pages', {
+            pages: formatNumber(pages, 0),
+          })}
+        </span>
+      </span>
+    ) : ribbonTab === 'impose' && sheetCount > 0 ? (
+      <span
+        className={styles.ribbonSheetReadout}
+        aria-busy={imposePending || undefined}
+        data-testid="phone-ribbon-readout"
+      >
+        <span className={styles.ribbonSheetSpinnerSlot} aria-hidden={!imposePending}>
+          <QPendingSpinner pending={imposePending} variant="compact" label={t('common.loading')} />
+        </span>
+        <span>{tp('status.sheets', sheetCount)}</span>
+      </span>
+    ) : null;
+
+  const renderActiveSheetTab = () => {
+    switch (ribbonTab) {
+      case 'file':
+        return <FileTab importRefs={fileImportRefs} />;
+      case 'structure':
+        return <StructureTab dialogController={structureDialogs} />;
+      case 'edit':
+        return <EditTab />;
+      case 'typeset':
+        return <TypesetTab fontFamilies={fontFamilies} />;
+      case 'impose':
+        return <ImpositionTab />;
+    }
+  };
 
   return (
-    <QTabs<RibbonTabId>
-      value={ribbonTab}
-      onChange={setRibbonTab}
-      testId="craft-ribbon"
-      className={styles.ribbonRoot}
-    >
-      <header
-        className={styles.topBar}
-        data-testid="top-bar"
-        data-ribbon-collapsed={ribbonCollapsed ? '' : undefined}
-      >
-        <TopBarStart />
-        <QTabsList
-          compact={compactTabs}
-          ariaLabel={t('ribbon.tabsAria')}
-          scrollKey={`${compactTabs}:${hasStructure}`}
-        >
-          {TABS.map((tab) => {
-            // Without a book only File has anything to act on.
-            const noBook = !hasStructure && tab.id !== 'file';
-            const capabilityDisabled =
-              hasStructure &&
-              ((tab.id === 'structure' && !capabilities.can_edit_structure) ||
-                (tab.id === 'edit' && !capabilities.can_edit_text) ||
-                (tab.id === 'typeset' && !capabilities.can_typeset) ||
-                (tab.id === 'impose' && !capabilities.can_impose));
-            const disabled = noBook || capabilityDisabled;
-            const labelText = t(tab.label);
-            return (
-              <QTabsTab
-                key={tab.id}
-                value={tab.id}
-                icon={tab.icon}
-                ariaLabel={labelText}
-                disabled={disabled}
-                testId={`ribbon-tab-${tab.id}`}
-                title={
-                  noBook
-                    ? compactTabs
-                      ? labelText
-                      : undefined
-                    : capabilityDisabled
-                      ? tab.id === 'impose'
-                        ? compactTabs
-                          ? labelText
-                          : undefined
-                        : t('ribbon.pdfOnlyEpub')
-                      : compactTabs
-                        ? labelText
-                        : t('ribbon.toggleHint')
-                }
-                onClick={(clickCount) => {
-                  if (disabled || clickCount > 1) return;
-                  gestureExpanded.current = ribbonCollapsed;
-                  if (ribbonCollapsed) setRibbonCollapsed(false);
-                }}
-                onDoubleClick={() => {
-                  if (disabled) return;
-                  if (gestureExpanded.current) {
-                    gestureExpanded.current = false;
-                    return;
-                  }
-                  setRibbonCollapsed(!ribbonCollapsed);
-                }}
-              >
-                {labelText}
-              </QTabsTab>
-            );
-          })}
-        </QTabsList>
-        <span className={styles.topSpacer} />
-        <CanvasViewSwitch />
-        <TopBarEnd />
-      </header>
+    <>
+      <FileImportInputs
+        epubRef={epubInputRef}
+        pdfRef={pdfInputRef}
+        archiveRef={archiveInputRef}
+      />
+      {structureDialogs.dialogs}
+      {bookOptionsOpen && <BookOptionsDialog fontFamilies={fontFamilies} />}
+      {imposeOptionsOpen && <ImposeOptionsDialog />}
 
-      <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
-        <QTabsPanel value="file">
-          <FileTab />
-        </QTabsPanel>
-        <QTabsPanel value="structure">
-          <StructureTab />
-        </QTabsPanel>
-        <QTabsPanel value="edit">
-          <EditTab />
-        </QTabsPanel>
-        <QTabsPanel value="typeset">
-          <TypesetTab />
-        </QTabsPanel>
-        <QTabsPanel value="impose">
-          <ImpositionTab />
-        </QTabsPanel>
-        <button
-          type="button"
-          className={styles.ribbonCollapse}
-          aria-label={t('ribbon.collapse')}
-          data-q-tip={t('ribbon.collapse')}
-          data-testid="ribbon-collapse"
-          onClick={() => setRibbonCollapsed(true)}
+      <QTabs<RibbonTabId>
+        value={ribbonTab}
+        onChange={(nextTab) => {
+          if (isPhone) {
+            phoneJustSwitched.current = true;
+            setRibbonTab(nextTab);
+            setRibbonSheetOpen(true);
+            window.requestAnimationFrame(() => {
+              phoneJustSwitched.current = false;
+            });
+            return;
+          }
+          setRibbonTab(nextTab);
+        }}
+        testId="craft-ribbon"
+        className={styles.ribbonRoot}
+      >
+        <header
+          className={styles.topBar}
+          data-testid="top-bar"
+          data-ribbon-collapsed={!isPhone && ribbonCollapsed ? '' : undefined}
         >
-          <ChevronUp size={14} aria-hidden="true" />
-        </button>
-      </div>
-    </QTabs>
+          <TopBarStart />
+          <QTabsList
+            compact={compactTabs}
+            ariaLabel={t('ribbon.tabsAria')}
+            scrollKey={`${compactTabs}:${hasStructure}`}
+          >
+            {TABS.map((tab) => {
+              // Without a book only File has anything to act on.
+              const noBook = !hasStructure && tab.id !== 'file';
+              const capabilityDisabled =
+                hasStructure &&
+                ((tab.id === 'structure' && !capabilities.can_edit_structure) ||
+                  (tab.id === 'edit' && !capabilities.can_edit_text) ||
+                  (tab.id === 'typeset' && !capabilities.can_typeset) ||
+                  (tab.id === 'impose' && !capabilities.can_impose));
+              const disabled = noBook || capabilityDisabled;
+              const labelText = t(tab.label);
+              const isSelected = ribbonTab === tab.id;
+              return (
+                <QTabsTab
+                  key={tab.id}
+                  value={tab.id}
+                  icon={tab.icon}
+                  ariaLabel={labelText}
+                  disabled={disabled}
+                  ariaExpanded={isPhone ? ribbonSheetOpen && isSelected : undefined}
+                  ariaControls={
+                    isPhone && ribbonSheetOpen && isSelected ? 'phone-ribbon-sheet' : undefined
+                  }
+                  testId={`ribbon-tab-${tab.id}`}
+                  title={
+                    noBook
+                      ? compactTabs
+                        ? labelText
+                        : undefined
+                      : capabilityDisabled
+                        ? tab.id === 'impose'
+                          ? compactTabs
+                            ? labelText
+                            : undefined
+                          : t('ribbon.pdfOnlyEpub')
+                        : compactTabs
+                          ? labelText
+                          : t('ribbon.toggleHint')
+                  }
+                  onClick={(clickCount) => {
+                    if (disabled) return;
+                    if (isPhone) {
+                      if (phoneJustSwitched.current) {
+                        phoneJustSwitched.current = false;
+                        return;
+                      }
+                      if (isSelected) {
+                        setRibbonSheetOpen(!ribbonSheetOpen);
+                      }
+                      return;
+                    }
+                    if (clickCount > 1) return;
+                    gestureExpanded.current = ribbonCollapsed;
+                    if (ribbonCollapsed) setRibbonCollapsed(false);
+                  }}
+                  onDoubleClick={() => {
+                    if (disabled || isPhone) return;
+                    if (gestureExpanded.current) {
+                      gestureExpanded.current = false;
+                      return;
+                    }
+                    setRibbonCollapsed(!ribbonCollapsed);
+                  }}
+                >
+                  {labelText}
+                </QTabsTab>
+              );
+            })}
+          </QTabsList>
+          <span className={styles.topSpacer} />
+          <CanvasViewSwitch />
+          <TopBarEnd />
+        </header>
+
+        {!isPhone && (
+          <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
+            <QTabsPanel value="file">
+              <FileTab importRefs={fileImportRefs} />
+            </QTabsPanel>
+            <QTabsPanel value="structure">
+              <StructureTab dialogController={structureDialogs} />
+            </QTabsPanel>
+            <QTabsPanel value="edit">
+              <EditTab />
+            </QTabsPanel>
+            <QTabsPanel value="typeset">
+              <TypesetTab fontFamilies={fontFamilies} />
+            </QTabsPanel>
+            <QTabsPanel value="impose">
+              <ImpositionTab />
+            </QTabsPanel>
+            <button
+              type="button"
+              className={styles.ribbonCollapse}
+              aria-label={t('ribbon.collapse')}
+              data-q-tip={t('ribbon.collapse')}
+              data-testid="ribbon-collapse"
+              onClick={() => setRibbonCollapsed(true)}
+            >
+              <ChevronUp size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </QTabs>
+
+      {isPhone && (
+        <QSheet
+          open={ribbonSheetOpen}
+          onOpenChange={setRibbonSheetOpen}
+          size="auto"
+          id="phone-ribbon-sheet"
+          testId="phone-ribbon-sheet"
+          title={t(activeTabMeta.label)}
+          icon={activeTabMeta.icon}
+          reserveReadout
+          readout={phoneSheetReadout}
+          bodyScrollable={false}
+          closeAriaLabel={t('common.close')}
+          returnFocusTo={() =>
+            document.querySelector<HTMLElement>(`[data-testid="ribbon-tab-${ribbonTab}"]`)
+          }
+        >
+          <QToolbarVariantProvider
+            variant="sheet"
+            onSheetAction={() => {
+              flushFocusedNumberInput(document.getElementById('phone-ribbon-sheet'));
+              setRibbonSheetOpen(false);
+            }}
+          >
+            {renderActiveSheetTab()}
+          </QToolbarVariantProvider>
+        </QSheet>
+      )}
+    </>
   );
 }

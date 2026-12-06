@@ -1170,8 +1170,8 @@
   "tour.step1.body": "Haz clic en el botón › resaltado (o presiona →) para pasar a la primera página doble.",
   "tour.step1.bodyTouch": "Toca el botón › resaltado (o desliza a la izquierda) para pasar de página.",
   "tour.step2.title": "Edita el texto y curva comillas",
-  "tour.step2.bodySwitch": "Haz clic en Texto para editar los párrafos.",
-  "tour.step2.bodyEdit": "Borra REMOVE ME del párrafo 1 y haz clic en Guardar.",
+  "tour.step2.bodySwitch": "Abre Texto para editar los párrafos.",
+  "tour.step2.bodyEdit": "Borra REMOVE ME del párrafo 1 y guarda.",
   "tour.step2.bodyQuotes": "Abre Tipografía inteligente para ver los cambios y aplícala para convertir las comillas rectas.",
   "tour.step2.checkRemove": "Borrar «REMOVE ME» y guardar",
   "tour.step2.checkQuotes": "Aplicar tipografía inteligente",
@@ -1949,5 +1949,8 @@
   "palette.cmd.bookPages.label": "Páginas del libro",
   "toast.action.replace_book_asset_batch": "reemplazo de imágenes en lote",
   "toast.imagesReplaced.one": "Se reemplazó {count} ilustración",
-  "toast.imagesReplaced.other": "Se reemplazaron {count} ilustraciones"
+  "toast.imagesReplaced.other": "Se reemplazaron {count} ilustraciones",
+  "common.back": "Atrás",
+  "common.more": "Más",
+  "canvas.pageShort": "{pages} / {total}"
 }

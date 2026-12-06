@@ -34,6 +34,7 @@ import {
   QInput,
   QSectionHeading,
   QSegmentedControl,
+  QSheet,
   QSlider,
   QSwitch,
   QTabs,
@@ -41,12 +42,14 @@ import {
   QTabsPanel,
   QTabsTab,
   QWindowedList,
+  usePhoneLayout,
   usePreviewLinks,
 } from '@/ui';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ChevronDown,
   Download,
   RotateCcw,
   RotateCw,
@@ -233,13 +236,16 @@ export function IllustrationsBody({
     [scopedImages, selectedImageAssetId],
   );
 
+  const isPhone = usePhoneLayout();
   const [tab, setTab] = useState<ImageControlTab>('layout');
   const [view, setView] = useState<ImageStageView>('page');
   const [pinnedView, setPinnedView] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
   const [inspectOpen, setInspectOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [drafts, setDrafts] = useState<ImageDrafts>({});
   const [cropHitMax, setCropHitMax] = useState(false);
+  const pinnedBlockRef = useRef<HTMLDivElement | null>(null);
 
   // Caption draft (commit-on-blur / Enter / selection change / close; no dirty guard per Decision 5)
   const [captionDraft, setCaptionDraft] = useState<string | null>(null);
@@ -447,11 +453,11 @@ export function IllustrationsBody({
     [selected, commitCaption, commitPatchNow, setSelectedImageAssetId],
   );
 
-  // Stage view rules (spec 2.4)
+  // Stage view rules (spec 2.4 & phone/spec.md §2.10: Layout -> page, Crop/Tone -> image on phone)
   const handleTabChange = (nextTab: ImageControlTab) => {
     setTab(nextTab);
     setPinnedView(false);
-    if (nextTab === 'crop') setView('image');
+    if (nextTab === 'crop' || (isPhone && nextTab === 'tone')) setView('image');
     else if (nextTab === 'layout') setView('page');
   };
 
@@ -854,58 +860,150 @@ export function IllustrationsBody({
         }}
       />
 
-      {/* Left Rail */}
-      <aside className={styles.rail} aria-label={t('images.openGallery')}>
-        <div className={styles.railActions}>
-          <QButton
-            variant="secondary"
-            size="xs"
-            icon={<Download size={12} />}
-            held={railHeld}
-            title={railHeld && busyLabel ? busyLabel : t('images.downloadAllTip')}
-            testId="images-download-all"
-            className={styles.railActionBtn}
-            onClick={() => void downloadAllBookAssetsZip()}
+      {/* Left Rail (desktop/tablet) or Phone Picker Trigger + Full Sheet (§2.10) */}
+      {isPhone ? (
+        <>
+          <button
+            type="button"
+            className={styles.phonePickerTrigger}
+            data-testid="images-phone-picker-trigger"
+            onClick={() => setPickerOpen(true)}
           >
-            {t('images.downloadAll')}
-          </QButton>
-          <QButton
-            variant="secondary"
-            size="xs"
-            icon={<Upload size={12} />}
-            busy={batchBusy || batchApplying}
-            held={!batchBusy && !batchApplying && structuralBusy}
-            title={railHeld && busyLabel ? busyLabel : t('images.replaceAllTip')}
-            testId="images-replace-all"
-            className={styles.railActionBtn}
-            onClick={async () => {
-              const ok = await commitCaption();
-              if (!ok) return;
-              replaceAllInputRef.current?.click();
-            }}
-          >
-            {t('images.replaceAll')}
-          </QButton>
-        </div>
+            <span className={styles.phonePickerThumb}>
+              {previewUrl ? <img src={previewUrl} alt="" /> : null}
+            </span>
+            <span className={styles.phonePickerText}>
+              <span className={styles.phonePickerName}>
+                {shortAssetName(selected.export_name || selected.asset_id)}
+              </span>
+              <span className={`${styles.phonePickerPos} q-mono`}>
+                {formatNumber(
+                  Math.max(1, scopedImages.findIndex((i) => i.asset_id === selected.asset_id) + 1),
+                  0,
+                )}
+                /{formatNumber(scopedImages.length, 0)}
+              </span>
+            </span>
+            <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>
 
-        <QWindowedList
-          items={scopedImages}
-          rowHeight={RAIL_PITCH_PX}
-          initialHeight={440}
-          role="list"
-          ariaLabel={t('images.openGallery')}
-          className={styles.railList}
-          testId="images-rail-list"
-          itemKey={(img) => img.asset_id}
-          renderItem={(img) => (
-            <RailCard
-              item={img}
-              selected={img.asset_id === selected.asset_id}
-              onSelect={(id) => void selectImage(id)}
+          <QSheet
+            open={pickerOpen}
+            size="full"
+            layer="modal"
+            onOpenChange={setPickerOpen}
+            title={t('images.openGallery')}
+            testId="images-picker-sheet"
+            bodyScrollable={false}
+            footer={
+              <div className={styles.phonePickerFooter}>
+                <QButton
+                  variant="secondary"
+                  size="sm"
+                  icon={<Download size={13} />}
+                  held={railHeld}
+                  title={railHeld && busyLabel ? busyLabel : t('images.downloadAllTip')}
+                  testId="images-download-all"
+                  onClick={() => void downloadAllBookAssetsZip()}
+                >
+                  {t('images.downloadAll')}
+                </QButton>
+                <QButton
+                  variant="secondary"
+                  size="sm"
+                  icon={<Upload size={13} />}
+                  busy={batchBusy || batchApplying}
+                  held={!batchBusy && !batchApplying && structuralBusy}
+                  title={railHeld && busyLabel ? busyLabel : t('images.replaceAllTip')}
+                  testId="images-replace-all"
+                  onClick={async () => {
+                    const ok = await commitCaption();
+                    if (!ok) return;
+                    setPickerOpen(false);
+                    replaceAllInputRef.current?.click();
+                  }}
+                >
+                  {t('images.replaceAll')}
+                </QButton>
+              </div>
+            }
+          >
+            <QWindowedList
+              items={scopedImages}
+              rowHeight={RAIL_PITCH_PX}
+              initialHeight={440}
+              role="list"
+              ariaLabel={t('images.openGallery')}
+              className={styles.railList}
+              testId="images-rail-list"
+              itemKey={(img) => img.asset_id}
+              renderItem={(img) => (
+                <RailCard
+                  item={img}
+                  selected={img.asset_id === selected.asset_id}
+                  onSelect={(id) => {
+                    setPickerOpen(false);
+                    void selectImage(id);
+                  }}
+                />
+              )}
             />
-          )}
-        />
-      </aside>
+          </QSheet>
+        </>
+      ) : (
+        <aside className={styles.rail} aria-label={t('images.openGallery')}>
+          <div className={styles.railActions}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Download size={12} />}
+              held={railHeld}
+              title={railHeld && busyLabel ? busyLabel : t('images.downloadAllTip')}
+              testId="images-download-all"
+              className={styles.railActionBtn}
+              onClick={() => void downloadAllBookAssetsZip()}
+            >
+              {t('images.downloadAll')}
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              icon={<Upload size={12} />}
+              busy={batchBusy || batchApplying}
+              held={!batchBusy && !batchApplying && structuralBusy}
+              title={railHeld && busyLabel ? busyLabel : t('images.replaceAllTip')}
+              testId="images-replace-all"
+              className={styles.railActionBtn}
+              onClick={async () => {
+                const ok = await commitCaption();
+                if (!ok) return;
+                replaceAllInputRef.current?.click();
+              }}
+            >
+              {t('images.replaceAll')}
+            </QButton>
+          </div>
+
+          <QWindowedList
+            items={scopedImages}
+            rowHeight={RAIL_PITCH_PX}
+            initialHeight={440}
+            role="list"
+            ariaLabel={t('images.openGallery')}
+            className={styles.railList}
+            testId="images-rail-list"
+            itemKey={(img) => img.asset_id}
+            renderItem={(img) => (
+              <RailCard
+                item={img}
+                selected={img.asset_id === selected.asset_id}
+                onSelect={(id) => void selectImage(id)}
+              />
+            )}
+          />
+        </aside>
+      )}
 
       {/* Center Preview Stage */}
       <IllustrationsStage
@@ -970,6 +1068,41 @@ export function IllustrationsBody({
         }}
         onActivateLink={handleActivateLink}
       />
+
+      {/* Phone 36px Readout Strip under pinned stage (taps scroll to Width & Resolution block) */}
+      {isPhone && (
+        <button
+          type="button"
+          className={styles.phoneReadoutStrip}
+          data-testid="images-phone-readout-strip"
+          onClick={() =>
+            pinnedBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+          }
+        >
+          <span className={`${styles.phoneReadoutWidth} q-mono`}>
+            {isPlate
+              ? t('images.placementPlateShort')
+              : metrics.heldBy !== 'none' && metrics.askedPct > metrics.printedPct + 0.4
+                ? `${t('images.widthPercent')} ${formatNumber(metrics.askedPct, 0)}% → ${formatNumber(metrics.printedPct, 0)}%`
+                : `${t('images.widthPercent')} ${formatNumber(metrics.printedPct, 0)}%`}
+          </span>
+          <span className={styles.phoneReadoutMeter} aria-hidden="true">
+            {!isSvg && !isHidden && !isUnreadable && (
+              <span
+                className={`${styles.meterFill} ${
+                  metrics.severity === 'critical'
+                    ? styles.meterFillDanger
+                    : metrics.severity === 'low'
+                      ? styles.meterFillWarn
+                      : styles.meterFillOk
+                }`}
+                style={{ width: `${meterFillPct}%` }}
+              />
+            )}
+          </span>
+          <QBadge tone={dpiBadgeTone}>{dpiBadgeText}</QBadge>
+        </button>
+      )}
 
       {/* Right Controls Column */}
       <div
@@ -1345,7 +1478,7 @@ export function IllustrationsBody({
         </QTabs>
 
         {/* Row 4: Pinned Width + Resolution Block (always visible on every tab) */}
-        <div className={styles.pinnedBlock}>
+        <div ref={pinnedBlockRef} className={styles.pinnedBlock}>
           <div {...linkAttrs('width')}>
             <WidthTrackControl
               askedPct={values.widthPercent}

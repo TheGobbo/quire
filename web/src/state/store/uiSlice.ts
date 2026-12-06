@@ -36,6 +36,12 @@ export type UiSliceActions = Pick<
   | 'syncRouteFromLocation'
   | 'setRibbonTab'
   | 'setRibbonCollapsed'
+  | 'setRibbonSheetOpen'
+  | 'setPhoneKeyBarActive'
+  | 'setPhoneFindKeyboardOpen'
+  | 'setInspectorPeek'
+  | 'setInspectorScrollTop'
+  | 'returnToInspectorFromPeek'
   | 'setCanvasView'
   | 'switchCanvasView'
   | 'setLeftPaneTab'
@@ -80,6 +86,7 @@ export type UiSliceActions = Pick<
   | 'setLatestRelease'
   | 'pushToast'
   | 'dismissToast'
+  | 'setToastsPaused'
   | 'openDiagnostics'
   | 'setSettingsFocus'
   | 'clearProblemLog'
@@ -113,6 +120,7 @@ export function createUiSlice(
       editTool: {
         ...state.editTool,
         leftPaneAutoOpened: false,
+        peeking: false,
         skippedKeys: [] as string[],
         skipsResetChapter: null,
         ...(!returnToQuick
@@ -120,6 +128,7 @@ export function createUiSlice(
               nodeMatchCounts: {},
               activeChapterMarks: {},
               currentOccurrenceKey: null,
+              peekItems: [],
             }
           : {}),
       },
@@ -195,6 +204,21 @@ export function createUiSlice(
       writeRibbonCollapsed(deps.localStorage, collapsed);
     },
 
+    setRibbonSheetOpen: (open: boolean) => set({ ribbonSheetOpen: open }),
+    setPhoneKeyBarActive: (active: boolean) => set({ phoneKeyBarActive: active }),
+    setPhoneFindKeyboardOpen: (open: boolean) => set({ phoneFindKeyboardOpen: open }),
+    setInspectorPeek: (peek) =>
+      set((s) => ({
+        inspectorPeek: peek,
+        inspectorOpen: peek ? false : s.inspectorOpen,
+      })),
+    setInspectorScrollTop: (top) => set({ inspectorScrollTop: top }),
+    returnToInspectorFromPeek: () =>
+      set({
+        inspectorPeek: null,
+        inspectorOpen: true,
+      }),
+
     setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
       const state = get();
       if (!state.structure && tab !== 'file') return;
@@ -253,6 +277,7 @@ export function createUiSlice(
     },
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
+      set({ ribbonSheetOpen: false });
       if (view === 'edit') {
         get().setRibbonTab('edit', opts);
       } else if (view === 'imposed') {
@@ -270,6 +295,7 @@ export function createUiSlice(
     setLeftPaneOpen: (open: boolean) =>
       set((s) => ({
         leftPaneOpen: open,
+        ...(open ? { ribbonSheetOpen: false } : {}),
         // Manual pane toggle overrides auto-restore on review close (Edit spec 2.3).
         editTool: s.editTool.leftPaneAutoOpened
           ? { ...s.editTool, leftPaneAutoOpened: false }
@@ -280,7 +306,7 @@ export function createUiSlice(
         get().openInspector();
         return;
       }
-      set({ inspectorOpen: false });
+      set({ inspectorOpen: false, inspectorPeek: null, inspectorScrollTop: 0 });
     },
     setInspectorTab: (tab: InspectorTabId) => {
       set((s) => {
@@ -335,6 +361,8 @@ export function createUiSlice(
           : s.inspectorReveal;
         return {
           inspectorOpen: true,
+          inspectorPeek: null,
+          ribbonSheetOpen: false,
           ...(s.rightToolPanel !== null ? closeEditToolPatch(s, { returnToQuick: true }) : {}),
           inspectorHasOpened: true,
           inspectorOpenSections: nextSections,
@@ -382,8 +410,10 @@ export function createUiSlice(
         };
       }),
     clearInspectorOverrideDrafts: () => set({ inspectorOverrideDrafts: {} }),
-    setSettingsOpen: (open: boolean) => set({ settingsOpen: open }),
-    setBookshelfOpen: (open: boolean) => set({ bookshelfOpen: open }),
+    setSettingsOpen: (open: boolean) =>
+      set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
+    setBookshelfOpen: (open: boolean) =>
+      set((s) => ({ bookshelfOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
       if (open) {
         set({
@@ -545,16 +575,26 @@ export function createUiSlice(
         set((s) => ({
           ribbonTab: 'edit',
           ribbonCollapsed: false,
+          ribbonSheetOpen: false,
           canvasView: 'edit',
           rightToolPanel: panel,
           editFindBarOpen: false,
           inspectorOpen: false,
+          inspectorPeek: null,
           leftPaneOpen: needLeftPane ? true : s.leftPaneOpen,
           editTool: {
             ...s.editTool,
             leftPaneAutoOpened: needLeftPane ? true : s.editTool.leftPaneAutoOpened,
+            peeking: false,
             skipsResetChapter: null,
-            ...(switchingMode ? { skippedKeys: [], currentOccurrenceKey: null } : {}),
+            ...(switchingMode
+              ? {
+                  skippedKeys: [],
+                  currentOccurrenceKey: null,
+                  listScrollTop: 0,
+                  peekItems: [],
+                }
+              : {}),
           },
         }));
         if (prevCanvasView !== 'edit') {
@@ -573,6 +613,7 @@ export function createUiSlice(
       set((s) => ({
         ribbonTab: 'edit',
         ribbonCollapsed: false,
+        ribbonSheetOpen: false,
         canvasView: 'edit',
         ...closeEditToolPatch(s, { returnToQuick: false }),
         editFindBarOpen: true,
@@ -603,7 +644,8 @@ export function createUiSlice(
           rescanNodeId: nodeId,
         },
       })),
-    setCommandPaletteOpen: (open: boolean) => set({ commandPaletteOpen: open }),
+    setCommandPaletteOpen: (open: boolean) =>
+      set((s) => ({ commandPaletteOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     noteCommandPaletteSearch: () => {
       if (!get().sawCommandPaletteSearch) set({ sawCommandPaletteSearch: true });
     },
@@ -653,6 +695,7 @@ export function createUiSlice(
 
     pushToast: h.pushToast,
     dismissToast: h.dismissToast,
+    setToastsPaused: h.setToastsPaused,
 
     openDiagnostics: () => set({ settingsFocus: 'diagnostics', settingsOpen: true }),
     setSettingsFocus: (focus: 'diagnostics' | null) => set({ settingsFocus: focus }),

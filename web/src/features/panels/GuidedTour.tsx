@@ -26,6 +26,7 @@ import {
   QDialog,
   scrollElementIntoContainer,
   useMediaQuery,
+  usePhoneLayout,
   useTopLayer,
 } from '@/ui';
 import styles from './GuidedTour.module.css';
@@ -648,6 +649,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     leftPaneOpen: s.leftPaneOpen,
     rightToolPanel: s.rightToolPanel,
     ribbonTab: s.ribbonTab,
+    ribbonSheetOpen: s.ribbonSheetOpen,
     renamedNodeCount: s.renamedNodeCount,
     selectedNodeId: s.selectedNodeId,
     compileState: s.compileState,
@@ -767,6 +769,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
   // DOM flags come from the layout observer; `done` never depends on them.
   const [domFlags, setDomFlags] = useState<DomFlags>(NO_DOM_FLAGS);
   const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const phoneLayout = usePhoneLayout();
   const resolved = resolveStep(stepIndex, studio, {
     markerRemoved,
     sawImages,
@@ -774,6 +777,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     sawInspector,
     seenViews,
     coarsePointer,
+    phoneLayout,
     ...domFlags,
   });
 
@@ -894,7 +898,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
       if (e.key !== 'Escape') return;
       if (
         document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="quick-find-bar"], [data-testid="left-pane-drawer"]',
+          '[role="dialog"], [role="alertdialog"], [data-q-sheet], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="quick-find-bar"], [data-testid="left-pane-drawer"]',
         )
       ) {
         return;

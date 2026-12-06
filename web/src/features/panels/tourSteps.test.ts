@@ -34,6 +34,7 @@ function studio(patch: Partial<TourStudioSlice> = {}): TourStudioSlice {
     leftPaneOpen: true,
     rightToolPanel: null,
     ribbonTab: 'impose',
+    ribbonSheetOpen: false,
     renamedNodeCount: 0,
     selectedNodeId: null,
     compileState: 'idle',
@@ -120,6 +121,20 @@ describe('tourSteps', () => {
     // The layout tracker re-measures whenever the selectors change (GuidedTour.tsx `selectorsKey`).
     expect(fix.selectors.join('\n')).not.toBe(quotes.selectors.join('\n'));
     expect(quotes.selectors).toEqual(['[data-testid="ribbon-smart-typography"]']);
+
+    // On portrait phone, Step 2 rings the Edit tab until its sheet opens, then rings Smart Typography.
+    const phoneClosed = resolveStep(
+      STEP.editText,
+      studio({ canvasView: 'edit', ribbonTab: 'edit', ribbonSheetOpen: false }),
+      { ...FLAGS, markerRemoved: true, phoneLayout: true },
+    );
+    expect(phoneClosed.selectors).toEqual(['[data-testid="ribbon-tab-edit"]']);
+    const phoneOpen = resolveStep(
+      STEP.editText,
+      studio({ canvasView: 'edit', ribbonTab: 'edit', ribbonSheetOpen: true }),
+      { ...FLAGS, markerRemoved: true, phoneLayout: true },
+    );
+    expect(phoneOpen.selectors).toEqual(['[data-testid="ribbon-smart-typography"]']);
   });
 
   it('rings the controls that tourLayout.test.ts places the card for on steps 2, 5, 7, 8, 9 and 10', () => {

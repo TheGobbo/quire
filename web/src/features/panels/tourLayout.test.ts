@@ -93,6 +93,14 @@ describe('tourLayout', () => {
     expect(layout.card.left + 344).toBeLessThanOrEqual(rightPanel.left - TOUR_GAP);
   });
 
+  it('places the card to the right of a center-left review column so diff cards stay unobstructed', () => {
+    const reviewCol = rect(240, 128, 472, 700);
+    const applyBtn = rect(560, 780, 136, 32);
+    const layout = computeLayout(applyBtn, 344, 160, null, reviewCol, VIEWPORT, 128);
+    expect(layout.placement).toBe('right');
+    expect(layout.card.left).toBeGreaterThanOrEqual(reviewCol.right + TOUR_GAP);
+  });
+
   it('docks beside an open dialog and rings its exit button without overlapping the dialog', () => {
     const dialogRect = rect(383, 180, 600, 480);
     const saveBtn = rect(880, 610, 80, 32);

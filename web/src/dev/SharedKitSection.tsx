@@ -3,10 +3,12 @@ import {
   DRAG_HIT_TARGET_PX,
   QBadge,
   QButton,
+  QCheckbox,
   QCollapsibleSection,
   QPreviewStage,
   QSectionHeading,
   QSegmentedControl,
+  QSheet,
   useDragFrame,
   useSingleFlightDryRun,
 } from '@/ui';
@@ -18,8 +20,11 @@ type StageTab = 'chapter' | 'spread' | 'pages';
 export function SharedKitSection() {
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
   const [stagePending, setStagePending] = useState(false);
+  const [stageExtra, setStageExtra] = useState(true);
   const [labelSeg, setLabelSeg] = useState<'a' | 'b' | 'c'>('a');
   const [sectionOpen, setSectionOpen] = useState(true);
+  const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
+  const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
   const [dragPos, setDragPos] = useState(50);
   const [dragOrigin, setDragOrigin] = useState(50);
   const [dragStatus, setDragStatus] = useState('Idle (drag handle or use Arrow / Shift+Arrow / Home / End)');
@@ -71,10 +76,10 @@ export function SharedKitSection() {
           ruled
           label="Shared UI Kit (DA-10)"
           className={styles.sectionHeaderGrow}
-          badge={<QBadge tone="accent">Wave 1B</QBadge>}
+          badge={<QBadge tone="accent">Wave 3</QBadge>}
         />
         <span className={styles.kickerNote}>
-          QPreviewStage · useDragFrame · useSingleFlightDryRun · QSectionHeading · QSegmentedControl label · QCollapsibleSection
+          QPreviewStage · QSheet · QCheckbox indeterminate · useDragFrame · useSingleFlightDryRun · QSectionHeading · QCollapsibleSection
         </span>
       </div>
 
@@ -105,6 +110,14 @@ export function SharedKitSection() {
             >
               Run Single-Flight Dry Run
             </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="ks-stage-toggle-extra"
+              onClick={() => setStageExtra((v) => !v)}
+            >
+              {stageExtra ? 'Hide cornerExtra' : 'Show cornerExtra'}
+            </QButton>
             <QBadge tone="neutral" testId="ks-dry-run-state">
               {dryRun.data ? `v${dryRun.stateVersion}` : 'idle'}
             </QBadge>
@@ -114,6 +127,13 @@ export function SharedKitSection() {
             testId="ks-preview-stage"
             pending={stagePending || dryRun.pending}
             pendingLabel="Updating preview"
+            cornerExtra={
+              stageExtra ? (
+                <QBadge tone="neutral" testId="ks-stage-corner-extra">
+                  Not printed
+                </QBadge>
+              ) : undefined
+            }
             viewSwitch={{
               value: stageTab,
               onChange: setStageTab,
@@ -235,6 +255,66 @@ export function SharedKitSection() {
               Shared sticky collapsible section head with fixed 32px count badge slot.
             </span>
           </QCollapsibleSection>
+
+          <QSectionHeading label="QCheckbox (indeterminate) & QSheet" ruled />
+          <div className={styles.chipRow}>
+            <QCheckbox
+              label="All chapters"
+              checked={checks[0] && checks[1]}
+              indeterminate={checks[0] !== checks[1]}
+              testId="ks-checkbox-indeterminate"
+              onChange={(next) => setChecks([next, next])}
+            />
+            <QCheckbox
+              label="Ch. 1"
+              checked={checks[0]}
+              onChange={(next) => setChecks([next, checks[1]])}
+            />
+            <QCheckbox
+              label="Ch. 2"
+              checked={checks[1]}
+              onChange={(next) => setChecks([checks[0], next])}
+            />
+          </div>
+          <div className={styles.chipRow}>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="ks-open-sheet-auto"
+              onClick={() => setSheetDemo('auto')}
+            >
+              Open QSheet (auto)
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
+              testId="ks-open-sheet-full"
+              onClick={() => setSheetDemo('full')}
+            >
+              Open QSheet (full)
+            </QButton>
+          </div>
+
+          <QSheet
+            open={sheetDemo !== null}
+            size={sheetDemo ?? 'auto'}
+            layer="modal"
+            onOpenChange={(open) => {
+              if (!open) setSheetDemo(null);
+            }}
+            title={sheetDemo === 'full' ? 'Full-height QSheet' : 'Auto-height QSheet'}
+            testId="ks-demo-sheet"
+            footer={
+              <QButton variant="primary" size="sm" onClick={() => setSheetDemo(null)}>
+                Done
+              </QButton>
+            }
+          >
+            <p style={{ margin: 0, fontSize: 'var(--q-text-sm)', color: 'var(--q-ink-secondary)' }}>
+              Shared phone sheet primitive with 48px header, scrollable body cue, 56px footer, and
+              Escape / Back dismissal.
+            </p>
+          </QSheet>
         </div>
       </div>
     </section>

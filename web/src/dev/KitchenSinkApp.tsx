@@ -85,6 +85,7 @@ export function KitchenSinkApp() {
 
   const uiLabels = useMemo<QUiLabels>(
     () => ({
+      back: t('common.back'),
       dismissDialog: t('common.dismissDialog'),
       dismissNotice: t('common.dismissNotice'),
       increaseValue: (label) => t('common.increaseValue', { label }),

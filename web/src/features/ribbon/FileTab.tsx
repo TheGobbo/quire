@@ -9,51 +9,38 @@ import {
   Upload,
   X,
 } from '@/ui/icons';
-import { useRef } from 'react';
+import { type RefObject } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 
-export function FileTab() {
-  const { t, tp } = useI18n();
-  const {
-    hasProject,
-    canTypeset,
-    textDraftCount,
-    importDroppedFile,
-    loadArchive,
-    exportArchive,
-    setBookshelfOpen,
-    setAssetsOpen,
-    requestExportPdf,
-    requestTutorial,
-    requestCloseProject,
-    structuralBusy,
-  } = useStudioShallow((s) => ({
-    hasProject: s.structure !== null,
-    canTypeset: s.capabilities.can_typeset,
-    textDraftCount: Object.keys(s.textDrafts).length,
+export interface FileImportRefs {
+  epub: RefObject<HTMLInputElement | null>;
+  pdf: RefObject<HTMLInputElement | null>;
+  archive: RefObject<HTMLInputElement | null>;
+}
+
+/**
+ * Hidden file pickers mounted in the shell (`phone/spec.md` §2.19) so closing a phone tab sheet
+ * while the OS file dialog is open never unmounts the input or drops the pick.
+ */
+export function FileImportInputs({
+  epubRef,
+  pdfRef,
+  archiveRef,
+}: {
+  epubRef: RefObject<HTMLInputElement | null>;
+  pdfRef: RefObject<HTMLInputElement | null>;
+  archiveRef: RefObject<HTMLInputElement | null>;
+}) {
+  const { t } = useI18n();
+  const { importDroppedFile, loadArchive } = useStudioShallow((s) => ({
     importDroppedFile: s.importDroppedFile,
     loadArchive: s.loadArchive,
-    exportArchive: s.exportArchive,
-    setBookshelfOpen: s.setBookshelfOpen,
-    setAssetsOpen: s.setAssetsOpen,
-    requestExportPdf: s.requestExportPdf,
-    requestTutorial: s.requestTutorial,
-    requestCloseProject: s.requestCloseProject,
-    structuralBusy: s.structuralBusy,
   }));
-  const epubRef = useRef<HTMLInputElement | null>(null);
-  const pdfRef = useRef<HTMLInputElement | null>(null);
-  const archiveRef = useRef<HTMLInputElement | null>(null);
 
   return (
-    <QToolbar
-      ariaLabel={t('ribbon.tab.file')}
-      testId="ribbon-panel-file"
-      scrollLeftLabel={t('ribbon.scrollLeft')}
-      scrollRightLabel={t('ribbon.scrollRight')}
-    >
+    <>
       <input
         ref={epubRef}
         type="file"
@@ -96,38 +83,74 @@ export function FileTab() {
           e.target.value = '';
         }}
       />
+    </>
+  );
+}
 
+export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
+  const { t, tp } = useI18n();
+  const {
+    hasProject,
+    canTypeset,
+    textDraftCount,
+    exportArchive,
+    setBookshelfOpen,
+    setAssetsOpen,
+    requestExportPdf,
+    requestTutorial,
+    requestCloseProject,
+    structuralBusy,
+  } = useStudioShallow((s) => ({
+    hasProject: s.structure !== null,
+    canTypeset: s.capabilities.can_typeset,
+    textDraftCount: Object.keys(s.textDrafts).length,
+    exportArchive: s.exportArchive,
+    setBookshelfOpen: s.setBookshelfOpen,
+    setAssetsOpen: s.setAssetsOpen,
+    requestExportPdf: s.requestExportPdf,
+    requestTutorial: s.requestTutorial,
+    requestCloseProject: s.requestCloseProject,
+    structuralBusy: s.structuralBusy,
+  }));
+
+  return (
+    <QToolbar
+      ariaLabel={t('ribbon.tab.file')}
+      testId="ribbon-panel-file"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
       <QToolbarGroup label={t('file.group.open')}>
         <QButton
           variant="ribbon"
-          icon={<Upload size={17} />}
+          icon={<Upload />}
           title={t('tip.importEpub')}
           testId="ribbon-import-epub"
-          onClick={() => epubRef.current?.click()}
+          onClick={() => importRefs.epub.current?.click()}
         >
           {t('file.importEpub')}
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<FileText size={17} />}
+          icon={<FileText />}
           title={t('tip.importPdf')}
           testId="ribbon-import-pdf"
-          onClick={() => pdfRef.current?.click()}
+          onClick={() => importRefs.pdf.current?.click()}
         >
           {t('file.importPdf')}
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<FolderOpen size={17} />}
+          icon={<FolderOpen />}
           title={t('tip.openArchive')}
           testId="ribbon-open-archive"
-          onClick={() => archiveRef.current?.click()}
+          onClick={() => importRefs.archive.current?.click()}
         >
           {t('file.openArchive')}
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<GraduationCap size={17} />}
+          icon={<GraduationCap />}
           title={t('tip.tutorial')}
           disabled={structuralBusy}
           testId="ribbon-tutorial-book"
@@ -142,7 +165,7 @@ export function FileTab() {
       <QToolbarGroup label={t('file.group.book')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
-          icon={<Save size={17} />}
+          icon={<Save />}
           title={
             textDraftCount > 0
               ? `${t('tip.exportArchive')} (${tp('edit.unsavedDraftsExcluded', textDraftCount)})`
@@ -156,7 +179,7 @@ export function FileTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<FileDown size={17} />}
+          icon={<FileDown />}
           title={!canTypeset && hasProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
           disabled={!hasProject || !canTypeset}
           testId="ribbon-export-reading-pdf"
@@ -166,7 +189,7 @@ export function FileTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<X size={17} />}
+          icon={<X />}
           title={t('topbar.closeBookHome')}
           disabled={!hasProject}
           testId="ribbon-close-book"
@@ -181,7 +204,7 @@ export function FileTab() {
       <QToolbarGroup label={t('file.group.library')}>
         <QButton
           variant="ribbon"
-          icon={<BookMarked size={17} />}
+          icon={<BookMarked />}
           title={t('tip.bookshelf')}
           testId="ribbon-open-bookshelf"
           onClick={() => setBookshelfOpen(true)}
@@ -190,7 +213,7 @@ export function FileTab() {
         </QButton>
         <QButton
           variant="ribbon"
-          icon={<Palette size={17} />}
+          icon={<Palette />}
           title={t('tip.assets')}
           testId="ribbon-manage-assets"
           onClick={() => setAssetsOpen(true)}

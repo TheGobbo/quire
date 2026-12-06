@@ -2,7 +2,7 @@
 
 .studioShell {
   position: fixed;
-  inset: var(--q-tour-dock-top, 0px) 0 0 0;
+  inset: var(--q-tour-dock-top, 0px) 0 var(--q-kb-inset, 0px) 0;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -214,6 +214,15 @@
   overflow: clip;
 }
 
+.workspaceBodyInner {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .drawerScrim {
   position: absolute;
   inset: 0;
@@ -323,31 +332,40 @@
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 2px;
-  height: 32px;
+  height: var(--q-canvas-pill-h, 32px);
   padding-inline: 3px;
   border-radius: 999px;
   background: var(--q-bg-surface);
   border: 1px solid var(--q-border-subtle);
   box-shadow: var(--q-shadow-md);
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.canvasPillTrack {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
-.canvasPill::-webkit-scrollbar {
+.canvasPillTrack::-webkit-scrollbar {
   display: none;
 }
 
-.canvasPill[data-scroll-start] {
-  --q-pill-fade-start: 16px;
+.canvasPillTrack[data-scroll-start] {
+  --q-pill-fade-start: 24px;
 }
 
-.canvasPill[data-scroll-end] {
-  --q-pill-fade-end: 16px;
+.canvasPillTrack[data-scroll-end] {
+  --q-pill-fade-end: 24px;
 }
 
-.canvasPill:is([data-scroll-start], [data-scroll-end]) {
+.canvasPillTrack:is([data-scroll-start], [data-scroll-end]) {
   --q-pill-fade-dir: to right;
   mask-image: linear-gradient(
     var(--q-pill-fade-dir),
@@ -358,16 +376,128 @@
   );
 }
 
-.canvasPill:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
+.canvasPillTrack:is([data-scroll-start], [data-scroll-end]):dir(rtl) {
   --q-pill-fade-dir: to left;
 }
 
-.canvasPill > * {
+.canvasPillTrack > * {
   flex-shrink: 0;
 }
 
-.canvasPill > [data-q-slot='button'] {
+.canvasPillTrack > [data-q-slot='button'],
+.canvasPillTrailing [data-q-slot='button'] {
   border-radius: 999px;
+}
+
+.canvasPillTrailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.pillMoreWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pillMoreDot {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--q-accent);
+  box-shadow: 0 0 0 1.5px var(--q-bg-surface);
+  pointer-events: none;
+}
+
+.pillMoreList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pillMoreRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding-inline: 10px;
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background: transparent;
+  color: var(--q-ink-primary);
+  font: inherit;
+  font-size: var(--q-text-md);
+  text-align: start;
+  cursor: pointer;
+}
+
+.pillMoreRow:hover {
+  background: var(--q-bg-hover);
+}
+
+.pillMoreRow:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
+}
+
+.pillMoreRowAccent .pillMoreRowIcon {
+  color: var(--q-accent);
+}
+
+.pillMoreRowActive {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+  font-weight: 600;
+}
+
+.pillMoreRowIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--q-ink-secondary);
+  flex-shrink: 0;
+}
+
+.pillMoreRowLabel {
+  flex: 1;
+  min-width: 0;
+}
+
+.pillMoreZoomRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding-inline: 10px;
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface-subtle);
+}
+
+.pillMoreZoomRow [data-q-slot='button'] {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.pillMoreSwitchRow {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding-inline: 10px;
+}
+
+.pillMoreSwitchRow [data-q-slot='switch'] {
+  width: 100%;
+  justify-content: space-between;
+  flex-direction: row-reverse;
 }
 
 @container canvas-stage (max-width: 520px) {
@@ -774,18 +904,6 @@
   color: var(--q-ink-secondary);
   line-height: 1.3;
   overflow-wrap: break-word;
-}
-
-.optSectionTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--q-font-serif);
-  font-size: var(--q-text-lg);
-  font-weight: 700;
-  line-height: 1.25;
-  color: var(--q-ink-primary);
-  margin: 0;
 }
 
 .optHint {
@@ -1693,4 +1811,107 @@
   .nodePickerRowFixed {
     height: 40px;
   }
+}
+
+/* Phone Ribbon Variant A tab sheet readout & field layout (§2.2.2) */
+.ribbonSheetReadout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-primary);
+}
+
+.ribbonSheetSpinnerSlot {
+  width: 12px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ribbonSheetFields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+[data-q-slot='sheet-toolbar'] .ribbonCol {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+[data-q-slot='sheet-toolbar'] .ribbonRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  align-items: end;
+}
+
+/* Three-column row for Size (pt), Leading (pt), Indent (em) in Typeset sheet (§2.2.2). */
+[data-q-slot='sheet-toolbar'] .ribbonRow:has(> :nth-child(3)) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+[data-q-slot='sheet-toolbar'] .ribbonStack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+/* Unified 36px phone bottom slot: Return bar & Key bar portal host (§2.1.2, §2.5.3, §2.7) */
+.phoneBottomSlot {
+  display: flex;
+  align-items: center;
+  height: var(--q-statusbar-h);
+  min-height: var(--q-statusbar-h);
+  padding-inline: 6px;
+  background: var(--q-bg-chrome);
+  border-block-start: 1px solid var(--q-border-subtle);
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.phoneBottomSlotInner {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+}
+
+.phoneReturnBar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+}
+
+.phoneReturnBack {
+  min-width: 148px;
+  max-width: calc(100% - 168px);
+  justify-content: flex-start;
+  font-variant-numeric: tabular-nums;
+}
+
+.phoneReturnSpacer {
+  flex: 1;
+}
+
+.phoneReturnPos {
+  min-width: 84px;
+  text-align: center;
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+  white-space: nowrap;
 }

@@ -1170,8 +1170,8 @@
   "tour.step1.body": "Klicke auf die markierte ›-Schaltfläche (oder drücke →) für die erste Doppelseite.",
   "tour.step1.bodyTouch": "Tippe auf die markierte ›-Schaltfläche (oder wische nach links), um umzublättern.",
   "tour.step2.title": "Text ändern & Anführungszeichen",
-  "tour.step2.bodySwitch": "Klicke auf Text, um Absätze zu bearbeiten.",
-  "tour.step2.bodyEdit": "Lösche REMOVE ME aus Absatz 1 und klicke auf Speichern.",
+  "tour.step2.bodySwitch": "Öffne Text, um Absätze zu bearbeiten.",
+  "tour.step2.bodyEdit": "Lösche REMOVE ME aus Absatz 1 und speichere.",
   "tour.step2.bodyQuotes": "Öffne Feintypografie für die Vorschau und wende sie an, um gerade Anführungszeichen umzuwandeln.",
   "tour.step2.checkRemove": "„REMOVE ME“ löschen & speichern",
   "tour.step2.checkQuotes": "Feintypografie anwenden",
@@ -1949,5 +1949,8 @@
   "palette.cmd.bookPages.label": "Buchseiten",
   "toast.action.replace_book_asset_batch": "Stapel-Bildersetzung",
   "toast.imagesReplaced.one": "{count} Abbildung ersetzt",
-  "toast.imagesReplaced.other": "{count} Abbildungen ersetzt"
+  "toast.imagesReplaced.other": "{count} Abbildungen ersetzt",
+  "common.back": "Zurück",
+  "common.more": "Mehr",
+  "canvas.pageShort": "{pages} / {total}"
 }

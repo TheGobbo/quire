@@ -7,6 +7,9 @@ import {
   modalDialogOpen,
   QButton,
   QInput,
+  useBackDismiss,
+  useKeyboardInset,
+  usePhoneLayout,
   useSingleFlightDryRun,
 } from '@/ui';
 import {
@@ -48,6 +51,7 @@ export function QuickFindBar() {
     replaceText,
     jumpToBlock,
     jumpToTextDraft,
+    setPhoneFindKeyboardOpen,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     projectGen: s.projectGen,
@@ -64,8 +68,11 @@ export function QuickFindBar() {
     replaceText: s.replaceText,
     jumpToBlock: s.jumpToBlock,
     jumpToTextDraft: s.jumpToTextDraft,
+    setPhoneFindKeyboardOpen: s.setPhoneFindKeyboardOpen,
   }));
 
+  const isPhone = usePhoneLayout();
+  const { keyboardOpen } = useKeyboardInset(isPhone);
   const isShown = editFindBarOpen && rightToolPanel === null;
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
   const textDraftCount = Object.keys(textDrafts).length;
@@ -74,6 +81,21 @@ export function QuickFindBar() {
   const [applying, setApplying] = useState(false);
   const applyingRef = useRef(false);
   const [manualRescan, setManualRescan] = useState(0);
+  const [focusedField, setFocusedField] = useState<'find' | 'replace' | null>(null);
+
+  const kbCollapse: 'query' | 'replace' | null =
+    isPhone && isShown && keyboardOpen && focusedField !== null
+      ? focusedField === 'replace'
+        ? 'replace'
+        : 'query'
+      : null;
+
+  useEffect(() => {
+    setPhoneFindKeyboardOpen(kbCollapse !== null);
+    return () => setPhoneFindKeyboardOpen(false);
+  }, [kbCollapse, setPhoneFindKeyboardOpen]);
+
+  useBackDismiss(isPhone && isShown, closeQuickFind);
 
   // Global Ctrl+F / Cmd+F opens Quick Find in Text view (or focuses input in Find review).
   useEffect(() => {
@@ -313,7 +335,23 @@ export function QuickFindBar() {
   };
 
   return (
-    <div className={styles.quickFindWrap} data-testid="quick-find-bar">
+    <div
+      className={styles.quickFindWrap}
+      data-testid="quick-find-bar"
+      data-kb-collapse={kbCollapse ?? undefined}
+      onFocusCapture={(e) => {
+        const target = e.target;
+        if (!(target instanceof Element)) return;
+        const tid = target.getAttribute('data-testid');
+        if (tid === 'input-replace-text') setFocusedField('replace');
+        else if (tid === 'input-find-text') setFocusedField('find');
+      }}
+      onBlurCapture={(e) => {
+        const next = e.relatedTarget;
+        if (next instanceof Node && e.currentTarget.contains(next)) return;
+        setFocusedField(null);
+      }}
+    >
       <div className={styles.quickFindBar} role="search" aria-label={t('edit.findReplace')}>
         <div className={styles.quickFindRow1}>
           <div
@@ -337,7 +375,9 @@ export function QuickFindBar() {
             />
           </div>
 
-          <FindOptionsBar onOptionChange={() => setMatchIdx(0)} />
+          <div className={styles.quickFindOptionsSlot}>
+            <FindOptionsBar onOptionChange={() => setMatchIdx(0)} />
+          </div>
 
           <span
             className={`${styles.quickFindReadout} ${hasNoMatches ? styles.quickFindReadoutZero : ''}`}
@@ -378,14 +418,16 @@ export function QuickFindBar() {
               testId="btn-quick-find-next"
               onClick={() => stepMatch(1)}
             />
-            <QButton
-              variant="secondary"
-              size="xs"
-              testId="btn-quick-find-review"
-              onClick={() => setRightToolPanel('find')}
-            >
-              {t('edit.reviewAll')}
-            </QButton>
+            <span className={styles.quickFindReviewWrap}>
+              <QButton
+                variant="secondary"
+                size="xs"
+                testId="btn-quick-find-review"
+                onClick={() => setRightToolPanel('find')}
+              >
+                {t('edit.reviewAll')}
+              </QButton>
+            </span>
             <QButton
               variant="ghost"
               size="xs"

@@ -136,7 +136,7 @@ export function QPreviewStage<TView extends string = string>({
       data-agent-watch={agentWatch ? '' : undefined}
     >
       {hasHeader && (
-        <div className={styles.previewRow}>
+        <div className={styles.previewRow} data-q-slot="preview-row">
           <div className={styles.previewRowStart}>
             {viewSwitch ? (
               <QSegmentedControl

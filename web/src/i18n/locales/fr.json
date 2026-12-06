@@ -1170,8 +1170,8 @@
   "tour.step1.body": "Cliquez sur le bouton › mis en valeur (ou appuyez sur →) pour passer à la première double page.",
   "tour.step1.bodyTouch": "Touchez le bouton › mis en valeur (ou balayez vers la gauche) pour tourner la page.",
   "tour.step2.title": "Éditez le texte et corrigez les guillemets",
-  "tour.step2.bodySwitch": "Cliquez sur Texte pour modifier les paragraphes.",
-  "tour.step2.bodyEdit": "Supprimez REMOVE ME du paragraphe 1 puis cliquez sur Enregistrer.",
+  "tour.step2.bodySwitch": "Ouvrez Texte pour modifier les paragraphes.",
+  "tour.step2.bodyEdit": "Supprimez REMOVE ME du paragraphe 1 puis enregistrez.",
   "tour.step2.bodyQuotes": "Ouvrez Typographie fine pour voir les changements, puis appliquez-la pour remplacer les guillemets droits.",
   "tour.step2.checkRemove": "Supprimer « REMOVE ME » et enregistrer",
   "tour.step2.checkQuotes": "Appliquer la typographie fine",
@@ -1949,5 +1949,8 @@
   "palette.cmd.bookPages.label": "Pages du livre",
   "toast.action.replace_book_asset_batch": "remplacement d'images par lot",
   "toast.imagesReplaced.one": "{count} illustration remplacée",
-  "toast.imagesReplaced.other": "{count} illustrations remplacées"
+  "toast.imagesReplaced.other": "{count} illustrations remplacées",
+  "common.back": "Retour",
+  "common.more": "Plus",
+  "canvas.pageShort": "{pages} / {total}"
 }

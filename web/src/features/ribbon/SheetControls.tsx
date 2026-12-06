@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import type { ImpositionFormat, ImpositionPatch, ImpositionSpec } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
-import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect } from '@/ui';
+import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 import styles from './OptionsDialog.module.css';
 
@@ -37,6 +37,8 @@ export interface SheetControlsProps {
  */
 export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit, foldFieldProps }: SheetControlsProps) {
   const { t } = useI18n();
+  const { variant: toolbarVariant } = useToolbarContext();
+  const inSheet = variant === 'ribbon' && toolbarVariant === 'sheet';
   // Scope forced "Custom (mm)" to the sheet dimensions active when picked, so changing to a preset
   // in the sibling Ribbon/Dialog copy or switching books resets it automatically.
   const [forcedAtDims, setForcedAtDims] = useState<{ w: number; h: number } | null>(null);
@@ -107,10 +109,11 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
   // Absolute dimensions, so clicks in quick succession settle on the last one picked.
   const orientation = (
     <QSegmentedControl<Orientation>
+      label={inSheet ? t('impose.orientation') : undefined}
       ariaLabel={t('impose.orientation')}
       value={portrait ? 'portrait' : 'landscape'}
       disabled={disabled}
-      labels={form ? 'fit' : 'hide'}
+      labels={form || inSheet ? 'fit' : 'hide'}
       testId={id('sheet-orientation-control')}
       options={[
         {
@@ -192,6 +195,18 @@ export function SheetControls({ variant, imp, disabled = false, onPatch, onEdit,
       onChange={(format) => patch({ format })}
     />
   );
+
+  // Phone ribbon sheet: full-width vertical stack with visible labels (same test ids as ribbon).
+  if (inSheet) {
+    return (
+      <div className={studioStyles.ribbonSheetFields}>
+        {sheetSelect}
+        <div ref={orientationWrapRef}>{orientation}</div>
+        {custom && <div className={studioStyles.ribbonRow}>{dimensions}</div>}
+        {foldSelect}
+      </div>
+    );
+  }
 
   // Ribbon: selects in the first column; a custom sheet puts W over H in the second, the
   // orientation pair beside W. DOM order is the tab order: size, W, H, orientation, fold.

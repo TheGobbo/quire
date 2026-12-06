@@ -3,7 +3,6 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import styles from '@/components/studio.module.css';
-import { ImposeOptionsDialog } from './ImposeOptionsDialog';
 import { MarkSwitches } from './MarkSwitches';
 import { SheetControls } from './SheetControls';
 
@@ -19,7 +18,6 @@ export function ImpositionTab() {
     volumeSettings,
     compileState,
     busyLabel,
-    imposeOptionsOpen,
     setImposeOptionsOpen,
     setSignaturesDialogOpen,
     updateImposition,
@@ -30,7 +28,6 @@ export function ImpositionTab() {
     volumeSettings: s.volumeSettings,
     compileState: s.compileState,
     busyLabel: s.busyLabel,
-    imposeOptionsOpen: s.imposeOptionsOpen,
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
@@ -45,13 +42,12 @@ export function ImpositionTab() {
   const working = compileState === 'imposing' || compileState === 'compiling' || busyLabel !== null;
 
   return (
-    <>
-      <QToolbar
-        ariaLabel={t('ribbon.tab.impose')}
-        testId="ribbon-panel-impose"
-        scrollLeftLabel={t('ribbon.scrollLeft')}
-        scrollRightLabel={t('ribbon.scrollRight')}
-      >
+    <QToolbar
+      ariaLabel={t('ribbon.tab.impose')}
+      testId="ribbon-panel-impose"
+      scrollLeftLabel={t('ribbon.scrollLeft')}
+      scrollRightLabel={t('ribbon.scrollRight')}
+    >
         <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
           <SheetControls
             variant="ribbon"
@@ -75,7 +71,7 @@ export function ImpositionTab() {
           </div>
           <QButton
             variant="ribbon"
-            icon={<SlidersHorizontal size={17} />}
+            icon={<SlidersHorizontal />}
             title={t('tip.imposeOptions')}
             disabled={disabled}
             testId="ribbon-impose-options"
@@ -85,7 +81,7 @@ export function ImpositionTab() {
           </QButton>
           <QButton
             variant="ribbon"
-            icon={<Layers size={17} />}
+            icon={<Layers />}
             title={t('tip.signaturesMap')}
             disabled={disabled}
             testId="ribbon-signatures-map"
@@ -100,7 +96,7 @@ export function ImpositionTab() {
         <QToolbarGroup label={t('impose.group.output')} pinned>
           <QButton
             variant="ribbon"
-            icon={<Ruler size={17} />}
+            icon={<Ruler />}
             title={t('tip.calibrationSheet')}
             disabled={busyLabel !== null}
             testId="ribbon-calibration-btn"
@@ -110,7 +106,9 @@ export function ImpositionTab() {
           </QButton>
           <QButton
             variant="ribbon"
-            icon={<Play size={17} />}
+            sheetFooter
+            sheetFooterTone="primary"
+            icon={<Play />}
             title={t('tip.imposeView')}
             disabled={disabled || working}
             testId="ribbon-impose-view"
@@ -120,7 +118,9 @@ export function ImpositionTab() {
           </QButton>
           <QButton
             variant="ribbonPrimary"
-            icon={<Download size={17} />}
+            sheetFooter
+            sheetFooterTone="secondary"
+            icon={<Download />}
             title={t('tip.imposeDownload')}
             disabled={disabled || working}
             testId="ribbon-impose-download"
@@ -130,8 +130,5 @@ export function ImpositionTab() {
           </QButton>
         </QToolbarGroup>
       </QToolbar>
-
-      {imposeOptionsOpen && <ImposeOptionsDialog />}
-    </>
   );
 }

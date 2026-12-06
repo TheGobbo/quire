@@ -118,6 +118,24 @@ export interface EditToolState {
   rescanNodeId: number | null;
   /** Whether opening a review auto-opened a previously closed LeftPane. */
   leftPaneAutoOpened: boolean;
+  /** Phone review sheet peek state: sheet steps aside into the 36px bottom return bar. */
+  peeking: boolean;
+  /** Stored review list scroll offset restored on return from peek. */
+  listScrollTop: number;
+  /** Ordered visible occurrences for Prev/Next stepping from the phone return bar. */
+  peekItems: Array<{ key: string; nodeId: number; blockIndex: number | null }>;
+}
+
+export interface InspectorPeekItem {
+  kind: 'spread' | 'text';
+  page?: number;
+  nodeId?: number;
+  blockIndex?: number;
+}
+
+export interface InspectorPeekState {
+  items: InspectorPeekItem[];
+  index: number;
 }
 
 export type ApplyBookAssetBatchResult =
@@ -210,10 +228,20 @@ export interface StudioState {
   ribbonTab: RibbonTabId;
   /** Ribbon shows only its tab row (more room for the canvas); remembered per browser. */
   ribbonCollapsed: boolean;
+  /** Phone Variant A tab sheet open state (ephemeral, never stored; reload starts closed). */
+  ribbonSheetOpen: boolean;
   canvasView: CanvasViewMode;
   leftPaneTab: LeftPaneTab;
   leftPaneOpen: boolean;
   inspectorOpen: boolean;
+  /** Phone inspector peek state: sheet steps aside into bottom-slot return bar. */
+  inspectorPeek: InspectorPeekState | null;
+  /** Stored inspector scroll offset restored when returning from peek. */
+  inspectorScrollTop: number;
+  /** True while a phone block editor holds the 36px bottom slot with its key bar. */
+  phoneKeyBarActive: boolean;
+  /** True while the phone Quick Find bar has a focused input with the virtual keyboard open. */
+  phoneFindKeyboardOpen: boolean;
   /** Collapsible sections currently expanded in the Craft Inspector dock / phone sheet. */
   inspectorOpenSections: InspectorTabId[];
   /** True once the inspector has been opened in this project (preserves user's open set). */
@@ -370,6 +398,12 @@ export interface StudioActions {
   /** Brings a ribbon tab forward and always expands a collapsed ribbon. */
   setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => void;
   setRibbonCollapsed: (collapsed: boolean) => void;
+  setRibbonSheetOpen: (open: boolean) => void;
+  setPhoneKeyBarActive: (active: boolean) => void;
+  setPhoneFindKeyboardOpen: (open: boolean) => void;
+  setInspectorPeek: (peek: InspectorPeekState | null) => void;
+  setInspectorScrollTop: (top: number) => void;
+  returnToInspectorFromPeek: () => void;
   setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
    * Canvas view switcher (TopBar): Spread → spread view (and Impose tab falls back to Typeset);
@@ -438,6 +472,7 @@ export interface StudioActions {
   setSettingsFocus: (focus: 'diagnostics' | null) => void;
   clearProblemLog: () => void;
   dismissToast: (id: number) => void;
+  setToastsPaused: (paused: boolean) => void;
 
   /** Resolves `true` when the EPUB was imported. */
   importEpub: (file: File) => Promise<boolean>;
@@ -643,6 +678,8 @@ export interface CachedVolumeCompile {
 export interface StudioRuntime {
   toastSeq: number;
   toastTimers: Map<number, ReturnType<typeof setTimeout>>;
+  toastDeadlines: Map<number, { remainingMs: number; startedAt: number }>;
+  toastPaused: boolean;
   problemSeq: number;
   draftTimer: ReturnType<typeof setTimeout> | null;
   draftInFlight: boolean;

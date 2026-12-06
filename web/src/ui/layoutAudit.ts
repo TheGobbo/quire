@@ -1,4 +1,5 @@
 import { PERSISTENT_OVERLAY_QUERY } from './QOverlays';
+import { isFixedContainingBlock } from './scroll';
 
 /** The element a finding points at: the nearest `data-testid` at or above it, its tag, and its text. */
 export interface AuditTarget {
@@ -300,18 +301,80 @@ export function isPointScrolledAway(
   return false;
 }
 
+/**
+ * Returns the index of the first non-scrollable (`hidden` or `clip`) ancestor whose clip box
+ * excludes `(x, y)` on that axis, or `-1` when `(x, y)` sits inside every non-scrollable clip box.
+ */
+export function findNonScrollableClipIndex(
+  x: number,
+  y: number,
+  ancestors: readonly ScrollAncestorBox[],
+): number {
+  for (let i = 0; i < ancestors.length; i += 1) {
+    const { rect, overflowX, overflowY } = ancestors[i];
+    if ((overflowX === 'hidden' || overflowX === 'clip') && (x < rect.left || x >= rect.right)) {
+      return i;
+    }
+    if ((overflowY === 'hidden' || overflowY === 'clip') && (y < rect.top || y >= rect.bottom)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Walks ancestors that actually participate in CSS overflow clipping for `el`, stopping at
+ * viewport-anchored `position: fixed` boundaries unless a further ancestor creates a fixed
+ * containing block (transform/filter/contain).
+ */
+function walkOverflowAncestors(
+  el: Element,
+  visit: (node: Element, style: CSSStyleDeclaration) => void,
+): void {
+  let fixedPending = getComputedStyle(el).position === 'fixed';
+  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (fixedPending) {
+      if (!isFixedContainingBlock(style)) continue;
+      fixedPending = false;
+    }
+    visit(node, style);
+    if (style.position === 'fixed') {
+      fixedPending = true;
+    }
+  }
+}
+
+/** Returns the first non-scrollable (`hidden` / `clip`) ancestor clipping `(x, y)`, or `null`. */
+function nonScrollableClipper(el: Element, x: number, y: number): Element | null {
+  const nodes: Element[] = [];
+  const boxes: ScrollAncestorBox[] = [];
+  walkOverflowAncestors(el, (node, style) => {
+    const clipsX = style.overflowX === 'hidden' || style.overflowX === 'clip';
+    const clipsY = style.overflowY === 'hidden' || style.overflowY === 'clip';
+    if (!clipsX && !clipsY) return;
+    nodes.push(node);
+    boxes.push({
+      rect: node.getBoundingClientRect(),
+      overflowX: style.overflowX,
+      overflowY: style.overflowY,
+    });
+  });
+  const idx = findNonScrollableClipIndex(x, y, boxes);
+  return idx >= 0 ? nodes[idx] : null;
+}
+
 /** The point is outside an ancestor scrollport on a scrollable axis, so the element is scrolled out of view there. */
 function scrolledAway(el: Element, x: number, y: number): boolean {
   const ancestors: ScrollAncestorBox[] = [];
-  for (let node = el.parentElement; node && node !== document.documentElement; node = node.parentElement) {
-    const style = getComputedStyle(node);
-    if (!isScrollableOverflow(style.overflowX) && !isScrollableOverflow(style.overflowY)) continue;
+  walkOverflowAncestors(el, (node, style) => {
+    if (!isScrollableOverflow(style.overflowX) && !isScrollableOverflow(style.overflowY)) return;
     ancestors.push({
       rect: node.getBoundingClientRect(),
       overflowX: style.overflowX,
       overflowY: style.overflowY,
     });
-  }
+  });
   return isPointScrolledAway(x, y, ancestors);
 }
 
@@ -616,11 +679,16 @@ export function measureLayout(): LayoutMeasurements {
     shown,
   );
   for (const el of (topLayer ?? document).querySelectorAll<HTMLElement>(OCCLUSION_QUERY)) {
-    if (!shown(el) || el.matches(DISABLED_QUERY)) continue;
+    if (!shown(el) || el.matches(DISABLED_QUERY) || el.closest('[inert]')) continue;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
     if (cx < 0 || cy < 0 || cx >= innerWidth || cy >= innerHeight || scrolledAway(el, cx, cy)) continue;
+    const clipper = nonScrollableClipper(el, cx, cy);
+    if (clipper) {
+      occludedControls.push({ ...target(el), coveredBy: target(clipper) });
+      continue;
+    }
     const hit = document.elementFromPoint(cx, cy);
     if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
       occludedControls.push({ ...target(el), coveredBy: target(hit) });

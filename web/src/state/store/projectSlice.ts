@@ -125,7 +125,12 @@ export function createProjectSlice(
     signaturesDialogOpen: false,
     signaturesReturnToImposeOptions: false,
     pageDesignTarget: null,
+    ribbonSheetOpen: false,
     inspectorOpen: false,
+    inspectorPeek: null,
+    inspectorScrollTop: 0,
+    phoneKeyBarActive: false,
+    phoneFindKeyboardOpen: false,
     inspectorOpenSections: [],
     inspectorHasOpened: false,
     inspectorReveal: null,
@@ -790,12 +795,18 @@ export function createProjectSlice(
       const gen = cur.projectGen;
       // Clicking the already-active volume resets cleanly to its start without discarding compiled output.
       if (volumeId === cur.activeVolumeId && (cur.compiledPdfBytes || cur.imposedOutput)) {
-        set({
+        set((s) => ({
           activeSpreadPage: 1,
           previewSpreadPage: 1,
           activeSheetIndex: 0,
-          selectedNodeId: firstNode !== null ? firstNode : cur.selectedNodeId,
-        });
+          inspectorPeek: null,
+          inspectorScrollTop: 0,
+          editTool:
+            s.editTool.peeking || s.editTool.peekItems.length > 0
+              ? { ...s.editTool, peeking: false, peekItems: [] }
+              : s.editTool,
+          selectedNodeId: firstNode !== null ? firstNode : s.selectedNodeId,
+        }));
         if (firstNode !== null) {
           await h.runAction(async (client) => {
             const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
@@ -844,6 +855,12 @@ export function createProjectSlice(
           set((s) => ({
             activeVolumeId: volumeId,
             inspectorOverrideDrafts: {},
+            inspectorPeek: null,
+            inspectorScrollTop: 0,
+            editTool:
+              s.editTool.peeking || s.editTool.peekItems.length > 0
+                ? { ...s.editTool, peeking: false, peekItems: [] }
+                : s.editTool,
             diagnostics: cachedTarget?.diagnostics ?? null,
             compiledPdfBytes: cachedTarget?.compiledPdfBytes ?? null,
             imposedOutput: null,

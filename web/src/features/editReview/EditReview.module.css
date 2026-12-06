@@ -270,6 +270,13 @@
   font-weight: 600;
 }
 
+.quickFindOptionsSlot,
+.quickFindReviewWrap {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .quickFindActions {
   display: inline-flex;
   align-items: center;
@@ -293,6 +300,28 @@
   }
 }
 
+/* Phone Quick Find keyboard-open collapse (0px text shift via fixed bottom margin spacer) */
+.quickFindWrap[data-kb-collapse] .quickFindOptionsSlot,
+.quickFindWrap[data-kb-collapse] .quickFindReviewWrap {
+  display: none;
+}
+
+.quickFindWrap[data-kb-collapse] .quickFindRow1 {
+  flex-wrap: nowrap;
+}
+
+.quickFindWrap[data-kb-collapse='query'] .quickFindRow2 {
+  display: none;
+}
+
+.quickFindWrap[data-kb-collapse='query'] {
+  margin-block-end: 92px;
+}
+
+.quickFindWrap[data-kb-collapse='replace'] {
+  margin-block-end: 46px;
+}
+
 /* 3. Center Review Column (3-column Proofing Center) */
 .reviewPanel {
   display: flex;
@@ -312,6 +341,65 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
+}
+
+.reviewBodyPhone {
+  container-type: inline-size;
+  container-name: edit-review;
+  background: var(--q-bg-chrome);
+}
+
+.reviewRulesHost {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.reviewRulesHost .rulesPane {
+  border-block-end: 0;
+}
+
+.reviewRulesHost .rulesScroll {
+  max-height: none;
+  overflow-y: visible;
+}
+
+.reviewRuleLineBtn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-block-end: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-primary);
+  font: inherit;
+  font-size: var(--q-text-xs);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.reviewRuleLineBtn:hover {
+  background: var(--q-bg-hover);
+}
+
+.reviewRuleLineBtn:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: -2px;
+}
+
+.reviewFooterPhone {
+  min-height: calc(56px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+}
+
+.reviewFooterPhone > button:last-child {
+  min-width: min(216px, 62%);
 }
 
 .reviewHeader {

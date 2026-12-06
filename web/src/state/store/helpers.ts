@@ -51,6 +51,9 @@ export function initialEditToolState(): EditToolState {
     rescanToken: 0,
     rescanNodeId: null,
     leftPaneAutoOpened: false,
+    peeking: false,
+    listScrollTop: 0,
+    peekItems: [],
   };
 }
 

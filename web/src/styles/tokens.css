@@ -139,6 +139,13 @@
   }
 }
 
+/* Portrait phone workspace: 36px unified bottom slot (StatusBar / Return bar / Key bar). */
+@media (max-width: 640px) and (min-height: 501px) {
+  :root {
+    --q-statusbar-h: 36px;
+  }
+}
+
 /* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where) */
 :root:where([data-accent='forest']) {
   --q-accent: #20533d;
