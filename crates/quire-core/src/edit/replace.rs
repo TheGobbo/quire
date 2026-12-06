@@ -27,6 +27,9 @@ pub struct ReplaceReport {
     #[serde(default)]
     pub samples_total: usize,
     pub samples: Vec<TypographyDiffSample>,
+    /// Monotonic session state version at the time this report was produced.
+    #[serde(default)]
+    pub state_version: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +332,7 @@ pub fn replace_text(
         by_node: Vec::new(),
         samples_total: 0,
         samples: Vec::new(),
+        state_version: 0,
     };
     let mut cursor = SampleCursor::new(opts.samples);
     let mut handled_overrides: HashSet<AssetId> = HashSet::new();

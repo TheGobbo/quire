@@ -1,3 +1,4 @@
+pub mod bounds;
 pub mod imposition;
 pub mod layout;
 pub mod work;
@@ -5,6 +6,11 @@ pub mod work;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
+
+pub use bounds::{
+    ChapterOverrideBounds, ContractBounds, ImageBounds, ImpositionBounds, IntBound, LayoutBounds,
+    NudgeBounds, NumericBound, PageArtworkBounds,
+};
 
 pub(crate) use imposition::parse_page_range_segments;
 pub use imposition::{
@@ -27,7 +33,7 @@ pub use work::{
     is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
     is_short_figure_caption, primary_lang_subtag,
 };
-pub(crate) use work::{format_image_plain_text, is_cover_title};
+pub(crate) use work::{format_image_plain_text, is_cover_title, is_sparse_front_boilerplate};
 
 /// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
 /// workspace `Cargo.toml` version (`YYYY.M.D` or `YYYY.M.D+N`).
@@ -532,6 +538,14 @@ impl Project {
                 None
             }
             ProjectSource::Literary(work) => {
+                if let Some(next_id) = work.next_node_id
+                    && (next_id == 0 || next_id > u32::MAX - 1024)
+                {
+                    return Err(format!(
+                        "work.next_node_id ({next_id}) must be between 1 and {}",
+                        u32::MAX - 1024
+                    ));
+                }
                 fn index_unique_nodes<'a>(
                     nodes: &'a [LiteraryNode],
                     map: &mut HashMap<NodeId, &'a LiteraryNode>,
@@ -887,5 +901,36 @@ mod tests {
         assert_eq!(parts[1].len(), 2);
         assert_eq!(parts[2].len(), 2);
         assert!(parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())));
+    }
+
+    #[test]
+    fn project_validate_rejects_invalid_next_node_id() {
+        use super::{Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata};
+
+        let make_project = |next_node_id: Option<u32>| {
+            let work = Work {
+                metadata: WorkMetadata {
+                    title: "Test".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Ch 1".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Hello.".into())])],
+                    children: Vec::new(),
+                }],
+                next_node_id,
+                ..Default::default()
+            };
+            Project::from_work(work)
+        };
+
+        assert!(make_project(None).validate().is_ok());
+        assert!(make_project(Some(2)).validate().is_ok());
+        assert!(make_project(Some(u32::MAX - 1024)).validate().is_ok());
+        assert!(make_project(Some(0)).validate().is_err());
+        assert!(make_project(Some(u32::MAX - 1023)).validate().is_err());
+        assert!(make_project(Some(u32::MAX)).validate().is_err());
     }
 }

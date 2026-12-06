@@ -2,6 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::bounds::{
+    CHAPTER_OVERRIDE_LEADING_MAX_PT, CHAPTER_OVERRIDE_LEADING_MIN_PT,
+    CHAPTER_OVERRIDE_TRACKING_MAX_EM, CHAPTER_OVERRIDE_TRACKING_MIN_EM, DROP_CAP_GAP_DEFAULT_MM,
+    DROP_CAP_GAP_MAX_MM, DROP_CAP_GAP_MIN_MM, DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX,
+    DROP_CAP_LINES_MIN, IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN, IMAGE_CONTRAST_MAX,
+    IMAGE_CONTRAST_MIN, IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN, IMAGE_WIDTH_DEFAULT_PCT,
+    IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM,
+    PAGE_ARTWORK_ZOOM_MAX, PAGE_ARTWORK_ZOOM_MIN, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX, TOC_DEPTH_MIN,
+};
 use super::work::{AssetId, AssetStore, Caption, NodeId};
 
 /// Reading / binding progression of physical pages across spreads and signatures.
@@ -117,7 +126,7 @@ fn default_toc_title() -> String {
 }
 
 fn default_toc_depth() -> u8 {
-    1
+    TOC_DEPTH_DEFAULT as u8
 }
 
 impl Default for TocConfig {
@@ -133,7 +142,7 @@ impl Default for TocConfig {
 
 impl TocConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if !(1..=3).contains(&self.depth) {
+        if !(TOC_DEPTH_MIN..=TOC_DEPTH_MAX).contains(&(self.depth as usize)) {
             return Err(format!("toc.depth must be 1, 2, or 3 (got {})", self.depth));
         }
         validate_text_field(&self.title, "toc.title", 200)?;
@@ -248,11 +257,11 @@ impl DropCapStyle {
 }
 
 fn default_drop_cap_lines() -> u8 {
-    3
+    DROP_CAP_LINES_DEFAULT as u8
 }
 
 fn default_drop_cap_gap() -> f64 {
-    2.0
+    DROP_CAP_GAP_DEFAULT_MM
 }
 
 /// Reversible per-chapter typography nudges (e.g. pulling back a 2-line trailing page).
@@ -445,19 +454,25 @@ impl PageArtworkFraming {
     }
 
     pub fn validate(&self, prefix: &str) -> Result<(), String> {
-        if !self.zoom.is_finite() || !(0.25..=3.0).contains(&self.zoom) {
+        if !self.zoom.is_finite()
+            || !(PAGE_ARTWORK_ZOOM_MIN..=PAGE_ARTWORK_ZOOM_MAX).contains(&self.zoom)
+        {
             return Err(format!(
                 "{prefix}.zoom must be between 0.25 and 3.0 (got {})",
                 format_f64_compact(self.zoom)
             ));
         }
-        if !self.offset_x.is_finite() || !(-1.0..=1.0).contains(&self.offset_x) {
+        if !self.offset_x.is_finite()
+            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_x)
+        {
             return Err(format!(
                 "{prefix}.offset_x must be between -1.0 and 1.0 (got {})",
                 format_f64_compact(self.offset_x)
             ));
         }
-        if !self.offset_y.is_finite() || !(-1.0..=1.0).contains(&self.offset_y) {
+        if !self.offset_y.is_finite()
+            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_y)
+        {
             return Err(format!(
                 "{prefix}.offset_y must be between -1.0 and 1.0 (got {})",
                 format_f64_compact(self.offset_y)
@@ -528,7 +543,7 @@ fn default_one_f64() -> f64 {
 }
 
 fn default_width_percent() -> f64 {
-    85.0
+    IMAGE_WIDTH_DEFAULT_PCT
 }
 
 fn default_plate_fit() -> PageArtworkFit {
@@ -661,37 +676,47 @@ impl ImageSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !self.width_percent.is_finite() || !(5.0..=100.0).contains(&self.width_percent) {
+        if !self.width_percent.is_finite()
+            || !(IMAGE_WIDTH_MIN_PCT..=IMAGE_WIDTH_MAX_PCT).contains(&self.width_percent)
+        {
             return Err(format!(
                 "image width_percent must be between 5 and 100 (got {})",
                 format_f64_compact(self.width_percent)
             ));
         }
-        if !self.contrast.is_finite() || !(0.1..=5.0).contains(&self.contrast) {
+        if !self.contrast.is_finite()
+            || !(IMAGE_CONTRAST_MIN..=IMAGE_CONTRAST_MAX).contains(&self.contrast)
+        {
             return Err(format!(
                 "image contrast must be between 0.1 and 5.0 (got {})",
                 format_f64_compact(self.contrast)
             ));
         }
-        if !self.brightness.is_finite() || !(-1.0..=1.0).contains(&self.brightness) {
+        if !self.brightness.is_finite()
+            || !(IMAGE_BRIGHTNESS_MIN..=IMAGE_BRIGHTNESS_MAX).contains(&self.brightness)
+        {
             return Err(format!(
                 "image brightness must be between -1.0 and 1.0 (got {})",
                 format_f64_compact(self.brightness)
             ));
         }
-        if !self.zoom.is_finite() || !(1.0..=3.0).contains(&self.zoom) {
+        if !self.zoom.is_finite() || !(IMAGE_ZOOM_MIN..=IMAGE_ZOOM_MAX).contains(&self.zoom) {
             return Err(format!(
                 "image zoom must be between 1.0 and 3.0 (got {})",
                 format_f64_compact(self.zoom)
             ));
         }
-        if !self.offset_x.is_finite() || !(-1.0..=1.0).contains(&self.offset_x) {
+        if !self.offset_x.is_finite()
+            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_x)
+        {
             return Err(format!(
                 "image offset_x must be between -1.0 and 1.0 (got {})",
                 format_f64_compact(self.offset_x)
             ));
         }
-        if !self.offset_y.is_finite() || !(-1.0..=1.0).contains(&self.offset_y) {
+        if !self.offset_y.is_finite()
+            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_y)
+        {
             return Err(format!(
                 "image offset_y must be between -1.0 and 1.0 (got {})",
                 format_f64_compact(self.offset_y)
@@ -1010,12 +1035,14 @@ impl LayoutSpec {
                 if let Some(f) = font_family {
                     validate_text_field(f, "drop_cap.font_family", 160)?;
                 }
-                if !(2..=5).contains(lines) {
+                if !(DROP_CAP_LINES_MIN..=DROP_CAP_LINES_MAX).contains(&(*lines as usize)) {
                     return Err(format!(
                         "drop_cap.lines must be between 2 and 5 (got {lines})"
                     ));
                 }
-                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                if !gap_mm.is_finite()
+                    || !(DROP_CAP_GAP_MIN_MM..=DROP_CAP_GAP_MAX_MM).contains(gap_mm)
+                {
                     return Err(format!(
                         "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
                         format_f64_compact(*gap_mm)
@@ -1027,12 +1054,14 @@ impl LayoutSpec {
                 lines,
                 gap_mm,
             } => {
-                if !(2..=5).contains(lines) {
+                if !(DROP_CAP_LINES_MIN..=DROP_CAP_LINES_MAX).contains(&(*lines as usize)) {
                     return Err(format!(
                         "drop_cap.lines must be between 2 and 5 (got {lines})"
                     ));
                 }
-                if !gap_mm.is_finite() || !(0.0..=20.0).contains(gap_mm) {
+                if !gap_mm.is_finite()
+                    || !(DROP_CAP_GAP_MIN_MM..=DROP_CAP_GAP_MAX_MM).contains(gap_mm)
+                {
                     return Err(format!(
                         "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
                         format_f64_compact(*gap_mm)
@@ -1051,14 +1080,20 @@ impl LayoutSpec {
             }
         }
         for (nid, ov) in &self.chapter_overrides {
-            if !ov.leading_delta_pt.is_finite() || !(-4.0..=4.0).contains(&ov.leading_delta_pt) {
+            if !ov.leading_delta_pt.is_finite()
+                || !(CHAPTER_OVERRIDE_LEADING_MIN_PT..=CHAPTER_OVERRIDE_LEADING_MAX_PT)
+                    .contains(&ov.leading_delta_pt)
+            {
                 return Err(format!(
                     "chapter_overrides[{}].leading_delta_pt must be between -4 and 4 pt (got {})",
                     nid.0,
                     format_f64_compact(ov.leading_delta_pt)
                 ));
             }
-            if !ov.tracking_em.is_finite() || !(-0.1..=0.2).contains(&ov.tracking_em) {
+            if !ov.tracking_em.is_finite()
+                || !(CHAPTER_OVERRIDE_TRACKING_MIN_EM..=CHAPTER_OVERRIDE_TRACKING_MAX_EM)
+                    .contains(&ov.tracking_em)
+            {
                 return Err(format!(
                     "chapter_overrides[{}].tracking_em must be between -0.1 and 0.2 em (got {})",
                     nid.0,
@@ -1091,7 +1126,7 @@ impl Default for LayoutSpec {
             font_family: "Liberation Serif".to_string(),
             font_size_pt: 10.0,
             leading_pt: 13.5,
-            indent_em: 1.2,
+            indent_em: INDENT_DEFAULT_EM,
             text_direction: TextDirection::Ltr,
             page_direction: PageDirection::Ltr,
             chapter_start: ChapterStart::Recto,

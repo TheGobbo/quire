@@ -51,6 +51,7 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
         source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
         detected_language: None,
         import_warnings: Vec::new(),
+        next_node_id: None,
     };
 
     let ar_proj = Project::from_work(ar_work.clone());

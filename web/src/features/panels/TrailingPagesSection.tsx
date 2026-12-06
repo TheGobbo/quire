@@ -90,7 +90,7 @@ export function TrailingPagesSection({
           label={t('inspector.maxLeading')}
           value={maxLeadingDelta}
           min={0.05}
-          max={3.0}
+          max={1.2}
           step={0.05}
           onChange={onMaxLeadingDeltaChange}
         />
@@ -98,7 +98,7 @@ export function TrailingPagesSection({
           label={t('inspector.maxTracking')}
           value={maxTrackingEm}
           min={0}
-          max={0.05}
+          max={0.025}
           step={0.005}
           onChange={onMaxTrackingEmChange}
         />

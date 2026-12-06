@@ -726,7 +726,150 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
         serde_json::from_str(inspect_res["content"][0]["text"].as_str().unwrap())
             .expect("parse inspect_structure");
     assert_eq!(inspect_body["title"], "Creep & Asset Book");
+    assert!(
+        inspect_body["state_version"].is_u64(),
+        "inspect_structure must expose state_version"
+    );
+    assert!(
+        inspect_body["bounds"]["nudge"]["max_leading_delta_pt"]["max"].is_f64(),
+        "inspect_structure must expose ContractBounds"
+    );
 
     files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
+    let (tmp, host) = temp_mcp_host("wave1a-contracts");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Wave 1A Contract Book"))
+        .unwrap();
+
+    // 1. Inspect structure returns state_version and ContractBounds.
+    let inspect = call(&mut srv, "inspect_structure", json!({}), None);
+    assert_eq!(inspect["isError"], false, "{inspect}");
+    let inspect_body: Value =
+        serde_json::from_str(inspect["content"][0]["text"].as_str().unwrap()).unwrap();
+    let v0 = inspect_body["state_version"].as_u64().unwrap();
+    assert_eq!(
+        inspect_body["bounds"]["nudge"]["max_leading_delta_pt"]["max"],
+        json!(1.2)
+    );
+
+    // 2. Dry-run split preview does not mutate state_version and returns leaf estimates.
+    let split_preview = call(
+        &mut srv,
+        "set_physical_splits",
+        json!({
+            "mode": "auto",
+            "target_pages": 300,
+            "dry_run": true
+        }),
+        None,
+    );
+    assert_eq!(split_preview["isError"], false, "{split_preview}");
+    let split_body: Value =
+        serde_json::from_str(split_preview["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(split_body["state_version"], json!(v0));
+    assert!(split_body["leaves"].is_array());
+
+    // 3. Stale expected_state_version fails with `_meta.quire_error.code == "stale_preview"`.
+    let stale_replace = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "replace",
+            "find": "paragraph",
+            "replace": "passage",
+            "dry_run": false,
+            "expected_state_version": v0 + 99
+        }),
+        None,
+    );
+    let stale_err = assert_structured_error(&stale_replace, "stale replace");
+    assert_eq!(stale_err["code"], "stale_preview", "{stale_err}");
+
+    let stale_smarten = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "smart_typography",
+            "dry_run": false,
+            "expected_state_version": v0 + 99
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&stale_smarten, "stale smarten")["code"],
+        "stale_preview"
+    );
+
+    let stale_split = call(
+        &mut srv,
+        "set_physical_splits",
+        json!({
+            "mode": "auto",
+            "target_pages": 300,
+            "dry_run": false,
+            "expected_state_version": v0 + 99
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&stale_split, "stale split")["code"],
+        "stale_preview"
+    );
+
+    let stale_nudge = call(
+        &mut srv,
+        "nudge_trailing_pages",
+        json!({
+            "volume_id": 1,
+            "dry_run": false,
+            "expected_state_version": v0 + 99
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&stale_nudge, "stale nudge")["code"],
+        "stale_preview"
+    );
+
+    // 4. CI-1: nudge_trailing_pages refuses out-of-range leading delta instead of clamping.
+    let bad_nudge = call(
+        &mut srv,
+        "nudge_trailing_pages",
+        json!({
+            "volume_id": 1,
+            "max_leading_delta_pt": 1.5,
+            "dry_run": true
+        }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&bad_nudge, "out-of-range nudge")["code"],
+        "invalid_input"
+    );
+
+    // 5. Named page selector on preview_chapter renders title_page and end_page SVGs.
+    for kind in ["title_page", "end_page"] {
+        let preview = call(
+            &mut srv,
+            "preview_chapter",
+            json!({ "volume_id": 1, "page_kind": kind }),
+            None,
+        );
+        assert_eq!(preview["isError"], false, "{kind}: {preview}");
+        let body: Value =
+            serde_json::from_str(preview["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            body["svgs"][0].as_str().is_some_and(|s| s.contains("<svg")),
+            "{kind} preview must return SVG: {body}"
+        );
+    }
+
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -22,9 +22,9 @@ use crate::session::{
     ImpositionPatch, NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
     UndoReport, VolumeSettingsView,
 };
-use crate::structure::{PhysicalSplitSpec, VolumeEstimate};
+use crate::structure::{PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate};
 use crate::trace::DiagnosticBundle;
-use crate::typeset::{ChapterPreview, MemoryProfile, PreviewFormat};
+use crate::typeset::{ChapterPreview, MemoryProfile, PreviewFormat, PreviewPageKind};
 
 fn default_tree_limit() -> usize {
     50
@@ -39,11 +39,11 @@ fn default_read_limit() -> usize {
 }
 
 fn default_max_leading_delta_pt() -> f64 {
-    0.5
+    crate::model::bounds::NUDGE_DEFAULT_LEADING_PT
 }
 
 fn default_max_tracking_em() -> f64 {
-    0.01
+    crate::model::bounds::NUDGE_DEFAULT_TRACKING_EM
 }
 
 pub fn default_preview_max_pages() -> usize {
@@ -154,6 +154,9 @@ pub enum SplitMode {
 pub enum PhysicalSplitsCommand {
     Explicit {
         splits: Vec<PhysicalSplitSpec>,
+        subtitle_pattern: Option<String>,
+        dry_run: bool,
+        expected_state_version: Option<u64>,
     },
     Auto {
         node_ids: Option<Vec<NodeId>>,
@@ -161,6 +164,8 @@ pub enum PhysicalSplitsCommand {
         title_prefix: Option<String>,
         subtitle_pattern: Option<String>,
         respect_containers: bool,
+        dry_run: bool,
+        expected_state_version: Option<u64>,
     },
 }
 
@@ -224,11 +229,13 @@ pub enum EditTextCommand {
         replace: String,
         options: ReplaceOptions,
         dry_run: bool,
+        expected_state_version: Option<u64>,
     },
     SmartTypography {
         scope_node_ids: Option<Vec<NodeId>>,
         options: SmartTypographyOptions,
         dry_run: bool,
+        expected_state_version: Option<u64>,
     },
 }
 
@@ -302,13 +309,15 @@ pub struct NudgeTrailingPagesArgs {
     #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
     pub volume_id: u32,
     #[serde(default = "default_max_leading_delta_pt")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 3.0)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 1.2)))]
     pub max_leading_delta_pt: f64,
     #[serde(default = "default_max_tracking_em")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.05)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.025)))]
     pub max_tracking_em: f64,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default)]
+    pub expected_state_version: Option<u64>,
 }
 
 impl Default for NudgeTrailingPagesArgs {
@@ -318,6 +327,7 @@ impl Default for NudgeTrailingPagesArgs {
             max_leading_delta_pt: default_max_leading_delta_pt(),
             max_tracking_em: default_max_tracking_em(),
             dry_run: false,
+            expected_state_version: None,
         }
     }
 }
@@ -343,6 +353,9 @@ pub struct PreviewChapterArgs {
     pub allow_unassigned: bool,
     #[serde(default)]
     pub format: PreviewFormat,
+    /// Optional named special-page selector (`title_page`, `divider_page`, `end_page`).
+    #[serde(default)]
+    pub page_kind: Option<PreviewPageKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,9 +528,15 @@ pub struct SetPhysicalSplitsMcpArgs {
     /// Subtitle template supporting `{n}`, `{total}`, and `{volume}` placeholders (default: `"Book {n}"`).
     #[serde(default)]
     pub subtitle_pattern: Option<String>,
-    /// Keep top-level Part/Volume containers intact when auto-splitting (default: `false`).
+    /// Keep top-level Part/Volume containers intact when auto-splitting (default: `false`; packs whole groups up to `target_pages`).
     #[serde(default)]
     pub respect_containers: Option<bool>,
+    /// Preview split estimates and suggestions without mutating the project (default: `false`).
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+    /// Optional optimistic lock matching `state_version` from a prior dry run (`StalePreview` on mismatch).
+    #[serde(default)]
+    pub expected_state_version: Option<u64>,
 }
 
 impl TryFrom<SetPhysicalSplitsMcpArgs> for PhysicalSplitsCommand {
@@ -537,14 +556,18 @@ impl TryFrom<SetPhysicalSplitsMcpArgs> for PhysicalSplitsCommand {
                     &[
                         ("target_pages", args.target_pages.is_some()),
                         ("title_prefix", args.title_prefix.is_some()),
-                        ("subtitle_pattern", args.subtitle_pattern.is_some()),
                         ("respect_containers", args.respect_containers.is_some()),
                     ],
                 )?;
                 let splits = args.splits.ok_or_else(|| {
                     SessionError::InvalidInput("missing required field 'splits'".into())
                 })?;
-                Ok(Self::Explicit { splits })
+                Ok(Self::Explicit {
+                    splits,
+                    subtitle_pattern: args.subtitle_pattern,
+                    dry_run: args.dry_run.unwrap_or(false),
+                    expected_state_version: args.expected_state_version,
+                })
             }
             SplitMode::Auto => {
                 reject_some("mode 'auto'", &[("splits", args.splits.is_some())])?;
@@ -554,6 +577,8 @@ impl TryFrom<SetPhysicalSplitsMcpArgs> for PhysicalSplitsCommand {
                     title_prefix: args.title_prefix,
                     subtitle_pattern: args.subtitle_pattern,
                     respect_containers: args.respect_containers.unwrap_or(false),
+                    dry_run: args.dry_run.unwrap_or(false),
+                    expected_state_version: args.expected_state_version,
                 })
             }
         }
@@ -606,6 +631,9 @@ pub struct EditTextMcpArgs {
     /// Preview `replace` or `smart_typography` diffs without modifying text (default: `false`).
     #[serde(default)]
     pub dry_run: Option<bool>,
+    /// Optional optimistic lock matching `state_version` from a prior dry run (`StalePreview` on mismatch).
+    #[serde(default)]
+    pub expected_state_version: Option<u64>,
 }
 
 impl TryFrom<EditTextMcpArgs> for EditTextCommand {
@@ -627,6 +655,10 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
                         ("dry_run", args.dry_run.is_some()),
+                        (
+                            "expected_state_version",
+                            args.expected_state_version.is_some(),
+                        ),
                     ],
                 )?;
                 let node_id = args.node_id.ok_or_else(|| {
@@ -672,6 +704,10 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
                         ("dry_run", args.dry_run.is_some()),
+                        (
+                            "expected_state_version",
+                            args.expected_state_version.is_some(),
+                        ),
                     ],
                 )?;
                 let node_id = args.node_id.ok_or_else(|| {
@@ -704,6 +740,10 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         ("rules", args.rules.is_some()),
                         ("samples", args.samples.is_some()),
                         ("dry_run", args.dry_run.is_some()),
+                        (
+                            "expected_state_version",
+                            args.expected_state_version.is_some(),
+                        ),
                     ],
                 )?;
                 let node_id = args.node_id.ok_or_else(|| {
@@ -747,6 +787,7 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         samples: args.samples.unwrap_or_default(),
                     },
                     dry_run: args.dry_run.unwrap_or(false),
+                    expected_state_version: args.expected_state_version,
                 })
             }
             EditTextAction::SmartTypography => {
@@ -773,6 +814,7 @@ impl TryFrom<EditTextMcpArgs> for EditTextCommand {
                         samples: args.samples.unwrap_or_default(),
                     },
                     dry_run: args.dry_run.unwrap_or(false),
+                    expected_state_version: args.expected_state_version,
                 })
             }
         }
@@ -829,7 +871,7 @@ pub enum CoreCommand {
 
 /// Typed result payload returned by `QuireSession::execute`.
 pub enum CoreOutput {
-    Structure(StructureReport),
+    Structure(Box<StructureReport>),
     VolumeSettings(Box<VolumeSettingsView>),
     LiteraryGrouped {
         created_node_id: NodeId,
@@ -842,6 +884,7 @@ pub enum CoreOutput {
         node_id: NodeId,
     },
     PhysicalSplits(Vec<VolumeEstimate>),
+    PhysicalSplitsPreview(Box<SplitPreviewReport>),
     ToggleExcluded(ToggleExcludeReport),
     Chapter(ChapterView),
     BlockEdited(EditBlockResult),
@@ -898,9 +941,9 @@ impl QuireSession {
     /// a strongly typed `CoreOutput`.
     pub fn execute(&mut self, cmd: CoreCommand) -> Result<CoreOutput, SessionError> {
         match cmd {
-            CoreCommand::InspectStructure(args) => Ok(CoreOutput::Structure(
+            CoreCommand::InspectStructure(args) => Ok(CoreOutput::Structure(Box::new(
                 self.inspect_structure(args.tree_offset, args.tree_limit)?,
-            )),
+            ))),
             CoreCommand::GetVolumeSettings(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::VolumeSettings(Box::new(
@@ -933,22 +976,63 @@ impl QuireSession {
                 }
             },
             CoreCommand::SetPhysicalSplits(sub) => match sub {
-                PhysicalSplitsCommand::Explicit { splits } => Ok(CoreOutput::PhysicalSplits(
-                    self.set_physical_splits(splits)?,
-                )),
+                PhysicalSplitsCommand::Explicit {
+                    splits,
+                    subtitle_pattern,
+                    dry_run,
+                    expected_state_version,
+                } => {
+                    if dry_run {
+                        Ok(CoreOutput::PhysicalSplitsPreview(Box::new(
+                            self.preview_physical_splits_with_version(
+                                splits,
+                                subtitle_pattern.as_deref(),
+                                expected_state_version,
+                            )?,
+                        )))
+                    } else {
+                        Ok(CoreOutput::PhysicalSplits(
+                            self.set_physical_splits_with_options(
+                                splits,
+                                subtitle_pattern.as_deref(),
+                                expected_state_version,
+                            )?,
+                        ))
+                    }
+                }
                 PhysicalSplitsCommand::Auto {
                     node_ids,
                     target_pages,
                     title_prefix,
                     subtitle_pattern,
                     respect_containers,
-                } => Ok(CoreOutput::PhysicalSplits(self.auto_split_volumes(
-                    node_ids,
-                    target_pages,
-                    title_prefix.as_deref(),
-                    subtitle_pattern.as_deref(),
-                    respect_containers,
-                )?)),
+                    dry_run,
+                    expected_state_version,
+                } => {
+                    if dry_run {
+                        Ok(CoreOutput::PhysicalSplitsPreview(Box::new(
+                            self.preview_auto_splits_with_version(
+                                node_ids,
+                                target_pages,
+                                title_prefix.as_deref(),
+                                subtitle_pattern.as_deref(),
+                                respect_containers,
+                                expected_state_version,
+                            )?,
+                        )))
+                    } else {
+                        Ok(CoreOutput::PhysicalSplits(
+                            self.auto_split_volumes_with_version(
+                                node_ids,
+                                target_pages,
+                                title_prefix.as_deref(),
+                                subtitle_pattern.as_deref(),
+                                respect_containers,
+                                expected_state_version,
+                            )?,
+                        ))
+                    }
+                }
             },
             CoreCommand::ToggleNodeExcluded(args) => {
                 let excluded = self.toggle_node_excluded(args.node_id)?;
@@ -1000,19 +1084,27 @@ impl QuireSession {
                     replace,
                     options,
                     dry_run,
-                } => Ok(CoreOutput::TextReplaced(self.replace_text_with(
+                    expected_state_version,
+                } => Ok(CoreOutput::TextReplaced(self.replace_text_with_version(
                     scope_node_ids.as_deref(),
                     &find,
                     &replace,
                     &options,
                     dry_run,
+                    expected_state_version,
                 )?)),
                 EditTextCommand::SmartTypography {
                     scope_node_ids,
                     options,
                     dry_run,
+                    expected_state_version,
                 } => Ok(CoreOutput::SmartTypography(
-                    self.apply_smart_typography_with(scope_node_ids.as_deref(), dry_run, &options)?,
+                    self.apply_smart_typography_with_version(
+                        scope_node_ids.as_deref(),
+                        dry_run,
+                        &options,
+                        expected_state_version,
+                    )?,
                 )),
             },
             CoreCommand::Undo => Ok(CoreOutput::Undone(self.undo()?)),
@@ -1062,23 +1154,27 @@ impl QuireSession {
             }
             CoreCommand::NudgeTrailingPages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                Ok(CoreOutput::Nudged(self.nudge_trailing_pages(
+                Ok(CoreOutput::Nudged(self.nudge_trailing_pages_with_version(
                     vid,
                     args.max_leading_delta_pt,
                     args.max_tracking_em,
                     args.dry_run,
+                    args.expected_state_version,
                 )?))
             }
             CoreCommand::PreviewChapter(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
-                Ok(CoreOutput::ChapterPreview(self.preview_chapter_window(
-                    vid,
-                    args.node_id,
-                    args.max_pages,
-                    args.page_offset,
-                    args.allow_unassigned,
-                    args.format,
-                )?))
+                Ok(CoreOutput::ChapterPreview(
+                    self.preview_chapter_with_page_kind(
+                        vid,
+                        args.node_id,
+                        args.max_pages,
+                        args.page_offset,
+                        args.allow_unassigned,
+                        args.format,
+                        args.page_kind,
+                    )?,
+                ))
             }
             CoreCommand::CompileBook(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;

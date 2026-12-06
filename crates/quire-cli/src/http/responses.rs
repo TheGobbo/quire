@@ -34,7 +34,11 @@ pub(super) fn write_session_error(
     {
         obj.insert("oversize".into(), json!(oversize));
     }
-    write_json(stream, "400 Bad Request", &payload, session_id, cors_origin)
+    let status = match se.code {
+        quire_core::error::ErrorCode::StalePreview => "409 Conflict",
+        _ => "400 Bad Request",
+    };
+    write_json(stream, status, &payload, session_id, cors_origin)
 }
 
 pub(super) fn write_json(

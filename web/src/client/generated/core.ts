@@ -13,6 +13,26 @@ export type PdfSourceInfo = { page_count: number, page_width_mm: number, page_he
 
 export type NodeKind = "front_matter" | "part" | "volume" | "book" | "chapter" | "back_matter";
 
+export type NumericBound = { min: number, max: number, default: number, };
+
+export type IntBound = { min: number, max: number, default: number, };
+
+export type LayoutBounds = { trim_width_mm: NumericBound, trim_height_mm: NumericBound, margin_inner_mm: NumericBound, margin_outer_mm: NumericBound, margin_top_mm: NumericBound, margin_bottom_mm: NumericBound, font_size_pt: NumericBound, leading_pt: NumericBound, indent_em: NumericBound, chapter_top_space_mm: NumericBound, chapter_break_space_mm: NumericBound, scene_break_height_mm: NumericBound, drop_cap_lines: IntBound, drop_cap_gap_mm: NumericBound, toc_depth: IntBound, };
+
+export type NudgeBounds = { max_leading_delta_pt: NumericBound, max_tracking_em: NumericBound, };
+
+export type ChapterOverrideBounds = { leading_delta_pt: NumericBound, tracking_em: NumericBound, };
+
+export type ImageBounds = { width_percent: NumericBound, zoom: NumericBound, offset_x: NumericBound, offset_y: NumericBound, contrast: NumericBound, brightness: NumericBound, max_caption_chars: number, max_asset_bytes: number, };
+
+export type PageArtworkBounds = { zoom: NumericBound, cover_zoom_min: number, offset_x: NumericBound, offset_y: NumericBound, };
+
+export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, sewing_stations: IntBound, sewing_margin_mm: NumericBound, sewing_tape_width_mm: NumericBound, };
+
+export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, split_target_pages: IntBound, imposition: ImpositionBounds, };
+
+export type TitlePageLines = { title: string, subtitle?: string | null, author?: string | null, };
+
 export type PageDirection = "ltr" | "rtl";
 
 export type TextDirection = "ltr" | "rtl";
@@ -525,7 +545,31 @@ estimated_pages: number, estimated_spine_mm: number,
  * Pre-compile signature estimate from `estimated_pages` and this volume's imposition settings
  * so binders can inspect signature count and blank padding before running a full compile.
  */
-estimated_signature_plan: SignaturePlan, warnings?: Array<string>, };
+estimated_signature_plan: SignaturePlan, warnings?: Array<string>, 
+/**
+ * Machine-readable counterpart to `warnings` (`SP-8`).
+ */
+structured_warnings?: Array<StructuredWarning>, };
+
+export type LeafSplitEstimate = { node_id: NodeId, 
+/**
+ * Partition-independent estimated pages for proportional bar widths (`SP-2`).
+ */
+weight_pages: number, 
+/**
+ * Estimated pages this leaf occupies inside its draft physical book (`0` if unassigned).
+ */
+pages: number, 
+/**
+ * Outermost literary container ID (`SP-6`), keyed by `NodeId` rather than title.
+ */
+group_id?: NodeId | null, group_title?: string | null, };
+
+export type SplitSuggestionVolume = { first_node: NodeId, node_ids: Array<NodeId>, estimated_pages: number, title: string, subtitle?: string | null, };
+
+export type SplitSuggestion = { target_pages: number, respect_containers: boolean, volumes: Array<SplitSuggestionVolume>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
+
+export type SplitPreviewReport = { dry_run: boolean, state_version: number, volumes: Array<VolumeEstimate>, leaves: Array<LeafSplitEstimate>, unassigned_node_ids?: Array<NodeId>, bounds: ContractBounds, suggestion?: SplitSuggestion | null, };
 
 export type TocPreviewEntry = { node_id: NodeId, title: string, 
 /**
@@ -539,9 +583,21 @@ page: number, is_divider: boolean, exact: boolean, };
 
 export type BoilerplateCandidate = { node_id: NodeId, title: string, kind: NodeKind, word_count: number, reason: string, };
 
-export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, word_count: number, block_count: number, children: Array<NodeSummary>, };
+export type NodeSummary = { id: NodeId, kind: NodeKind, title: string, word_count: number, block_count: number, 
+/**
+ * Uppercased opening drop-cap letter of this node's first eligible paragraph (`CI-6`).
+ */
+opening_letter?: string | null, children: Array<NodeSummary>, };
 
-export type StructureReport = { quire_version: string, source_kind: SourceKind, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, };
+export type StructureReport = { quire_version: string, source_kind: SourceKind, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, 
+/**
+ * Monotonic session state version at the time this structure report was built.
+ */
+state_version: number, 
+/**
+ * Authoritative numeric validation ranges and defaults (`ContractBounds`).
+ */
+bounds: ContractBounds, };
 
 export type TextAlign = "left" | "center" | "right";
 
@@ -603,7 +659,11 @@ by_node: Array<NodeMatchCount>,
 /**
  * Changed items (titles and blocks) the sample window selects from.
  */
-samples_total: number, samples: Array<TypographyDiffSample>, };
+samples_total: number, samples: Array<TypographyDiffSample>, 
+/**
+ * Monotonic session state version at the time this report was produced.
+ */
+state_version: number, };
 
 export type NodeTypographyCount = { node_id: NodeId, 
 /**
@@ -631,7 +691,11 @@ by_node: Array<NodeTypographyCount>,
 /**
  * Changed items (titles and blocks) the sample window selects from.
  */
-samples_total: number, samples: Array<TypographyDiffSample>, };
+samples_total: number, samples: Array<TypographyDiffSample>, 
+/**
+ * Monotonic session state version at the time this report was produced.
+ */
+state_version: number, };
 
 export type UndoReport = { reverted_action: string, remaining_undo_depth: number, redo_depth: number, };
 
@@ -640,6 +704,12 @@ export type RedoReport = { reapplied_action: string, undo_depth: number, remaini
 export type DpiSeverity = "ok" | "low" | "critical";
 
 export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "scene_break" | "drop_cap";
+
+export type ImageHeldBy = "none" | "natural_dpi" | "page_height" | "minimum_size";
+
+export type ImageDpiMark = { dpi: number, width_pct?: number | null, zoom?: number | null, severity_below: DpiSeverity, is_cap: boolean, };
+
+export type ImageLimits = { dpi_marks: Array<ImageDpiMark>, column_width_mm: number, width_pct_page_height?: number | null, width_pct_minimum?: number | null, min_width_mm: number, held_by: ImageHeldBy, visible_px?: number | null, };
 
 export type ImageDiagnostic = { role: ImageRole, 
 /**
@@ -659,7 +729,21 @@ source_caption?: string | null, effective_dpi?: number | null,
  * Printed width as a percentage of the body column for inline raster illustrations, after
  * the natural-size cap and the page-height budget. Below `width_percent` when either applies.
  */
-effective_width_percent?: number | null, severity: DpiSeverity, note?: string | null, };
+effective_width_percent?: number | null, severity: DpiSeverity, note?: string | null, 
+/**
+ * Export filename written by `"Download all"` (`export_book_assets_zip`), populated by
+ * `inspect_images` for book illustrations (`IL-R3`).
+ */
+export_name?: string | null, 
+/**
+ * First 1-based page where this image prints, populated in compiled diagnostics (`CI-3`).
+ */
+page?: number | null, 
+/**
+ * DPI limit marks and column/page-height geometry ceilings (`IL-R1`), populated for
+ * book illustrations.
+ */
+limits?: ImageLimits | null, };
 
 export type TocPatch = { enabled?: boolean, 
 /**
@@ -924,11 +1008,27 @@ artwork_diagnostics?: Array<ImageDiagnostic>,
  * exact once the volume is compiled, estimated before. Listed whether or not the TOC is
  * enabled. Empty for PDF projects.
  */
-toc_preview?: Array<TocPreviewEntry>, };
+toc_preview?: Array<TocPreviewEntry>, 
+/**
+ * Authoritative numeric validation ranges and defaults (`ContractBounds`).
+ */
+bounds: ContractBounds, 
+/**
+ * Effective vertical gap (mm) emitted between same-page chapters after applying the core floor (`BO-C2`).
+ */
+effective_chapter_break_space_mm: number, 
+/**
+ * Resolved title, subtitle, and author lines printed on the generated title page (`BO-C2`).
+ */
+title_page_lines?: TitlePageLines | null, };
 
 export type NudgeAction = { node_id: NodeId, title: string, before_trailing_lines: number, leading_delta_pt: number, tracking_em: number, resolved: boolean, };
 
-export type NudgeReport = { dry_run: boolean, volume_id: number, before_pages: number, after_pages: number, before_short_trailing: number, after_short_trailing: number, before_sheets: number, after_sheets: number, actions: Array<NudgeAction>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
+export type NudgeReport = { dry_run: boolean, volume_id: number, before_pages: number, after_pages: number, before_short_trailing: number, after_short_trailing: number, before_sheets: number, after_sheets: number, actions: Array<NudgeAction>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
+/**
+ * Monotonic session state version at the time this report was produced.
+ */
+state_version: number, };
 
 export type ChapterMetrics = { node_id: NodeId, title: string, start_page: number, end_page: number, page_span: number, 
 /**
@@ -938,13 +1038,25 @@ trailing_lines: number,
 /**
  * Fraction of body text height filled on this chapter's final page (0.0..=1.0).
  */
-trailing_fill_ratio: number, };
+trailing_fill_ratio: number, 
+/**
+ * Uppercased opening drop-cap letter of this chapter's first eligible paragraph (`CI-6`).
+ */
+opening_letter?: string | null, };
 
 export type ShortTrailingPage = { node_id: NodeId, title: string, page: number, trailing_lines: number, trailing_fill_ratio: number, };
 
 export type BreakIssueKind = "widow" | "orphan";
 
-export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, };
+export type WidowOrphanIssue = { page: number, kind: BreakIssueKind, snippet: string, 
+/**
+ * Chapter node owning this page (`CI-4`).
+ */
+node_id?: NodeId | null, 
+/**
+ * Block index inside `node_id` matching the stranded line (`CI-4`).
+ */
+block_index?: number | null, };
 
 export type SpecialPageKind = "title_page" | "divider_page" | "end_page";
 
@@ -958,11 +1070,11 @@ export type PageRangeErrorKind = "out_of_bounds" | "too_many_pages" | "invalid";
 
 export type SystemFontSkipReason = "restricted_license" | "too_large";
 
-export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "drop_cap_cursive_skipped" } | { "kind": "font_missing_style_face", font_family: string, italic: boolean, } | { "kind": "unreadable_layout_asset", role: ImageRole, asset_id: string, letter?: string | null, } | { "kind": "creep_excessive", creep_mm: number, margin_inner_mm: number, } | { "kind": "page_range_duplicates", duplicate_count: number, sample_pages: Array<number>, } | { "kind": "page_range_invalid", reason: PageRangeErrorKind, limit?: number | null, } | { "kind": "custom_signatures_short", requested_sheets: number, needed_sheets: number, } | { "kind": "custom_signatures_extra", requested_sheets: number, extra_sheets: number, extra_blank_pages: number, needed_sheets: number, } | { "kind": "leading_blanks_verso_start", leading_blank_pages: number, } | { "kind": "sheet_orientation_mismatch", format: ImpositionFormat, sheet_w_mm: number, sheet_h_mm: number, page_w_mm: number, page_h_mm: number, } | { "kind": "spine_thick", spine_mm: number, limit_mm: number, is_pdf: boolean, } | { "kind": "collation_marks_dense", signatures: number, threshold: number, } | { "kind": "vertical_writing_fallback", right_bound: boolean, } | { "kind": "static_index_pages", node_id: number, title: string, } | { "kind": "line_overflow", page: number, overflow_mm: number, clipped: boolean, side: OverflowSide, snippet: string, } | { "kind": "line_overflow_summary", additional_pages: number, } | { "kind": "source_pdf_damaged", page?: number | null, missing_pages?: number | null, } | { "kind": "source_pdf_unflattened_annotations", page: number, count: number, } | { "kind": "source_pdf_undecodable_streams", page: number, count: number, } | { "kind": "mixed_page_sizes", min_w_mm: number, max_w_mm: number, min_h_mm: number, max_h_mm: number, } | { "kind": "dropped_content", detail: string, } | { "kind": "epub_drm_detected" } | { "kind": "epub_duplicate_archive_entry", entry: string, } | { "kind": "epub_legacy_encoding", path: string, } | { "kind": "epub_duplicate_spine_item", idref: string, } | { "kind": "epub_missing_spine_file", path: string, } | { "kind": "epub_language_mismatch", opf_lang: string, xhtml_lang: string, } | { "kind": "epub_rtl_direction_conflict" } | { "kind": "epub_title_truncated", original_len: number, max_len: number, } | { "kind": "epub_unrecognized_direction", value: string, } | { "kind": "epub_unrecognized_writing_mode", value: string, } | { "kind": "epub_malformed_data_image", path: string, } | { "kind": "epub_remote_image_omitted", path: string, url: string, } | { "kind": "epub_missing_image", path: string, image_path: string, } | { "kind": "epub_remote_spine_item_omitted", idref: string, url: string, } | { "kind": "epub_complex_css_budget_reached", path: string, } | { "kind": "epub_css_rule_limit_reached", path: string, } | { "kind": "epub_warnings_omitted", count: number, } | { "kind": "book_rtl_direction_mismatch", lang: string, volume_id: number, } | { "kind": "book_rtl_text_direction_mismatch", lang: string, } | { "kind": "body_script_direction_mismatch", rtl_text: boolean, rtl_letters: number, ltr_letters: number, } | { "kind": "text_page_direction_mismatch", rtl_text: boolean, } | { "kind": "book_cjk_default_ltr", lang: string, } | { "kind": "plate_caption_long", asset_id: string, } | { "kind": "unreadable_image", asset_id: string, chapter_title: string, } | { "kind": "svg_ignores_raster_settings", asset_id: string, } | { "kind": "unassigned_chapters", count: number, } | { "kind": "nudge_same_page_skipped", before_count: number, after_count: number, } | { "kind": "system_font_not_embedded", family: string, reason: SystemFontSkipReason, };
+export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "drop_cap_cursive_skipped" } | { "kind": "font_missing_style_face", font_family: string, italic: boolean, } | { "kind": "unreadable_layout_asset", role: ImageRole, asset_id: string, letter?: string | null, } | { "kind": "creep_excessive", creep_mm: number, margin_inner_mm: number, } | { "kind": "page_range_duplicates", duplicate_count: number, sample_pages: Array<number>, } | { "kind": "page_range_invalid", reason: PageRangeErrorKind, limit?: number | null, } | { "kind": "custom_signatures_short", requested_sheets: number, needed_sheets: number, } | { "kind": "custom_signatures_extra", requested_sheets: number, extra_sheets: number, extra_blank_pages: number, needed_sheets: number, } | { "kind": "leading_blanks_verso_start", leading_blank_pages: number, } | { "kind": "sheet_orientation_mismatch", format: ImpositionFormat, sheet_w_mm: number, sheet_h_mm: number, page_w_mm: number, page_h_mm: number, } | { "kind": "spine_thick", spine_mm: number, limit_mm: number, is_pdf: boolean, } | { "kind": "collation_marks_dense", signatures: number, threshold: number, } | { "kind": "vertical_writing_fallback", right_bound: boolean, } | { "kind": "static_index_pages", node_id: number, title: string, } | { "kind": "line_overflow", page: number, overflow_mm: number, clipped: boolean, side: OverflowSide, snippet: string, } | { "kind": "line_overflow_summary", additional_pages: number, } | { "kind": "source_pdf_damaged", page?: number | null, missing_pages?: number | null, } | { "kind": "source_pdf_unflattened_annotations", page: number, count: number, } | { "kind": "source_pdf_undecodable_streams", page: number, count: number, } | { "kind": "mixed_page_sizes", min_w_mm: number, max_w_mm: number, min_h_mm: number, max_h_mm: number, } | { "kind": "dropped_content", detail: string, } | { "kind": "epub_drm_detected" } | { "kind": "epub_duplicate_archive_entry", entry: string, } | { "kind": "epub_legacy_encoding", path: string, } | { "kind": "epub_duplicate_spine_item", idref: string, } | { "kind": "epub_missing_spine_file", path: string, } | { "kind": "epub_language_mismatch", opf_lang: string, xhtml_lang: string, } | { "kind": "epub_rtl_direction_conflict" } | { "kind": "epub_title_truncated", original_len: number, max_len: number, } | { "kind": "epub_unrecognized_direction", value: string, } | { "kind": "epub_unrecognized_writing_mode", value: string, } | { "kind": "epub_malformed_data_image", path: string, } | { "kind": "epub_remote_image_omitted", path: string, url: string, } | { "kind": "epub_missing_image", path: string, image_path: string, } | { "kind": "epub_remote_spine_item_omitted", idref: string, url: string, } | { "kind": "epub_complex_css_budget_reached", path: string, } | { "kind": "epub_css_rule_limit_reached", path: string, } | { "kind": "epub_warnings_omitted", count: number, } | { "kind": "book_rtl_direction_mismatch", lang: string, volume_id: number, } | { "kind": "book_rtl_text_direction_mismatch", lang: string, } | { "kind": "body_script_direction_mismatch", rtl_text: boolean, rtl_letters: number, ltr_letters: number, } | { "kind": "text_page_direction_mismatch", rtl_text: boolean, } | { "kind": "book_cjk_default_ltr", lang: string, } | { "kind": "plate_caption_long", asset_id: string, } | { "kind": "unreadable_image", asset_id: string, chapter_title: string, } | { "kind": "svg_ignores_raster_settings", asset_id: string, } | { "kind": "unassigned_chapters", count: number, } | { "kind": "nudge_same_page_skipped", before_count: number, after_count: number, } | { "kind": "system_font_not_embedded", family: string, reason: SystemFontSkipReason, } | { "kind": "split_container_exceeded", container_title: string, estimated_pages: number, target_pages: number, volume_count: number, } | { "kind": "split_volume_overshoot", volume_id: number, estimated_pages: number, target_pages: number, } | { "kind": "split_compile_limit_exceeded", volume_id: number, estimated_pages: number, words: number, max_pages: number, max_words: number, };
 
 export type StructuredWarning = { code: WarningCode, message: string, detail?: WarningDetail | null, };
 
-export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
+export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
 
 export type OversizeErrorDetails = { volume_id: number, words: number, estimated_pages: number, max_words: number, max_pages: number, };
 
@@ -1001,6 +1113,8 @@ structured_warnings?: Array<StructuredWarning>, };
 export type MemoryProfile = "low_memory" | "balanced" | "fast";
 
 export type PreviewFormat = "svg" | "pdf";
+
+export type PreviewPageKind = "title_page" | "divider_page" | "end_page";
 
 export type ChapterPreview = { node_id: NodeId, title: string, format: PreviewFormat, 
 /**

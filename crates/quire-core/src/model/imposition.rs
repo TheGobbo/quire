@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use super::bounds::{
+    SEWING_MARGIN_MAX_MM, SEWING_MARGIN_MIN_MM, SEWING_STATIONS_MIN, SEWING_TAPE_MAX_MM,
+    SEWING_TAPE_MIN_MM, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM, SHEETS_PER_SIG_MIN,
+};
 use super::layout::{PageDirection, format_f64_compact};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
@@ -262,19 +266,23 @@ impl Default for SewingMarksSpec {
 
 impl SewingMarksSpec {
     pub fn validate(&self) -> Result<(), String> {
-        if !(2..=MAX_SEWING_STATIONS).contains(&self.stations) {
+        if !(SEWING_STATIONS_MIN..=MAX_SEWING_STATIONS).contains(&self.stations) {
             return Err(format!(
                 "sewing_marks.stations must be between 2 and {MAX_SEWING_STATIONS} (got {})",
                 self.stations
             ));
         }
-        if !self.margin_mm.is_finite() || !(2.0..=60.0).contains(&self.margin_mm) {
+        if !self.margin_mm.is_finite()
+            || !(SEWING_MARGIN_MIN_MM..=SEWING_MARGIN_MAX_MM).contains(&self.margin_mm)
+        {
             return Err(format!(
                 "sewing_marks.margin_mm must be between 2 and 60 mm (got {})",
                 format_f64_compact(self.margin_mm)
             ));
         }
-        if !self.tape_width_mm.is_finite() || !(0.0..=25.0).contains(&self.tape_width_mm) {
+        if !self.tape_width_mm.is_finite()
+            || !(SEWING_TAPE_MIN_MM..=SEWING_TAPE_MAX_MM).contains(&self.tape_width_mm)
+        {
             return Err(format!(
                 "sewing_marks.tape_width_mm must be between 0 and 25 mm (got {})",
                 format_f64_compact(self.tape_width_mm)
@@ -507,7 +515,7 @@ impl ImpositionSpec {
                 format_f64_compact(self.sheet_height_mm)
             ));
         }
-        if self.sheets_per_signature == 0 || self.sheets_per_signature > MAX_SHEETS_PER_SIGNATURE {
+        if !(SHEETS_PER_SIG_MIN..=MAX_SHEETS_PER_SIGNATURE).contains(&self.sheets_per_signature) {
             return Err(format!(
                 "sheets_per_signature must be between 1 and {MAX_SHEETS_PER_SIGNATURE} (got {})",
                 self.sheets_per_signature
@@ -521,7 +529,7 @@ impl ImpositionSpec {
                 ));
             }
             for (idx, &sheets) in custom.iter().enumerate() {
-                if sheets == 0 || sheets > MAX_SHEETS_PER_SIGNATURE {
+                if !(SHEETS_PER_SIG_MIN..=MAX_SHEETS_PER_SIGNATURE).contains(&sheets) {
                     return Err(format!(
                         "custom_signatures[{idx}] must be between 1 and {MAX_SHEETS_PER_SIGNATURE} (got {sheets})"
                     ));
@@ -592,8 +600,8 @@ impl ImpositionSpec {
 impl Default for ImpositionSpec {
     fn default() -> Self {
         Self {
-            sheet_width_mm: 297.0,
-            sheet_height_mm: 210.0,
+            sheet_width_mm: SHEET_WIDTH_DEFAULT_MM,
+            sheet_height_mm: SHEET_HEIGHT_DEFAULT_MM,
             format: ImpositionFormat::Folio,
             sheets_per_signature: 4,
             balance_signatures: true,

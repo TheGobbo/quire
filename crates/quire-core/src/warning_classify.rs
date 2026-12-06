@@ -288,6 +288,24 @@ pub enum WarningDetail {
         family: String,
         reason: SystemFontSkipReason,
     },
+    SplitContainerExceeded {
+        container_title: String,
+        estimated_pages: usize,
+        target_pages: usize,
+        volume_count: usize,
+    },
+    SplitVolumeOvershoot {
+        volume_id: u32,
+        estimated_pages: usize,
+        target_pages: usize,
+    },
+    SplitCompileLimitExceeded {
+        volume_id: u32,
+        estimated_pages: usize,
+        words: usize,
+        max_pages: usize,
+        max_words: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -959,6 +977,66 @@ impl StructuredWarning {
             code: WarningCode::General,
             message,
             detail: Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
+        }
+    }
+
+    pub(crate) fn split_container_exceeded(
+        container_title: String,
+        estimated_pages: usize,
+        target_pages: usize,
+        volume_count: usize,
+    ) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "respect_containers: container '{container_title}' (~{estimated_pages} est. pages) exceeded target_pages ({target_pages}) and was split across {volume_count} physical volumes"
+            ),
+            detail: Some(WarningDetail::SplitContainerExceeded {
+                container_title,
+                estimated_pages,
+                target_pages,
+                volume_count,
+            }),
+        }
+    }
+
+    pub(crate) fn split_volume_overshoot(
+        volume_id: u32,
+        estimated_pages: usize,
+        target_pages: usize,
+    ) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "volume {volume_id} estimated size ({estimated_pages} pages) exceeds target_pages ({target_pages}) by more than 35% (large chapter or container boundary)"
+            ),
+            detail: Some(WarningDetail::SplitVolumeOvershoot {
+                volume_id,
+                estimated_pages,
+                target_pages,
+            }),
+        }
+    }
+
+    pub(crate) fn split_compile_limit_exceeded(
+        volume_id: u32,
+        estimated_pages: usize,
+        words: usize,
+        max_pages: usize,
+        max_words: usize,
+    ) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "volume {volume_id} estimated size ({words} words, ~{estimated_pages} est. pages) exceeds the active compile limit ({max_words} words / {max_pages} pages)"
+            ),
+            detail: Some(WarningDetail::SplitCompileLimitExceeded {
+                volume_id,
+                estimated_pages,
+                words,
+                max_pages,
+                max_words,
+            }),
         }
     }
 }

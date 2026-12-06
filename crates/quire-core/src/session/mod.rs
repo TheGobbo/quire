@@ -96,6 +96,7 @@ pub struct QuireSession {
     compiled_cache: BTreeMap<u32, CompiledBook>,
     state_version: u64,
     nudge_cache: Option<CachedNudgePreview>,
+    leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
     /// `Some(0)` = unlimited at user's own risk, `Some(n)` = cap at `n` estimated pages).
@@ -117,6 +118,7 @@ impl Drop for QuireSession {
             !self.compiled_cache.is_empty() || self.nudge_cache.is_some() || self.project.is_some();
         self.compiled_cache.clear();
         self.nudge_cache = None;
+        self.leaf_estimate_cache = None;
         if had_state {
             evict_typst_cache();
         }
@@ -135,6 +137,7 @@ impl QuireSession {
             compiled_cache: BTreeMap::new(),
             state_version: 0,
             nudge_cache: None,
+            leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
@@ -143,8 +146,56 @@ impl QuireSession {
         }
     }
 
+    pub fn state_version(&self) -> u64 {
+        self.state_version
+    }
+
+    pub(super) fn check_expected_state_version(
+        &self,
+        expected: Option<u64>,
+    ) -> Result<(), SessionError> {
+        if let Some(exp) = expected
+            && exp != self.state_version
+        {
+            return Err(SessionError::StalePreview {
+                expected: exp,
+                actual: self.state_version,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_leaf_estimate_table(
+        &mut self,
+    ) -> Result<&crate::structure::LeafEstimateTable, SessionError> {
+        let ver = self.state_version;
+        let cache_hit = self
+            .leaf_estimate_cache
+            .as_ref()
+            .is_some_and(|(cached_ver, _)| *cached_ver == ver);
+        if !cache_hit {
+            let project = self.project()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("set_physical_splits"))?;
+            let layout = project
+                .volumes
+                .first()
+                .map(|v| v.layout.clone())
+                .unwrap_or_default();
+            let table = crate::structure::LeafEstimateTable::build(work, &layout);
+            self.leaf_estimate_cache = Some((ver, table));
+        }
+        Ok(&self
+            .leaf_estimate_cache
+            .as_ref()
+            .expect("populated leaf_estimate_cache")
+            .1)
+    }
+
     pub(super) fn bump_state_version(&mut self) {
         self.state_version = self.state_version.wrapping_add(1);
+        self.leaf_estimate_cache = None;
     }
 
     pub(super) fn invalidate_nudge_volume(&mut self, volume_id: u32) {
@@ -1063,6 +1114,7 @@ fn summarize_node(node: &LiteraryNode) -> NodeSummary {
         title: node.title.clone(),
         word_count: node.word_count(),
         block_count: node.blocks.len(),
+        opening_letter: crate::typeset::chapter_opening_letter(node),
         children: node.children.iter().map(summarize_node).collect(),
     }
 }

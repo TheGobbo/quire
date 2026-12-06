@@ -604,6 +604,93 @@ fn boilerplate_detection_preserves_editorial_matter_and_plates() {
 }
 
 #[test]
+fn short_intentional_front_matter_preserved_and_plain_newlines_rejected() {
+    use quire_core::edit::{TextFormat, edit_block_text, edit_block_text_with};
+
+    let mut work = Work {
+        metadata: WorkMetadata {
+            title: "Short Front Matter".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::FrontMatter,
+                title: "Dedication".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "For Alice, who read every draft.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::FrontMatter,
+                title: "Epigraph".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Patience makes the spine lie flat.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                kind: NodeKind::FrontMatter,
+                title: "About This Book".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "A short note on this edition.".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(4),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "First line of prose.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+
+    let default_ids = work.default_book_node_ids();
+    assert_eq!(
+        default_ids,
+        vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)],
+        "short Dedication, Epigraph, and About This Book must not be auto-excluded"
+    );
+    assert!(
+        detect_boilerplate(&work).is_empty(),
+        "intentional short front matter must not be flagged as boilerplate"
+    );
+
+    // Raw newlines in Plain mode are rejected with guidance to Markup `<br/>`.
+    let lf_err = edit_block_text(&mut work, NodeId(4), 0, "Line one\nLine two".into())
+        .expect_err("LF must be refused in plain text edits");
+    assert!(lf_err.contains("<br/>"), "unexpected error: {lf_err}");
+    let cr_err = edit_block_text(&mut work, NodeId(4), 0, "Line one\rLine two".into())
+        .expect_err("CR must be refused in plain text edits");
+    assert!(cr_err.contains("<br/>"), "unexpected error: {cr_err}");
+
+    // Explicit `<br/>` in Markup mode succeeds and preserves `Inline::LineBreak`.
+    let res = edit_block_text_with(
+        &mut work,
+        NodeId(4),
+        0,
+        Some("Line one<br/>Line two".into()),
+        TextFormat::Markup,
+        None,
+    )
+    .expect("markup <br/> succeeds");
+    assert!(res.changed);
+    assert!(matches!(
+        &work.tree[3].blocks[0],
+        Block::Paragraph { content, .. } if content.contains(&Inline::LineBreak)
+    ));
+}
+
+#[test]
 fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning() {
     let fig_a = AssetId("fig-a.png".into());
     let fig_hidden = AssetId("fig-hidden.png".into());

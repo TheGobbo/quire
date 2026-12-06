@@ -14,12 +14,14 @@ import type {
   NudgeReport,
   OversizeErrorDetails,
   PhysicalSplitSpec,
+  PreviewPageKind,
   RedoReport,
   ReplaceReport,
   SampleWindow,
   SignaturePlan,
   SmartRule,
   SourceKind,
+  SplitPreviewReport,
   StructureReport,
   StructuredWarning,
   TextFormat,
@@ -41,9 +43,11 @@ export type {
   ChapterHeadingStyle,
   ChapterMetrics,
   ChapterOverride,
+  ChapterOverrideBounds,
   ChapterOverridePatch,
   ChapterStart,
   ChapterView,
+  ContractBounds,
   CreepMode,
   DiffSegment,
   DpiSeverity,
@@ -52,17 +56,23 @@ export type {
   EditBlockResult,
   ErrorCode,
   FlipEdge,
+  PageArtworkBounds,
   PageArtworkFit,
   PageArtworkFraming,
   PageArtworkFramingPatch,
   PageNumberPosition,
   ImageAlignment,
+  ImageBounds,
   ImageDiagnostic,
+  ImageDpiMark,
+  ImageHeldBy,
+  ImageLimits,
   ImagePlacement,
   ImageRole,
   ImageRotation,
   ImageSpec,
   ImageSpecPatch,
+  ImpositionBounds,
   ImpositionFormat,
   ImpositionPatch,
   ImpositionPreviewQuery,
@@ -70,7 +80,10 @@ export type {
   ImpositionSpec,
   ImpositionSummary,
   Inline,
+  IntBound,
+  LayoutBounds,
   LayoutSpec,
+  LeafSplitEstimate,
   LightTableGeometry,
   MarkBox,
   MarkLine,
@@ -83,7 +96,9 @@ export type {
   NodeSummary,
   NodeTypographyCount,
   NudgeAction,
+  NudgeBounds,
   NudgeReport,
+  NumericBound,
   OverflowSide,
   OversizeErrorDetails,
   PageDirection,
@@ -93,6 +108,7 @@ export type {
   PhysicalSplitSpec,
   PlacedCellGeometry,
   PreviewFormat,
+  PreviewPageKind,
   ProjectCapabilities,
   ReadableBlock,
   RedoReport,
@@ -114,6 +130,9 @@ export type {
   SourceWritingMode,
   SpecialPageKind,
   SpecialPageMarker,
+  SplitPreviewReport,
+  SplitSuggestion,
+  SplitSuggestionVolume,
   StructureReport,
   StructuredError,
   StructuredWarning,
@@ -122,6 +141,7 @@ export type {
   TextDirection,
   TextFormat,
   ThroughCellGeometry,
+  TitlePageLines,
   TocConfig,
   TocPatch,
   TocPreviewEntry,
@@ -167,6 +187,7 @@ export interface ReplaceTextOptions {
   includeTitles: boolean;
   wholeWord?: boolean;
   samples?: SampleWindow;
+  expectedStateVersion?: number;
 }
 
 export interface SmartTypographyOptions {
@@ -175,6 +196,7 @@ export interface SmartTypographyOptions {
   /** Rules to run; omitted runs every rule. */
   rules?: SmartRule[];
   samples?: SampleWindow;
+  expectedStateVersion?: number;
 }
 
 export interface ImposedOutput {
@@ -328,7 +350,14 @@ export interface QuireClient {
   ungroupLiterary(containerId: number): Promise<number>;
   updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void>;
 
-  setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]>;
+  setPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+  ): Promise<VolumeEstimate[]>;
+  previewPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string },
+  ): Promise<SplitPreviewReport>;
   toggleNodeExcluded(nodeId: number): Promise<boolean>;
   autoSplitVolumes(opts: {
     nodeIds?: number[];
@@ -336,7 +365,15 @@ export interface QuireClient {
     titlePrefix?: string;
     subtitlePattern?: string;
     respectContainers: boolean;
+    expectedStateVersion?: number;
   }): Promise<VolumeEstimate[]>;
+  previewAutoSplits(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<SplitPreviewReport>;
 
   readChapter(
     nodeId: number,
@@ -385,6 +422,7 @@ export interface QuireClient {
     maxLeadingDeltaPt: number;
     maxTrackingEm: number;
     dryRun: boolean;
+    expectedStateVersion?: number;
   }): Promise<NudgeReport>;
 
   previewChapterSvg(
@@ -393,6 +431,7 @@ export interface QuireClient {
     maxPages?: number,
     pageOffset?: number,
     allowUnassigned?: boolean,
+    pageKind?: PreviewPageKind,
   ): Promise<ChapterPreview>;
   compileBook(volumeId: number): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }>;
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput>;

@@ -11,11 +11,12 @@ use crate::impose::{
     SewingMarksMode, SignaturePlan, SourceRotation,
 };
 use crate::model::{
-    AssetId, ChapterHeadingStyle, ChapterStart, DropCapStyle, LayoutSpec, NodeId, NodeKind,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities,
-    SourceKind, SourceWritingMode, TextDirection, TocConfig, TocStyle,
+    AssetId, ChapterHeadingStyle, ChapterStart, ContractBounds, DropCapStyle, LayoutSpec, NodeId,
+    NodeKind, PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo,
+    ProjectCapabilities, SourceKind, SourceWritingMode, TextDirection, TocConfig, TocStyle,
 };
 use crate::structure::{TocPreviewEntry, VolumeEstimate};
+use crate::typeset::TitlePageLines;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -25,6 +26,10 @@ pub struct NodeSummary {
     pub title: String,
     pub word_count: usize,
     pub block_count: usize,
+    /// Uppercased opening drop-cap letter of this node's first eligible paragraph (`CI-6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub opening_letter: Option<String>,
     pub children: Vec<NodeSummary>,
 }
 
@@ -71,6 +76,12 @@ pub struct StructureReport {
     pub structured_warnings: Vec<StructuredWarning>,
     pub tree_truncated: bool,
     pub tree: Vec<NodeSummary>,
+    /// Monotonic session state version at the time this structure report was built.
+    #[serde(default)]
+    pub state_version: u64,
+    /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
+    #[serde(default)]
+    pub bounds: ContractBounds,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +133,16 @@ pub struct VolumeSettingsView {
     /// enabled. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toc_preview: Vec<TocPreviewEntry>,
+    /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
+    #[serde(default)]
+    pub bounds: ContractBounds,
+    /// Effective vertical gap (mm) emitted between same-page chapters after applying the core floor (`BO-C2`).
+    #[serde(default)]
+    pub effective_chapter_break_space_mm: f64,
+    /// Resolved title, subtitle, and author lines printed on the generated title page (`BO-C2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub title_page_lines: Option<TitlePageLines>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,4 +449,7 @@ pub struct NudgeReport {
     pub warnings: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structured_warnings: Vec<StructuredWarning>,
+    /// Monotonic session state version at the time this report was produced.
+    #[serde(default)]
+    pub state_version: u64,
 }

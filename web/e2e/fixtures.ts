@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateRawSync } from 'node:zlib';
 
@@ -668,4 +668,41 @@ export function buildFormattedInlineEpub(): Buffer {
     },
   ];
   return buildZip(entries);
+}
+
+/**
+ * Assemble the checked-in Proof Book fixture (`web/e2e/fixtures/proof-book/`) into an in-memory
+ * EPUB 3 archive with `mimetype` stored first.
+ */
+export function buildProofBookEpub(): Buffer {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const root = resolve(here, 'fixtures/proof-book');
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      const full = resolve(dir, name);
+      if (statSync(full).isDirectory()) {
+        walk(full);
+      } else {
+        files.push(full);
+      }
+    }
+  };
+  walk(root);
+  const rels = files
+    .map((full) => ({
+      name: relative(root, full).split('\\').join('/'),
+      full,
+    }))
+    .sort((a, b) => {
+      if (a.name === 'mimetype') return -1;
+      if (b.name === 'mimetype') return 1;
+      return a.name.localeCompare(b.name);
+    });
+  return buildZip(
+    rels.map((entry) => ({
+      name: entry.name,
+      data: readFileSync(entry.full),
+    })),
+  );
 }

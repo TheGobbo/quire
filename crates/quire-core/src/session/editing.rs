@@ -12,7 +12,8 @@ use crate::edit::{
 use crate::error::SessionError;
 use crate::images::{
     ImageDiagnostic, canonical_image_mime, collect_image_usages, collect_source_captions,
-    inspect_image_with_caption, inspect_layout_artwork,
+    compute_book_asset_export_names, inspect_image_with_caption, inspect_layout_artwork,
+    validate_image_intrinsic_dims,
 };
 use crate::impose::{
     compute_imposition_summary, creep_excessive_structured_warning,
@@ -20,16 +21,19 @@ use crate::impose::{
     sheet_orientation_mismatch_structured_warning,
 };
 use crate::model::{
-    Asset, AssetId, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind, PageDirection,
-    ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec, NodeId, NodeKind,
+    PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
-    PhysicalSplitSpec, VolumeEstimate, auto_split_physical_books, build_compiled_toc_preview,
-    estimate_volume_pagination, group_literary_nodes, set_physical_splits, summarize_volumes,
-    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
+    PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate, auto_split_physical_books,
+    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes,
+    preview_auto_splits_from_table, preview_explicit_splits_from_table,
+    set_physical_splits_with_pattern, summarize_volumes, unassigned_non_boilerplate_nodes,
+    ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::Stopwatch;
+use crate::typeset::{effective_chapter_break_space_mm, resolve_title_page_lines};
 
 use super::{
     MAX_READ_CHAPTER_BLOCKS, QuireSession, StructureReport, VolumeSettingsView,
@@ -83,6 +87,8 @@ impl QuireSession {
                     structured_warnings,
                     tree_truncated: false,
                     tree: Vec::new(),
+                    state_version: self.state_version,
+                    bounds: ContractBounds::current(),
                 })
             }
             ProjectSource::Literary(work) => {
@@ -172,6 +178,8 @@ impl QuireSession {
                     structured_warnings,
                     tree_truncated: slice_end < total_top,
                     tree: slice.iter().map(summarize_node).collect(),
+                    state_version: self.state_version,
+                    bounds: ContractBounds::current(),
                 })
             }
         }
@@ -297,6 +305,9 @@ impl QuireSession {
             .iter()
             .map(|w| w.message.clone())
             .collect();
+        let title_page_lines = project
+            .work()
+            .map(|work| resolve_title_page_lines(work, vol));
         Ok(VolumeSettingsView {
             volume_id: vol.id,
             title: vol.title.clone(),
@@ -317,6 +328,9 @@ impl QuireSession {
             compiled_structured_warnings,
             artwork_diagnostics,
             toc_preview,
+            bounds: ContractBounds::current(),
+            effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
+            title_page_lines,
         })
     }
 
@@ -338,9 +352,30 @@ impl QuireSession {
             }
             snap = self.capture_full_snapshot("group_literary");
             let project = self.project_mut()?;
+            let max_vol_ref = project
+                .volumes
+                .iter()
+                .flat_map(|v| {
+                    v.node_ids
+                        .iter()
+                        .chain(v.layout.divider_page_assets.keys())
+                        .chain(v.layout.divider_page_framings.keys())
+                        .chain(v.layout.chapter_overrides.keys())
+                        .chain(v.layout.keep_with_next_blocks.keys())
+                })
+                .map(|id| id.0)
+                .max()
+                .unwrap_or(0);
             let work = project
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("group_literary"))?;
+            if max_vol_ref > 0 {
+                work.next_node_id = Some(
+                    work.next_node_id
+                        .unwrap_or(0)
+                        .max(max_vol_ref.saturating_add(1)),
+                );
+            }
             let id = group_literary_nodes(work, kind, title, member_ids)
                 .map_err(SessionError::InvalidInput)?;
             self.invalidate_compiled_all();
@@ -371,14 +406,37 @@ impl QuireSession {
             }
             snap = self.capture_full_snapshot("ungroup_literary");
             let project = self.project_mut()?;
+            let expanded_if_referenced: Vec<NodeId> = project
+                .work()
+                .and_then(|w| w.expand_node_ids(&[container_id]).ok())
+                .unwrap_or_default();
             let work = project
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("ungroup_literary"))?;
             let restored =
                 ungroup_literary_node(work, container_id).map_err(SessionError::InvalidInput)?;
             for vol in &mut project.volumes {
+                if vol.node_ids.contains(&container_id) {
+                    let mut next_ids =
+                        Vec::with_capacity(vol.node_ids.len() + expanded_if_referenced.len());
+                    let mut seen = std::collections::HashSet::new();
+                    for &nid in &vol.node_ids {
+                        if nid == container_id {
+                            for &leaf in &expanded_if_referenced {
+                                if seen.insert(leaf) {
+                                    next_ids.push(leaf);
+                                }
+                            }
+                        } else if seen.insert(nid) {
+                            next_ids.push(nid);
+                        }
+                    }
+                    vol.node_ids = next_ids;
+                }
                 vol.layout.divider_page_assets.remove(&container_id);
                 vol.layout.divider_page_framings.remove(&container_id);
+                vol.layout.chapter_overrides.remove(&container_id);
+                vol.layout.keep_with_next_blocks.remove(&container_id);
             }
             self.invalidate_compiled_all();
             Ok(restored)
@@ -431,15 +489,26 @@ impl QuireSession {
         &mut self,
         specs: Vec<PhysicalSplitSpec>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        self.set_physical_splits_with_options(specs, None, None)
+    }
+
+    pub fn set_physical_splits_with_options(
+        &mut self,
+        specs: Vec<PhysicalSplitSpec>,
+        subtitle_pattern: Option<&str>,
+        expected_state_version: Option<u64>,
+    ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut changed = false;
         let res = (|| {
             self.require_editable_work("set_physical_splits")?;
+            self.check_expected_state_version(expected_state_version)?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let before_images = project.image_overrides.clone();
-            let out = set_physical_splits(project, specs).map_err(SessionError::InvalidInput)?;
+            let out = set_physical_splits_with_pattern(project, specs, subtitle_pattern)
+                .map_err(SessionError::InvalidInput)?;
             changed = project.volumes != before_vols;
             if changed {
                 snap = Some(super::ProjectSnapshot {
@@ -461,6 +530,132 @@ impl QuireSession {
         }
         self.record_result("set_physical_splits", &sw, res, |vols| {
             format!("configured {} physical volume(s)", vols.len())
+        })
+    }
+
+    /// Dry-run explicit split evaluation using the cached per-leaf table (`SP-1`, `SP-2`, `SP-9`).
+    /// Never mutates project state, never pushes an undo snapshot, and never invalidates caches.
+    pub fn preview_physical_splits(
+        &mut self,
+        specs: Vec<PhysicalSplitSpec>,
+        subtitle_pattern: Option<&str>,
+    ) -> Result<SplitPreviewReport, SessionError> {
+        self.preview_physical_splits_with_version(specs, subtitle_pattern, None)
+    }
+
+    /// Dry-run explicit split evaluation with optional stale-preview `expected_state_version` guard.
+    pub fn preview_physical_splits_with_version(
+        &mut self,
+        specs: Vec<PhysicalSplitSpec>,
+        subtitle_pattern: Option<&str>,
+        expected_state_version: Option<u64>,
+    ) -> Result<SplitPreviewReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("set_physical_splits")?;
+            self.check_expected_state_version(expected_state_version)?;
+            let state_version = self.state_version;
+            let (max_words, max_pages) = self.effective_compile_limits_info();
+            let compile_limits = (max_words != usize::MAX && max_pages != usize::MAX)
+                .then_some((max_words, max_pages));
+            let _ = self.ensure_leaf_estimate_table()?;
+            let project = self.project()?;
+            let table = &self
+                .leaf_estimate_cache
+                .as_ref()
+                .expect("populated leaf_estimate_cache")
+                .1;
+            preview_explicit_splits_from_table(
+                project,
+                table,
+                specs,
+                subtitle_pattern,
+                1.0,
+                state_version,
+                compile_limits,
+            )
+            .map_err(SessionError::InvalidInput)
+        })();
+        self.record_result("preview_physical_splits", &sw, res, |r| {
+            format!("dry_run explicit -> {} volume(s)", r.volumes.len())
+        })
+    }
+
+    /// Dry-run auto-split suggestion using the cached per-leaf table (`SP-1`, `SP-3`, `SP-9`).
+    /// Never mutates project state, never pushes an undo snapshot, and never invalidates caches.
+    pub fn preview_auto_splits(
+        &mut self,
+        node_ids: Option<Vec<NodeId>>,
+        target_pages: usize,
+        title_prefix: Option<&str>,
+        subtitle_pattern: Option<&str>,
+        respect_containers: bool,
+    ) -> Result<SplitPreviewReport, SessionError> {
+        self.preview_auto_splits_with_version(
+            node_ids,
+            target_pages,
+            title_prefix,
+            subtitle_pattern,
+            respect_containers,
+            None,
+        )
+    }
+
+    /// Dry-run auto-split suggestion with optional stale-preview `expected_state_version` guard.
+    pub fn preview_auto_splits_with_version(
+        &mut self,
+        node_ids: Option<Vec<NodeId>>,
+        target_pages: usize,
+        title_prefix: Option<&str>,
+        subtitle_pattern: Option<&str>,
+        respect_containers: bool,
+        expected_state_version: Option<u64>,
+    ) -> Result<SplitPreviewReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("set_physical_splits")?;
+            self.check_expected_state_version(expected_state_version)?;
+            let state_version = self.state_version;
+            let (max_words, max_pages) = self.effective_compile_limits_info();
+            let compile_limits = (max_words != usize::MAX && max_pages != usize::MAX)
+                .then_some((max_words, max_pages));
+            let _ = self.ensure_leaf_estimate_table()?;
+            let project = self.project()?;
+            let raw_ids = node_ids.unwrap_or_else(|| {
+                let included = project.included_leaf_ids();
+                if included.is_empty() {
+                    project
+                        .work()
+                        .map(|w| w.default_book_node_ids())
+                        .unwrap_or_default()
+                } else {
+                    included
+                }
+            });
+            let table = &self
+                .leaf_estimate_cache
+                .as_ref()
+                .expect("populated leaf_estimate_cache")
+                .1;
+            preview_auto_splits_from_table(
+                project,
+                table,
+                &raw_ids,
+                target_pages,
+                title_prefix,
+                subtitle_pattern,
+                1.0,
+                respect_containers,
+                state_version,
+                compile_limits,
+            )
+            .map_err(SessionError::InvalidInput)
+        })();
+        self.record_result("preview_auto_splits", &sw, res, |r| {
+            format!(
+                "dry_run auto target={target_pages}pp respect_containers={respect_containers} -> {} volume(s)",
+                r.volumes.len()
+            )
         })
     }
 
@@ -596,11 +791,31 @@ impl QuireSession {
         subtitle_pattern: Option<&str>,
         respect_containers: bool,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        self.auto_split_volumes_with_version(
+            node_ids,
+            target_pages,
+            title_prefix,
+            subtitle_pattern,
+            respect_containers,
+            None,
+        )
+    }
+
+    pub fn auto_split_volumes_with_version(
+        &mut self,
+        node_ids: Option<Vec<NodeId>>,
+        target_pages: usize,
+        title_prefix: Option<&str>,
+        subtitle_pattern: Option<&str>,
+        respect_containers: bool,
+        expected_state_version: Option<u64>,
+    ) -> Result<Vec<VolumeEstimate>, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut changed = false;
         let res = (|| {
             self.require_editable_work("auto_split_volumes")?;
+            self.check_expected_state_version(expected_state_version)?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let before_images = project.image_overrides.clone();
@@ -851,10 +1066,24 @@ impl QuireSession {
         opts: &ReplaceOptions,
         dry_run: bool,
     ) -> Result<ReplaceReport, SessionError> {
+        self.replace_text_with_version(scope, find, replace, opts, dry_run, None)
+    }
+
+    /// Find & Replace with optional stale-preview `expected_state_version` guard.
+    pub fn replace_text_with_version(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        replace: &str,
+        opts: &ReplaceOptions,
+        dry_run: bool,
+        expected_state_version: Option<u64>,
+    ) -> Result<ReplaceReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let res = (|| {
             self.require_editable_work("replace_text")?;
+            self.check_expected_state_version(expected_state_version)?;
             if find.is_empty() {
                 return Err(SessionError::InvalidInput(
                     "find text must not be empty".into(),
@@ -868,6 +1097,7 @@ impl QuireSession {
                     by_node: Vec::new(),
                     samples_total: 0,
                     samples: Vec::new(),
+                    state_version: self.state_version,
                 });
             }
             if !dry_run {
@@ -877,7 +1107,7 @@ impl QuireSession {
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("replace_text"));
             };
-            let report = replace_text(
+            let mut report = replace_text(
                 work,
                 &mut project.image_overrides,
                 scope,
@@ -890,6 +1120,7 @@ impl QuireSession {
             if !dry_run && report.replacements > 0 {
                 self.invalidate_compiled_all();
             }
+            report.state_version = self.state_version;
             Ok(report)
         })();
         if let Ok(ref r) = res
@@ -923,10 +1154,22 @@ impl QuireSession {
         dry_run: bool,
         opts: &SmartTypographyOptions,
     ) -> Result<TypographyCleanReport, SessionError> {
+        self.apply_smart_typography_with_version(scope, dry_run, opts, None)
+    }
+
+    /// Smart Typography with optional stale-preview `expected_state_version` guard.
+    pub fn apply_smart_typography_with_version(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        dry_run: bool,
+        opts: &SmartTypographyOptions,
+        expected_state_version: Option<u64>,
+    ) -> Result<TypographyCleanReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let res = (|| {
             self.require_editable_work("apply_smart_typography")?;
+            self.check_expected_state_version(expected_state_version)?;
             if !dry_run {
                 snap = self.capture_scoped_text_snapshot("apply_smart_typography", scope);
             }
@@ -934,12 +1177,13 @@ impl QuireSession {
             let ProjectSource::Literary(work) = &mut project.source else {
                 return Err(SessionError::UnsupportedForPdf("apply_smart_typography"));
             };
-            let report =
+            let mut report =
                 apply_smart_typography(work, &mut project.image_overrides, scope, dry_run, opts)
                     .map_err(SessionError::InvalidInput)?;
             if !dry_run && (report.blocks_modified > 0 || report.titles_modified > 0) {
                 self.invalidate_compiled_all();
             }
+            report.state_version = self.state_version;
             Ok(report)
         })();
         if let Ok(ref r) = res
@@ -976,6 +1220,8 @@ impl QuireSession {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
         }
 
+        let export_names: HashMap<AssetId, String> =
+            compute_book_asset_export_names(work).into_iter().collect();
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
             let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
@@ -985,6 +1231,7 @@ impl QuireSession {
             if let Some(nodes) = image_usages.remove(id) {
                 diag.used_in_node_ids = nodes;
             }
+            diag.export_name = export_names.get(id).cloned();
             out.push(diag);
         }
         Ok(out)
@@ -1040,6 +1287,9 @@ impl QuireSession {
         let source_caption = source_captions.get(asset_id).cloned().flatten();
         let mut diag = inspect_image_with_caption(asset_id, asset, &spec, layout, source_caption);
         diag.used_in_node_ids = used_in_node_ids;
+        diag.export_name = compute_book_asset_export_names(work)
+            .into_iter()
+            .find_map(|(id, name)| (id == *asset_id).then_some(name));
         Ok(diag)
     }
 
@@ -1122,6 +1372,7 @@ impl QuireSession {
             }
             let canonical_mime =
                 canonical_image_mime(mime, &bytes).map_err(SessionError::InvalidInput)?;
+            let decoded_dims = validate_image_intrinsic_dims(canonical_mime, &bytes);
             let project = self.project_mut()?;
             let prev_asset = {
                 let work = project
@@ -1135,10 +1386,7 @@ impl QuireSession {
                 if slot.mime != canonical_mime || slot.bytes != bytes {
                     Some(std::mem::replace(
                         slot,
-                        Asset {
-                            mime: canonical_mime.to_string(),
-                            bytes,
-                        },
+                        Asset::with_intrinsic_dims(canonical_mime.to_string(), bytes, decoded_dims),
                     ))
                 } else {
                     None

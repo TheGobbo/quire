@@ -21,11 +21,13 @@ import {
   type NodeKind,
   type NudgeReport,
   type PhysicalSplitSpec,
+  type PreviewPageKind,
   type QuireClient,
   type RedoReport,
   type ReplaceReport,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
+  type SplitPreviewReport,
   type RuntimeInfo,
   type StructuredWarning,
   type StructureReport,
@@ -592,11 +594,32 @@ export class LocalHttpQuireClient implements QuireClient {
     await this.callTool('organize_literary', args);
   }
 
-  async setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]> {
-    return this.callTool<VolumeEstimate[]>('set_physical_splits', {
+  async setPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+  ): Promise<VolumeEstimate[]> {
+    const args: Record<string, unknown> = {
       mode: 'explicit',
       splits: specs,
-    });
+    };
+    if (opts?.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
+    if (opts?.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
+    return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
+  }
+
+  async previewPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string },
+  ): Promise<SplitPreviewReport> {
+    const args: Record<string, unknown> = {
+      mode: 'explicit',
+      splits: specs,
+      dry_run: true,
+    };
+    if (opts?.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
+    return this.callTool<SplitPreviewReport>('set_physical_splits', args);
   }
 
   async autoSplitVolumes(opts: {
@@ -605,6 +628,7 @@ export class LocalHttpQuireClient implements QuireClient {
     titlePrefix?: string;
     subtitlePattern?: string;
     respectContainers: boolean;
+    expectedStateVersion?: number;
   }): Promise<VolumeEstimate[]> {
     const args: Record<string, unknown> = {
       mode: 'auto',
@@ -614,7 +638,29 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.nodeIds && opts.nodeIds.length > 0) args.node_ids = opts.nodeIds;
     if (opts.titlePrefix) args.title_prefix = opts.titlePrefix;
     if (opts.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
+    if (opts.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
     return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
+  }
+
+  async previewAutoSplits(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<SplitPreviewReport> {
+    const args: Record<string, unknown> = {
+      mode: 'auto',
+      target_pages: opts.targetPages,
+      respect_containers: opts.respectContainers,
+      dry_run: true,
+    };
+    if (opts.nodeIds && opts.nodeIds.length > 0) args.node_ids = opts.nodeIds;
+    if (opts.titlePrefix) args.title_prefix = opts.titlePrefix;
+    if (opts.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
+    return this.callTool<SplitPreviewReport>('set_physical_splits', args);
   }
 
   async readChapter(
@@ -677,6 +723,9 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.wholeWord) args.whole_word = true;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
     return this.callTool<ReplaceReport>('edit_text', args);
   }
 
@@ -690,6 +739,9 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (opts.rules) args.rules = opts.rules;
     if (opts.samples) args.samples = opts.samples;
+    if (opts.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
     return this.callTool<TypographyCleanReport>('edit_text', args);
   }
 
@@ -803,13 +855,18 @@ export class LocalHttpQuireClient implements QuireClient {
     maxLeadingDeltaPt: number;
     maxTrackingEm: number;
     dryRun: boolean;
+    expectedStateVersion?: number;
   }): Promise<NudgeReport> {
-    return this.callTool<NudgeReport>('nudge_trailing_pages', {
+    const args: Record<string, unknown> = {
       volume_id: opts.volumeId,
       max_leading_delta_pt: opts.maxLeadingDeltaPt,
       max_tracking_em: opts.maxTrackingEm,
       dry_run: opts.dryRun,
-    });
+    };
+    if (opts.expectedStateVersion !== undefined) {
+      args.expected_state_version = opts.expectedStateVersion;
+    }
+    return this.callTool<NudgeReport>('nudge_trailing_pages', args);
   }
 
   async previewChapterSvg(
@@ -818,6 +875,7 @@ export class LocalHttpQuireClient implements QuireClient {
     maxPages = 4,
     pageOffset = 0,
     allowUnassigned = false,
+    pageKind?: PreviewPageKind,
   ): Promise<ChapterPreview> {
     const args: Record<string, unknown> = {
       volume_id: volumeId,
@@ -828,6 +886,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (nodeId !== undefined) args.node_id = nodeId;
     if (pageOffset > 0) args.page_offset = pageOffset;
     if (allowUnassigned) args.allow_unassigned = true;
+    if (pageKind !== undefined) args.page_kind = pageKind;
     return this.callTool<ChapterPreview>('preview_chapter', args);
   }
 

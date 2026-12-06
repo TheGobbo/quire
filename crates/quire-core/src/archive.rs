@@ -124,6 +124,7 @@ pub(crate) fn export_project_archive_with_stores(
                 source_writing_mode: None,
                 detected_language: None,
                 import_warnings: pdf.import_warnings.clone(),
+                next_node_id: None,
             };
             (
                 &pdf_compat_work,
@@ -225,17 +226,20 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     let mut manifest: ImportManifest = serde_json::from_slice(&manifest_bytes)?;
 
     for (id, asset) in &mut manifest.work.assets.items {
-        asset.bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;
+        let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;
+        asset.set_bytes(bytes);
         asset.mime = sanitize_mime_type(&asset.mime, &asset.bytes);
     }
 
     for (id, asset) in &mut manifest.custom_assets.items {
-        asset.bytes = read_archive_asset(&mut archive, "custom_assets", id, &mut remaining_total)?;
+        let bytes = read_archive_asset(&mut archive, "custom_assets", id, &mut remaining_total)?;
+        asset.set_bytes(bytes);
         asset.mime = sanitize_mime_type(&asset.mime, &asset.bytes);
     }
 
     for (id, font) in &mut manifest.custom_fonts.items {
-        font.bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+        let bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+        font.set_bytes(bytes);
         font.mime = sanitize_mime_type(&font.mime, &font.bytes);
     }
 
@@ -474,27 +478,16 @@ mod tests {
             ..Default::default()
         };
         let injected = "image/png\r\nX-Injected: yes\r\nSet-Cookie: pwn=1";
-        work.assets.items.insert(
-            AssetId("fig-png".into()),
-            Asset {
-                mime: injected.into(),
-                bytes: png_bytes,
-            },
-        );
-        work.assets.items.insert(
-            AssetId("fig-bin".into()),
-            Asset {
-                mime: injected.into(),
-                bytes: raw_bytes,
-            },
-        );
+        work.assets
+            .items
+            .insert(AssetId("fig-png".into()), Asset::new(injected, png_bytes));
+        work.assets
+            .items
+            .insert(AssetId("fig-bin".into()), Asset::new(injected, raw_bytes));
         let mut project = Project::from_work(work);
         project.custom_assets.items.insert(
             AssetId("orn-svg".into()),
-            Asset {
-                mime: "image/svg+xml\r\nX-Header: bad".into(),
-                bytes: svg_bytes,
-            },
+            Asset::new("image/svg+xml\r\nX-Header: bad", svg_bytes),
         );
 
         let crafted_zip = export_project_archive(&project).unwrap();

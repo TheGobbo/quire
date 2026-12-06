@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:quire-proof-book-1</dc:identifier>
+    <dc:title>The Proof Book</dc:title>
+    <dc:creator>Quire QA</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-12-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+    <item id="img-mark" href="img/mark.png" media-type="image/png"/>
+    <item id="img-rule" href="img/rule.svg" media-type="image/svg+xml"/>
+    <item id="s00" href="00-note.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s01" href="01-prose.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s02" href="02-inlines.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s03" href="03-smart.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s04" href="04-find.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s05" href="05-align.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s06" href="06-nested.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s07" href="07-figures.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s08" href="08-cjk.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s09" href="09-bidi.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s10" href="10-short.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s11" href="11-plate.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s12" href="12-index.xhtml" media-type="application/xhtml+xml"/>
+    <item id="s13" href="13-colophon.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine page-progression-direction="ltr">
+    <itemref idref="s00"/>
+    <itemref idref="s01"/>
+    <itemref idref="s02"/>
+    <itemref idref="s03"/>
+    <itemref idref="s04"/>
+    <itemref idref="s05"/>
+    <itemref idref="s06"/>
+    <itemref idref="s07"/>
+    <itemref idref="s08"/>
+    <itemref idref="s09"/>
+    <itemref idref="s10"/>
+    <itemref idref="s11"/>
+    <itemref idref="s12"/>
+    <itemref idref="s13"/>
+  </spine>
+</package>

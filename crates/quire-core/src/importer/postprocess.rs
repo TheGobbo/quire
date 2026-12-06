@@ -496,6 +496,7 @@ pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || is_toc_title(&t)
         || (t.contains("gutenberg") && t.contains("header"))
         || t.contains("preface")
+        || t == "about this book"
         || t.contains("author’s note")
         || t.contains("author's note")
         || (is_first && has_token(&["wrap"]))
@@ -515,6 +516,7 @@ pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t.contains("gutenberg")
         || t.contains("license")
         || t == "index"
+        || t == "colophon"
         || t == "glossary"
         || t == "appendix"
         || t.starts_with("appendix ")

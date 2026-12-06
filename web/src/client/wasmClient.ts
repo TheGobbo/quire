@@ -28,11 +28,13 @@ import {
   type NudgeReport,
   type OversizeErrorDetails,
   type PhysicalSplitSpec,
+  type PreviewPageKind,
   type QuireClient,
   type RedoReport,
   type ReplaceReport,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
+  type SplitPreviewReport,
   type RuntimeInfo,
   type StructureReport,
   type TypographyCleanReport,
@@ -365,8 +367,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('updateNode', [nodeId, title, kind]);
   }
 
-  setPhysicalSplits(specs: PhysicalSplitSpec[]): Promise<VolumeEstimate[]> {
-    return this.call('setPhysicalSplits', [specs]);
+  setPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string; expectedStateVersion?: number },
+  ): Promise<VolumeEstimate[]> {
+    return this.call('setPhysicalSplits', [specs, opts]);
+  }
+
+  previewPhysicalSplits(
+    specs: PhysicalSplitSpec[],
+    opts?: { subtitlePattern?: string },
+  ): Promise<SplitPreviewReport> {
+    return this.call('previewPhysicalSplits', [specs, opts]);
   }
 
   autoSplitVolumes(opts: {
@@ -375,8 +387,19 @@ export class WasmWorkerQuireClient implements QuireClient {
     titlePrefix?: string;
     subtitlePattern?: string;
     respectContainers: boolean;
+    expectedStateVersion?: number;
   }): Promise<VolumeEstimate[]> {
     return this.call('autoSplitVolumes', [opts]);
+  }
+
+  previewAutoSplits(opts: {
+    nodeIds?: number[];
+    targetPages: number;
+    titlePrefix?: string;
+    subtitlePattern?: string;
+    respectContainers: boolean;
+  }): Promise<SplitPreviewReport> {
+    return this.call('previewAutoSplits', [opts]);
   }
 
   readChapter(
@@ -493,6 +516,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     maxLeadingDeltaPt: number;
     maxTrackingEm: number;
     dryRun: boolean;
+    expectedStateVersion?: number;
   }): Promise<NudgeReport> {
     return this.call('nudgeTrailingPages', [opts]);
   }
@@ -503,8 +527,16 @@ export class WasmWorkerQuireClient implements QuireClient {
     maxPages = 4,
     pageOffset = 0,
     allowUnassigned = false,
+    pageKind?: PreviewPageKind,
   ): Promise<ChapterPreview> {
-    return this.call('previewChapterSvg', [volumeId, nodeId, maxPages, pageOffset, allowUnassigned]);
+    return this.call('previewChapterSvg', [
+      volumeId,
+      nodeId,
+      maxPages,
+      pageOffset,
+      allowUnassigned,
+      pageKind,
+    ]);
   }
 
   compileBook(

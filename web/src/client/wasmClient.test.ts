@@ -353,4 +353,80 @@ describe('WasmWorkerQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('forwards Wave 1A split previews, page_kind, and expected_state_version to the worker', async () => {
+    const sent: PostedMessage[] = [];
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        const result = data.method === 'init' ? { version: '2026.12.01' } : {};
+        this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      await client.previewPhysicalSplits([{ title: 'Book I', node_ids: [1] }], {
+        subtitlePattern: 'Vol {n}',
+      });
+      await client.previewAutoSplits({
+        targetPages: 280,
+        respectContainers: true,
+        subtitlePattern: 'Vol {n}',
+      });
+      await client.setPhysicalSplits([{ title: 'Book I', node_ids: [1] }], {
+        expectedStateVersion: 7,
+      });
+      await client.previewChapterSvg(1, undefined, 2, 0, false, 'end_page');
+      await client.nudgeTrailingPages({
+        volumeId: 1,
+        maxLeadingDeltaPt: 0.5,
+        maxTrackingEm: 0.015,
+        dryRun: false,
+        expectedStateVersion: 10,
+      });
+
+      const forwarded = sent.slice(1).map((m) => ({ method: m.method, args: m.args }));
+      expect(forwarded).toEqual([
+        {
+          method: 'previewPhysicalSplits',
+          args: [[{ title: 'Book I', node_ids: [1] }], { subtitlePattern: 'Vol {n}' }],
+        },
+        {
+          method: 'previewAutoSplits',
+          args: [{ targetPages: 280, respectContainers: true, subtitlePattern: 'Vol {n}' }],
+        },
+        {
+          method: 'setPhysicalSplits',
+          args: [[{ title: 'Book I', node_ids: [1] }], { expectedStateVersion: 7 }],
+        },
+        {
+          method: 'previewChapterSvg',
+          args: [1, undefined, 2, 0, false, 'end_page'],
+        },
+        {
+          method: 'nudgeTrailingPages',
+          args: [
+            {
+              volumeId: 1,
+              maxLeadingDeltaPt: 0.5,
+              maxTrackingEm: 0.015,
+              dryRun: false,
+              expectedStateVersion: 10,
+            },
+          ],
+        },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

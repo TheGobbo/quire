@@ -5,6 +5,9 @@ use crate::diagnostics::{
 };
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range};
+use crate::model::bounds::{
+    NUDGE_MAX_LEADING_PT, NUDGE_MAX_TRACKING_EM, NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM,
+};
 use crate::model::{
     Block, ChapterStart, CreepMode, DropCapStyle, NodeId, PageArtworkFraming, ProjectSource,
     format_f64_compact,
@@ -12,8 +15,8 @@ use crate::model::{
 use crate::structure::{estimate_volume_pagination, unassigned_non_boilerplate_nodes};
 use crate::trace::Stopwatch;
 use crate::typeset::{
-    ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, compile_book_with_options,
-    preview_chapter_window, preview_divider_page,
+    ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, PreviewPageKind,
+    compile_book_with_options, preview_chapter_window, preview_divider_page, preview_special_page,
 };
 
 use super::{
@@ -677,20 +680,46 @@ impl QuireSession {
         max_tracking_em: f64,
         dry_run: bool,
     ) -> Result<NudgeReport, SessionError> {
+        self.nudge_trailing_pages_with_version(
+            volume_id,
+            max_leading_delta_pt,
+            max_tracking_em,
+            dry_run,
+            None,
+        )
+    }
+
+    pub fn nudge_trailing_pages_with_version(
+        &mut self,
+        volume_id: u32,
+        max_leading_delta_pt: f64,
+        max_tracking_em: f64,
+        dry_run: bool,
+        expected_state_version: Option<u64>,
+    ) -> Result<NudgeReport, SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut committed_any = false;
         let res = (|| {
             self.require_editable_work("nudge_trailing_pages")?;
-            if !max_leading_delta_pt.is_finite() || !(0.0..=3.0).contains(&max_leading_delta_pt) {
+            self.check_expected_state_version(expected_state_version)?;
+            if !max_leading_delta_pt.is_finite()
+                || !(NUDGE_MIN_LEADING_PT..=NUDGE_MAX_LEADING_PT).contains(&max_leading_delta_pt)
+            {
                 return Err(SessionError::InvalidInput(format!(
-                    "max_leading_delta_pt must be between 0.0 and 3.0 (got {})",
+                    "max_leading_delta_pt must be between {} and {} (got {})",
+                    format_f64_compact(NUDGE_MIN_LEADING_PT),
+                    format_f64_compact(NUDGE_MAX_LEADING_PT),
                     format_f64_compact(max_leading_delta_pt)
                 )));
             }
-            if !max_tracking_em.is_finite() || !(0.0..=0.05).contains(&max_tracking_em) {
+            if !max_tracking_em.is_finite()
+                || !(NUDGE_MIN_TRACKING_EM..=NUDGE_MAX_TRACKING_EM).contains(&max_tracking_em)
+            {
                 return Err(SessionError::InvalidInput(format!(
-                    "max_tracking_em must be between 0.0 and 0.05 (got {})",
+                    "max_tracking_em must be between {} and {} (got {})",
+                    format_f64_compact(NUDGE_MIN_TRACKING_EM),
+                    format_f64_compact(NUDGE_MAX_TRACKING_EM),
                     format_f64_compact(max_tracking_em)
                 )));
             }
@@ -741,6 +770,7 @@ impl QuireSession {
                     self.compiled_cache.insert(volume_id, compiled_book);
                     return Ok(NudgeReport {
                         dry_run: false,
+                        state_version: self.state_version,
                         ..cached.report
                     });
                 }
@@ -751,6 +781,7 @@ impl QuireSession {
                     after_pages: final_after.total_pages,
                     after_short_trailing: final_after.short_trailing_pages.len(),
                     after_sheets: final_after.signature_plan.total_sheets,
+                    state_version: self.state_version,
                     ..cached.report
                 });
             }
@@ -764,8 +795,9 @@ impl QuireSession {
                 .chapter_start
                 == ChapterStart::SamePage;
 
-            let max_lead = max_leading_delta_pt.abs().clamp(0.0, 1.2);
-            let max_track = max_tracking_em.abs().clamp(0.0, 0.025);
+            // CI-1: validated range equals used range (zero silent clamp).
+            let max_lead = max_leading_delta_pt;
+            let max_track = max_tracking_em;
 
             // Look up chapter page lengths so long chapters receive a proportionally gentler nudge.
             let pages_by_chapter: BTreeMap<NodeId, usize> = before
@@ -817,6 +849,7 @@ impl QuireSession {
                     actions: Vec::new(),
                     warnings: Vec::new(),
                     structured_warnings: Vec::new(),
+                    state_version: self.state_version,
                 };
                 if dry_run {
                     self.nudge_cache = Some(CachedNudgePreview {
@@ -933,6 +966,7 @@ impl QuireSession {
                     actions,
                     warnings,
                     structured_warnings,
+                    state_version: self.state_version,
                 };
                 let compiled_final = if !had_unresolved
                     && !resolved_overrides.is_empty()
@@ -993,6 +1027,7 @@ impl QuireSession {
                 actions,
                 warnings,
                 structured_warnings,
+                state_version: self.state_version,
             })
         })();
         if res.is_ok() {
@@ -1050,6 +1085,124 @@ impl QuireSession {
             format,
             20,
         )
+    }
+
+    /// Sliding-window single-chapter preview starting at 0-based `page_offset`, with optional
+    /// named special-page selector (`TitlePage`, `DividerPage`, `EndPage`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_chapter_with_page_kind(
+        &mut self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        max_pages: usize,
+        page_offset: usize,
+        allow_unassigned: bool,
+        format: PreviewFormat,
+        page_kind: Option<PreviewPageKind>,
+    ) -> Result<ChapterPreview, SessionError> {
+        let Some(kind) = page_kind else {
+            return self.preview_chapter_window(
+                volume_id,
+                node_id,
+                max_pages,
+                page_offset,
+                allow_unassigned,
+                format,
+            );
+        };
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("preview_chapter")?;
+            if page_offset > 0 {
+                return Err(SessionError::InvalidInput(
+                    "page_offset must be 0 when page_kind is set".into(),
+                ));
+            }
+            if !(1..=20).contains(&max_pages) {
+                return Err(SessionError::InvalidInput(format!(
+                    "max_pages must be between 1 and 20 (got {max_pages})"
+                )));
+            }
+            let project = self.project()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("preview_chapter"))?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            match kind {
+                PreviewPageKind::TitlePage | PreviewPageKind::EndPage => {
+                    if node_id.is_some() {
+                        return Err(SessionError::InvalidInput(
+                            "page_kind 'title_page' and 'end_page' do not accept 'node_id'".into(),
+                        ));
+                    }
+                    Ok(preview_special_page(
+                        work,
+                        vol,
+                        kind,
+                        &self.fonts,
+                        &self.library,
+                        &project.custom_assets,
+                        &project.image_overrides,
+                        format,
+                        self.memory_profile,
+                    )?)
+                }
+                PreviewPageKind::DividerPage => {
+                    let cid = node_id.ok_or_else(|| {
+                        SessionError::InvalidInput(
+                            "page_kind 'divider_page' requires a container 'node_id'".into(),
+                        )
+                    })?;
+                    let raw_node = work
+                        .find_node(cid)
+                        .ok_or(SessionError::NodeNotFound(cid.0))?;
+                    if raw_node.children.is_empty() || !raw_node.blocks.is_empty() {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not a container with a divider page",
+                            cid.0
+                        )));
+                    }
+                    if project.containers_continued_in(volume_id).contains(&cid) {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is continued from an earlier physical volume and has no divider page in volume {volume_id}",
+                            cid.0
+                        )));
+                    }
+                    let vol_expanded = work
+                        .expand_node_ids(&vol.node_ids)
+                        .map_err(SessionError::InvalidInput)?;
+                    let expanded = work
+                        .expand_node_ids(&[cid])
+                        .map_err(SessionError::InvalidInput)?;
+                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
+                    {
+                        return Err(SessionError::InvalidInput(format!(
+                            "node {} is not assigned to physical volume {volume_id}",
+                            cid.0
+                        )));
+                    }
+                    Ok(preview_divider_page(
+                        work,
+                        vol,
+                        raw_node,
+                        &self.fonts,
+                        &self.library,
+                        &project.custom_assets,
+                        &project.image_overrides,
+                        format,
+                        self.memory_profile,
+                    )?)
+                }
+            }
+        })();
+        self.record_result("preview_chapter", &sw, res, |p| {
+            format!(
+                "vol={volume_id} page_kind={kind:?} node={} format={:?} pages={}",
+                p.node_id.0, p.format, p.rendered_pages
+            )
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -655,6 +655,27 @@ describe('humanizeError', () => {
       { kind: 'unassigned_chapters', count: 2 },
       { kind: 'nudge_same_page_skipped', before_count: 1, after_count: 1 },
       { kind: 'nudge_same_page_skipped', before_count: 3, after_count: 3 },
+      {
+        kind: 'split_container_exceeded',
+        container_title: 'Part I',
+        estimated_pages: 480,
+        target_pages: 300,
+        volume_count: 2,
+      },
+      {
+        kind: 'split_volume_overshoot',
+        volume_id: 2,
+        estimated_pages: 440,
+        target_pages: 300,
+      },
+      {
+        kind: 'split_compile_limit_exceeded',
+        volume_id: 1,
+        estimated_pages: 1800,
+        words: 520000,
+        max_pages: 1500,
+        max_words: 450000,
+      },
     ];
 
     for (const detail of details) {
@@ -863,6 +884,25 @@ describe('formatSmartTypographyToast', () => {
         expect(loc, `${code} (${reason})`).not.toBe(enOut);
         expectCleanTranslated(code, loc);
       }
+    }
+  });
+
+  it('localizes structured stale_preview errors cleanly across all 5 locales', () => {
+    const err = new QuireError(
+      'preview is out of date (expected state version 3, current state version 5)',
+      'stale_preview',
+    );
+    const enRes = humanizeError(err, en.t);
+    expect(enRes.localized).toBe(true);
+    expect(enRes.message).toBe(en.t('errors.stalePreview'));
+    expect(enRes.message).not.toContain('—');
+    for (const { code, tr } of NON_ENGLISH) {
+      const res = humanizeError(err, tr.t);
+      expect(res.localized, `${code} stale_preview`).toBe(true);
+      expect(res.message).toBe(tr.t('errors.stalePreview'));
+      expect(res.message).not.toBe(enRes.message);
+      expect(res.message).not.toContain('—');
+      expectCleanTranslated(code, res.message);
     }
   });
 });

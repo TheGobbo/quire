@@ -1912,6 +1912,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "unicode-normalization",
+ "zip",
 ]
 
 [[package]]
@@ -1940,8 +1941,10 @@ version = "2026.11.29"
 dependencies = [
  "base64 0.22.1",
  "image",
+ "lopdf",
  "quick-xml 0.42.0",
  "quire-core",
+ "serde_json",
  "unicode-normalization",
  "zip",
 ]

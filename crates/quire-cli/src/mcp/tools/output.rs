@@ -91,6 +91,7 @@ impl McpServer {
                     page_offset: parsed.page_offset,
                     allow_unassigned: parsed.allow_unassigned,
                     format,
+                    page_kind: parsed.page_kind,
                 }))? {
                 CoreOutput::ChapterPreview(preview) => preview,
                 _ => unreachable!(),

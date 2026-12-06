@@ -374,10 +374,53 @@ async function handleCall(
       return { value: undefined };
     }
     case 'setPhysicalSplits': {
-      const [specs] = args as [unknown];
-      return { value: JSON.parse(s.set_physical_splits(JSON.stringify(specs))) };
+      const [specs, opts] = args as [
+        unknown,
+        { subtitlePattern?: string; expectedStateVersion?: number } | undefined,
+      ];
+      return {
+        value: JSON.parse(
+          s.set_physical_splits(
+            JSON.stringify(specs),
+            opts?.subtitlePattern || undefined,
+            opts?.expectedStateVersion,
+          ),
+        ),
+      };
+    }
+    case 'previewPhysicalSplits': {
+      const [specs, opts] = args as [unknown, { subtitlePattern?: string } | undefined];
+      return {
+        value: JSON.parse(
+          s.preview_physical_splits(JSON.stringify(specs), opts?.subtitlePattern || undefined),
+        ),
+      };
     }
     case 'autoSplitVolumes': {
+      const [opts] = args as [
+        {
+          nodeIds?: number[];
+          targetPages: number;
+          titlePrefix?: string;
+          subtitlePattern?: string;
+          respectContainers: boolean;
+          expectedStateVersion?: number;
+        },
+      ];
+      return {
+        value: JSON.parse(
+          s.auto_split_volumes(
+            opts.nodeIds && opts.nodeIds.length > 0 ? JSON.stringify(opts.nodeIds) : undefined,
+            opts.targetPages,
+            opts.titlePrefix || undefined,
+            opts.subtitlePattern || undefined,
+            opts.respectContainers,
+            opts.expectedStateVersion,
+          ),
+        ),
+      };
+    }
+    case 'previewAutoSplits': {
       const [opts] = args as [
         {
           nodeIds?: number[];
@@ -389,7 +432,7 @@ async function handleCall(
       ];
       return {
         value: JSON.parse(
-          s.auto_split_volumes(
+          s.preview_auto_splits(
             opts.nodeIds && opts.nodeIds.length > 0 ? JSON.stringify(opts.nodeIds) : undefined,
             opts.targetPages,
             opts.titlePrefix || undefined,
@@ -431,8 +474,12 @@ async function handleCall(
     case 'replaceText': {
       const [opts] = args as [ReplaceTextOptions];
       const extra =
-        opts.wholeWord || opts.samples
-          ? JSON.stringify({ whole_word: Boolean(opts.wholeWord), samples: opts.samples })
+        opts.wholeWord || opts.samples || opts.expectedStateVersion !== undefined
+          ? JSON.stringify({
+              whole_word: Boolean(opts.wholeWord),
+              samples: opts.samples,
+              expected_state_version: opts.expectedStateVersion,
+            })
           : undefined;
       return {
         value: JSON.parse(
@@ -451,8 +498,12 @@ async function handleCall(
     case 'applySmartTypography': {
       const [opts] = args as [SmartTypographyOptions];
       const extra =
-        opts.rules || opts.samples
-          ? JSON.stringify({ rules: opts.rules, samples: opts.samples })
+        opts.rules || opts.samples || opts.expectedStateVersion !== undefined
+          ? JSON.stringify({
+              rules: opts.rules,
+              samples: opts.samples,
+              expected_state_version: opts.expectedStateVersion,
+            })
           : undefined;
       return {
         value: JSON.parse(s.apply_smart_typography(scopeJson(opts.scopeNodeIds), opts.dryRun, extra)),
@@ -541,7 +592,13 @@ async function handleCall(
     }
     case 'nudgeTrailingPages': {
       const [opts] = args as [
-        { volumeId: number; maxLeadingDeltaPt: number; maxTrackingEm: number; dryRun: boolean },
+        {
+          volumeId: number;
+          maxLeadingDeltaPt: number;
+          maxTrackingEm: number;
+          dryRun: boolean;
+          expectedStateVersion?: number;
+        },
       ];
       return {
         value: JSON.parse(
@@ -550,18 +607,14 @@ async function handleCall(
             opts.maxLeadingDeltaPt,
             opts.maxTrackingEm,
             opts.dryRun,
+            opts.expectedStateVersion,
           ),
         ),
       };
     }
     case 'previewChapterSvg': {
-      const [volumeId, nodeId, maxPages = 4, pageOffset = 0, allowUnassigned = false] = args as [
-        number,
-        number | undefined,
-        number?,
-        number?,
-        boolean?,
-      ];
+      const [volumeId, nodeId, maxPages = 4, pageOffset = 0, allowUnassigned = false, pageKind] =
+        args as [number, number | undefined, number?, number?, boolean?, string?];
       return {
         value: JSON.parse(
           s.preview_chapter_svg_window(
@@ -570,6 +623,7 @@ async function handleCall(
             maxPages,
             pageOffset,
             allowUnassigned,
+            pageKind,
           ),
         ),
       };

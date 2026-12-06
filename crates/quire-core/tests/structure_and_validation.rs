@@ -1050,3 +1050,829 @@ fn large_3000_chapter_structure_ops_and_dense_running_headers_stay_linear_and_ac
         diag.total_pages
     );
 }
+
+#[test]
+fn ungroup_refuses_direct_blocks_or_reclassified_leaves_and_ids_stay_monotonic() {
+    use quire_core::model::{AssetId, PageArtworkFit, PageArtworkFramingPatch};
+    use quire_core::session::ChapterOverridePatch;
+
+    // 1. Leaf chapter reclassified to Part/Volume/Book cannot be ungrouped (no text loss / empty tree).
+    let mut single = common::make_session(make_flat_work(1, 20), false).unwrap();
+    single
+        .update_node(NodeId(1), None, Some(NodeKind::Part))
+        .expect("reclassify leaf to Part");
+    let err = single
+        .ungroup_literary(NodeId(1))
+        .expect_err("reclassified leaf must refuse ungroup");
+    assert!(
+        err.to_string().contains("direct content blocks"),
+        "unexpected error: {err}"
+    );
+    single
+        .project()
+        .unwrap()
+        .validate()
+        .expect("project remains valid");
+
+    // 2. Container with direct intro blocks AND children also refuses ungroup.
+    let mut work_with_intro = make_flat_work(2, 15);
+    let children = std::mem::take(&mut work_with_intro.tree);
+    work_with_intro.tree.push(LiteraryNode {
+        id: NodeId(10),
+        kind: NodeKind::Part,
+        title: "Part I".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Opening epigraph for Part I.".into(),
+        )])],
+        children,
+    });
+    let intro_err = quire_core::structure::ungroup_literary_node(&mut work_with_intro, NodeId(10))
+        .expect_err("container with direct blocks must refuse ungroup");
+    assert!(intro_err.contains("direct content blocks"));
+    let mut intro_proj = Project::from_work(work_with_intro);
+    intro_proj.volumes[0].node_ids = vec![NodeId(10)];
+    let intro_bytes = export_project_archive(&intro_proj).unwrap();
+    let mut intro_sess = QuireSession::new();
+    intro_sess.load_project_archive(&intro_bytes).unwrap();
+    let sess_intro_err = intro_sess
+        .ungroup_literary(NodeId(10))
+        .expect_err("session ungroup must refuse container with direct blocks");
+    assert!(sess_intro_err.to_string().contains("direct content blocks"));
+
+    // 3. Monotonic NodeId + orphaned map pruning across ungroup -> archive roundtrip -> regroup.
+    let mut session = common::make_session(make_flat_work(4, 20), false).unwrap();
+    let png = [
+        137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8,
+        2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0,
+        0, 3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let aid = AssetId("div-art".into());
+    session
+        .add_custom_asset("div-art", "image/png", png.to_vec())
+        .unwrap();
+
+    let first_id = session
+        .group_literary(NodeKind::Part, "Part One".into(), &[NodeId(1), NodeId(2)])
+        .unwrap();
+    assert_eq!(first_id, NodeId(5));
+
+    let mut div_assets = std::collections::BTreeMap::new();
+    div_assets.insert(first_id, Some(aid.clone()));
+    let mut div_framings = std::collections::BTreeMap::new();
+    div_framings.insert(
+        first_id,
+        Some(PageArtworkFramingPatch {
+            fit: Some(PageArtworkFit::Cover),
+            ..Default::default()
+        }),
+    );
+    let mut ch_overrides = std::collections::BTreeMap::new();
+    ch_overrides.insert(
+        first_id,
+        Some(ChapterOverridePatch {
+            leading_delta_pt: Some(-0.2),
+            ..Default::default()
+        }),
+    );
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                divider_page_assets: div_assets,
+                divider_page_framings: div_framings,
+                chapter_overrides: ch_overrides,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    session.ungroup_literary(first_id).unwrap();
+    let vol = &session.project().unwrap().volumes[0];
+    assert!(!vol.layout.divider_page_assets.contains_key(&first_id));
+    assert!(!vol.layout.divider_page_framings.contains_key(&first_id));
+    assert!(!vol.layout.chapter_overrides.contains_key(&first_id));
+    assert!(!vol.layout.keep_with_next_blocks.contains_key(&first_id));
+
+    // Archive roundtrip preserves monotonic next_node_id.
+    let bytes = export_project_archive(session.project().unwrap()).unwrap();
+    let mut session2 = QuireSession::new();
+    session2.load_project_archive(&bytes).unwrap();
+    session2.project().unwrap().validate().unwrap();
+    let second_id = session2
+        .group_literary(NodeKind::Part, "Part Fresh".into(), &[NodeId(1), NodeId(2)])
+        .unwrap();
+    assert!(
+        second_id.0 > first_id.0,
+        "regrouped container must receive a fresh monotonic ID (got {}, prev {})",
+        second_id.0,
+        first_id.0
+    );
+}
+
+#[test]
+fn randomized_structure_sequences_always_preserve_reloadable_validity() {
+    use quire_core::archive::import_project_archive;
+
+    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
+    let mut next_rand = || -> u64 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed >> 16
+    };
+
+    let kinds = [
+        NodeKind::Part,
+        NodeKind::Volume,
+        NodeKind::Book,
+        NodeKind::Chapter,
+        NodeKind::FrontMatter,
+        NodeKind::BackMatter,
+    ];
+
+    let mut session = common::make_session(make_flat_work(6, 12), false).unwrap();
+    let original_leaf_ids: Vec<NodeId> = session
+        .project()
+        .unwrap()
+        .work()
+        .unwrap()
+        .reading_order_nodes()
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let mut allocated_ids: std::collections::HashSet<NodeId> =
+        original_leaf_ids.iter().copied().collect();
+
+    for step in 0..80 {
+        let all_ids: Vec<NodeId> = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .node_map()
+            .keys()
+            .copied()
+            .collect();
+        let op = next_rand() % 3;
+        match op {
+            0 => {
+                // Group a random slice of top-level or nested siblings.
+                let tree_ids: Vec<NodeId> = session
+                    .project()
+                    .unwrap()
+                    .work()
+                    .unwrap()
+                    .tree
+                    .iter()
+                    .map(|n| n.id)
+                    .collect();
+                if !tree_ids.is_empty() {
+                    let start = (next_rand() as usize) % tree_ids.len();
+                    let len = 1 + ((next_rand() as usize) % (tree_ids.len() - start).min(3));
+                    let kind = kinds[(next_rand() as usize) % 3];
+                    if let Ok(new_id) = session.group_literary(
+                        kind,
+                        format!("G{step}"),
+                        &tree_ids[start..start + len],
+                    ) {
+                        assert!(
+                            allocated_ids.insert(new_id),
+                            "group_literary reused NodeId {} at step {step}",
+                            new_id.0
+                        );
+                    }
+                }
+            }
+            1 => {
+                // Attempt ungroup on any existing node (leaves, reclassified leaves, or containers).
+                let target = all_ids[(next_rand() as usize) % all_ids.len()];
+                let _ = session.ungroup_literary(target);
+            }
+            _ => {
+                // Attempt update (rename and/or reclassify) on any existing node.
+                let target = all_ids[(next_rand() as usize) % all_ids.len()];
+                let kind = kinds[(next_rand() as usize) % kinds.len()];
+                let _ = session.update_node(target, Some(format!("N{step}")), Some(kind));
+            }
+        }
+
+        let current_leaves: Vec<NodeId> = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        assert_eq!(
+            current_leaves, original_leaf_ids,
+            "leaf nodes must stay intact and in reading order at step {step}"
+        );
+        session
+            .project()
+            .unwrap()
+            .validate()
+            .unwrap_or_else(|e| panic!("project invalid at step {step}: {e}"));
+
+        if step % 16 == 15 {
+            let bytes = export_project_archive(session.project().unwrap()).unwrap();
+            let reloaded = import_project_archive(&bytes)
+                .unwrap_or_else(|e| panic!("archive reload failed at step {step}: {e}"));
+            reloaded.validate().unwrap();
+        }
+    }
+}
+
+#[test]
+fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
+    use quire_core::command::{
+        CoreCommand, CoreOutput, EditTextCommand, NudgeTrailingPagesArgs, PhysicalSplitsCommand,
+        PreviewChapterArgs,
+    };
+    use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
+    use quire_core::error::ErrorCode;
+    use quire_core::images::{DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, ImageHeldBy};
+    use quire_core::model::ContractBounds;
+    use quire_core::typeset::{PreviewFormat, PreviewPageKind};
+
+    // 1. ContractBounds & BO-C2 metadata on StructureReport and VolumeSettingsView.
+    let mut work = make_flat_work(6, 120);
+    // Add an image in Chapter 1 so IL-R1 / IL-R3 / IL-R5 are exercised too.
+    let png = common::make_png(100, 100);
+    let img_id = work
+        .assets
+        .insert("OEBPS/images/fig1.png", "image/png", png);
+    work.tree[0].blocks.push(Block::Image {
+        asset_id: img_id.clone(),
+        alt: "Figure".into(),
+        caption: Some("Caption".into()),
+    });
+    // Add a short FrontMatter preface before two identical-titled Parts to exercise SP-6 & SP-7.
+    work.tree.insert(
+        0,
+        LiteraryNode {
+            id: NodeId(100),
+            kind: NodeKind::FrontMatter,
+            title: "Preface".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "A brief opening note for the binder.".into(),
+            )])],
+            children: Vec::new(),
+        },
+    );
+
+    let mut session = common::make_session(work, true).unwrap();
+    // Group chapters 1..=3 into "Interlude" and 4..=6 into a second container ALSO titled "Interlude".
+    let part_a = session
+        .group_literary(
+            NodeKind::Part,
+            "Interlude".into(),
+            &[NodeId(1), NodeId(2), NodeId(3)],
+        )
+        .unwrap();
+    let part_b = session
+        .group_literary(
+            NodeKind::Part,
+            "Interlude".into(),
+            &[NodeId(4), NodeId(5), NodeId(6)],
+        )
+        .unwrap();
+
+    let st = session.inspect_structure(0, 50).unwrap();
+    assert_eq!(st.bounds, ContractBounds::current());
+    assert_eq!(st.bounds.nudge.max_leading_delta_pt.max, 1.2);
+    assert_eq!(st.bounds.nudge.max_tracking_em.max, 0.025);
+    assert_eq!(st.bounds.split_target_pages.min, 24);
+    assert_eq!(st.bounds.split_target_pages.max, 1200);
+    assert_eq!(st.bounds.split_target_pages.default, 300);
+    assert_eq!(st.state_version, session.state_version());
+    // CI-6: NodeSummary carries opening_letter from core.
+    assert_eq!(st.tree[0].opening_letter.as_deref(), Some("A"));
+
+    // BO-C2: VolumeSettingsView exposes effective_chapter_break_space_mm (floored to 2.0) and title_page_lines.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_break_space_mm: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let vs = session.get_volume_settings(1).unwrap();
+    assert_eq!(vs.bounds, ContractBounds::current());
+    assert_eq!(vs.effective_chapter_break_space_mm, 2.0);
+    let tpl = vs.title_page_lines.expect("title_page_lines for EPUB");
+    assert_eq!(tpl.title, "Structured Saga");
+    assert_eq!(tpl.author.as_deref(), Some("Binder"));
+
+    // IL-R1, IL-R3, IL-R5: inspect_images populates limits, export_name, and caches intrinsic dims.
+    let imgs = session.inspect_images(1).unwrap();
+    assert_eq!(imgs.len(), 1);
+    assert_eq!(imgs[0].export_name.as_deref(), Some("fig1.png"));
+    let lim = imgs[0].limits.as_ref().expect("IL-R1 limits present");
+    assert_eq!(lim.dpi_marks.len(), 2);
+    assert_eq!(lim.dpi_marks[0].dpi, DPI_OK_THRESHOLD);
+    assert_eq!(lim.dpi_marks[1].dpi, DPI_LOW_THRESHOLD);
+    assert!(lim.dpi_marks[1].is_cap);
+    assert_eq!(lim.held_by, ImageHeldBy::NaturalDpi);
+    assert!(
+        session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .assets
+            .get(&img_id)
+            .unwrap()
+            .has_cached_intrinsic_dims(),
+        "IL-R5 intrinsic dims must be cached after first read"
+    );
+
+    // CI-3 & CI-6 on compiled BookDiagnostics.
+    let diag = session.compile_and_inspect(1).unwrap();
+    assert!(!diag.image_warnings.is_empty());
+    assert!(
+        diag.image_warnings[0].page.is_some(),
+        "CI-3 compiled image warning must carry printed page"
+    );
+    assert_eq!(
+        diag.chapters
+            .iter()
+            .find(|c| c.node_id == NodeId(100))
+            .and_then(|c| c.opening_letter.as_deref()),
+        Some("A")
+    );
+
+    // CI-1: unified nudge range rejects values > 1.2 pt or > 0.025 em instead of silently clamping.
+    let nudge_lead_err = session
+        .execute(CoreCommand::NudgeTrailingPages(NudgeTrailingPagesArgs {
+            volume_id: 1,
+            max_leading_delta_pt: 1.5,
+            max_tracking_em: 0.01,
+            dry_run: true,
+            expected_state_version: None,
+        }))
+        .err()
+        .expect("1.5 pt exceeds unified 1.2 pt nudge ceiling");
+    assert_eq!(nudge_lead_err.code(), ErrorCode::InvalidInput);
+    let nudge_track_err = session
+        .execute(CoreCommand::NudgeTrailingPages(NudgeTrailingPagesArgs {
+            volume_id: 1,
+            max_leading_delta_pt: 0.5,
+            max_tracking_em: 0.03,
+            dry_run: true,
+            expected_state_version: None,
+        }))
+        .err()
+        .expect("0.03 em exceeds unified 0.025 em nudge ceiling");
+    assert_eq!(nudge_track_err.code(), ErrorCode::InvalidInput);
+
+    // Named page selector on preview_chapter: TitlePage, DividerPage, EndPage.
+    for (kind, nid) in [
+        (PreviewPageKind::TitlePage, None),
+        (PreviewPageKind::DividerPage, Some(part_a)),
+        (PreviewPageKind::EndPage, None),
+    ] {
+        let out = session
+            .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+                volume_id: 1,
+                node_id: nid,
+                max_pages: 1,
+                page_offset: 0,
+                allow_unassigned: false,
+                format: PreviewFormat::Svg,
+                page_kind: Some(kind),
+            }))
+            .expect("special page preview succeeds");
+        let CoreOutput::ChapterPreview(prev) = out else {
+            panic!("expected ChapterPreview");
+        };
+        assert_eq!(prev.rendered_pages, 1);
+        assert_eq!(prev.svgs.len(), 1);
+        assert!(prev.svgs[0].contains("<svg"));
+    }
+
+    // SP-1..SP-10: Dry-run auto-split packs Preface + both Parts up to target without mutating,
+    // keys groups by NodeId (distinct part_a != part_b despite identical titles), and returns state_version.
+    let ver_before = session.state_version();
+    let undo_before = session.undo_depth();
+    let CoreOutput::PhysicalSplitsPreview(preview) = session
+        .execute(CoreCommand::SetPhysicalSplits(
+            PhysicalSplitsCommand::Auto {
+                node_ids: None,
+                target_pages: 300,
+                title_prefix: None,
+                subtitle_pattern: Some("Book {n}".into()),
+                respect_containers: true,
+                dry_run: true,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap()
+    else {
+        panic!("expected PhysicalSplitsPreview");
+    };
+    assert_eq!(session.state_version(), ver_before);
+    assert_eq!(session.undo_depth(), undo_before);
+    assert_eq!(preview.state_version, ver_before);
+    // SP-7: short Preface + small Parts pack into ONE book at target 300pp instead of 3 tiny books.
+    assert_eq!(preview.volumes.len(), 1);
+    assert!(preview.suggestion.is_some());
+    // SP-6: distinct group_ids despite identical titles "Interlude".
+    let leaf1 = preview
+        .leaves
+        .iter()
+        .find(|l| l.node_id == NodeId(1))
+        .unwrap();
+    let leaf4 = preview
+        .leaves
+        .iter()
+        .find(|l| l.node_id == NodeId(4))
+        .unwrap();
+    assert_eq!(leaf1.group_id, Some(part_a));
+    assert_eq!(leaf4.group_id, Some(part_b));
+    assert_ne!(leaf1.group_id, leaf4.group_id);
+
+    // StalePreview guard on replace, smart_typography, and set_physical_splits.
+    let dry_rep = session
+        .replace_text_with(
+            None,
+            "bindery",
+            "atelier",
+            &ReplaceOptions {
+                case_sensitive: true,
+                include_titles: false,
+                whole_word: true,
+                samples: SampleWindow::default(),
+            },
+            true,
+        )
+        .unwrap();
+    let dry_ver = dry_rep.state_version;
+    // Mutate project to advance state_version.
+    session
+        .update_node(NodeId(100), Some("Opening Note".into()), None)
+        .unwrap();
+    assert_ne!(session.state_version(), dry_ver);
+
+    let stale_rep = session
+        .execute(CoreCommand::EditText(EditTextCommand::Replace {
+            scope_node_ids: None,
+            find: "bindery".into(),
+            replace: "atelier".into(),
+            options: ReplaceOptions {
+                case_sensitive: true,
+                include_titles: false,
+                whole_word: true,
+                samples: SampleWindow::default(),
+            },
+            dry_run: false,
+            expected_state_version: Some(dry_ver),
+        }))
+        .err()
+        .expect("stale replace must fail with StalePreview");
+    assert_eq!(stale_rep.code(), ErrorCode::StalePreview);
+
+    let stale_smart = session
+        .execute(CoreCommand::EditText(EditTextCommand::SmartTypography {
+            scope_node_ids: None,
+            options: SmartTypographyOptions::default(),
+            dry_run: false,
+            expected_state_version: Some(dry_ver),
+        }))
+        .err()
+        .expect("stale smart_typography must fail with StalePreview");
+    assert_eq!(stale_smart.code(), ErrorCode::StalePreview);
+
+    let stale_split = session
+        .execute(CoreCommand::SetPhysicalSplits(
+            PhysicalSplitsCommand::Explicit {
+                splits: vec![PhysicalSplitSpec {
+                    title: "Structured Saga".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(100), part_a, part_b],
+                    include_toc: None,
+                    toc: None,
+                }],
+                subtitle_pattern: Some("Vol {n}".into()),
+                dry_run: false,
+                expected_state_version: Some(dry_ver),
+            },
+        ))
+        .err()
+        .expect("stale set_physical_splits must fail with StalePreview");
+    assert_eq!(stale_split.code(), ErrorCode::StalePreview);
+
+    // Matching current state_version succeeds and renders SP-4 explicit subtitle_pattern.
+    let current_ver = session.state_version();
+    let CoreOutput::PhysicalSplits(applied) = session
+        .execute(CoreCommand::SetPhysicalSplits(
+            PhysicalSplitsCommand::Explicit {
+                splits: vec![PhysicalSplitSpec {
+                    title: "Structured Saga".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(100), part_a, part_b],
+                    include_toc: None,
+                    toc: None,
+                }],
+                subtitle_pattern: Some("Vol {n} of {total}".into()),
+                dry_run: false,
+                expected_state_version: Some(current_ver),
+            },
+        ))
+        .unwrap()
+    else {
+        panic!("expected PhysicalSplits");
+    };
+    assert_eq!(applied[0].subtitle.as_deref(), Some("Vol 1 of 1"));
+
+    // SP-9 performance ratchet: 200 dry-run split previews on a 3,000-chapter book stay fast via LeafEstimateTable cache.
+    let mut big_sess = common::make_session(make_flat_work(3_000, 10), false).unwrap();
+    let all_ids: Vec<NodeId> = (1..=3_000).map(NodeId).collect();
+    let t0 = std::time::Instant::now();
+    for split_at in 0..200 {
+        let cut = 500 + split_at * 5;
+        let rep = big_sess
+            .preview_physical_splits(
+                vec![
+                    PhysicalSplitSpec {
+                        title: "Saga".into(),
+                        subtitle: Some("Book 1".into()),
+                        author_line: None,
+                        node_ids: all_ids[..cut].to_vec(),
+                        include_toc: None,
+                        toc: None,
+                    },
+                    PhysicalSplitSpec {
+                        title: "Saga".into(),
+                        subtitle: Some("Book 2".into()),
+                        author_line: None,
+                        node_ids: all_ids[cut..].to_vec(),
+                        include_toc: None,
+                        toc: None,
+                    },
+                ],
+                None,
+            )
+            .unwrap();
+        assert_eq!(rep.volumes.len(), 2);
+    }
+    assert!(
+        t0.elapsed().as_secs_f64() < 5.0,
+        "200 split previews on 3,000 chapters took {:?} (expected cached table arithmetic)",
+        t0.elapsed()
+    );
+}
+
+#[test]
+fn wave1a_audit_regression_invariants() {
+    use quire_core::command::{CoreCommand, PhysicalSplitsCommand, PreviewChapterArgs};
+    use quire_core::error::ErrorCode;
+    use quire_core::typeset::{PreviewFormat, PreviewPageKind};
+
+    // W1A-03 & W1A-04: preview/apply parity on empty-title validation, per-volume layout
+    // estimation, and skip warnings.
+    let mut sess = common::make_session(make_flat_work(6, 180), true).unwrap();
+    // 1. Empty title without subtitle_pattern fails identically on preview and apply.
+    let bad_specs = vec![PhysicalSplitSpec {
+        title: "   ".into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(1), NodeId(2)],
+        include_toc: None,
+        toc: None,
+    }];
+    let prev_err = sess
+        .preview_physical_splits(bad_specs.clone(), None)
+        .expect_err("empty title without subtitle_pattern must fail on preview");
+    let apply_err = sess
+        .set_physical_splits_with_options(bad_specs, None, None)
+        .expect_err("empty title without subtitle_pattern must fail on apply");
+    assert_eq!(prev_err.code(), ErrorCode::InvalidInput);
+    assert_eq!(apply_err.code(), ErrorCode::InvalidInput);
+
+    // 2. Skip warning parity between preview and apply when a chapter inside a span is skipped.
+    let gapped_specs = vec![PhysicalSplitSpec {
+        title: "Gapped".into(),
+        subtitle: Some("Book 1".into()),
+        author_line: None,
+        node_ids: vec![NodeId(1), NodeId(3), NodeId(4), NodeId(5), NodeId(6)],
+        include_toc: None,
+        toc: None,
+    }];
+    let prev_gap = sess
+        .preview_physical_splits(gapped_specs.clone(), None)
+        .unwrap();
+    let apply_gap = sess
+        .set_physical_splits_with_options(gapped_specs, None, None)
+        .unwrap();
+    assert!(
+        prev_gap.volumes[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("skips 1 non-boilerplate")),
+        "preview must emit span-skip warning: {:?}",
+        prev_gap.volumes[0].warnings
+    );
+    assert_eq!(
+        prev_gap.volumes[0].warnings.len(),
+        prev_gap.volumes[0].structured_warnings.len(),
+        "preview warnings and structured_warnings must stay in parity"
+    );
+    assert_eq!(
+        apply_gap[0].warnings.len(),
+        apply_gap[0].structured_warnings.len(),
+        "apply warnings and structured_warnings must stay in parity"
+    );
+    assert_eq!(prev_gap.volumes[0].warnings, apply_gap[0].warnings);
+
+    // 3. Per-volume layout estimation: give Volume 2 a larger font size (16pt) than Volume 1 (10pt)
+    //    and confirm preview matches apply's estimated_pages for Volume 2.
+    let two_vols = vec![
+        PhysicalSplitSpec {
+            title: "Saga".into(),
+            subtitle: Some("Vol 1".into()),
+            author_line: None,
+            node_ids: vec![NodeId(1), NodeId(2), NodeId(3)],
+            include_toc: None,
+            toc: None,
+        },
+        PhysicalSplitSpec {
+            title: "Saga".into(),
+            subtitle: Some("Vol 2".into()),
+            author_line: None,
+            node_ids: vec![NodeId(4), NodeId(5), NodeId(6)],
+            include_toc: None,
+            toc: None,
+        },
+    ];
+    sess.set_physical_splits(two_vols.clone()).unwrap();
+    sess.set_typography(
+        2,
+        TypographyPatch {
+            font_size_pt: Some(16.0),
+            leading_pt: Some(22.0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prev_diff_layout = sess
+        .preview_physical_splits(two_vols.clone(), None)
+        .unwrap();
+    let apply_diff_layout = sess.set_physical_splits(two_vols).unwrap();
+    assert_eq!(
+        prev_diff_layout.volumes[0].estimated_pages, apply_diff_layout[0].estimated_pages,
+        "Volume 1 preview must match apply"
+    );
+    assert_eq!(
+        prev_diff_layout.volumes[1].estimated_pages, apply_diff_layout[1].estimated_pages,
+        "Volume 2 preview must re-estimate using Volume 2's 16pt layout"
+    );
+    assert!(
+        prev_diff_layout.volumes[1].estimated_pages > prev_diff_layout.volumes[0].estimated_pages,
+        "Volume 2 at 16pt must estimate more pages than Volume 1 at 10pt"
+    );
+
+    // W1A-14: Split dry-runs enforce expected_state_version consistently.
+    let stale_ver = sess.state_version().wrapping_add(99);
+    let stale_exp = sess
+        .execute(CoreCommand::SetPhysicalSplits(
+            PhysicalSplitsCommand::Explicit {
+                splits: vec![PhysicalSplitSpec {
+                    title: "Saga".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(1), NodeId(2)],
+                    include_toc: None,
+                    toc: None,
+                }],
+                subtitle_pattern: None,
+                dry_run: true,
+                expected_state_version: Some(stale_ver),
+            },
+        ))
+        .err()
+        .expect("explicit dry-run with stale state_version must fail");
+    assert_eq!(stale_exp.code(), ErrorCode::StalePreview);
+
+    let stale_auto = sess
+        .execute(CoreCommand::SetPhysicalSplits(
+            PhysicalSplitsCommand::Auto {
+                node_ids: None,
+                target_pages: 300,
+                title_prefix: None,
+                subtitle_pattern: None,
+                respect_containers: true,
+                dry_run: true,
+                expected_state_version: Some(stale_ver),
+            },
+        ))
+        .err()
+        .expect("auto dry-run with stale state_version must fail");
+    assert_eq!(stale_auto.code(), ErrorCode::StalePreview);
+
+    // W1A-07: page_kind: DividerPage rejects continued containers, and page_kind rejects
+    // non-zero page_offset / out-of-range max_pages.
+    let mut div_sess = common::make_session(make_flat_work(4, 120), true).unwrap();
+    let shared_part = div_sess
+        .group_literary(
+            NodeKind::Part,
+            "Shared Part".into(),
+            &[NodeId(1), NodeId(2), NodeId(3), NodeId(4)],
+        )
+        .unwrap();
+    div_sess
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Saga".into(),
+                subtitle: Some("Book 1".into()),
+                author_line: None,
+                node_ids: vec![NodeId(1), NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Saga".into(),
+                subtitle: Some("Book 2".into()),
+                author_line: None,
+                node_ids: vec![NodeId(3), NodeId(4)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    let cont_err = div_sess
+        .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+            volume_id: 2,
+            node_id: Some(shared_part),
+            max_pages: 1,
+            page_offset: 0,
+            allow_unassigned: false,
+            format: PreviewFormat::Svg,
+            page_kind: Some(PreviewPageKind::DividerPage),
+        }))
+        .err()
+        .expect("continued container in Volume 2 must not render a divider page");
+    assert_eq!(cont_err.code(), ErrorCode::InvalidInput);
+
+    let offset_err = div_sess
+        .execute(CoreCommand::PreviewChapter(PreviewChapterArgs {
+            volume_id: 1,
+            node_id: None,
+            max_pages: 1,
+            page_offset: 1,
+            allow_unassigned: false,
+            format: PreviewFormat::Svg,
+            page_kind: Some(PreviewPageKind::TitlePage),
+        }))
+        .err()
+        .expect("non-zero page_offset with page_kind must be rejected");
+    assert_eq!(offset_err.code(), ErrorCode::InvalidInput);
+
+    // W1A-06: respect_containers=true merges trailing units within 18% tolerance and routes
+    // ungrouped runs through split_segment_balanced.
+    // Flat ~300pp book (150 chapters x ~2pp each under Recto) at target 300pp -> 1 book (no runt).
+    let mut flat_sess = common::make_session(make_flat_work(150, 260), false).unwrap();
+    let flat_preview = flat_sess
+        .preview_auto_splits(None, 300, None, Some("Book {n}"), true)
+        .unwrap();
+    assert_eq!(
+        flat_preview.volumes.len(),
+        1,
+        "flat ~300pp book at target 300 with respect_containers=true must not produce a runt tail (got {:?})",
+        flat_preview
+            .volumes
+            .iter()
+            .map(|v| v.estimated_pages)
+            .collect::<Vec<_>>()
+    );
+
+    // Container book: Part 1 (~280pp = 140 chapters) + Part 2 (~30pp = 15 chapters) at target 300pp
+    // -> merges trailing Part 2 within 18% tolerance instead of producing a 30pp runt volume.
+    let mut cont_sess = common::make_session(make_flat_work(155, 260), false).unwrap();
+    let p1_ids: Vec<NodeId> = (1..=140).map(NodeId).collect();
+    let p2_ids: Vec<NodeId> = (141..=155).map(NodeId).collect();
+    cont_sess
+        .group_literary(NodeKind::Part, "Part One".into(), &p1_ids)
+        .unwrap();
+    cont_sess
+        .group_literary(NodeKind::Part, "Part Two".into(), &p2_ids)
+        .unwrap();
+    let cont_preview = cont_sess
+        .preview_auto_splits(None, 300, None, Some("Book {n}"), true)
+        .unwrap();
+    assert_eq!(
+        cont_preview.volumes.len(),
+        1,
+        "280pp + 30pp containers at target 300 must merge within 18% tolerance (got {:?})",
+        cont_preview
+            .volumes
+            .iter()
+            .map(|v| v.estimated_pages)
+            .collect::<Vec<_>>()
+    );
+}

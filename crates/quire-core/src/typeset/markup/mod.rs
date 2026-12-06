@@ -21,7 +21,44 @@ pub(super) use assets::{
     collect_book_needed_assets, collect_needed_assets, prepare_virtual_assets,
 };
 use assets::{format_framed_image_box, format_page_art_content};
+pub use drop_cap::chapter_opening_letter;
 use drop_cap::try_emit_drop_cap_paragraph;
+
+/// Resolved lines printed on the auto-generated title page (`BO-C2`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TitlePageLines {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub author: Option<String>,
+}
+
+/// Returns the effective vertical gap (mm) emitted between chapters when `chapter_start == SamePage` (`BO-C2`).
+pub fn effective_chapter_break_space_mm(layout: &LayoutSpec) -> f64 {
+    layout
+        .chapter_break_space_mm
+        .max(crate::model::bounds::CHAPTER_BREAK_SPACE_FLOOR_MM)
+}
+
+/// Resolves the title, subtitle, and author line printed on a physical book's title page (`BO-C2`),
+/// matching `generate_typst_source_with_options` verbatim.
+pub fn resolve_title_page_lines(work: &Work, book: &PhysicalBook) -> TitlePageLines {
+    let author = book
+        .author_line
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| work.metadata.authors.first().map(String::as_str))
+        .unwrap_or(&book.title);
+    TitlePageLines {
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        author: Some(author.to_string()),
+    }
+}
 use inlines::emit_inlines;
 pub(super) use inlines::{escape_typst_markup, escape_typst_string};
 
@@ -337,36 +374,7 @@ pub(super) fn generate_typst_source_with_options(
     );
 
     if l.include_title_page {
-        if let Some(ref tp_id) = l.title_page_asset
-            && let Some(pa) = prepared_assets.get(tp_id)
-        {
-            let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
-            let _ = writeln!(
-                out,
-                "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                r#"#metadata((kind: "title-page")) <quire-marker>
-#align(center + horizon)[
-  #set text(hyphenate: false)
-  #set par(justify: false, first-line-indent: 0pt)
-  #text(size: 20pt)[{title}]
-  {subtitle}
-  #v(12mm)
-  #text(size: 11pt, style: "italic")[{author}]
-]
-"#,
-                title = escape_typst_markup(&book.title),
-                subtitle = book
-                    .subtitle
-                    .as_deref()
-                    .map(|s| format!("#v(4mm)\n  #text(size: 12pt)[{}]", escape_typst_markup(s)))
-                    .unwrap_or_default(),
-                author = escape_typst_markup(header_left),
-            );
-        }
+        emit_title_page(&mut out, work, book, prepared_assets);
     }
 
     if book.toc.enabled {
@@ -456,6 +464,47 @@ pub(super) fn generate_typst_source_with_options(
     out
 }
 
+pub(super) fn emit_title_page(
+    out: &mut String,
+    work: &Work,
+    book: &PhysicalBook,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+) {
+    let l = &book.layout;
+    if let Some(ref tp_id) = l.title_page_asset
+        && let Some(pa) = prepared_assets.get(tp_id)
+    {
+        let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
+        let _ = writeln!(
+            out,
+            "#metadata(true) <quire-plate>\n#metadata((kind: \"title-page\")) <quire-marker>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
+        );
+    } else {
+        let lines = resolve_title_page_lines(work, book);
+        let author = lines.author.as_deref().unwrap_or(&book.title);
+        let _ = writeln!(
+            out,
+            r#"#metadata((kind: "title-page")) <quire-marker>
+#align(center + horizon)[
+  #set text(hyphenate: false)
+  #set par(justify: false, first-line-indent: 0pt)
+  #text(size: 20pt)[{title}]
+  {subtitle}
+  #v(12mm)
+  #text(size: 11pt, style: "italic")[{author}]
+]
+"#,
+            title = escape_typst_markup(&lines.title),
+            subtitle = lines
+                .subtitle
+                .as_deref()
+                .map(|s| format!("#v(4mm)\n  #text(size: 12pt)[{}]", escape_typst_markup(s)))
+                .unwrap_or_default(),
+            author = escape_typst_markup(author),
+        );
+    }
+}
+
 pub(super) fn resolve_end_page_lines(book: &PhysicalBook) -> (String, Option<String>) {
     let custom_title = book
         .layout
@@ -536,7 +585,7 @@ pub(super) fn emit_divider_page(
     }
 }
 
-fn emit_end_page(
+pub(super) fn emit_end_page(
     out: &mut String,
     book: &PhysicalBook,
     after_preceding_content: bool,
@@ -884,7 +933,7 @@ pub(super) fn emit_chapter(
                 let _ = writeln!(
                     out,
                     "#v({:.2}mm, weak: true)",
-                    layout.chapter_break_space_mm.max(2.0)
+                    effective_chapter_break_space_mm(layout)
                 );
                 false
             } else {
@@ -1255,10 +1304,14 @@ fn emit_image_block(
                     format!("#box(height: auto)[{rotated}]")
                 };
 
+                let img_marker = format!(
+                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
+                    escape_typst_string(&asset_id.0)
+                );
                 if spec.alignment == ImageAlignment::Center {
                     let _ = writeln!(
                         out,
-                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  {img_markup}",
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
                     );
                     if let Some(cap) = caption_markup {
                         let _ = writeln!(
@@ -1270,7 +1323,7 @@ fn emit_image_block(
                 } else {
                     let _ = writeln!(
                         out,
-                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm:.2}mm)[#align(center)[\n  {img_markup}",
+                        "#block(breakable: false, sticky: {sticky}, width: 100%, above: 3mm, below: 3mm)[#align({align_str})[#box(width: {target_w_mm:.2}mm)[#align(center)[\n  {img_markup}\n  {img_marker}",
                     );
                     if let Some(cap) = caption_markup {
                         let _ = writeln!(
@@ -1284,6 +1337,11 @@ fn emit_image_block(
             ImagePlacement::FullPagePlate => {
                 out.push_str("#pagebreak(weak: true)\n");
                 out.push_str("#metadata(true) <quire-plate>\n");
+                let _ = writeln!(
+                    out,
+                    "#metadata((kind: \"image\", asset: \"{}\")) <quire-marker>",
+                    escape_typst_string(&asset_id.0)
+                );
                 let ((frame_w, frame_h), _) =
                     plate_frame_mm_with_caption(layout, spec.plate_fit, caption_plain.as_deref());
                 let framed = if let Some((src_w, src_h)) = pa.aspect_dims() {

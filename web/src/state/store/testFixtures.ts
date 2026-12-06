@@ -1,4 +1,69 @@
-import type { ImageDiagnostic, SignaturePlan, VolumeSettingsView } from '@/client/types';
+import type {
+  ContractBounds,
+  ImageDiagnostic,
+  SignaturePlan,
+  VolumeSettingsView,
+} from '@/client/types';
+
+export const TEST_CONTRACT_BOUNDS: ContractBounds = {
+  layout: {
+    trim_width_mm: { min: 50, max: 500, default: 148 },
+    trim_height_mm: { min: 50, max: 600, default: 210 },
+    margin_inner_mm: { min: 0, max: 480, default: 18 },
+    margin_outer_mm: { min: 0, max: 480, default: 14 },
+    margin_top_mm: { min: 0, max: 580, default: 16 },
+    margin_bottom_mm: { min: 0, max: 580, default: 18 },
+    font_size_pt: { min: 4, max: 72, default: 10 },
+    leading_pt: { min: 4, max: 288, default: 13.5 },
+    indent_em: { min: 0, max: 10, default: 1.2 },
+    chapter_top_space_mm: { min: 0, max: 120, default: 14 },
+    chapter_break_space_mm: { min: 0, max: 100, default: 12 },
+    scene_break_height_mm: { min: 4, max: 35, default: 10 },
+    drop_cap_lines: { min: 2, max: 5, default: 3 },
+    drop_cap_gap_mm: { min: 0, max: 20, default: 2 },
+    toc_depth: { min: 1, max: 3, default: 1 },
+  },
+  nudge: {
+    max_leading_delta_pt: { min: 0, max: 1.2, default: 0.5 },
+    max_tracking_em: { min: 0, max: 0.025, default: 0.01 },
+  },
+  chapter_override: {
+    leading_delta_pt: { min: -4, max: 4, default: 0 },
+    tracking_em: { min: -0.1, max: 0.2, default: 0 },
+  },
+  image: {
+    width_percent: { min: 5, max: 100, default: 85 },
+    zoom: { min: 1, max: 3, default: 1 },
+    offset_x: { min: -1, max: 1, default: 0 },
+    offset_y: { min: -1, max: 1, default: 0 },
+    contrast: { min: 0.1, max: 5, default: 1 },
+    brightness: { min: -1, max: 1, default: 0 },
+    max_caption_chars: 500,
+    max_asset_bytes: 20 * 1024 * 1024,
+  },
+  page_artwork: {
+    zoom: { min: 0.25, max: 3, default: 1 },
+    cover_zoom_min: 1,
+    offset_x: { min: -1, max: 1, default: 0 },
+    offset_y: { min: -1, max: 1, default: 0 },
+  },
+  split_target_pages: { min: 24, max: 1200, default: 300 },
+  imposition: {
+    sheet_width_mm: { min: 100, max: 1000, default: 297 },
+    sheet_height_mm: { min: 100, max: 1000, default: 210 },
+    sheets_per_signature: { min: 1, max: 64, default: 4 },
+    creep_mm: { min: 0, max: 15, default: 0 },
+    back_offset_x_mm: { min: -25, max: 25, default: 0 },
+    back_offset_y_mm: { min: -25, max: 25, default: 0 },
+    sheet_margin_mm: { min: 0, max: 40, default: 0 },
+    front_flyleaves: { min: 0, max: 8, default: 0 },
+    back_flyleaves: { min: 0, max: 8, default: 0 },
+    paper_caliper_mm: { min: 0.04, max: 0.4, default: 0.105 },
+    sewing_stations: { min: 2, max: 12, default: 5 },
+    sewing_margin_mm: { min: 2, max: 60, default: 15 },
+    sewing_tape_width_mm: { min: 0, max: 25, default: 0 },
+  },
+};
 
 export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   logical_pages: 8,
@@ -105,6 +170,8 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       front_flyleaves: 0,
       back_flyleaves: 0,
     },
+    bounds: TEST_CONTRACT_BOUNDS,
+    effective_chapter_break_space_mm: 12,
   };
 }
 

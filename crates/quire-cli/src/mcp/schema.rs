@@ -277,7 +277,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<SetPhysicalSplitsMcpArgs>(
             "set_physical_splits",
-            "Partition literary nodes into physical bindable books (`explicit` splits or `auto` split calibrated against active Typst layout). Container IDs automatically expand to their leaf descendants; per-volume settings are preserved across re-splits.",
+            "Partition literary nodes into physical bindable books (`explicit` splits with optional `subtitle_pattern`, or `auto` split calibrated against active Typst layout; `respect_containers: true` packs whole literary groups up to `target_pages`). Pass `dry_run: true` to preview per-book estimates, per-leaf weights/groups, and suggestions without mutating state, and pass `expected_state_version` on apply to guard against stale previews.",
         ),
         tool_def::<ToggleNodeExcludedArgs>(
             "toggle_node_excluded",
@@ -322,11 +322,11 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<NudgeTrailingPagesArgs>(
             "nudge_trailing_pages",
-            "Explicit, reversible helper that computes subtle per-chapter leading/tracking overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, drops no-op overrides, and supports `dry_run: true`.",
+            "Explicit, reversible helper that computes subtle per-chapter leading (0..=1.2 pt) and tracking (0..=0.025 em) overrides for chapters ending with 1-4 trailing lines, re-compiles to verify exact impact, drops no-op overrides, and supports `dry_run: true` and `expected_state_version`.",
         ),
         tool_def::<PreviewChapterMcpArgs>(
             "preview_chapter",
-            "Fast single-chapter preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
+            "Fast single-chapter or named special-page (`page_kind`: `title_page`, `divider_page`, `end_page`) preview (default: first chapter of volume, 1..=20 pages) using the volume's exact typography settings. Exports vector SVGs (default, ideal for instant visual checks) or a compact preview PDF without compiling the whole book.",
         ),
         tool_def::<CompileBookMcpArgs>(
             "compile_book",

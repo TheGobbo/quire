@@ -22,6 +22,7 @@ pub enum ErrorCode {
     NothingToRedo,
     UnsupportedForPdf,
     InvalidInput,
+    StalePreview,
     ImportFailed,
     PdfImportFailed,
     TypesetFailed,
@@ -43,6 +44,7 @@ impl ErrorCode {
             Self::NothingToRedo => "nothing_to_redo",
             Self::UnsupportedForPdf => "unsupported_for_pdf",
             Self::InvalidInput => "invalid_input",
+            Self::StalePreview => "stale_preview",
             Self::ImportFailed => "import_failed",
             Self::PdfImportFailed => "pdf_import_failed",
             Self::TypesetFailed => "typeset_failed",
@@ -115,6 +117,10 @@ pub enum SessionError {
     UnsupportedForPdf(&'static str),
     #[error("{0}")]
     InvalidInput(String),
+    #[error(
+        "preview is out of date because the project changed (expected state_version {expected}, current {actual}); re-run the preview before applying"
+    )]
+    StalePreview { expected: u64, actual: u64 },
     #[error("source import failed")]
     Import(#[from] ImportError),
     #[error("PDF import failed")]
@@ -141,6 +147,7 @@ impl SessionError {
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
             Self::InvalidInput(_) => ErrorCode::InvalidInput,
+            Self::StalePreview { .. } => ErrorCode::StalePreview,
             Self::Import(_) => ErrorCode::ImportFailed,
             Self::PdfImport(_) => ErrorCode::PdfImportFailed,
             Self::Typeset(_) => ErrorCode::TypesetFailed,
@@ -218,6 +225,7 @@ mod tests {
             ErrorCode::NothingToRedo,
             ErrorCode::UnsupportedForPdf,
             ErrorCode::InvalidInput,
+            ErrorCode::StalePreview,
             ErrorCode::ImportFailed,
             ErrorCode::PdfImportFailed,
             ErrorCode::TypesetFailed,
@@ -237,11 +245,12 @@ mod tests {
                 ErrorCode::NothingToRedo => 7,
                 ErrorCode::UnsupportedForPdf => 8,
                 ErrorCode::InvalidInput => 9,
-                ErrorCode::ImportFailed => 10,
-                ErrorCode::PdfImportFailed => 11,
-                ErrorCode::TypesetFailed => 12,
-                ErrorCode::ImposeFailed => 13,
-                ErrorCode::ArchiveFailed => 14,
+                ErrorCode::StalePreview => 10,
+                ErrorCode::ImportFailed => 11,
+                ErrorCode::PdfImportFailed => 12,
+                ErrorCode::TypesetFailed => 13,
+                ErrorCode::ImposeFailed => 14,
+                ErrorCode::ArchiveFailed => 15,
             };
             assert_eq!(idx, expected_idx);
             let json_str = serde_json::to_string(&code).unwrap();

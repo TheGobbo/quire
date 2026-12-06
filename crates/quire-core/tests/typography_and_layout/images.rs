@@ -55,10 +55,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     });
     assert!(merged.cap_to_natural_size);
 
-    let logo_asset = Asset {
-        mime: "image/png".into(),
-        bytes: small_logo_png,
-    };
+    let logo_asset = Asset::new("image/png", small_logo_png);
     let diag = inspect_image(&AssetId("logo".into()), &logo_asset, &merged, &layout);
     assert_eq!(diag.effective_dpi, Some(150.0));
     assert_eq!(diag.severity, DpiSeverity::Low);
@@ -76,10 +73,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     );
 
     // Transparent RGBA PNG converted to grayscale MUST composite over white paper (255), NOT black (0).
-    let rgba_asset = Asset {
-        mime: "image/png".into(),
-        bytes: common::make_rgba_png(16, 16),
-    };
+    let rgba_asset = Asset::new("image/png", common::make_rgba_png(16, 16));
     let (_, rgba_gray_bytes) = prepare_image_for_print(
         &rgba_asset,
         &ImageSpec {
@@ -98,10 +92,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     assert!(rgba_gray.get_pixel(8, 8).0[0] < 40);
 
     // 1-channel grayscale image adjusted with contrast-only keeps compact ColorType::L8.
-    let gray_asset = Asset {
-        mime: "image/png".into(),
-        bytes: common::make_gray_png(32, 32),
-    };
+    let gray_asset = Asset::new("image/png", common::make_gray_png(32, 32));
     let (_, levels_bytes) = prepare_image_for_print(
         &gray_asset,
         &ImageSpec {
@@ -116,10 +107,7 @@ fn images_small_dpi_cap_plate_suppression_caption_pairing_and_grayscale() {
     );
 
     // Exact 150.0 DPI image (natural-size capped) must classify as Low, never Critical ("150 DPI < 150").
-    let exact_150_asset = Asset {
-        mime: "image/png".into(),
-        bytes: common::make_png(450, 300),
-    };
+    let exact_150_asset = Asset::new("image/png", common::make_png(450, 300));
     let exact_diag = inspect_image(
         &AssetId("exact150".into()),
         &exact_150_asset,
@@ -614,10 +602,7 @@ fn blank_caption_override_hides_an_inline_source_caption() {
 fn lowering_width_percent_keeps_natural_cap_and_never_lowers_dpi() {
     let layout = LayoutSpec::default();
     let body_w_mm = layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm;
-    let asset = Asset {
-        mime: "image/png".into(),
-        bytes: common::make_png(450, 300),
-    };
+    let asset = Asset::new("image/png", common::make_png(450, 300));
     let id = AssetId("figure".into());
     let natural_pct = 450.0 / 150.0 * 25.4 / body_w_mm * 100.0;
     assert!(

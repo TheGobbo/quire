@@ -38,6 +38,10 @@ pub struct ChapterMetrics {
     pub trailing_lines: usize,
     /// Fraction of body text height filled on this chapter's final page (0.0..=1.0).
     pub trailing_fill_ratio: f64,
+    /// Uppercased opening drop-cap letter of this chapter's first eligible paragraph (`CI-6`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub opening_letter: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +70,14 @@ pub struct WidowOrphanIssue {
     pub page: usize,
     pub kind: BreakIssueKind,
     pub snippet: String,
+    /// Chapter node owning this page (`CI-4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub node_id: Option<NodeId>,
+    /// Block index inside `node_id` matching the stranded line (`CI-4`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub block_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +183,7 @@ pub fn analyze_document(
     let mut order: Vec<NodeId> = Vec::new();
     let mut chapter_start_pages = std::collections::HashSet::new();
     let mut special_pages: Vec<SpecialPageMarker> = Vec::new();
+    let mut image_first_page: HashMap<AssetId, usize> = HashMap::new();
 
     for content in &markers {
         let Some(meta) = content.to_packed::<MetadataElem>() else {
@@ -235,6 +248,14 @@ pub fn analyze_document(
                     node_id: None,
                     title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
                 });
+            }
+            Some("image") => {
+                if let Some(asset) = dict.get("asset").ok().and_then(|v| match v {
+                    Value::Str(s) => Some(AssetId(s.as_str().to_string())),
+                    _ => None,
+                }) {
+                    image_first_page.entry(asset).or_insert(pos.page.get());
+                }
             }
             _ => {}
         }
@@ -312,6 +333,10 @@ pub fn analyze_document(
             });
         }
 
+        let opening_letter = nodes
+            .iter()
+            .find(|n| n.id == node_id)
+            .and_then(|n| crate::typeset::chapter_opening_letter(n));
         chapters.push(ChapterMetrics {
             node_id,
             title,
@@ -320,6 +345,7 @@ pub fn analyze_document(
             page_span,
             trailing_lines,
             trailing_fill_ratio,
+            opening_letter,
         });
     }
 
@@ -331,8 +357,9 @@ pub fn analyze_document(
         }
         collect_heading_texts(&node.blocks, &mut heading_texts);
     }
-    let widows_and_orphans =
+    let mut widows_and_orphans =
         detect_widows_and_orphans(document, &book.layout, &chapter_start_pages, &heading_texts);
+    attach_widow_orphan_locations(&mut widows_and_orphans, &chapters, nodes);
 
     let mut referenced_images = BTreeMap::new();
     let mut image_usages = BTreeMap::new();
@@ -340,6 +367,25 @@ pub fn analyze_document(
         collect_source_captions(&node.blocks, &mut referenced_images);
         collect_image_usages(node.id, &node.blocks, &mut image_usages);
     }
+    let title_page_num = special_pages
+        .iter()
+        .find(|p| p.kind == SpecialPageKind::TitlePage)
+        .map(|p| p.page);
+    let end_page_num = special_pages
+        .iter()
+        .find(|p| p.kind == SpecialPageKind::EndPage)
+        .map(|p| p.page);
+    let divider_page_nums: HashMap<NodeId, usize> = special_pages
+        .iter()
+        .filter(|p| p.kind == SpecialPageKind::DividerPage)
+        .filter_map(|p| p.node_id.map(|nid| (nid, p.page)))
+        .collect();
+    let chapter_start_map: HashMap<NodeId, usize> =
+        chapters.iter().map(|c| (c.node_id, c.start_page)).collect();
+    let export_names: HashMap<AssetId, String> =
+        crate::images::compute_book_asset_export_names(work)
+            .into_iter()
+            .collect();
     let image_warnings = inspect_referenced_images(
         &referenced_images,
         &work.assets,
@@ -351,15 +397,32 @@ pub fn analyze_document(
         if let Some(node_ids) = image_usages.remove(&diag.asset_id) {
             diag.used_in_node_ids = node_ids;
         }
+        diag.export_name = export_names.get(&diag.asset_id).cloned();
+        diag.page = image_first_page.get(&diag.asset_id).copied();
         diag
     })
-    .chain(inspect_layout_artwork(
-        work,
-        extra_assets,
-        book,
-        nodes,
-        continued_containers,
-    ))
+    .chain(
+        inspect_layout_artwork(work, extra_assets, book, nodes, continued_containers)
+            .into_iter()
+            .map(|mut diag| {
+                diag.page = match diag.role {
+                    crate::images::ImageRole::TitlePage => title_page_num,
+                    crate::images::ImageRole::EndPage => end_page_num,
+                    crate::images::ImageRole::DividerPage => diag
+                        .node_id
+                        .and_then(|nid| divider_page_nums.get(&nid).copied()),
+                    crate::images::ImageRole::DropCap => diag
+                        .node_id
+                        .and_then(|nid| chapter_start_map.get(&nid).copied())
+                        .or_else(|| chapters.first().map(|c| c.start_page)),
+                    crate::images::ImageRole::SceneBreak
+                    | crate::images::ImageRole::Illustration => {
+                        image_first_page.get(&diag.asset_id).copied()
+                    }
+                };
+                diag
+            }),
+    )
     .filter(|d| d.severity != DpiSeverity::Ok)
     .collect();
 
@@ -883,6 +946,8 @@ fn detect_widows_and_orphans(
                     page: page_num,
                     kind: BreakIssueKind::Widow,
                     snippet: truncate_snippet(&first.text, 64),
+                    node_id: None,
+                    block_index: None,
                 });
             }
         }
@@ -910,12 +975,96 @@ fn detect_widows_and_orphans(
                     page: page_num,
                     kind: BreakIssueKind::Orphan,
                     snippet: truncate_snippet(&last.text, 64),
+                    node_id: None,
+                    block_index: None,
                 });
             }
         }
     }
 
     issues
+}
+
+fn normalize_ws_for_match(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Resolves each widow/orphan issue's owning chapter `node_id` and paragraph `block_index` (`CI-4`).
+/// Checks every chapter overlapping the page (supporting `SamePage` chapter starts) and leaves
+/// `block_index` as `None` whenever more than one paragraph matches an ambiguous snippet.
+fn attach_widow_orphan_locations(
+    issues: &mut [WidowOrphanIssue],
+    chapters: &[ChapterMetrics],
+    nodes: &[&LiteraryNode],
+) {
+    if issues.is_empty() || chapters.is_empty() {
+        return;
+    }
+    let nodes_by_id: HashMap<NodeId, &LiteraryNode> = nodes.iter().map(|n| (n.id, *n)).collect();
+    for issue in issues.iter_mut() {
+        let overlapping: Vec<&ChapterMetrics> = chapters
+            .iter()
+            .filter(|c| issue.page >= c.start_page && issue.page <= c.end_page)
+            .collect();
+        let candidates: Vec<&ChapterMetrics> = if !overlapping.is_empty() {
+            overlapping
+        } else if let Some(last) = chapters.iter().rfind(|c| c.start_page <= issue.page) {
+            vec![last]
+        } else {
+            continue;
+        };
+
+        let fallback_owner = match issue.kind {
+            BreakIssueKind::Widow => candidates.first().map(|c| c.node_id),
+            BreakIssueKind::Orphan => candidates.last().map(|c| c.node_id),
+        };
+        issue.node_id = fallback_owner;
+
+        let clean_snippet = issue.snippet.trim_end_matches('…').trim();
+        let needle = normalize_ws_for_match(clean_snippet);
+        if needle.is_empty() {
+            continue;
+        }
+
+        let mut exact_matches: Vec<(NodeId, usize)> = Vec::new();
+        let mut fallback_matches: Vec<(NodeId, usize)> = Vec::new();
+        for ch in &candidates {
+            let Some(node) = nodes_by_id.get(&ch.node_id) else {
+                continue;
+            };
+            for (bi, block) in node.blocks.iter().enumerate() {
+                if !matches!(block, Block::Paragraph { .. }) {
+                    continue;
+                }
+                let hay = normalize_ws_for_match(&block.plain_text());
+                if hay.is_empty() {
+                    continue;
+                }
+                let exact_edge = match issue.kind {
+                    BreakIssueKind::Widow => hay.ends_with(&needle),
+                    BreakIssueKind::Orphan => hay.starts_with(&needle),
+                };
+                if exact_edge {
+                    exact_matches.push((ch.node_id, bi));
+                } else if hay.contains(&needle) {
+                    fallback_matches.push((ch.node_id, bi));
+                }
+            }
+        }
+
+        if exact_matches.len() == 1 {
+            let (nid, bi) = exact_matches[0];
+            issue.node_id = Some(nid);
+            issue.block_index = Some(bi);
+        } else if exact_matches.is_empty() && fallback_matches.len() == 1 {
+            let (nid, bi) = fallback_matches[0];
+            issue.node_id = Some(nid);
+            issue.block_index = Some(bi);
+        } else {
+            // Multiple matches (or zero): never guess an ambiguous paragraph index.
+            issue.block_index = None;
+        }
+    }
 }
 
 fn node_looks_like_static_index(node: &LiteraryNode) -> bool {
@@ -1088,5 +1237,162 @@ mod tests {
             "requested font 'trim_marks is enabled' is not loaded (loaded: Liberation Serif); Typst fell back to another font",
         );
         assert_eq!(font_trim.code, WarningCode::General);
+    }
+
+    #[test]
+    fn attach_widow_orphan_locations_resolves_node_and_block_index() {
+        use crate::model::{Inline, NodeKind};
+
+        let nodes = [
+            LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Chapter,
+                title: "First".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text(
+                        "Opening paragraph of chapter one.".into(),
+                    )]),
+                    Block::paragraph(vec![Inline::Text(
+                        "Trailing solitary widow sentence at the top of page three.".into(),
+                    )]),
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(20),
+                kind: NodeKind::Chapter,
+                title: "Second".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Orphan line opening chapter two on page six.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ];
+        let chapters = vec![
+            ChapterMetrics {
+                node_id: NodeId(10),
+                title: "First".into(),
+                start_page: 1,
+                end_page: 4,
+                page_span: 4,
+                trailing_lines: 3,
+                trailing_fill_ratio: 0.2,
+                opening_letter: Some("O".into()),
+            },
+            ChapterMetrics {
+                node_id: NodeId(20),
+                title: "Second".into(),
+                start_page: 5,
+                end_page: 8,
+                page_span: 4,
+                trailing_lines: 8,
+                trailing_fill_ratio: 0.4,
+                opening_letter: Some("O".into()),
+            },
+        ];
+        let mut issues = vec![
+            WidowOrphanIssue {
+                kind: BreakIssueKind::Widow,
+                page: 3,
+                snippet: "solitary widow sentence".into(),
+                node_id: None,
+                block_index: None,
+            },
+            WidowOrphanIssue {
+                kind: BreakIssueKind::Orphan,
+                page: 6,
+                snippet: "Orphan line opening chapter two".into(),
+                node_id: None,
+                block_index: None,
+            },
+        ];
+        let node_refs: Vec<&LiteraryNode> = nodes.iter().collect();
+        attach_widow_orphan_locations(&mut issues, &chapters, &node_refs);
+        assert_eq!(issues[0].node_id, Some(NodeId(10)));
+        assert_eq!(issues[0].block_index, Some(1));
+        assert_eq!(issues[1].node_id, Some(NodeId(20)));
+        assert_eq!(issues[1].block_index, Some(0));
+    }
+
+    #[test]
+    fn attach_widow_orphan_locations_handles_same_page_overlap_and_ambiguous_snippets() {
+        use crate::model::{Inline, NodeKind};
+
+        let nodes = [
+            LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Chapter,
+                title: "First".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("She nodded and said yes.".into())]),
+                    Block::paragraph(vec![Inline::Text("He smiled and said yes.".into())]),
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(20),
+                kind: NodeKind::Chapter,
+                title: "Second".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Distinct opening line of the same-page continuation chapter.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ];
+        // Both chapters overlap page 4 (SamePage chapter start).
+        let chapters = vec![
+            ChapterMetrics {
+                node_id: NodeId(10),
+                title: "First".into(),
+                start_page: 1,
+                end_page: 4,
+                page_span: 4,
+                trailing_lines: 6,
+                trailing_fill_ratio: 0.3,
+                opening_letter: Some("S".into()),
+            },
+            ChapterMetrics {
+                node_id: NodeId(20),
+                title: "Second".into(),
+                start_page: 4,
+                end_page: 7,
+                page_span: 4,
+                trailing_lines: 8,
+                trailing_fill_ratio: 0.4,
+                opening_letter: Some("D".into()),
+            },
+        ];
+        let mut issues = vec![
+            // Ambiguous short widow snippet matching both paragraphs in chapter 10.
+            WidowOrphanIssue {
+                kind: BreakIssueKind::Widow,
+                page: 4,
+                snippet: "said yes.".into(),
+                node_id: None,
+                block_index: None,
+            },
+            // Orphan on page 4 belonging to chapter 20 (second chapter overlapping page 4).
+            WidowOrphanIssue {
+                kind: BreakIssueKind::Orphan,
+                page: 4,
+                snippet: "Distinct opening line of the same-page".into(),
+                node_id: None,
+                block_index: None,
+            },
+        ];
+        let node_refs: Vec<&LiteraryNode> = nodes.iter().collect();
+        attach_widow_orphan_locations(&mut issues, &chapters, &node_refs);
+
+        assert_eq!(issues[0].node_id, Some(NodeId(10)));
+        assert_eq!(
+            issues[0].block_index, None,
+            "ambiguous short snippet must not guess a block_index"
+        );
+        assert_eq!(
+            issues[1].node_id,
+            Some(NodeId(20)),
+            "same-page continuation chapter overlapping page 4 must be matched"
+        );
+        assert_eq!(issues[1].block_index, Some(0));
     }
 }

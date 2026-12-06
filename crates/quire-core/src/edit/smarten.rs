@@ -81,6 +81,9 @@ pub struct TypographyCleanReport {
     #[serde(default)]
     pub samples_total: usize,
     pub samples: Vec<TypographyDiffSample>,
+    /// Monotonic session state version at the time this report was produced.
+    #[serde(default)]
+    pub state_version: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +120,7 @@ pub fn apply_smart_typography(
         by_node: Vec::new(),
         samples_total: 0,
         samples: Vec::new(),
+        state_version: 0,
     };
 
     let lang = work.effective_language().map(str::to_string);

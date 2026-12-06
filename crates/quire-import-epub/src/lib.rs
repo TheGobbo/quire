@@ -157,6 +157,7 @@ impl Importer for EpubImporter {
             source_writing_mode: None,
             detected_language: None,
             import_warnings: Vec::new(),
+            next_node_id: None,
         };
 
         let css_styles = scan_css_styles(

@@ -16,7 +16,9 @@ use quire_core::edit::{
     TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
-use quire_core::images::{DpiSeverity, ImageDiagnostic, ImageRole};
+use quire_core::images::{
+    DpiSeverity, ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageRole,
+};
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
@@ -25,18 +27,25 @@ use quire_core::impose::{
     SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::model::{
-    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, Inline, LayoutSpec, NodeId, NodeKind,
-    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
-    PdfSourceInfo, ProjectCapabilities, SourceKind, SourceWritingMode, TextAlign, TextDirection,
-    TocConfig, TocStyle,
+    AssetId, ChapterHeadingStyle, ChapterOverride, ChapterOverrideBounds, ChapterStart,
+    ContractBounds, DropCapStyle, ImageAlignment, ImageBounds, ImagePlacement, ImageRotation,
+    ImageSpec, ImageSpecPatch, ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec,
+    NodeId, NodeKind, NudgeBounds, NumericBound, PageArtworkBounds, PageArtworkFit,
+    PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo,
+    ProjectCapabilities, SourceKind, SourceWritingMode, TextAlign, TextDirection, TocConfig,
+    TocStyle,
 };
 use quire_core::session::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
     SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, UndoReport, VolumeSettingsView,
 };
-use quire_core::structure::{PhysicalSplitSpec, TocPreviewEntry, VolumeEstimate};
-use quire_core::typeset::{ChapterPreview, MemoryProfile, PreviewFormat};
+use quire_core::structure::{
+    LeafSplitEstimate, PhysicalSplitSpec, SplitPreviewReport, SplitSuggestion,
+    SplitSuggestionVolume, TocPreviewEntry, VolumeEstimate,
+};
+use quire_core::typeset::{
+    ChapterPreview, MemoryProfile, PreviewFormat, PreviewPageKind, TitlePageLines,
+};
 
 fn export_decl<T: TS>(cfg: &Config, out: &mut String) {
     let decl = T::decl(cfg);
@@ -62,6 +71,18 @@ fn render_core_ts() -> String {
     export_decl::<ProjectCapabilities>(&cfg, &mut out);
     export_decl::<PdfSourceInfo>(&cfg, &mut out);
     export_decl::<NodeKind>(&cfg, &mut out);
+
+    // Core numeric contract bounds
+    export_decl::<NumericBound>(&cfg, &mut out);
+    export_decl::<IntBound>(&cfg, &mut out);
+    export_decl::<LayoutBounds>(&cfg, &mut out);
+    export_decl::<NudgeBounds>(&cfg, &mut out);
+    export_decl::<ChapterOverrideBounds>(&cfg, &mut out);
+    export_decl::<ImageBounds>(&cfg, &mut out);
+    export_decl::<PageArtworkBounds>(&cfg, &mut out);
+    export_decl::<ImpositionBounds>(&cfg, &mut out);
+    export_decl::<ContractBounds>(&cfg, &mut out);
+    export_decl::<TitlePageLines>(&cfg, &mut out);
 
     // Layout & typography specs
     export_decl::<PageDirection>(&cfg, &mut out);
@@ -115,6 +136,10 @@ fn render_core_ts() -> String {
     // Structure, editing, smart typography & image diagnostics
     export_decl::<PhysicalSplitSpec>(&cfg, &mut out);
     export_decl::<VolumeEstimate>(&cfg, &mut out);
+    export_decl::<LeafSplitEstimate>(&cfg, &mut out);
+    export_decl::<SplitSuggestionVolume>(&cfg, &mut out);
+    export_decl::<SplitSuggestion>(&cfg, &mut out);
+    export_decl::<SplitPreviewReport>(&cfg, &mut out);
     export_decl::<TocPreviewEntry>(&cfg, &mut out);
     export_decl::<BoilerplateCandidate>(&cfg, &mut out);
     export_decl::<NodeSummary>(&cfg, &mut out);
@@ -138,6 +163,9 @@ fn render_core_ts() -> String {
     export_decl::<RedoReport>(&cfg, &mut out);
     export_decl::<DpiSeverity>(&cfg, &mut out);
     export_decl::<ImageRole>(&cfg, &mut out);
+    export_decl::<ImageHeldBy>(&cfg, &mut out);
+    export_decl::<ImageDpiMark>(&cfg, &mut out);
+    export_decl::<ImageLimits>(&cfg, &mut out);
     export_decl::<ImageDiagnostic>(&cfg, &mut out);
 
     // Patches & session views
@@ -169,6 +197,7 @@ fn render_core_ts() -> String {
     export_decl::<BookDiagnostics>(&cfg, &mut out);
     export_decl::<MemoryProfile>(&cfg, &mut out);
     export_decl::<PreviewFormat>(&cfg, &mut out);
+    export_decl::<PreviewPageKind>(&cfg, &mut out);
     export_decl::<ChapterPreview>(&cfg, &mut out);
 
     out

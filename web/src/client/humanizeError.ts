@@ -290,6 +290,8 @@ function classifyByQuireCode(
       return generic(t('errors.nothingToRedo'));
     case 'unsupported_for_pdf':
       return generic(t('errors.epubOnly'));
+    case 'stale_preview':
+      return generic(t('errors.stalePreview'));
     case 'archive_failed': {
       const cause = archiveCause(raw, t);
       return generic(
@@ -861,6 +863,27 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return detail.reason === 'restricted_license'
         ? t('warn.systemFontNotEmbeddedRestricted', { font: detail.family })
         : t('warn.systemFontNotEmbeddedTooLarge', { font: detail.family });
+    case 'split_container_exceeded':
+      return t('warn.splitContainerExceeded', {
+        container: detail.container_title,
+        pages: fi(detail.estimated_pages),
+        target: fi(detail.target_pages),
+        books: fi(detail.volume_count),
+      });
+    case 'split_volume_overshoot':
+      return t('warn.splitVolumeOvershoot', {
+        id: fi(detail.volume_id),
+        pages: fi(detail.estimated_pages),
+        target: fi(detail.target_pages),
+      });
+    case 'split_compile_limit_exceeded':
+      return t('warn.splitCompileLimitExceeded', {
+        id: fi(detail.volume_id),
+        pages: fi(detail.estimated_pages),
+        words: fi(detail.words),
+        maxPages: fi(detail.max_pages),
+        maxWords: fi(detail.max_words),
+      });
   }
   const _exhaustive: never = detail;
   return String(_exhaustive);

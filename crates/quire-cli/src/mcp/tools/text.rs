@@ -56,6 +56,7 @@ impl McpServer {
         let cmd = PhysicalSplitsCommand::try_from(parsed)?;
         match self.session.execute(CoreCommand::SetPhysicalSplits(cmd))? {
             CoreOutput::PhysicalSplits(summary) => to_json(summary),
+            CoreOutput::PhysicalSplitsPreview(report) => to_json(report),
             _ => unreachable!(),
         }
     }

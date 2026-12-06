@@ -11,7 +11,7 @@ pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, MAX_IMAGE_CAPTION_CHARS, NodeId,
     NodeKind, TextAlign, Work, format_image_plain_text, image_source_caption, is_cover_title,
-    validate_text_field,
+    is_sparse_front_boilerplate, validate_text_field,
 };
 
 pub use markup::{
@@ -575,6 +575,15 @@ pub(crate) fn edit_block_text_with_detail(
                         }
                     }
                     TextFormat::Plain => {
+                        if next_text.contains('\0') {
+                            return Err("block text must not contain NUL bytes".into());
+                        }
+                        if next_text.contains(['\n', '\r']) {
+                            return Err(
+                                "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
+                                    .into(),
+                            );
+                        }
                         let old_plain = plain_text_of_inlines(inlines);
                         if next_text != old_plain {
                             warnings =
@@ -755,7 +764,10 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
         } else if node.kind == NodeKind::FrontMatter
             && node.word_count() < 15
             && !matches!(title_low.as_str(), "half title" | "title page")
-            && (!has_images || is_cover_title(&title_low))
+            && (is_cover_title(&title_low)
+                || (!has_images
+                    && (node.word_count() == 0
+                        || is_sparse_front_boilerplate(&title_low, &sample))))
         {
             Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
         } else if title_low.contains("transcriber")

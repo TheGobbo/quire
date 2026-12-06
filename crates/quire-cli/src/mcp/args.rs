@@ -4,7 +4,7 @@ use serde::Deserialize;
 use quire_core::command::{default_one_usize, default_preview_max_pages, default_volume_id};
 use quire_core::model::{AssetId, NodeId};
 use quire_core::session::{ImpositionPatch, TypographyPatch};
-use quire_core::typeset::PreviewFormat;
+use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +97,9 @@ pub(super) struct PreviewChapterMcpArgs {
     pub(super) allow_unassigned: bool,
     #[serde(default)]
     pub(super) format: PreviewFormat,
+    /// Optional named special-page selector (`title_page`, `divider_page`, `end_page`).
+    #[serde(default)]
+    pub(super) page_kind: Option<PreviewPageKind>,
     /// Local file/dir path (stdio mode only; disabled over HTTP).
     #[serde(default)]
     pub(super) output_path: Option<String>,

@@ -59,6 +59,19 @@ fn install_panic_hook() {
     });
 }
 
+fn parse_expected_state_version(v: Option<f64>) -> Result<Option<u64>, JsValue> {
+    const MAX_SAFE_JS_INT: f64 = 9_007_199_254_740_991.0;
+    let Some(n) = v else {
+        return Ok(None);
+    };
+    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > MAX_SAFE_JS_INT {
+        return Err(session_err(SessionError::InvalidInput(format!(
+            "invalid expected_state_version '{n}': expected a non-negative integer"
+        ))));
+    }
+    Ok(Some(n as u64))
+}
+
 fn session_err(err: SessionError) -> JsValue {
     let code = err.code().as_str();
     let msg = format_error_chain(&err);
@@ -353,10 +366,34 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    pub fn set_physical_splits(&mut self, splits_json: &str) -> Result<String, JsValue> {
+    pub fn set_physical_splits(
+        &mut self,
+        splits_json: &str,
+        subtitle_pattern: Option<String>,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
         let specs: Vec<PhysicalSplitSpec> = parse_json(splits_json)?;
-        let vols = self.inner.set_physical_splits(specs).map_err(session_err)?;
+        let expected = parse_expected_state_version(expected_state_version)?;
+        let vols = self
+            .inner
+            .set_physical_splits_with_options(specs, subtitle_pattern.as_deref(), expected)
+            .map_err(session_err)?;
         serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn preview_physical_splits(
+        &mut self,
+        splits_json: &str,
+        subtitle_pattern: Option<String>,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
+        let specs: Vec<PhysicalSplitSpec> = parse_json(splits_json)?;
+        let expected = parse_expected_state_version(expected_state_version)?;
+        let report = self
+            .inner
+            .preview_physical_splits_with_version(specs, subtitle_pattern.as_deref(), expected)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn auto_split_volumes(
@@ -366,19 +403,47 @@ impl WasmQuireSession {
         title_prefix: Option<String>,
         subtitle_pattern: Option<String>,
         respect_containers: bool,
+        expected_state_version: Option<f64>,
     ) -> Result<String, JsValue> {
         let node_ids: Option<Vec<NodeId>> = node_ids_json.as_deref().map(parse_json).transpose()?;
+        let expected = parse_expected_state_version(expected_state_version)?;
         let vols = self
             .inner
-            .auto_split_volumes(
+            .auto_split_volumes_with_version(
                 node_ids,
                 target_pages,
                 title_prefix.as_deref(),
                 subtitle_pattern.as_deref(),
                 respect_containers,
+                expected,
             )
             .map_err(session_err)?;
         serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn preview_auto_splits(
+        &mut self,
+        node_ids_json: Option<String>,
+        target_pages: usize,
+        title_prefix: Option<String>,
+        subtitle_pattern: Option<String>,
+        respect_containers: bool,
+        expected_state_version: Option<f64>,
+    ) -> Result<String, JsValue> {
+        let node_ids: Option<Vec<NodeId>> = node_ids_json.as_deref().map(parse_json).transpose()?;
+        let expected = parse_expected_state_version(expected_state_version)?;
+        let report = self
+            .inner
+            .preview_auto_splits_with_version(
+                node_ids,
+                target_pages,
+                title_prefix.as_deref(),
+                subtitle_pattern.as_deref(),
+                respect_containers,
+                expected,
+            )
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn read_chapter(
@@ -446,7 +511,7 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    /// `options_json` (optional): `{ "whole_word": bool, "samples": { node_id, offset, limit } }`.
+    /// `options_json` (optional): `{ "whole_word": bool, "samples": { node_id, offset, limit }, "expected_state_version": u64 }`.
     #[allow(clippy::too_many_arguments)]
     pub fn replace_text(
         &mut self,
@@ -465,6 +530,8 @@ impl WasmQuireSession {
             whole_word: bool,
             #[serde(default)]
             samples: SampleWindow,
+            #[serde(default)]
+            expected_state_version: Option<u64>,
         }
         let scope = parse_scope(scope_node_ids_json)?;
         let extra: Extra = parse_options(options_json)?;
@@ -476,23 +543,49 @@ impl WasmQuireSession {
         };
         let report = self
             .inner
-            .replace_text_with(scope.as_deref(), find, replace, &opts, dry_run)
+            .replace_text_with_version(
+                scope.as_deref(),
+                find,
+                replace,
+                &opts,
+                dry_run,
+                extra.expected_state_version,
+            )
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { node_id, offset, limit } }`.
+    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { node_id, offset, limit }, "expected_state_version": u64 }`.
     pub fn apply_smart_typography(
         &mut self,
         scope_node_ids_json: Option<String>,
         dry_run: bool,
         options_json: Option<String>,
     ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(deny_unknown_fields)]
+        struct Extra {
+            #[serde(default)]
+            rules: Option<Vec<quire_core::edit::SmartRule>>,
+            #[serde(default)]
+            samples: SampleWindow,
+            #[serde(default)]
+            expected_state_version: Option<u64>,
+        }
         let scope = parse_scope(scope_node_ids_json)?;
-        let opts: SmartTypographyOptions = parse_options(options_json)?;
+        let extra: Extra = parse_options(options_json)?;
+        let opts = SmartTypographyOptions {
+            rules: extra.rules,
+            samples: extra.samples,
+        };
         let report = self
             .inner
-            .apply_smart_typography_with(scope.as_deref(), dry_run, &opts)
+            .apply_smart_typography_with_version(
+                scope.as_deref(),
+                dry_run,
+                &opts,
+                extra.expected_state_version,
+            )
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -557,16 +650,25 @@ impl WasmQuireSession {
         max_leading_delta_pt: f64,
         max_tracking_em: f64,
         dry_run: bool,
+        expected_state_version: Option<f64>,
     ) -> Result<String, JsValue> {
+        let expected = parse_expected_state_version(expected_state_version)?;
         let report = self
             .inner
-            .nudge_trailing_pages(volume_id, max_leading_delta_pt, max_tracking_em, dry_run)
+            .nudge_trailing_pages_with_version(
+                volume_id,
+                max_leading_delta_pt,
+                max_tracking_em,
+                dry_run,
+                expected,
+            )
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Sliding-window single-chapter SVG preview starting at 0-based `page_offset`,
-    /// optionally allowing preview of excluded/unassigned chapters.
+    /// optionally allowing preview of excluded/unassigned chapters or a named special page
+    /// (`title_page`, `divider_page`, `end_page`).
     pub fn preview_chapter_svg_window(
         &mut self,
         volume_id: u32,
@@ -574,16 +676,26 @@ impl WasmQuireSession {
         max_pages: usize,
         page_offset: usize,
         allow_unassigned: bool,
+        page_kind: Option<String>,
     ) -> Result<String, JsValue> {
+        let kind: Option<quire_core::typeset::PreviewPageKind> = match page_kind.as_deref() {
+            None | Some("") => None,
+            Some(raw) => {
+                let quoted = serde_json::to_string(raw)
+                    .map_err(|e| create_quire_error("invalid_input", &e.to_string(), ""))?;
+                Some(parse_json(&quoted)?)
+            }
+        };
         let preview = self
             .inner
-            .preview_chapter_window(
+            .preview_chapter_with_page_kind(
                 volume_id,
                 node_id.map(NodeId),
                 max_pages,
                 page_offset,
                 allow_unassigned,
                 PreviewFormat::Svg,
+                kind,
             )
             .map_err(session_err)?;
         serde_json::to_string(&preview).map_err(|e| JsValue::from_str(&e.to_string()))

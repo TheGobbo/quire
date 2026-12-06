@@ -10,7 +10,6 @@ use crate::archive::{
 };
 use crate::diagnostics::{StructuredWarning, SystemFontSkipReason, classify_warning};
 use crate::error::SessionError;
-use crate::images::image_mime_to_ext;
 use crate::importer::{Importer, ImporterRegistry, SniffedSource};
 use crate::impose::{
     CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
@@ -18,7 +17,7 @@ use crate::impose::{
     impose_pdf_with_options, inspect_pdf, load_pdf_for_imposition, parse_page_range,
     plan_signatures_for_document, sheet_size_slug,
 };
-use crate::model::{AssetId, AssetStore, Block, NodeId, Project, ProjectSource};
+use crate::model::{AssetId, AssetStore, NodeId, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
@@ -581,32 +580,15 @@ impl QuireSession {
             ));
         }
 
-        let mut ordered_ids: Vec<&AssetId> = Vec::with_capacity(work.assets.len());
-        let mut seen: BTreeSet<&AssetId> = BTreeSet::new();
-        for node in work.reading_order_nodes() {
-            collect_referenced_book_asset_ids(
-                &node.blocks,
-                &work.assets,
-                &mut seen,
-                &mut ordered_ids,
-            );
-        }
-        for id in work.assets.items.keys() {
-            if seen.insert(id) {
-                ordered_ids.push(id);
-            }
-        }
-
-        let mut used_names_lower: HashSet<String> = HashSet::with_capacity(ordered_ids.len());
+        let export_entries = crate::images::compute_book_asset_export_names(work);
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut writer = ZipWriter::new(&mut cursor);
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-            for id in ordered_ids {
-                let Some(asset) = work.assets.get(id) else {
+            for (id, fname) in export_entries {
+                let Some(asset) = work.assets.get(&id) else {
                     continue;
                 };
-                let fname = safe_zip_asset_filename(&id.0, &asset.mime, &mut used_names_lower);
                 writer
                     .start_file(fname, opts)
                     .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
@@ -998,122 +980,6 @@ impl QuireSession {
             )
         })
     }
-}
-
-fn collect_referenced_book_asset_ids<'a>(
-    blocks: &'a [Block],
-    assets: &'a AssetStore,
-    seen: &mut BTreeSet<&'a AssetId>,
-    out: &mut Vec<&'a AssetId>,
-) {
-    for block in blocks {
-        match block {
-            Block::Image { asset_id, .. } => {
-                if let Some((stored_id, _)) = assets.items.get_key_value(asset_id)
-                    && seen.insert(stored_id)
-                {
-                    out.push(stored_id);
-                }
-            }
-            Block::BlockQuote(inner) => collect_referenced_book_asset_ids(inner, assets, seen, out),
-            _ => {}
-        }
-    }
-}
-
-/// Produces a basename-safe, collision-free ZIP entry filename whose extension matches the
-/// asset's actual MIME type (falling back to the asset ID's extension when MIME is unrecognized).
-fn safe_zip_asset_filename(asset_id: &str, mime: &str, used_lower: &mut HashSet<String>) -> String {
-    let base = asset_id.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let (raw_stem, raw_ext) = match base.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() && !e.is_empty() && e.len() <= 10 => (s, Some(e)),
-        _ => (base, None),
-    };
-    let mime_ext = image_mime_to_ext(mime);
-    let ext = if mime_ext != "bin" {
-        mime_ext.to_string()
-    } else {
-        raw_ext
-            .map(|e| {
-                e.chars()
-                    .filter(|c| c.is_ascii_alphanumeric())
-                    .map(|c| c.to_ascii_lowercase())
-                    .collect::<String>()
-            })
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| "bin".to_string())
-    };
-    let mut clean = String::with_capacity(raw_stem.len().min(64));
-    let mut prev_sep = false;
-    for ch in raw_stem.chars() {
-        let mapped = if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-            ch
-        } else {
-            '_'
-        };
-        if mapped == '_' {
-            if !prev_sep && !clean.is_empty() {
-                clean.push('_');
-                prev_sep = true;
-            }
-        } else {
-            clean.push(mapped);
-            prev_sep = false;
-        }
-        if clean.len() >= 64 {
-            break;
-        }
-    }
-    let stem = clean.trim_matches(|c| matches!(c, '_' | '-' | '.'));
-    let stem = if stem.is_empty() {
-        "illustration".to_string()
-    } else if is_windows_reserved_stem(stem) {
-        format!("{stem}_img")
-    } else {
-        stem.to_string()
-    };
-
-    let first = format!("{stem}.{ext}");
-    if used_lower.insert(first.to_ascii_lowercase()) {
-        return first;
-    }
-    let mut n = 2usize;
-    loop {
-        let candidate = format!("{stem}_{n}.{ext}");
-        if used_lower.insert(candidate.to_ascii_lowercase()) {
-            return candidate;
-        }
-        n += 1;
-    }
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let low = stem.to_ascii_lowercase();
-    matches!(
-        low.as_str(),
-        "con"
-            | "prn"
-            | "aux"
-            | "nul"
-            | "com1"
-            | "com2"
-            | "com3"
-            | "com4"
-            | "com5"
-            | "com6"
-            | "com7"
-            | "com8"
-            | "com9"
-            | "lpt1"
-            | "lpt2"
-            | "lpt3"
-            | "lpt4"
-            | "lpt5"
-            | "lpt6"
-            | "lpt7"
-            | "lpt8"
-            | "lpt9"
-    )
 }
 
 #[cfg(test)]

@@ -530,3 +530,210 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
+    use super::encode_base64;
+    use serde_json::Value;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .expect("read proof-book dir")
+            .map(|e| e.expect("dir entry"))
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let p = entry.path();
+            if p.is_dir() {
+                collect(root, &p, out);
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, p));
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/e2e/fixtures/proof-book");
+    let mut files = Vec::new();
+    collect(&root, &root, &mut files);
+    files.sort_by(|(a, _), (b, _)| {
+        let a_is = a == "mimetype";
+        let b_is = b == "mimetype";
+        b_is.cmp(&a_is).then_with(|| a.cmp(b))
+    });
+    let mut epub_buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut epub_buf);
+        for (rel, path) in &files {
+            let data = fs::read(path).expect("read fixture file");
+            let opts = if rel == "mimetype" {
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+            } else {
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
+            };
+            zw.start_file(rel, opts).expect("start zip file");
+            zw.write_all(&data).expect("write zip entry");
+        }
+        zw.finish().expect("finish zip");
+    }
+
+    let (tmp, host) = temp_mcp_host("proof-book-walk");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let call = |srv: &mut McpServer, name: &str, args: Value| -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        let resp = srv
+            .handle_message(&req.to_string(), None)
+            .expect("tools/call answers");
+        assert!(resp.get("error").is_none(), "{name} protocol error: {resp}");
+        resp["result"].clone()
+    };
+
+    // 1. Import the Proof Book via `import_source` (base64).
+    let imported = call(
+        &mut srv,
+        "import_source",
+        json!({
+            "filename": "proof-book.epub",
+            "base64_data": encode_base64(&epub_buf.into_inner())
+        }),
+    );
+    assert_eq!(imported["isError"], false, "{imported}");
+
+    let structure_res = call(&mut srv, "inspect_structure", json!({}));
+    assert_eq!(structure_res["isError"], false, "{structure_res}");
+    let structure: Value =
+        serde_json::from_str(structure_res["content"][0]["text"].as_str().unwrap()).unwrap();
+    let nodes = structure["tree"].as_array().expect("tree array");
+    assert_eq!(nodes.len(), 14);
+
+    // 2. Read every node via `read_chapter` with `format: "markup"`.
+    let mut prose_id = None;
+    let mut inlines_id = None;
+    for node in nodes {
+        let nid = node["id"].as_u64().unwrap();
+        let title = node["title"].as_str().unwrap();
+        if title == "1. Plain Prose" {
+            prose_id = Some(nid);
+        } else if title == "2. Every Inline" {
+            inlines_id = Some(nid);
+        }
+        let ch = call(
+            &mut srv,
+            "read_chapter",
+            json!({ "node_id": nid, "offset": 0, "limit": 200, "format": "markup" }),
+        );
+        assert_eq!(ch["isError"], false, "read_chapter {title}: {ch}");
+        let body: Value = serde_json::from_str(ch["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(body["blocks"].is_array());
+    }
+    let prose_id = prose_id.expect("1. Plain Prose");
+    let inlines_id = inlines_id.expect("2. Every Inline");
+
+    // 3. One mutating `edit_text` of each action: edit_block (plain), edit_block (markup),
+    //    delete_block, replace, smart_typography.
+    let e_plain = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "edit_block",
+            "node_id": prose_id,
+            "block_index": 2,
+            "new_text": "QP-012 edited"
+        }),
+    );
+    assert_eq!(e_plain["isError"], false, "{e_plain}");
+
+    let e_markup = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "edit_block",
+            "node_id": inlines_id,
+            "block_index": 1,
+            "format": "markup",
+            "new_text": "QP-031 Paste is applied <i>very thinly</i>, from the centre outward."
+        }),
+    );
+    assert_eq!(e_markup["isError"], false, "{e_markup}");
+
+    let e_del = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "delete_block",
+            "node_id": prose_id,
+            "block_index": 6
+        }),
+    );
+    assert_eq!(e_del["isError"], false, "{e_del}");
+
+    let e_replace = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "replace",
+            "find": "thread",
+            "replace": "twine",
+            "case_sensitive": true,
+            "dry_run": false
+        }),
+    );
+    assert_eq!(e_replace["isError"], false, "{e_replace}");
+
+    let e_smart = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "smart_typography",
+            "dry_run": false
+        }),
+    );
+    assert_eq!(e_smart["isError"], false, "{e_smart}");
+
+    // 4. Refused edit (scene_break at 1. Plain Prose [5]) carries `_meta.quire_error`.
+    let refused = call(
+        &mut srv,
+        "edit_text",
+        json!({
+            "action": "edit_block",
+            "node_id": prose_id,
+            "block_index": 5,
+            "new_text": "should fail"
+        }),
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(refused["_meta"]["quire_error"]["code"], "invalid_input");
+
+    // 5. Undo all 5 edits back to depth 0, then verify undo at depth 0 fails cleanly with `_meta.quire_error`.
+    for step in (0..5).rev() {
+        let u = call(&mut srv, "undo", json!({}));
+        assert_eq!(u["isError"], false, "undo step {step}: {u}");
+        let body: Value = serde_json::from_str(u["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["remaining_undo_depth"].as_u64(), Some(step));
+    }
+    let empty_undo = call(&mut srv, "undo", json!({}));
+    assert_eq!(empty_undo["isError"], true, "{empty_undo}");
+    assert!(
+        empty_undo["_meta"]["quire_error"]["code"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty()),
+        "empty undo must populate _meta.quire_error"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

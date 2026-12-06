@@ -11,6 +11,7 @@ import {
   BASE_SIGNATURE_PLAN,
   makeTestImageDiagnostic,
   makeTestVolumeSettings,
+  TEST_CONTRACT_BOUNDS,
 } from './testFixtures';
 
 export function makeEpubReport(overrides?: Partial<StructureReport>): StructureReport {
@@ -37,6 +38,8 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     loaded_font_families: ['EB Garamond'],
     undo_depth: 0,
     redo_depth: 0,
+    state_version: 0,
+    bounds: TEST_CONTRACT_BOUNDS,
     volumes: [
       {
         volume_id: 1,
@@ -154,6 +157,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       by_node: [],
       samples: [],
       samples_total: 0,
+      state_version: 0,
     })),
     applySmartTypography: vi.fn(async () => ({
       dry_run: true,
@@ -165,6 +169,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       by_node: [],
       samples: [],
       samples_total: 0,
+      state_version: 0,
     })),
     undo: vi.fn(async () => {
       currentReport = { ...currentReport, undo_depth: Math.max(0, currentReport.undo_depth - 1) };
@@ -183,7 +188,21 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       };
     }),
     autoSplitVolumes: vi.fn(async () => currentReport.volumes),
+    previewAutoSplits: vi.fn(async () => ({
+      dry_run: true,
+      volumes: currentReport.volumes,
+      leaves: [],
+      state_version: 0,
+      bounds: TEST_CONTRACT_BOUNDS,
+    })),
     setPhysicalSplits: vi.fn(async () => currentReport.volumes),
+    previewPhysicalSplits: vi.fn(async () => ({
+      dry_run: true,
+      volumes: currentReport.volumes,
+      leaves: [],
+      state_version: 0,
+      bounds: TEST_CONTRACT_BOUNDS,
+    })),
     toggleNodeExcluded: vi.fn(async () => true),
     organizeLiteraryGroup: vi.fn(async () => 99),
     ungroupLiterary: vi.fn(async () => 2),
@@ -279,6 +298,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       before_short_trailing: 0,
       after_short_trailing: 0,
       actions: [],
+      state_version: 0,
     })),
     listLocalAssets: vi.fn(async () => ({
       fonts: [],

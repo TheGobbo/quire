@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +24,54 @@ pub struct Asset {
     pub mime: String,
     #[serde(skip)]
     pub bytes: Vec<u8>,
+    #[serde(skip)]
+    intrinsic_dims: OnceLock<Result<crate::images::ImageIntrinsicDims, String>>,
+}
+
+impl Asset {
+    pub fn new(mime: impl Into<String>, bytes: Vec<u8>) -> Self {
+        Self {
+            mime: mime.into(),
+            bytes,
+            intrinsic_dims: OnceLock::new(),
+        }
+    }
+
+    pub fn with_intrinsic_dims(
+        mime: impl Into<String>,
+        bytes: Vec<u8>,
+        dims: Result<crate::images::ImageIntrinsicDims, String>,
+    ) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(dims);
+        Self {
+            mime: mime.into(),
+            bytes,
+            intrinsic_dims: cell,
+        }
+    }
+
+    /// Replaces the raw bytes and clears any cached intrinsic dimensions.
+    pub fn set_bytes(&mut self, bytes: Vec<u8>) {
+        self.bytes = bytes;
+        self.intrinsic_dims = OnceLock::new();
+    }
+
+    /// Returns cached intrinsic image dimensions (or decode error), decoding at most once.
+    pub fn cached_intrinsic_dims(&self) -> Result<crate::images::ImageIntrinsicDims, &str> {
+        match self
+            .intrinsic_dims
+            .get_or_init(|| crate::images::validate_image_intrinsic_dims(&self.mime, &self.bytes))
+        {
+            Ok(dims) => Ok(*dims),
+            Err(err) => Err(err.as_str()),
+        }
+    }
+
+    /// Returns whether intrinsic dimensions have already been computed and cached.
+    pub fn has_cached_intrinsic_dims(&self) -> bool {
+        self.intrinsic_dims.get().is_some()
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -39,7 +88,7 @@ impl AssetStore {
     ) -> AssetId {
         let key = AssetId(id.into());
         let mime = crate::images::sanitize_mime_type(&mime.into(), &bytes);
-        self.items.insert(key.clone(), Asset { mime, bytes });
+        self.items.insert(key.clone(), Asset::new(mime, bytes));
         key
     }
 
@@ -432,6 +481,10 @@ pub struct Work {
     /// images, DRM declarations, duplicate spine entries, etc.) so nothing is dropped silently.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_warnings: Vec<String>,
+    /// Monotonic high-water mark for newly allocated container/node IDs so ungrouped IDs are
+    /// never reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_node_id: Option<u32>,
 }
 
 impl Work {
@@ -645,9 +698,29 @@ pub(crate) fn is_cover_title(title_low: &str) -> bool {
         || trimmed.ends_with("_cover")
 }
 
+pub(crate) fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool {
+    let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
+    is_cover_title(title_low)
+        || trimmed.contains("copyright")
+        || trimmed.contains("imprint")
+        || trimmed.contains("isbn")
+        || trimmed.contains("navigation")
+        || trimmed == "nav"
+        || trimmed == "landmarks"
+        || trimmed.contains("wrapper")
+        || trimmed.starts_with("untitled")
+        || trimmed == "blank"
+        || sample.contains("copyright")
+        || sample.contains('©')
+        || sample.contains("all rights reserved")
+        || sample.contains("isbn")
+        || sample.contains("published by")
+}
+
 /// Returns `true` ONLY for unmistakable non-story wrapper / colophon / license nodes
-/// that should be omitted from default volumes (preserving real Preface, Author's Note,
-/// Glossary, Index, Epilogue, Afterword, and illustrated Frontispiece plates).
+/// that should be omitted from default volumes (preserving real Preface, Dedication, Epigraph,
+/// Author's Note, About This Book, Glossary, Index, Epilogue, Afterword, and illustrated
+/// Frontispiece plates).
 pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
     let title_low = node.title.trim().to_ascii_lowercase();
     let has_images = node.blocks.iter().any(Block::contains_image);
@@ -660,10 +733,13 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
         .join(" ")
         .to_ascii_lowercase();
 
-    // Pure cover wrapper or tiny non-illustrated navigation/copyright shell
+    // Pure cover wrapper, empty front-matter shell, or tiny non-illustrated navigation/copyright
+    // shell (intentional short front matter like Dedication, Epigraph, or About This Book stays).
     if node.kind == NodeKind::FrontMatter
         && node.word_count() < 15
-        && (!has_images || is_cover_title(&title_low))
+        && (is_cover_title(&title_low)
+            || (!has_images
+                && (node.word_count() == 0 || is_sparse_front_boilerplate(&title_low, &sample))))
     {
         return true;
     }

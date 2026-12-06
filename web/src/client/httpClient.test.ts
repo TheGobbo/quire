@@ -754,4 +754,138 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('forwards Wave 1A dry-run split previews, page_kind, and expected_state_version over MCP', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-w1a',
+        });
+      }
+      calls.push({ name: req.params?.name ?? '', args: req.params?.arguments ?? {} });
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: '{}' }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      await client.previewPhysicalSplits([{ title: 'Book I', node_ids: [1] }], {
+        subtitlePattern: 'Vol {n}',
+      });
+      await client.previewAutoSplits({
+        targetPages: 280,
+        respectContainers: true,
+        subtitlePattern: 'Vol {n}',
+      });
+      await client.setPhysicalSplits([{ title: 'Book I', node_ids: [1] }], {
+        expectedStateVersion: 7,
+      });
+      await client.previewChapterSvg(1, undefined, 2, 0, false, 'title_page');
+      await client.replaceText({
+        find: 'a',
+        replace: 'b',
+        caseSensitive: false,
+        wholeWord: false,
+        includeTitles: false,
+        dryRun: false,
+        expectedStateVersion: 8,
+      });
+      await client.applySmartTypography({ dryRun: false, expectedStateVersion: 9 });
+      await client.nudgeTrailingPages({
+        volumeId: 1,
+        maxLeadingDeltaPt: 0.5,
+        maxTrackingEm: 0.015,
+        dryRun: false,
+        expectedStateVersion: 10,
+      });
+
+      expect(calls).toEqual([
+        {
+          name: 'set_physical_splits',
+          args: {
+            mode: 'explicit',
+            splits: [{ title: 'Book I', node_ids: [1] }],
+            subtitle_pattern: 'Vol {n}',
+            dry_run: true,
+          },
+        },
+        {
+          name: 'set_physical_splits',
+          args: {
+            mode: 'auto',
+            target_pages: 280,
+            respect_containers: true,
+            subtitle_pattern: 'Vol {n}',
+            dry_run: true,
+          },
+        },
+        {
+          name: 'set_physical_splits',
+          args: {
+            mode: 'explicit',
+            splits: [{ title: 'Book I', node_ids: [1] }],
+            expected_state_version: 7,
+          },
+        },
+        {
+          name: 'preview_chapter',
+          args: {
+            volume_id: 1,
+            max_pages: 2,
+            format: 'svg',
+            inline_svg: true,
+            page_kind: 'title_page',
+          },
+        },
+        {
+          name: 'edit_text',
+          args: {
+            action: 'replace',
+            find: 'a',
+            replace: 'b',
+            case_sensitive: false,
+            include_titles: false,
+            dry_run: false,
+            expected_state_version: 8,
+          },
+        },
+        {
+          name: 'edit_text',
+          args: {
+            action: 'smart_typography',
+            dry_run: false,
+            expected_state_version: 9,
+          },
+        },
+        {
+          name: 'nudge_trailing_pages',
+          args: {
+            volume_id: 1,
+            max_leading_delta_pt: 0.5,
+            max_tracking_em: 0.015,
+            dry_run: false,
+            expected_state_version: 10,
+          },
+        },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
