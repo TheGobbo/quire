@@ -340,6 +340,21 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
+    case 'importManuscripts': {
+      const [manifestJson, concatenatedBytes, options] = args as [string, Uint8Array, unknown];
+      const report = JSON.parse(
+        s.import_manuscripts(manifestJson, concatenatedBytes, JSON.stringify(options ?? {})),
+      );
+      replayCustomAssetsIntoProject(s);
+      return { value: report };
+    }
+    case 'appendManuscript': {
+      const [filename, bytes, options] = args as [string, Uint8Array, unknown];
+      const report = JSON.parse(
+        s.append_manuscript_named(filename, bytes, JSON.stringify(options ?? {})),
+      );
+      return { value: report };
+    }
     case 'importPdf': {
       const [filename, bytes] = args as [string, Uint8Array];
       libraryCraftIds.clear();

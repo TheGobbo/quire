@@ -2,9 +2,27 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use quire_core::command::{default_one_usize, default_preview_max_pages, default_volume_id};
+use quire_core::importer::CombineMode;
 use quire_core::model::{AssetId, NodeId};
 use quire_core::session::{ImpositionPatch, TypographyPatch};
 use quire_core::typeset::{PreviewFormat, PreviewPageKind};
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ImportFileMcpArg {
+    /// Local file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    /// Token returned by `POST /api/upload` (recommended over HTTP).
+    #[serde(default)]
+    pub(super) upload_id: Option<String>,
+    /// Base64-encoded file contents for remote import without HTTP upload.
+    #[serde(default)]
+    pub(super) base64_data: Option<String>,
+    /// Filename hint (e.g. `'part-01.docx'`, `'02-chapter.md'`) used for format detection and warnings.
+    #[serde(default)]
+    pub(super) filename: Option<String>,
+}
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -18,9 +36,51 @@ pub(super) struct ImportSourceMcpArgs {
     /// Base64-encoded file contents for remote import without HTTP upload.
     #[serde(default)]
     pub(super) base64_data: Option<String>,
-    /// Filename hint (e.g. `'book.epub'` or `'book.pdf'`) when using `base64_data`.
+    /// Filename hint (e.g. `'book.epub'`, `'draft.docx'`, or `'book.pdf'`) when using `base64_data`.
     #[serde(default)]
     pub(super) filename: Option<String>,
+    /// Ordered list of literary manuscript files (`.epub`, `.docx`, `.html`/`.xhtml`, `.md`, `.txt`) to combine into one project (`<= 200` files, `<= 256 MiB` total). Mutually exclusive with single-file inputs and `bundle_*`.
+    #[serde(default)]
+    pub(super) files: Option<Vec<ImportFileMcpArg>>,
+    /// HTTP upload token (`POST /api/upload`) for a Stored `.zip` combine batch containing `0000-manifest.json` + ordered files. Mutually exclusive with single-file inputs and `files`.
+    #[serde(default)]
+    pub(super) bundle_upload_id: Option<String>,
+    /// Local path to a Stored `.zip` combine batch containing `0000-manifest.json` + ordered files (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) bundle_path: Option<String>,
+    /// How to group multi-file combine inputs (`auto`, `wrap_as_parts`, `wrap_as_books`, `wrap_as_volumes`, `flat`). Valid only with `files`, `bundle_upload_id`, or `bundle_path`.
+    #[serde(default)]
+    pub(super) combine_mode: Option<CombineMode>,
+    /// Optional combined book title override. Valid only with `files`, `bundle_upload_id`, or `bundle_path`.
+    #[serde(default)]
+    pub(super) title: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AppendManuscriptMcpArgs {
+    /// Local file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    /// Token returned by `POST /api/upload` (recommended over HTTP).
+    #[serde(default)]
+    pub(super) upload_id: Option<String>,
+    /// Base64-encoded manuscript bytes.
+    #[serde(default)]
+    pub(super) base64_data: Option<String>,
+    /// Filename hint (e.g. `'bonus-chapter.docx'` or `'epilogue.md'`).
+    #[serde(default)]
+    pub(super) filename: Option<String>,
+    /// How to group the appended manuscript's nodes (`auto`, `wrap_as_parts`, `wrap_as_books`, `wrap_as_volumes`, `flat`; default: `auto`).
+    #[serde(default)]
+    pub(super) mode: Option<CombineMode>,
+    /// Optional 1-based physical volume ID to receive the appended chapters (mutually exclusive with `new_volume_title`; defaults to the last volume).
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub(super) target_volume_id: Option<u32>,
+    /// Optional title for a newly created physical volume receiving the appended chapters (mutually exclusive with `target_volume_id`).
+    #[serde(default)]
+    pub(super) new_volume_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]

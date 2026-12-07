@@ -5,9 +5,17 @@ import {
   humanizeWarningText,
   MEMORY_PROFILE_LIMITS,
 } from '@/client/humanizeError';
-import { type FontRegisterResult, type QuireClient, QuireError, type StructureReport } from '@/client/types';
+import {
+  type AppendOptions,
+  type CombineOptions,
+  type FontRegisterResult,
+  type QuireClient,
+  QuireError,
+  type StructureReport,
+} from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
+  ENGINE_MAX_UNDO_DEPTH,
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   findFirstLeafNodeId,
@@ -38,9 +46,14 @@ export type ProjectSliceActions = Pick<
   | 'confirmPendingReplace'
   | 'cancelPendingReplace'
   | 'importManuscript'
+  | 'openCombineImport'
+  | 'closeCombineImport'
+  | 'importManuscripts'
+  | 'appendManuscript'
   | 'importPdf'
   | 'loadArchive'
   | 'importDroppedFile'
+  | 'importDroppedFiles'
   | 'exportArchive'
   | 'restoreDraft'
   | 'discardDraft'
@@ -118,6 +131,7 @@ export function createProjectSlice(
 
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = opts.savedUndoDepth;
+    rt.lastUndoDepth = opts.savedUndoDepth;
     rt.savedBookshelfProjectId = null;
   };
 
@@ -153,6 +167,7 @@ export function createProjectSlice(
     editFindBarOpen: false,
     editTool: initialEditToolState(),
     tutorialConfirmOpen: false,
+    pendingCombineFiles: null,
   });
 
   const projectResetBasePatch = (
@@ -310,7 +325,7 @@ export function createProjectSlice(
   const refreshStructureAndSettings = async (
     volId = get().activeVolumeId,
     limit = get().treeLimit,
-    opts?: { fromHistory?: boolean },
+    opts?: { fromHistory?: boolean; historyEvicted?: boolean },
   ): Promise<{
     report: StructureReport;
     volumeId: number;
@@ -356,7 +371,7 @@ export function createProjectSlice(
     if (get().projectGen !== gen) return null;
     set({ volumeSettings: settings, images: imgs });
     if (opts?.fromHistory) {
-      h.syncHistoryDirty(report.undo_depth);
+      h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
     } else {
       h.markUnsaved();
     }
@@ -493,6 +508,35 @@ export function createProjectSlice(
           return true;
         },
         deps.i18n.t('busy.importEpub', { name: file.name }),
+        'structural',
+      );
+      return ok === true;
+    });
+
+  const importManuscriptsDirect = (files: File[], options?: CombineOptions) =>
+    enqueueImport(async (isLatest) => {
+      const ok = await h.runAction(
+        async (client) => {
+          const payload: Array<{ filename: string; bytes: Uint8Array }> = [];
+          for (const file of files) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            if (!isLatest()) return false;
+            payload.push({ filename: file.name, bytes });
+          }
+          const report = await client.importManuscripts(payload, options);
+          if (!isLatest()) return false;
+          set({
+            recoveredDraft: null,
+            treeLimit: 200,
+            tourStep: null,
+            pendingCombineFiles: null,
+          });
+          const synced = await syncAfterProjectLoad(report, 1);
+          if (!synced || !isLatest()) return false;
+          announceImportedReport(report);
+          return true;
+        },
+        deps.i18n.tp('busy.combineManuscripts', files.length, { count: files.length }),
         'structural',
       );
       return ok === true;
@@ -675,6 +719,88 @@ export function createProjectSlice(
 
     importManuscript: (file: File) =>
       guardReplaceOrRun(file.name, () => importManuscriptDirect(file)),
+
+    openCombineImport: (files: File[]) => {
+      if (files.length === 0) return;
+      if (files.length === 1) {
+        void get().importDroppedFile(files[0]!);
+        return;
+      }
+      set({ pendingCombineFiles: Array.from(files) });
+    },
+
+    closeCombineImport: () => {
+      set({ pendingCombineFiles: null });
+    },
+
+    importManuscripts: (files: File[], options?: CombineOptions) => {
+      if (files.length === 0) return Promise.resolve(false);
+      const label =
+        options?.title?.trim() ||
+        deps.i18n.tp('combine.incomingFiles', files.length, { count: files.length });
+      // Keep `pendingCombineFiles` intact until the combine import actually succeeds so
+      // cancelling the replace prompt or hitting an import failure preserves the user's file order.
+      return guardReplaceOrRun(label, async () => {
+        const ok = await importManuscriptsDirect(files, options);
+        if (ok) {
+          set({ pendingCombineFiles: null });
+        }
+        return ok;
+      });
+    },
+
+    appendManuscript: async (file: File, options?: AppendOptions): Promise<boolean> => {
+      await h.waitForPendingPatches();
+      const startState = get();
+      if (!startState.structure || !startState.capabilities.can_typeset) {
+        return false;
+      }
+      const gen = startState.projectGen;
+      const prevChapters = startState.structure.chapter_count;
+      const prevUndoDepth = startState.structure.undo_depth;
+      const ok = await h.runAction(
+        async (client) => {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          if (gen !== get().projectGen) return false;
+          const report = await client.appendManuscript(file.name, bytes, options);
+          if (gen !== get().projectGen) return false;
+          if (report.undo_depth !== prevUndoDepth + 1) {
+            rt.savedUndoDepth = null;
+          }
+          if (report.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
+            h.recordUndoScope('append_manuscript', []);
+          } else {
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
+          }
+          set((s) => ({ assetVersion: s.assetVersion + 1 }));
+          const refreshed = await internals.refreshStructureAndSettings(
+            get().activeVolumeId,
+            Math.max(get().treeLimit, report.tree.length),
+          );
+          if (!refreshed || gen !== get().projectGen) return false;
+          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          const added = Math.max(1, report.chapter_count - prevChapters);
+          h.pushToast(
+            'ok',
+            deps.i18n.tp('toast.appendedManuscript', added, {
+              name: file.name,
+              count: added,
+            }),
+          );
+          for (const warn of report.structured_warnings ?? []) {
+            if (warn.detail?.kind === 'undo_budget_exceeded') {
+              h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
+            }
+          }
+          return true;
+        },
+        deps.i18n.t('busy.appendManuscript', { name: file.name }),
+        'structural',
+      );
+      return ok === true;
+    },
+
     importPdf: (file: File) => guardReplaceOrRun(file.name, () => importPdfDirect(file)),
 
     loadArchive: async (file: File) => {
@@ -691,6 +817,16 @@ export function createProjectSlice(
       } else {
         await get().importManuscript(file);
       }
+    },
+
+    importDroppedFiles: async (files: FileList | readonly File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      if (list.length === 1) {
+        await get().importDroppedFile(list[0]!);
+        return;
+      }
+      get().openCombineImport(list);
     },
 
     exportArchive: async () => {

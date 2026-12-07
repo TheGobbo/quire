@@ -9,6 +9,9 @@ use quire_core::error::{SessionError, format_error_chain};
 use quire_core::images::{
     AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
 };
+use quire_core::importer::{
+    AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
+};
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
 use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
@@ -16,7 +19,16 @@ use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{
     MemoryProfile, PreviewFormat, extract_fonts_from_zip as core_extract_fonts_from_zip,
 };
-use quire_import_epub::default_importer_registry;
+use quire_import_docx::DocxImporter;
+use quire_import_epub::{EpubImporter, HtmlImporter};
+
+fn full_importer_registry() -> ImporterRegistry {
+    ImporterRegistry::new()
+        .with_importer(EpubImporter)
+        .with_importer(DocxImporter)
+        .with_importer(HtmlImporter)
+        .with_builtin_text_importers()
+}
 
 #[wasm_bindgen]
 extern "C" {
@@ -300,10 +312,102 @@ impl WasmQuireSession {
         bytes: Vec<u8>,
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
-        let registry = default_importer_registry();
+        let registry = full_importer_registry();
         let report = self
             .inner
             .import_with_registry(&registry, Some(filename), bytes)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Combines multiple literary manuscripts in order from one concatenated byte buffer +
+    /// manifest (`[{ filename, byte_offset, byte_len }]`), streaming one file at a time into
+    /// `QuireSession::import_manuscripts_stream_with_registry` (`Wave 4D`).
+    pub fn import_manuscripts(
+        &mut self,
+        manifest_json: &str,
+        concatenated_bytes: Vec<u8>,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CombineManifestEntry {
+            filename: String,
+            byte_offset: usize,
+            byte_len: usize,
+        }
+        self.last_imposed = None;
+        let entries: Vec<CombineManifestEntry> = parse_json(manifest_json)?;
+        let options: CombineOptions = parse_json(options_json)?;
+        if entries.is_empty() {
+            return Err(session_err(SessionError::InvalidInput(
+                "at least one manuscript file is required".into(),
+            )));
+        }
+        if entries.len() > MAX_COMBINE_FILES {
+            return Err(session_err(SessionError::InvalidInput(format!(
+                "cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"
+            ))));
+        }
+        if concatenated_bytes.len() > MAX_COMBINE_INPUT_BYTES {
+            return Err(session_err(SessionError::InvalidInput(format!(
+                "combined input exceeds maximum {} MiB limit",
+                MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
+            ))));
+        }
+        let mut total_declared = 0usize;
+        for entry in &entries {
+            let end = entry
+                .byte_offset
+                .checked_add(entry.byte_len)
+                .ok_or_else(|| {
+                    session_err(SessionError::InvalidInput(
+                        "combine file byte range overflow".into(),
+                    ))
+                })?;
+            if end > concatenated_bytes.len() {
+                return Err(session_err(SessionError::InvalidInput(
+                    "combine file byte range exceeds buffer length".into(),
+                )));
+            }
+            total_declared = total_declared.saturating_add(entry.byte_len);
+            if total_declared > MAX_COMBINE_INPUT_BYTES {
+                return Err(session_err(SessionError::InvalidInput(format!(
+                    "combined input exceeds maximum {} MiB limit",
+                    MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
+                ))));
+            }
+        }
+        let registry = full_importer_registry();
+        let file_count = entries.len();
+        let stream = entries.into_iter().map(|entry| {
+            let end = entry.byte_offset + entry.byte_len;
+            Ok((
+                entry.filename,
+                concatenated_bytes[entry.byte_offset..end].to_vec(),
+            ))
+        });
+        let report = self
+            .inner
+            .import_manuscripts_stream_with_registry(&registry, file_count, stream, options)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Appends one literary manuscript onto the open project without renumbering existing nodes
+    /// (`Wave 4D`).
+    pub fn append_manuscript_named(
+        &mut self,
+        filename: &str,
+        bytes: Vec<u8>,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        self.last_imposed = None;
+        let options: AppendOptions = parse_json(options_json)?;
+        let registry = full_importer_registry();
+        let report = self
+            .inner
+            .append_manuscript_with_registry(&registry, Some(filename), bytes, options)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -991,10 +1095,10 @@ mod tests {
 
     #[test]
     fn wasm_and_native_importer_registries_advertise_identical_supported_formats() {
-        let registry = default_importer_registry();
+        let registry = full_importer_registry();
         assert_eq!(
             registry.supported_formats(),
-            vec!["epub", "html", "md", "txt", "pdf"]
+            vec!["epub", "docx", "html", "md", "txt", "pdf"]
         );
     }
 }

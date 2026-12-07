@@ -2,6 +2,7 @@ import type { ProblemEntry } from '@/client/diagnosticReport';
 import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
+  AppendOptions,
   AssetBatchApplyReport,
   AssetBatchStageReport,
   BookDiagnostics,
@@ -9,6 +10,7 @@ import type {
   BootProgress,
   ChapterPreview,
   ChapterView,
+  CombineOptions,
   EditBlockOptions,
   EditBlockResult,
   FontRegisterResult,
@@ -344,6 +346,8 @@ export interface StudioState {
   textScrollTops: Record<number, number>;
   textSelection: { nodeId: number; indices: number[] } | null;
   tutorialConfirmOpen: boolean;
+  /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
+  pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
   pendingReplace: { kind: 'replace' | 'close'; title: string; incomingName?: string } | null;
   /** Failed operations this session, newest first (in memory only; shown in Settings → Diagnostics). */
@@ -474,12 +478,22 @@ export interface StudioActions {
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
 
-  /** Resolves `true` when the manuscript (EPUB, Markdown, plain text, or HTML) was imported. */
+  /** Resolves `true` when the manuscript (EPUB, Word .docx, Markdown, plain text, or HTML) was imported. */
   importManuscript: (file: File) => Promise<boolean>;
+  /** Opens the shared Combine Manuscripts dialog/sheet for 2+ selected/dropped files. */
+  openCombineImport: (files: File[]) => void;
+  /** Closes the Combine Manuscripts dialog/sheet without importing. */
+  closeCombineImport: () => void;
+  /** Combines multiple literary manuscripts in order into a fresh active project. */
+  importManuscripts: (files: File[], options?: CombineOptions) => Promise<boolean>;
+  /** Appends one literary manuscript onto the open project without renumbering existing nodes. */
+  appendManuscript: (file: File, options?: AppendOptions) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
   /** Sniffs magic bytes/extension for dropped manuscripts, PDFs, `.quire` archives, or extensionless files. */
   importDroppedFile: (file: File) => Promise<void>;
+  /** Handles 1 dropped/picked file normally or opens CombineImportBody for 2+ files. */
+  importDroppedFiles: (files: FileList | readonly File[]) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<void>;
   restoreDraft: () => Promise<void>;
@@ -723,6 +737,7 @@ export interface StudioRuntime {
   editRevision: number;
   savedRevision: number;
   savedUndoDepth: number | null;
+  lastUndoDepth: number | null;
   /**
    * Bookshelf entry that holds the open book's latest save, or null when the book was never
    * saved to the shelf or a later `.quire` export holds it. Deleting this entry makes the open
@@ -744,7 +759,7 @@ export interface StoreInternals {
   refreshStructureAndSettings: (
     volId?: number,
     limit?: number,
-    opts?: { fromHistory?: boolean },
+    opts?: { fromHistory?: boolean; historyEvicted?: boolean },
   ) => Promise<{
     report: StructureReport;
     volumeId: number;

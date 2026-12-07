@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 quire-core.workspace = true
+quire-import-docx.workspace = true
 quire-import-epub.workspace = true
 wasm-bindgen.workspace = true
 serde.workspace = true

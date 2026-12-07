@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use typst::Library;
 use typst::utils::LazyHash;
 
+use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
 use crate::impose::{ImpositionSpec, SourceRotation};
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PhysicalBook,
-    Project,
+    Asset, AssetId, AssetStore, Block, ImageSpec, Inline, LiteraryNode, NodeId, PageDirection,
+    PhysicalBook, Project, SourceFormat, SourceWritingMode, WorkMetadata,
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
@@ -39,20 +40,65 @@ const MAX_UNDO_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
 /// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
 /// the modified node.
-enum TreeSnapshot {
+pub(super) enum TreeSnapshot {
     Unchanged,
     Nodes(Vec<(NodeId, LiteraryNode)>),
     Full(Vec<LiteraryNode>),
 }
 
+/// Snapshot of `Work` metadata and warning fields swapped across append/replace undo transitions
+/// without ever decreasing `work.next_node_id` (preserving monotonic IDs).
+pub(super) struct WorkMetadataSnapshot {
+    pub(super) metadata: WorkMetadata,
+    pub(super) source_format: Option<SourceFormat>,
+    pub(super) source_page_direction: Option<PageDirection>,
+    pub(super) source_writing_mode: Option<SourceWritingMode>,
+    pub(super) detected_language: Option<String>,
+    pub(super) import_warnings: Vec<String>,
+    pub(super) structured_import_warnings: Vec<StructuredWarning>,
+}
+
+/// Reversible delta for book and custom assets (`OD-12`).
+///
+/// Applying this snapshot removes `remove_asset_ids` / `custom_assets_added` (moving them into the
+/// inverse snapshot's `restore_*` lists) and restores `restore_assets` / `restore_custom_assets`
+/// (recording overwritten entries in `restore_*` and newly inserted entries in `remove_*`).
+#[derive(Default)]
+pub(super) struct AssetDeltaSnapshot {
+    pub(super) restore_assets: Vec<(AssetId, Asset)>,
+    pub(super) remove_asset_ids: Vec<AssetId>,
+    pub(super) custom_assets_added: Vec<AssetId>,
+    pub(super) restore_custom_assets: Vec<(AssetId, Asset)>,
+}
+
+impl AssetDeltaSnapshot {
+    pub(super) fn from_replaced_book_assets(assets: Vec<(AssetId, Asset)>) -> Self {
+        Self {
+            restore_assets: assets,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn asset_bytes(&self) -> usize {
+        let book: usize = self.restore_assets.iter().map(|(_, a)| a.bytes.len()).sum();
+        let custom: usize = self
+            .restore_custom_assets
+            .iter()
+            .map(|(_, a)| a.bytes.len())
+            .sum();
+        book.saturating_add(custom)
+    }
+}
+
 /// Lightweight project state snapshot for undo (omits unchanged text and only stores the
-/// swapped binary assets when one or more illustrations are replaced).
-struct ProjectSnapshot {
-    action: String,
-    tree: TreeSnapshot,
-    volumes: Vec<PhysicalBook>,
-    image_overrides: BTreeMap<AssetId, ImageSpec>,
-    replaced_book_assets: Vec<(AssetId, Asset)>,
+/// swapped binary assets or added-asset removal keys).
+pub(super) struct ProjectSnapshot {
+    pub(super) action: String,
+    pub(super) tree: TreeSnapshot,
+    pub(super) volumes: Vec<PhysicalBook>,
+    pub(super) image_overrides: BTreeMap<AssetId, ImageSpec>,
+    pub(super) work_meta: Option<WorkMetadataSnapshot>,
+    pub(super) asset_delta: AssetDeltaSnapshot,
 }
 
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
@@ -123,6 +169,7 @@ pub struct QuireSession {
     max_compile_pages_override: Option<usize>,
     undo_stack: VecDeque<ProjectSnapshot>,
     redo_stack: VecDeque<ProjectSnapshot>,
+    max_undo_asset_bytes: usize,
     traces: TraceBuffer,
 }
 
@@ -165,6 +212,7 @@ impl QuireSession {
             max_compile_pages_override: None,
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
+            max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
             traces: TraceBuffer::default(),
         }
     }
@@ -693,7 +741,8 @@ impl QuireSession {
             tree: TreeSnapshot::Unchanged,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_assets: Vec::new(),
+            work_meta: None,
+            asset_delta: AssetDeltaSnapshot::default(),
         })
     }
 
@@ -712,7 +761,8 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_assets: Vec::new(),
+            work_meta: None,
+            asset_delta: AssetDeltaSnapshot::default(),
         })
     }
 
@@ -750,7 +800,8 @@ impl QuireSession {
                     tree: TreeSnapshot::Nodes(saved),
                     volumes: p.volumes.clone(),
                     image_overrides: p.image_overrides.clone(),
-                    replaced_book_assets: Vec::new(),
+                    work_meta: None,
+                    asset_delta: AssetDeltaSnapshot::default(),
                 });
             }
         }
@@ -768,31 +819,62 @@ impl QuireSession {
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
-            replaced_book_assets: Vec::new(),
+            work_meta: None,
+            asset_delta: AssetDeltaSnapshot::default(),
         })
     }
 
-    fn push_snapshot(&mut self, snap: ProjectSnapshot) {
+    pub(super) fn capture_work_meta_snapshot(&self) -> Option<WorkMetadataSnapshot> {
+        let work = self.project.as_ref()?.work()?;
+        Some(WorkMetadataSnapshot {
+            metadata: work.metadata.clone(),
+            source_format: work.source_format,
+            source_page_direction: work.source_page_direction,
+            source_writing_mode: work.source_writing_mode,
+            detected_language: work.detected_language.clone(),
+            import_warnings: work.import_warnings.clone(),
+            structured_import_warnings: work.structured_import_warnings.clone(),
+        })
+    }
+
+    /// Pushes `snap` onto the undo stack, clearing redo and strictly enforcing
+    /// `max_undo_asset_bytes` (`OD-12` Option A). Returns `true` when the snapshot exceeded the
+    /// asset memory budget and history had to be dropped cleanly.
+    pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
+        if snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            return true;
+        }
         if self.undo_stack.len() == MAX_UNDO_DEPTH {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(snap);
         self.redo_stack.clear();
         self.trim_history_budgets();
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_undo_asset_bytes(&mut self, limit: usize) {
+        self.max_undo_asset_bytes = limit;
     }
 
     fn trim_history_budgets(&mut self) {
-        self.trim_asset_history_with_limit(MAX_UNDO_ASSET_BYTES);
+        self.trim_asset_history_with_limit(self.max_undo_asset_bytes);
         self.trim_text_history_with_limit(MAX_UNDO_TEXT_BYTES);
     }
 
     fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
-        self.trim_budget_with_limit(max_bytes, |s| {
-            s.replaced_book_assets
-                .iter()
-                .map(|(_, a)| a.bytes.len())
-                .sum()
-        });
+        self.trim_budget_with_limit(max_bytes, |s| s.asset_delta.asset_bytes());
+    }
+
+    fn total_history_asset_bytes(&self) -> usize {
+        self.undo_stack
+            .iter()
+            .chain(self.redo_stack.iter())
+            .map(|s| s.asset_delta.asset_bytes())
+            .fold(0usize, usize::saturating_add)
     }
 
     fn trim_text_history_with_limit(&mut self, max_bytes: usize) {
@@ -841,7 +923,7 @@ impl QuireSession {
         }
     }
 
-    fn swap_snapshot(
+    pub(super) fn apply_snapshot_to_project(
         &mut self,
         snap: ProjectSnapshot,
     ) -> Result<(String, ProjectSnapshot), SessionError> {
@@ -890,20 +972,64 @@ impl QuireSession {
                 None => TreeSnapshot::Unchanged,
             },
         };
-        let mut inverse_assets = Vec::with_capacity(snap.replaced_book_assets.len());
-        if !snap.replaced_book_assets.is_empty()
-            && let Some(work) = project.work_mut()
-        {
-            for (aid, saved_asset) in snap.replaced_book_assets {
-                if let Some(slot) = work.assets.items.get_mut(&aid) {
-                    let prev = std::mem::replace(slot, saved_asset);
-                    inverse_assets.push((aid, prev));
+        let mut inverse_delta = AssetDeltaSnapshot::default();
+        if let Some(work) = project.work_mut() {
+            // 1. Remove added book assets (moving removed bytes into inverse.restore_assets).
+            for aid in snap.asset_delta.remove_asset_ids {
+                if let Some(removed) = work.assets.items.remove(&aid) {
+                    inverse_delta.restore_assets.push((aid, removed));
+                }
+            }
+            // 2. Restore overwritten or removed book assets.
+            for (aid, saved_asset) in snap.asset_delta.restore_assets {
+                match work.assets.items.insert(aid.clone(), saved_asset) {
+                    Some(prev) => inverse_delta.restore_assets.push((aid, prev)),
+                    None => inverse_delta.remove_asset_ids.push(aid),
                 }
             }
         }
+        // 3. Symmetric custom asset delta (for promoted chrome assets / future Replace Source).
+        for aid in snap.asset_delta.custom_assets_added {
+            if let Some(removed) = project.custom_assets.items.remove(&aid) {
+                inverse_delta.restore_custom_assets.push((aid, removed));
+            }
+        }
+        for (aid, saved_asset) in snap.asset_delta.restore_custom_assets {
+            match project.custom_assets.items.insert(aid.clone(), saved_asset) {
+                Some(prev) => inverse_delta.restore_custom_assets.push((aid, prev)),
+                None => inverse_delta.custom_assets_added.push(aid),
+            }
+        }
+        // 4. Swap `Work` metadata/warnings without ever decreasing `work.next_node_id`.
+        let inverse_work_meta = match (snap.work_meta, project.work_mut()) {
+            (Some(saved_meta), Some(work)) => Some(WorkMetadataSnapshot {
+                metadata: std::mem::replace(&mut work.metadata, saved_meta.metadata),
+                source_format: std::mem::replace(&mut work.source_format, saved_meta.source_format),
+                source_page_direction: std::mem::replace(
+                    &mut work.source_page_direction,
+                    saved_meta.source_page_direction,
+                ),
+                source_writing_mode: std::mem::replace(
+                    &mut work.source_writing_mode,
+                    saved_meta.source_writing_mode,
+                ),
+                detected_language: std::mem::replace(
+                    &mut work.detected_language,
+                    saved_meta.detected_language,
+                ),
+                import_warnings: std::mem::replace(
+                    &mut work.import_warnings,
+                    saved_meta.import_warnings,
+                ),
+                structured_import_warnings: std::mem::replace(
+                    &mut work.structured_import_warnings,
+                    saved_meta.structured_import_warnings,
+                ),
+            }),
+            _ => None,
+        };
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
-        self.invalidate_compiled_all();
         Ok((
             action.clone(),
             ProjectSnapshot {
@@ -911,9 +1037,19 @@ impl QuireSession {
                 tree: inverse_tree,
                 volumes: inverse_volumes,
                 image_overrides: inverse_images,
-                replaced_book_assets: inverse_assets,
+                work_meta: inverse_work_meta,
+                asset_delta: inverse_delta,
             },
         ))
+    }
+
+    fn swap_snapshot(
+        &mut self,
+        snap: ProjectSnapshot,
+    ) -> Result<(String, ProjectSnapshot), SessionError> {
+        let res = self.apply_snapshot_to_project(snap)?;
+        self.invalidate_compiled_all();
+        Ok(res)
     }
 
     /// Reverts the most recent mutating text, structure, split, typography, imposition, or image edit.
@@ -928,15 +1064,32 @@ impl QuireSession {
                 .pop_back()
                 .ok_or(SessionError::NothingToUndo)?;
             let (action, redo_snap) = self.swap_snapshot(snap)?;
-            if self.redo_stack.len() == MAX_UNDO_DEPTH {
-                self.redo_stack.pop_front();
+            let mut structured_warnings = Vec::new();
+            // OD-12 Option A: strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
+            if redo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
+                self.redo_stack.clear();
+                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+            } else {
+                if self.redo_stack.len() == MAX_UNDO_DEPTH {
+                    self.redo_stack.pop_front();
+                }
+                self.redo_stack.push_back(redo_snap);
+                self.trim_history_budgets();
+                if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
+                    self.redo_stack.clear();
+                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                }
             }
-            self.redo_stack.push_back(redo_snap);
-            self.trim_history_budgets();
+            let warnings = structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
             Ok(UndoReport {
                 reverted_action: action,
                 remaining_undo_depth: self.undo_stack.len(),
                 redo_depth: self.redo_stack.len(),
+                warnings,
+                structured_warnings,
             })
         })();
         self.record_result("undo", &sw, res, |r| {
@@ -959,15 +1112,31 @@ impl QuireSession {
                 .pop_back()
                 .ok_or(SessionError::NothingToRedo)?;
             let (action, undo_snap) = self.swap_snapshot(snap)?;
-            if self.undo_stack.len() == MAX_UNDO_DEPTH {
-                self.undo_stack.pop_front();
+            let mut structured_warnings = Vec::new();
+            if undo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
+                self.undo_stack.clear();
+                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+            } else {
+                if self.undo_stack.len() == MAX_UNDO_DEPTH {
+                    self.undo_stack.pop_front();
+                }
+                self.undo_stack.push_back(undo_snap);
+                self.trim_history_budgets();
+                if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
+                    self.undo_stack.clear();
+                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                }
             }
-            self.undo_stack.push_back(undo_snap);
-            self.trim_history_budgets();
+            let warnings = structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
             Ok(RedoReport {
                 reapplied_action: action,
                 undo_depth: self.undo_stack.len(),
                 remaining_redo_depth: self.redo_stack.len(),
+                warnings,
+                structured_warnings,
             })
         })();
         self.record_result("redo", &sw, res, |r| {
@@ -1644,5 +1813,406 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn append_manuscript_undo_redo_preserves_node_ids_assets_and_enforces_od12_budget() {
+        assert_eq!(MAX_UNDO_ASSET_BYTES, 128 * 1024 * 1024);
+
+        let registry = crate::importer::ImporterRegistry::new().with_builtin_text_importers();
+        let mut session = QuireSession::new();
+        let base_md = "---\ntitle: Base\nlang: en\n---\n\n# Chapter One\n\nOpening paragraph.\n\n# Chapter Two\n\nSecond paragraph.\n";
+        session
+            .import_with_registry(&registry, Some("base.md"), base_md.as_bytes().to_vec())
+            .expect("import base");
+
+        // Attach NodeId-keyed layout bindings and divider assets to existing chapters.
+        let project = session.project.as_mut().expect("project");
+        project
+            .work_mut()
+            .unwrap()
+            .assets
+            .insert("custom/div", "image/svg+xml", make_svg(32));
+        let existing_ids: Vec<NodeId> = project.work().unwrap().default_book_node_ids();
+        assert_eq!(existing_ids.len(), 2);
+        let first_id = existing_ids[0];
+        let second_id = existing_ids[1];
+        project.volumes[0].layout.chapter_overrides.insert(
+            second_id,
+            crate::model::ChapterOverride {
+                leading_delta_pt: 0.5,
+                ..Default::default()
+            },
+        );
+        project.volumes[0]
+            .layout
+            .keep_with_next_blocks
+            .insert(first_id, std::collections::BTreeSet::from([0]));
+        project.volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(first_id, AssetId("custom/div".to_string()));
+        let pre_next_id = project.work().unwrap().next_node_id;
+        let pre_assets_len = project.work().unwrap().assets.len();
+
+        // Append a Markdown file with a new chapter.
+        let appended_md = "# Appended Tale\n\nNew words at the end.\n";
+        let report = session
+            .append_manuscript_with_registry(
+                &registry,
+                Some("bonus.md"),
+                appended_md.as_bytes().to_vec(),
+                crate::importer::AppendOptions {
+                    mode: crate::importer::CombineMode::WrapAsParts,
+                    target_volume_id: Some(1),
+                    new_volume_title: None,
+                },
+            )
+            .expect("append succeeds");
+        assert_eq!(report.chapter_count, 3);
+
+        {
+            let proj = session.project.as_ref().unwrap();
+            let work = proj.work().unwrap();
+            let all_ids = work.default_book_node_ids();
+            assert_eq!(all_ids.len(), 3);
+            assert_eq!(all_ids[..2], existing_ids[..]);
+            assert!(!existing_ids.contains(&all_ids[2]));
+            assert!(
+                proj.volumes[0]
+                    .layout
+                    .chapter_overrides
+                    .contains_key(&second_id)
+            );
+            assert_eq!(
+                proj.volumes[0].layout.keep_with_next_blocks.get(&first_id),
+                Some(&std::collections::BTreeSet::from([0]))
+            );
+            assert_eq!(
+                proj.volumes[0].layout.divider_page_assets.get(&first_id),
+                Some(&AssetId("custom/div".to_string()))
+            );
+            assert!(work.next_node_id > pre_next_id);
+        }
+        let post_append_next_id = session
+            .project
+            .as_ref()
+            .unwrap()
+            .work()
+            .unwrap()
+            .next_node_id;
+
+        // Undo removes appended nodes and assets without ever decreasing `next_node_id`.
+        let undo_report = session.undo().expect("undo append");
+        assert!(!undo_report.reverted_action.is_empty());
+        assert!(undo_report.warnings.is_empty());
+        {
+            let proj = session.project.as_ref().unwrap();
+            let work = proj.work().unwrap();
+            assert_eq!(work.default_book_node_ids(), existing_ids);
+            assert_eq!(work.assets.len(), pre_assets_len);
+            assert_eq!(work.next_node_id, post_append_next_id);
+            assert!(
+                proj.volumes[0]
+                    .layout
+                    .chapter_overrides
+                    .contains_key(&second_id)
+            );
+        }
+
+        // Redo restores appended nodes cleanly.
+        let redo_report = session.redo().expect("redo append");
+        assert!(!redo_report.reapplied_action.is_empty());
+        assert_eq!(
+            session
+                .project
+                .as_ref()
+                .unwrap()
+                .work()
+                .unwrap()
+                .default_book_node_ids()
+                .len(),
+            3
+        );
+
+        // Now verify OD-12 Option A: when an appended asset exceeds `max_undo_asset_bytes`,
+        // undo removes the asset cleanly, drops the oversized redo entry, and emits UndoBudgetExceeded.
+        let mut session_budget = make_session_with_asset("Base text.", "img-base", make_svg(64));
+        session_budget.set_max_undo_asset_bytes(256);
+
+        let mut big_svg = make_svg(64);
+        big_svg.extend_from_slice(&vec![b' '; 400]);
+        assert!(big_svg.len() > 256);
+        let mut incoming_assets = crate::model::AssetStore::default();
+        incoming_assets.insert("img-base", "image/svg+xml", big_svg);
+        let incoming_work = Work {
+            metadata: WorkMetadata {
+                title: "Big Bonus".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Bonus".into(),
+                blocks: vec![Block::Image {
+                    asset_id: AssetId("img-base".into()),
+                    alt: "Bonus".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            }],
+            assets: incoming_assets,
+            ..Default::default()
+        };
+
+        // Push append snapshot manually via `append_into` + `push_snapshot` (the exact path used by
+        // `append_manuscript_with_registry`).
+        let pre_snap = session_budget.capture_work_meta_snapshot();
+        let prev_tree = session_budget
+            .project
+            .as_ref()
+            .unwrap()
+            .work()
+            .unwrap()
+            .tree
+            .clone();
+        let prev_volumes = session_budget.project.as_ref().unwrap().volumes.clone();
+        let prev_overrides = session_budget
+            .project
+            .as_ref()
+            .unwrap()
+            .image_overrides
+            .clone();
+        let append_delta = crate::importer::append_into(
+            session_budget.project.as_mut().unwrap(),
+            incoming_work,
+            crate::importer::AppendOptions::default(),
+            Some("bonus.epub"),
+        )
+        .expect("append with colliding big asset");
+        assert_eq!(append_delta.added_asset_ids.len(), 1);
+        assert!(append_delta.added_asset_ids[0].0.starts_with("appended-"));
+
+        // Forward undo snapshot stores only the asset key (0 asset bytes!).
+        let dropped_push = session_budget.push_snapshot(ProjectSnapshot {
+            action: "Append manuscript".into(),
+            tree: TreeSnapshot::Full(prev_tree),
+            volumes: prev_volumes,
+            image_overrides: prev_overrides,
+            work_meta: pre_snap,
+            asset_delta: AssetDeltaSnapshot {
+                remove_asset_ids: append_delta.added_asset_ids.clone(),
+                ..AssetDeltaSnapshot::default()
+            },
+        });
+        assert!(!dropped_push);
+        assert_eq!(session_budget.total_history_asset_bytes(), 0);
+
+        // Undoing removes the 600-byte asset from `work.assets`; the inverse redo snapshot would
+        // hold > 256 bytes, so OD-12 Option A drops the redo entry and emits UndoBudgetExceeded.
+        let undo_big = session_budget.undo().expect("undo big append");
+        assert!(
+            undo_big.structured_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(crate::warning_classify::WarningDetail::UndoBudgetExceeded)
+            )),
+            "expected UndoBudgetExceeded warning, got {:?}",
+            undo_big.structured_warnings
+        );
+        assert!(
+            session_budget.redo_stack.is_empty(),
+            "oversized redo entry must be dropped cleanly"
+        );
+        assert!(
+            session_budget.total_history_asset_bytes() <= 256,
+            "combined undo + redo asset bytes must never exceed limit"
+        );
+        assert_eq!(
+            session_budget
+                .project
+                .as_ref()
+                .unwrap()
+                .work()
+                .unwrap()
+                .assets
+                .len(),
+            1,
+            "zero orphan assets may remain in work.assets after undo"
+        );
+    }
+
+    #[test]
+    fn w4d_09_replace_book_asset_emits_undo_budget_warning_on_history_wipe() {
+        let mut assets = AssetStore::default();
+        let svg_v1 = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100"/></svg>"#.to_vec();
+        let svg_v2 = br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="80"/></svg>"#.to_vec();
+        assets.insert("fig1.svg", "image/svg+xml", svg_v1.clone());
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Budget Replace".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::Image {
+                    asset_id: AssetId("fig1.svg".into()),
+                    alt: "Fig 1".into(),
+                    caption: None,
+                }],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let mut session = QuireSession::new();
+        session.replace_project(Project::from_work(work), AssetStore::default());
+        // Tiny budget so replacing `fig1.svg` exceeds max_undo_asset_bytes and wipes history.
+        session.set_max_undo_asset_bytes(32);
+
+        let diag = session
+            .replace_book_asset(&AssetId("fig1.svg".into()), "image/svg+xml", svg_v2)
+            .expect("replace book asset");
+        assert!(
+            diag.structured_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(crate::warning_classify::WarningDetail::UndoBudgetExceeded)
+            )),
+            "push_snapshot history wipe must emit UndoBudgetExceeded instead of wiping silently: {:?}",
+            diag.structured_warnings
+        );
+        assert_eq!(session.undo_depth(), 0);
+    }
+
+    #[test]
+    fn w4d_05_append_into_validation_failure_rolls_back_project_cleanly() {
+        let mut work = Work {
+            metadata: WorkMetadata {
+                title: "Base".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("First.".into())])],
+                children: Vec::new(),
+            }],
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        work.assets.insert("base.png", "image/png", vec![1, 2, 3]);
+        let mut project = Project::from_work(work);
+        // Corrupt a volume field so `project.validate()` returns Err after append mutations.
+        project.volumes[0].paper_caliper_mm = f64::NAN;
+
+        let mut incoming = Work {
+            metadata: WorkMetadata {
+                title: "Extra".into(),
+                authors: vec!["New Author".into()],
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Two".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Second.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        incoming
+            .assets
+            .insert("extra.png", "image/png", vec![4, 5, 6]);
+
+        let err = crate::importer::append_into(
+            &mut project,
+            incoming,
+            crate::importer::AppendOptions::default(),
+            Some("extra.md"),
+        )
+        .expect_err("invalid project must fail validate()");
+        assert!(err.to_string().contains("paper_caliper_mm") || !err.to_string().is_empty());
+
+        // Project must be completely rolled back: zero extra nodes, assets, authors, or volume node IDs.
+        let w = project.work().unwrap();
+        assert_eq!(w.tree.len(), 1);
+        assert_eq!(w.assets.len(), 1);
+        assert!(w.assets.get(&AssetId("extra.png".into())).is_none());
+        assert!(w.metadata.authors.is_empty());
+        assert_eq!(w.next_node_id, Some(2));
+        assert_eq!(project.volumes[0].node_ids, vec![NodeId(1)]);
+    }
+
+    #[test]
+    fn failed_append_rollback_preserves_state_version_staged_batch_and_single_trace() {
+        let fig = AssetId("OEBPS/fig1.svg".into());
+        let mut session = make_session_with_asset("Opening prose.", &fig.0, make_svg(24));
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        let font_bytes = std::fs::read(&font_path).expect("read LiberationSerif-Regular.ttf");
+        session.add_font_bytes(font_bytes);
+        session.compile_and_inspect(1).unwrap();
+        let stage = session
+            .stage_book_asset_batch(
+                crate::images::AssetBatchPayload::Files(vec![
+                    crate::images::StagedBatchFileInput {
+                        filename: "fig1.svg".into(),
+                        bytes: make_svg(48),
+                        mime: Some("image/svg+xml".into()),
+                        declared_size_bytes: None,
+                    },
+                ]),
+                Some(1),
+            )
+            .expect("stage replacement batch");
+        assert_eq!(stage.matched_count, 1);
+
+        let ver_before = session.state_version();
+        assert!(session.staged_asset_batch.is_some());
+        assert!(session.compiled_pdf(1).is_some());
+
+        let registry = crate::importer::ImporterRegistry::new().with_builtin_text_importers();
+
+        // 1. L-2: Failed append inside `append_into` (missing target volume) must roll back
+        // without bumping `state_version`, dropping `compiled_cache`, or clearing `staged_asset_batch`.
+        let err = session
+            .append_manuscript_with_registry(
+                &registry,
+                Some("extra.md"),
+                b"# Bonus Chapter\n\nAppended text.\n".to_vec(),
+                crate::importer::AppendOptions {
+                    target_volume_id: Some(999),
+                    ..Default::default()
+                },
+            )
+            .expect_err("nonexistent target volume must fail append");
+        assert!(matches!(err, SessionError::VolumeNotFound(999)));
+        assert_eq!(session.state_version(), ver_before);
+        assert!(session.staged_asset_batch.is_some());
+        assert!(session.compiled_pdf(1).is_some());
+        assert_eq!(session.undo_depth(), 0);
+
+        // 2. L-12: Sniff rejection during append must emit exactly ONE privacy-safe trace record.
+        session.clear_traces();
+        let sniff_err = session
+            .append_manuscript_with_registry(
+                &registry,
+                Some("secret-draft.doc"),
+                vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1],
+                crate::importer::AppendOptions::default(),
+            )
+            .expect_err("legacy .doc must fail sniff");
+        assert!(matches!(sniff_err, SessionError::InvalidInput(_)));
+        let traces = session.export_trace_report().traces;
+        assert_eq!(
+            traces.len(),
+            1,
+            "append sniff rejection must record exactly one trace, got: {traces:?}"
+        );
+        assert!(!traces[0].summary.contains("secret-draft"));
+        assert_eq!(session.state_version(), ver_before);
+        assert!(session.staged_asset_batch.is_some());
     }
 }

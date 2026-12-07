@@ -1,4 +1,8 @@
-import { MEMORY_PROFILE_LIMITS, humanizeWarningText } from '@/client/humanizeError';
+import {
+  MEMORY_PROFILE_LIMITS,
+  formatStructuredWarning,
+  humanizeWarningText,
+} from '@/client/humanizeError';
 import {
   QuireError,
   type AssetBatchApplyReport,
@@ -9,6 +13,7 @@ import {
   type ReplaceTextOptions,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
+  type StructuredWarning,
   type TextFormat,
 } from '@/client/types';
 import {
@@ -75,6 +80,7 @@ const HISTORY_ACTION_MAP = {
   apply_smart_typography: 'toast.action.apply_smart_typography',
   replace_book_asset: 'toast.action.replace_book_asset',
   replace_book_asset_batch: 'toast.action.replace_book_asset_batch',
+  append_manuscript: 'toast.action.append_manuscript',
   configure_image: 'toast.action.configure_image',
 } as const satisfies Record<string, MessageKey>;
 
@@ -239,15 +245,24 @@ export function createEditorSlice(
       rt.pendingReimpose = false;
 
       const gen = get().projectGen;
+      const prevUndoDepth = get().structure?.undo_depth ?? null;
       const pdfImpose = { seq: null as number | null, volId: 0 };
       const done = await h.runAction(async (client) => {
         let actionName: string;
         let affectedNodeIds: readonly number[] | null = null;
         let affectedBlockKeys: readonly string[] | undefined;
+        let historyWarnings: readonly StructuredWarning[];
+        let fallbackWarningStrings: readonly string[];
+        let historyEvicted = false;
         if (direction === 'undo') {
           const report = await client.undo();
           if (gen !== get().projectGen) return;
           actionName = report.reverted_action;
+          historyWarnings = report.structured_warnings ?? [];
+          fallbackWarningStrings = report.warnings ?? [];
+          if (prevUndoDepth !== null && report.remaining_undo_depth !== prevUndoDepth - 1) {
+            historyEvicted = true;
+          }
           const top = rt.undoScopes[rt.undoScopes.length - 1];
           if (
             top &&
@@ -271,6 +286,11 @@ export function createEditorSlice(
           const report = await client.redo();
           if (gen !== get().projectGen) return;
           actionName = report.reapplied_action;
+          historyWarnings = report.structured_warnings ?? [];
+          fallbackWarningStrings = report.warnings ?? [];
+          if (prevUndoDepth !== null && report.undo_depth !== prevUndoDepth + 1) {
+            historyEvicted = true;
+          }
           const top = rt.redoScopes[rt.redoScopes.length - 1];
           if (
             top &&
@@ -302,10 +322,47 @@ export function createEditorSlice(
         const refreshed = await internals.refreshStructureAndSettings(
           get().activeVolumeId,
           get().treeLimit,
-          { fromHistory: true },
+          { fromHistory: true, historyEvicted },
         );
         if (!refreshed || gen !== get().projectGen) return;
-        if (actionName === 'replace_book_asset' || actionName === 'replace_book_asset_batch') {
+        // Prune any open drafts, block errors, or selections whose node IDs no longer exist in
+        // the post-undo/redo tree (e.g. after undoing an appended manuscript).
+        const curDraftState = get();
+        const draftNodeIds = new Set<number>();
+        for (const key of Object.keys(curDraftState.textDrafts)) {
+          const parsed = parseDraftKey(key);
+          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
+        }
+        for (const key of Object.keys(curDraftState.textBlockErrors)) {
+          const parsed = parseDraftKey(key);
+          if (parsed !== null) draftNodeIds.add(parsed.nodeId);
+        }
+        if (curDraftState.textSelection) {
+          draftNodeIds.add(curDraftState.textSelection.nodeId);
+        }
+        if (draftNodeIds.size > 0) {
+          const report = refreshed.report;
+          const assignedAll = new Set<number>();
+          for (const v of report.volumes) {
+            for (const nid of v.node_ids ?? []) assignedAll.add(nid);
+          }
+          let missingIds = Array.from(draftNodeIds).filter(
+            (nid) => findNodeSummary(report.tree, nid) === null && !assignedAll.has(nid),
+          );
+          if (missingIds.length > 0 && report.tree_truncated) {
+            const full = await client.inspectStructure(0, report.total_nodes + 1);
+            if (gen !== get().projectGen) return;
+            missingIds = missingIds.filter((nid) => findNodeSummary(full.tree, nid) === null);
+          }
+          if (missingIds.length > 0) {
+            h.clearTextDrafts(missingIds);
+          }
+        }
+        if (
+          actionName === 'replace_book_asset' ||
+          actionName === 'replace_book_asset_batch' ||
+          actionName === 'append_manuscript'
+        ) {
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
         }
         if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
@@ -416,10 +473,18 @@ export function createEditorSlice(
           await internals.invalidateCompiled(true, volId, nodeId);
         }
         const label = formatHistoryAction(actionName, deps.i18n.t);
-        h.pushToast(
-          'neutral',
-          deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),
-        );
+        const warningNotes =
+          historyWarnings.length > 0
+            ? historyWarnings.map((w) => formatStructuredWarning(w, deps.i18n))
+            : fallbackWarningStrings;
+        if (warningNotes.length > 0) {
+          h.pushToast('warn', warningNotes.join(' '));
+        } else {
+          h.pushToast(
+            'neutral',
+            deps.i18n.t(direction === 'undo' ? 'toast.undid' : 'toast.redid', { action: label }),
+          );
+        }
         return true;
       });
       // A failed PDF re-impose must not leave the Sheets card spinning on 'imposing'.
@@ -1373,8 +1438,14 @@ export function createEditorSlice(
             client.getVolumeSettings(volId),
           ]);
           if (gen !== get().projectGen) return updated;
+          if (struct.undo_depth !== prevUndoDepth + 1) {
+            rt.savedUndoDepth = null;
+          }
           if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
             h.recordUndoScope('replace_book_asset', []);
+          } else if (struct.undo_depth === 0) {
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
           }
           const sameVol = get().activeVolumeId === volId;
           set((s) => ({
@@ -1399,6 +1470,11 @@ export function createEditorSlice(
           }
           h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
           h.pushToast('ok', deps.i18n.t('toast.imageReplaced', { name: shortAssetName(assetId) }));
+          for (const warn of updated.structured_warnings ?? []) {
+            if (warn.detail?.kind === 'undo_budget_exceeded') {
+              h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
+            }
+          }
           return updated;
         },
         deps.i18n.t('busy.replaceImage'),
@@ -1467,8 +1543,14 @@ export function createEditorSlice(
             client.getVolumeSettings(volId),
           ]);
           if (gen !== get().projectGen) return applied;
+          if (struct.undo_depth !== prevUndoDepth + 1) {
+            rt.savedUndoDepth = null;
+          }
           if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
             h.recordUndoScope('replace_book_asset_batch', []);
+          } else if (struct.undo_depth === 0) {
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
           }
           const sameVol = get().activeVolumeId === volId;
           set((s) => ({
@@ -1494,6 +1576,11 @@ export function createEditorSlice(
           }
           h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);
           h.pushToast('ok', deps.i18n.tp('toast.imagesReplaced', applied.replaced_count));
+          for (const warn of applied.structured_warnings ?? []) {
+            if (warn.detail?.kind === 'undo_budget_exceeded') {
+              h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
+            }
+          }
           return applied;
         },
         deps.i18n.t('busy.replaceImages'),

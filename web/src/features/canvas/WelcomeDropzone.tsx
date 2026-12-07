@@ -24,6 +24,7 @@ export function WelcomeDropzone() {
     recoveredDraft,
     bookshelf,
     importDroppedFile,
+    importDroppedFiles,
     loadArchive,
     restoreDraft,
     discardDraft,
@@ -36,6 +37,7 @@ export function WelcomeDropzone() {
     recoveredDraft: s.recoveredDraft,
     bookshelf: s.bookshelf,
     importDroppedFile: s.importDroppedFile,
+    importDroppedFiles: s.importDroppedFiles,
     loadArchive: s.loadArchive,
     restoreDraft: s.restoreDraft,
     discardDraft: s.discardDraft,
@@ -54,6 +56,11 @@ export function WelcomeDropzone() {
   const handleDropFile = (file: File | undefined) => {
     if (!file) return;
     void importDroppedFile(file);
+  };
+
+  const handleDropFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    void importDroppedFiles(files);
   };
 
   return (
@@ -105,7 +112,7 @@ export function WelcomeDropzone() {
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
-            handleDropFile(e.dataTransfer.files?.[0]);
+            handleDropFiles(e.dataTransfer.files);
           }}
         >
           <header className={styles.welcomeHeader}>
@@ -196,6 +203,10 @@ export function WelcomeDropzone() {
                 <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideEpub')}</dd>
               </div>
               <div className={styles.formatGuideRow}>
+                <dt className={styles.formatGuideExt}>.docx</dt>
+                <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideDocx')}</dd>
+              </div>
+              <div className={styles.formatGuideRow}>
                 <dt className={styles.formatGuideExt}>.md</dt>
                 <dd className={styles.formatGuideDesc}>{t('canvas.formatGuideMd')}</dd>
               </div>
@@ -214,12 +225,13 @@ export function WelcomeDropzone() {
             ref={epubInputRef}
             type="file"
             accept={MANUSCRIPT_ACCEPT}
+            multiple
             tabIndex={-1}
             aria-label={t('file.importEpub')}
             className="q-sr-only"
             data-testid="input-import-epub"
             onChange={(e) => {
-              handleDropFile(e.target.files?.[0]);
+              handleDropFiles(e.target.files);
               e.target.value = '';
             }}
           />

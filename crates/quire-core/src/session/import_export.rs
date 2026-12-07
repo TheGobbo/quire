@@ -12,7 +12,10 @@ use crate::diagnostics::{StructuredWarning, SystemFontSkipReason, classify_warni
 use crate::error::SessionError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
-use crate::importer::{ImportContext, Importer, ImporterRegistry, SniffedSource};
+use crate::importer::{
+    AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, SniffRejectionKind,
+    SniffedSource, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
+};
 use crate::impose::{
     CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
     extract_pdf_pages, generate_calibration_sheet_pdf, impose_loaded_pdf_with_options,
@@ -166,6 +169,191 @@ impl QuireSession {
         self.record_result("import_source", &sw, res, |r| {
             format!(
                 "format={format_id} input={input_bytes}B chapters={} words={} assets={}",
+                r.chapter_count, r.total_words, r.asset_count
+            )
+        })
+    }
+
+    /// Combines multiple literary manuscript files in order into a fresh active project (`Wave 4D`).
+    /// Parses, merges, and drops one file at a time under ONE shared `ImportContentBudget` and ONE
+    /// shared `ZipBudget`, rejecting `.pdf` and `.quire` files cleanly.
+    pub fn import_manuscripts_with_registry(
+        &mut self,
+        registry: &ImporterRegistry,
+        files: Vec<(String, Vec<u8>)>,
+        options: CombineOptions,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let file_count = files.len();
+        let res = (|| {
+            let work = merge_works(registry, files, options)?;
+            self.replace_project(Project::from_work(work), AssetStore::default());
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_manuscripts", &sw, res, |r| {
+            format!(
+                "files={file_count} chapters={} words={} assets={}",
+                r.chapter_count, r.total_words, r.asset_count
+            )
+        })
+    }
+
+    /// Combines a fallible stream of literary manuscript files one at a time into a fresh active
+    /// project (`Wave 4D`) without buffering all inputs simultaneously in RAM.
+    pub fn import_manuscripts_stream_with_registry(
+        &mut self,
+        registry: &ImporterRegistry,
+        file_count_hint: usize,
+        files: impl IntoIterator<Item = Result<(String, Vec<u8>), SessionError>>,
+        options: CombineOptions,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let work = merge_works_fallible(registry, files, options)?;
+            self.replace_project(Project::from_work(work), AssetStore::default());
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_manuscripts", &sw, res, |r| {
+            format!(
+                "files={file_count_hint} chapters={} words={} assets={}",
+                r.chapter_count, r.total_words, r.asset_count
+            )
+        })
+    }
+
+    /// Streams a Stored combine batch `.zip` (`0000-manifest.json` + ordered files) into
+    /// [`merge_works_fallible`] so Local Native HTTP batches up to 200 files use 1 upload slot.
+    pub fn import_manuscripts_bundle_with_registry(
+        &mut self,
+        registry: &ImporterRegistry,
+        bundle_bytes: Vec<u8>,
+        options: CombineOptions,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let bundle_len = bundle_bytes.len();
+        let res = (|| {
+            let stream = open_combine_bundle_zip(bundle_bytes)?;
+            let work = merge_works_fallible(registry, stream, options)?;
+            self.replace_project(Project::from_work(work), AssetStore::default());
+            self.inspect_structure(0, 40)
+        })();
+        self.record_result("import_manuscripts", &sw, res, |r| {
+            format!(
+                "bundle={bundle_len}B chapters={} words={} assets={}",
+                r.chapter_count, r.total_words, r.asset_count
+            )
+        })
+    }
+
+    /// Appends a single literary manuscript onto the open project WITHOUT renumbering any
+    /// pre-existing `NodeId` or `NodeId`-keyed binding, in one undoable asset-delta step (`Wave 4D`).
+    pub fn append_manuscript_with_registry(
+        &mut self,
+        registry: &ImporterRegistry,
+        filename: Option<&str>,
+        bytes: Vec<u8>,
+        options: AppendOptions,
+    ) -> Result<StructureReport, SessionError> {
+        let sw = Stopwatch::start();
+        let input_bytes = bytes.len();
+        if let Err(err) = self.require_editable_work("append_manuscript") {
+            return self.record_result("append_manuscript", &sw, Err(err), |_| String::new());
+        }
+        let importer = match registry.sniff(filename, &bytes) {
+            Ok(SniffedSource::Literary(imp)) => imp,
+            Ok(SniffedSource::Pdf) => {
+                return self.record_result(
+                    "append_manuscript",
+                    &sw,
+                    Err(SessionError::InvalidInput(
+                        "PDF and .quire files cannot be appended to a literary manuscript".into(),
+                    )),
+                    |_| String::new(),
+                );
+            }
+            Err(rej) => {
+                if rej.kind == SniffRejectionKind::QuireArchive {
+                    return self.record_result(
+                        "append_manuscript",
+                        &sw,
+                        Err(SessionError::InvalidInput(
+                            "PDF and .quire files cannot be appended to a literary manuscript"
+                                .into(),
+                        )),
+                        |_| String::new(),
+                    );
+                }
+                self.record_trace_error(
+                    "append_manuscript",
+                    &SessionError::InvalidInput(rej.trace_message),
+                );
+                return Err(SessionError::InvalidInput(rej.user_message));
+            }
+        };
+
+        let res = (|| {
+            let mut content_budget = ImportContentBudget::new();
+            let mut zip_budget = ZipBudget::new();
+            let mut warnings = ImportWarningLog::new();
+            let mut ctx = ImportContext {
+                filename,
+                content_budget: &mut content_budget,
+                zip_budget: &mut zip_budget,
+                warnings: &mut warnings,
+            };
+            let mut incoming = importer.import_with_context(&bytes, &mut ctx)?;
+            drop(bytes);
+            incoming.attach_import_warnings(warnings);
+
+            let mut before_snap = self
+                .capture_full_snapshot("append_manuscript")
+                .ok_or(SessionError::NoProject)?;
+            before_snap.work_meta = self.capture_work_meta_snapshot();
+
+            let delta = match self
+                .project_mut()
+                .and_then(|project| append_into(project, incoming, options, filename))
+            {
+                Ok(d) => d,
+                Err(err) => {
+                    // Roll back cleanly via `before_snap` without bumping `state_version`,
+                    // invalidating compiled caches, or clearing `staged_asset_batch` (`W4D-05`, `L-2`).
+                    let _ = self.apply_snapshot_to_project(before_snap);
+                    return Err(err);
+                }
+            };
+
+            // Enforce full project archive headroom (including custom assets, fonts, manifest reserve).
+            match self.project_archive_headroom_bytes() {
+                Ok(headroom) if headroom >= 0 => {}
+                Ok(_) => {
+                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
+                    let _ = self.apply_snapshot_to_project(before_snap);
+                    return Err(SessionError::ProjectArchiveFull {
+                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                    });
+                }
+                Err(err) => {
+                    before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
+                    let _ = self.apply_snapshot_to_project(before_snap);
+                    return Err(err);
+                }
+            }
+
+            before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
+            self.invalidate_compiled_all();
+            let history_dropped = self.push_snapshot(before_snap);
+            let mut report = self.inspect_structure(0, 40)?;
+            if history_dropped {
+                let warn = StructuredWarning::undo_budget_exceeded();
+                report.warnings.push(warn.message.clone());
+                report.structured_warnings.push(warn);
+            }
+            Ok(report)
+        })();
+        self.record_result("append_manuscript", &sw, res, |r| {
+            format!(
+                "input={input_bytes}B chapters={} words={} assets={}",
                 r.chapter_count, r.total_words, r.asset_count
             )
         })

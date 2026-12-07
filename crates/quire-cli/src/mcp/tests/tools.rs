@@ -856,8 +856,8 @@ fn mcp_import_source_supports_markdown_plaintext_html_and_matches_wasm_registry(
     use super::encode_base64;
 
     assert_eq!(
-        quire_import_epub::default_importer_registry().supported_formats(),
-        vec!["epub", "html", "md", "txt", "pdf"]
+        crate::mcp::tools::full_importer_registry().supported_formats(),
+        vec!["epub", "docx", "html", "md", "txt", "pdf"]
     );
 
     let (tmp, host) = temp_mcp_host("wave4c-import-source");
@@ -936,5 +936,277 @@ fn mcp_import_source_supports_markdown_plaintext_html_and_matches_wasm_registry(
         .expect_err("OLE2 .doc must be rejected");
     assert!(doc_err.structured.message.contains("legacy binary .doc"));
 
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn build_minimal_docx(title: &str, chapters: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::{Cursor, Write as _};
+    use zip::write::SimpleFileOptions;
+
+    let mut body = String::new();
+    for (heading, para) in chapters {
+        body.push_str(&format!(
+            "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>{heading}</w:t></w:r></w:p>\
+             <w:p><w:r><w:t>{para}</w:t></w:r></w:p>"
+        ));
+    }
+    let doc_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    );
+    let styles_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+</w:styles>"#;
+    let core_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title></cp:coreProperties>"#
+    );
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+</Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rSt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    let ct = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#;
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default();
+        for (path, data) in [
+            ("[Content_Types].xml", ct.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("docProps/core.xml", core_xml.as_bytes()),
+            ("word/document.xml", doc_xml.as_bytes()),
+            ("word/styles.xml", styles_xml.as_bytes()),
+            ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ] {
+            zw.start_file(path, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+#[test]
+fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
+    use super::encode_base64;
+    use std::io::{Cursor, Write as _};
+    use zip::write::SimpleFileOptions;
+
+    let (tmp, host) = temp_mcp_host("wave4d-docx-combine");
+    let mut srv = McpServer::with_host(host, false);
+
+    // 1. Single `.docx` import over MCP.
+    let docx = build_minimal_docx(
+        "Word Draft",
+        &[
+            ("Opening", "First sentence."),
+            ("Closing", "Last sentence."),
+        ],
+    );
+    let docx_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(&docx),
+                "filename": "draft.docx"
+            }),
+            None,
+        )
+        .expect("import .docx over MCP");
+    assert_eq!(docx_report["source_format"], "docx");
+    assert_eq!(docx_report["title"], "Word Draft");
+    assert_eq!(docx_report["chapter_count"], 2);
+
+    // 2. Multi-file combine via `files` mixing `.docx`, `.md`, and `.html`.
+    let md = "# Interlude\n\nMiddle scene.\n";
+    let html = "<!doctype html><html><head><title>Finale</title></head><body><h1>Finale</h1><p>End.</p></body></html>";
+    let combined = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "files": [
+                    { "base64_data": encode_base64(&docx), "filename": "01-draft.docx" },
+                    { "base64_data": encode_base64(md.as_bytes()), "filename": "02-interlude.md" },
+                    { "base64_data": encode_base64(html.as_bytes()), "filename": "03-finale.html" }
+                ],
+                "combine_mode": "wrap_as_parts",
+                "title": "Combined Anthology"
+            }),
+            None,
+        )
+        .expect("combine mixed files over MCP");
+    assert_eq!(combined["source_format"], "combined");
+    assert_eq!(combined["title"], "Combined Anthology");
+    assert_eq!(combined["chapter_count"], 4);
+
+    // 3. Dedicated `append_manuscript` appends without renumbering and supports Undo/Redo.
+    let before_nodes = combined["tree"].as_array().unwrap().clone();
+    let bonus = "# Bonus Epilogue\n\nExtra words.\n";
+    let appended = srv
+        .dispatch_tool(
+            "append_manuscript",
+            &json!({
+                "base64_data": encode_base64(bonus.as_bytes()),
+                "filename": "bonus.md",
+                "new_volume_title": "Bonus Booklet"
+            }),
+            None,
+        )
+        .expect("append_manuscript over MCP");
+    assert_eq!(appended["chapter_count"], 5);
+    assert_eq!(appended["volumes"].as_array().unwrap().len(), 2);
+    assert_eq!(appended["volumes"][1]["title"], "Bonus Booklet");
+    let after_nodes = appended["tree"].as_array().unwrap();
+    for (idx, prev) in before_nodes.iter().enumerate() {
+        assert_eq!(
+            after_nodes[idx]["id"], prev["id"],
+            "pre-existing NodeId must never change"
+        );
+    }
+
+    // Undo restores exact 4 chapters & 1 volume cleanly.
+    let _ = srv
+        .dispatch_tool("undo", &json!({}), None)
+        .expect("undo append");
+    let after_undo = srv
+        .dispatch_tool("inspect_structure", &json!({}), None)
+        .expect("inspect after undo");
+    assert_eq!(after_undo["chapter_count"], 4);
+    assert_eq!(after_undo["volumes"].as_array().unwrap().len(), 1);
+
+    // 4. HTTP Stored `.zip` batch combine (> 8 loose files -> 10 files packed into 1 Stored ZIP
+    // with `0000-manifest.json`), AND verify HTTP `bundle_path` is strictly refused!
+    let files_store = std::sync::Arc::new(crate::files::FileStore::new().expect("filestore"));
+    let http_ctx = HttpContext {
+        files: files_store.clone(),
+        base_url: "http://127.0.0.1:4123".into(),
+        session_id: "sess-wave4d".into(),
+    };
+
+    let path_err = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({ "bundle_path": "/etc/passwd" }),
+            Some(&http_ctx),
+        )
+        .expect_err("HTTP must reject bundle_path");
+    assert_eq!(path_err.structured.code, "invalid_input");
+
+    let mut manifest_entries = Vec::new();
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for i in 1..=10usize {
+            let entry_name = format!("f{:03}.bin", i - 1);
+            let filename = format!("{i:02}-part.md");
+            manifest_entries.push(json!({ "entry": entry_name, "filename": filename }));
+            let md_body = format!("# Part {i}\n\nParagraph for part {i}.\n");
+            zw.start_file(&entry_name, opts).unwrap();
+            zw.write_all(md_body.as_bytes()).unwrap();
+        }
+        let manifest_json = serde_json::to_vec(&json!({ "files": manifest_entries })).unwrap();
+        zw.start_file("0000-manifest.json", opts).unwrap();
+        zw.write_all(&manifest_json).unwrap();
+        zw.finish().unwrap();
+    }
+    let bundle_bytes = cursor.into_inner();
+    let (bundle_token, _) = files_store
+        .put(
+            "sess-wave4d",
+            "combine-batch.zip",
+            "application/zip",
+            &bundle_bytes,
+        )
+        .expect("upload bundle");
+
+    let batch_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "bundle_upload_id": bundle_token,
+                "combine_mode": "flat",
+                "title": "Ten Part Serial"
+            }),
+            Some(&http_ctx),
+        )
+        .expect("HTTP Stored-ZIP bundle combine succeeds");
+    assert_eq!(batch_report["source_format"], "combined");
+    assert_eq!(batch_report["title"], "Ten Part Serial");
+    assert_eq!(batch_report["chapter_count"], 10);
+
+    // 5. Reject `append_manuscript` on pre-typeset PDF project cleanly (`unsupported_for_pdf`).
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .expect("generate calibration pdf");
+    let _ = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(&pdf_bytes),
+                "filename": "typeset.pdf"
+            }),
+            None,
+        )
+        .expect("import pdf");
+    let pdf_append_err = srv
+        .dispatch_tool(
+            "append_manuscript",
+            &json!({
+                "base64_data": encode_base64(bonus.as_bytes()),
+                "filename": "bonus.md"
+            }),
+            None,
+        )
+        .expect_err("append_manuscript must fail on PDF");
+    assert_eq!(pdf_append_err.structured.code, "unsupported_for_pdf");
+
+    // 6. W4D-13: Missing filename on base64 DOCX in `files[]` sniffs cleanly by magic bytes,
+    //    and missing upload_id preserves its original structured error code (not `invalid_input`).
+    let anon_docx_report = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "files": [
+                    { "base64_data": encode_base64(&docx) }
+                ]
+            }),
+            None,
+        )
+        .expect("extension-less base64 DOCX in files[] must sniff cleanly");
+    assert_eq!(anon_docx_report["source_format"], "combined");
+    assert_eq!(anon_docx_report["chapter_count"], 2);
+
+    fs::create_dir_all(&tmp).expect("create temp dir");
+    let io_err = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "files": [
+                    { "path": tmp.to_string_lossy() }
+                ]
+            }),
+            None,
+        )
+        .expect_err("directory path in files[] must fail with io_error");
+    assert_eq!(
+        io_err.structured.code, "io_error",
+        "files[] resolution error must preserve original QuireError code: {:?}",
+        io_err.structured
+    );
+
+    files_store.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -12,6 +12,7 @@ import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditVi
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
 import { EditReviewPanel } from '@/features/editReview';
 import { IllustrationsDialog } from '@/features/illustrations';
+import { CombineImportDialog } from '@/features/importCombine';
 import { CraftInspectorDock } from '@/features/inspector';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
@@ -469,6 +470,7 @@ function StudioOverlays() {
     commandPaletteOpen,
     exportPreflightOpen,
     tutorialConfirmOpen,
+    combineImportOpen,
     pendingReplaceOpen,
     spotlightActive,
     toasts,
@@ -486,6 +488,7 @@ function StudioOverlays() {
     commandPaletteOpen: s.commandPaletteOpen,
     exportPreflightOpen: s.exportPreflight !== null,
     tutorialConfirmOpen: s.tutorialConfirmOpen,
+    combineImportOpen: s.pendingCombineFiles !== null,
     pendingReplaceOpen: s.pendingReplace !== null,
     spotlightActive: s.spotlight !== null,
     toasts: s.toasts,
@@ -519,6 +522,7 @@ function StudioOverlays() {
       {commandPaletteOpen && <CommandPalette />}
       {exportPreflightOpen && <ExportPreflightDialog />}
       {tutorialConfirmOpen && <TutorialConfirmDialog />}
+      {combineImportOpen && <CombineImportDialog />}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <GuidedTour />
       {spotlightActive && <SpotlightLayer />}
@@ -606,7 +610,7 @@ function StudioShell() {
     rightToolPanel,
     editPeeking,
     inspectorPeekActive,
-    importDroppedFile,
+    importDroppedFiles,
     retryConnect,
   } = useStudioShallow((s) => ({
     ready: s.ready,
@@ -636,7 +640,7 @@ function StudioShell() {
     rightToolPanel: s.rightToolPanel,
     editPeeking: s.editTool.peeking,
     inspectorPeekActive: s.inspectorPeek !== null,
-    importDroppedFile: s.importDroppedFile,
+    importDroppedFiles: s.importDroppedFiles,
     retryConnect: s.retryConnect,
   }));
 
@@ -684,9 +688,9 @@ function StudioShell() {
       // Do not replace the book behind non-studio routes, dirty dialogs, confirmation alerts,
       // or modal dialogs that own their own workflow.
       if (windowDropBlocked()) return;
-      const file = e.dataTransfer?.files?.[0];
-      if (!file) return;
-      void importDroppedFile(file);
+      const dropped = e.dataTransfer?.files;
+      if (!dropped || dropped.length === 0) return;
+      void importDroppedFiles(dropped);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
@@ -696,7 +700,7 @@ function StudioShell() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [importDroppedFile, route]);
+  }, [importDroppedFiles, route]);
 
   if (serverStopped) {
     return (

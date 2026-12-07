@@ -21,6 +21,7 @@ use quire_core::images::{
     AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
     ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageRole,
 };
+use quire_core::importer::{AppendOptions, CombineMode, CombineOptions};
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
@@ -75,6 +76,9 @@ fn render_core_ts() -> String {
     export_decl::<AssetId>(&cfg, &mut out);
     export_decl::<SourceKind>(&cfg, &mut out);
     export_decl::<SourceFormat>(&cfg, &mut out);
+    export_decl::<CombineMode>(&cfg, &mut out);
+    export_decl::<CombineOptions>(&cfg, &mut out);
+    export_decl::<AppendOptions>(&cfg, &mut out);
     export_decl::<ProjectCapabilities>(&cfg, &mut out);
     export_decl::<PdfSourceInfo>(&cfg, &mut out);
     export_decl::<NodeKind>(&cfg, &mut out);

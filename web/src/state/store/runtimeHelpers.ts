@@ -54,7 +54,7 @@ export interface RuntimeHelpers {
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
-  syncHistoryDirty: (currentUndoDepth: number) => void;
+  syncHistoryDirty: (currentUndoDepth: number, historyEvicted?: boolean) => void;
   recordUndoScope: (
     action: string,
     nodeIds: readonly number[] | null,
@@ -259,12 +259,18 @@ export function createRuntimeHelpers(
 
   const markUnsaved = () => {
     rt.editRevision += 1;
-    // Only invalidate the saved undo anchor if the new edit branched past it (depth <= saved)
-    // or hit the engine's undo cap (where older states may have been evicted).
+    const prevDepth = rt.lastUndoDepth;
     const depth = get().structure?.undo_depth;
+    rt.lastUndoDepth = depth ?? null;
+    // Invalidate the saved undo anchor whenever the depth is unknown, the new edit branched at
+    // or past the saved depth, the engine hit its undo cap, or a forward edit did not advance
+    // undo depth by exactly 1 (text/asset memory-budget eviction shifted older snapshots down).
     if (
       rt.savedUndoDepth !== null &&
-      (depth === undefined || depth <= rt.savedUndoDepth || depth >= ENGINE_MAX_UNDO_DEPTH)
+      (depth === undefined ||
+        depth <= rt.savedUndoDepth ||
+        depth >= ENGINE_MAX_UNDO_DEPTH ||
+        (prevDepth !== null && depth !== prevDepth + 1))
     ) {
       rt.savedUndoDepth = null;
     }
@@ -275,10 +281,15 @@ export function createRuntimeHelpers(
     if (revAtSave !== rt.editRevision) return;
     rt.savedRevision = revAtSave;
     rt.savedUndoDepth = undoDepthAtSave;
+    rt.lastUndoDepth = undoDepthAtSave;
     syncDirtyFlag(false);
   };
 
-  const syncHistoryDirty = (currentUndoDepth: number) => {
+  const syncHistoryDirty = (currentUndoDepth: number, historyEvicted = false) => {
+    rt.lastUndoDepth = currentUndoDepth;
+    if (historyEvicted) {
+      rt.savedUndoDepth = null;
+    }
     if (rt.savedUndoDepth !== null && currentUndoDepth === rt.savedUndoDepth) {
       rt.savedRevision = rt.editRevision;
       syncDirtyFlag(false);

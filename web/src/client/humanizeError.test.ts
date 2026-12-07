@@ -632,7 +632,7 @@ describe('humanizeError', () => {
       { kind: 'mixed_page_sizes', min_w_mm: 140, max_w_mm: 210, min_h_mm: 200, max_h_mm: 297 },
       { kind: 'dropped_content', detail: 'nested table' },
       { kind: 'epub_drm_detected' },
-      { kind: 'epub_duplicate_archive_entry', entry: 'OEBPS/ch1.xhtml' },
+      { kind: 'archive_duplicate_entry', entry: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_legacy_encoding', path: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_duplicate_spine_item', idref: 'ch1' },
       { kind: 'epub_missing_spine_file', path: 'OEBPS/missing.xhtml' },
@@ -1170,6 +1170,83 @@ describe('formatSmartTypographyToast', () => {
         expectCleanTranslated(code, docxMsg);
         expectCleanTranslated(code, tblMsg);
       }
+    }
+  });
+
+  it('localizes Wave 4D DOCX warnings, combine source_file attribution, and undo budget notice across all 5 locales without em-dashes', () => {
+    const sampleWarnings = [
+      {
+        code: 'dropped_content' as const,
+        message: 'raw',
+        source_file: '01-draft.docx',
+        detail: {
+          kind: 'docx_track_changes_resolved' as const,
+          insertions: 3,
+          deletions: 2,
+        },
+      },
+      {
+        code: 'dropped_content' as const,
+        message: 'raw',
+        detail: { kind: 'docx_macros_ignored' as const },
+      },
+      {
+        code: 'dropped_content' as const,
+        message: 'raw',
+        detail: { kind: 'docx_unsupported_media' as const, formats: 'EMF', count: 2 },
+      },
+      {
+        code: 'general' as const,
+        message: 'raw',
+        detail: {
+          kind: 'combine_language_mismatch' as const,
+          primary_lang: 'en',
+          other_lang: 'fr',
+        },
+      },
+      {
+        code: 'general' as const,
+        message: 'raw',
+        detail: { kind: 'combine_direction_mismatch' as const },
+      },
+      {
+        code: 'general' as const,
+        message: 'raw',
+        detail: { kind: 'undo_budget_exceeded' as const },
+      },
+      {
+        code: 'general' as const,
+        message: 'raw',
+        detail: {
+          kind: 'import_structure_summary' as const,
+          format: 'docx' as const,
+          split_rule: 'docx_parts_and_chapters' as const,
+          part_count: 2,
+          chapter_count: 4,
+        },
+      },
+    ];
+
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      for (const warn of sampleWarnings) {
+        const msg = formatStructuredWarning(warn, tr);
+        expect(msg, `${code}:${warn.detail.kind}`).not.toContain('—');
+        expect(msg, `${code}:${warn.detail.kind}`).not.toContain('–');
+        if (warn.source_file) {
+          expect(msg, `${code}:source_file`).toContain('01-draft.docx');
+        }
+        if (code !== 'en') {
+          expectCleanTranslated(code, msg);
+        }
+      }
+
+      const tooManyErr = humanizeError(
+        new QuireError('cannot combine more than 200 manuscript files at once', 'invalid_input'),
+        tr.t,
+      );
+      expect(tooManyErr.localized, `${code}:tooMany`).toBe(true);
+      expect(tooManyErr.message, `${code}:tooMany`).toContain('200');
+      expect(tooManyErr.message, `${code}:tooMany`).not.toContain('—');
     }
   });
 });

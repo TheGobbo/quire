@@ -600,7 +600,8 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
-                    replaced_book_assets: Vec::new(),
+                    work_meta: None,
+                    asset_delta: super::AssetDeltaSnapshot::default(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -936,7 +937,8 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
-                    replaced_book_assets: Vec::new(),
+                    work_meta: None,
+                    asset_delta: super::AssetDeltaSnapshot::default(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -1422,7 +1424,7 @@ impl QuireSession {
         let byte_len = bytes.len();
         let mut snap = None;
         let mut changed = false;
-        let res = (|| {
+        let mut res = (|| {
             self.require_editable_work("replace_book_asset")?;
             {
                 let project = self.project()?;
@@ -1472,18 +1474,25 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
-                    replaced_book_assets: vec![(asset_id.clone(), prev)],
+                    work_meta: None,
+                    asset_delta: super::AssetDeltaSnapshot::from_replaced_book_assets(vec![(
+                        asset_id.clone(),
+                        prev,
+                    )]),
                 });
                 self.invalidate_compiled_all();
                 changed = true;
             }
             self.inspect_single_book_asset(asset_id, volume_id)
         })();
-        if res.is_ok()
+        if let Ok(ref mut diag) = res
             && changed
             && let Some(s) = snap
+            && self.push_snapshot(s)
         {
-            self.push_snapshot(s);
+            let warn = crate::diagnostics::StructuredWarning::undo_budget_exceeded();
+            diag.warnings.push(warn.message.clone());
+            diag.structured_warnings.push(warn);
         }
         self.record_result("replace_book_asset", &sw, res, |d| {
             format!(
@@ -2020,7 +2029,7 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let mut snap = None;
         let mut changed = false;
-        let res = (|| {
+        let mut res = (|| {
             self.require_editable_work("replace_book_asset")?;
             self.check_expected_state_version(expected_state_version)?;
 
@@ -2126,7 +2135,10 @@ impl QuireSession {
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: volumes_snap,
                         image_overrides: overrides_snap,
-                        replaced_book_assets: replaced_prevs,
+                        work_meta: None,
+                        asset_delta: super::AssetDeltaSnapshot::from_replaced_book_assets(
+                            replaced_prevs,
+                        ),
                     });
                     changed = true;
                 }
@@ -2146,13 +2158,18 @@ impl QuireSession {
                 replaced_asset_ids: replaced_ids,
                 diagnostics,
                 state_version: self.state_version,
+                warnings: Vec::new(),
+                structured_warnings: Vec::new(),
             })
         })();
-        if res.is_ok()
+        if let Ok(ref mut report) = res
             && changed
             && let Some(s) = snap
+            && self.push_snapshot(s)
         {
-            self.push_snapshot(s);
+            let warn = crate::diagnostics::StructuredWarning::undo_budget_exceeded();
+            report.warnings.push(warn.message.clone());
+            report.structured_warnings.push(warn);
         }
         self.record_result("apply_book_asset_batch", &sw, res, |r| {
             format!("replaced {} illustrations", r.replaced_count)
@@ -2209,7 +2226,8 @@ impl QuireSession {
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
-                    replaced_book_assets: Vec::new(),
+                    work_meta: None,
+                    asset_delta: super::AssetDeltaSnapshot::default(),
                 });
                 project.image_overrides.insert(asset_id, merged.clone());
                 self.invalidate_compiled_all();

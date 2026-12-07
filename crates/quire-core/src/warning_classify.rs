@@ -59,7 +59,7 @@ pub enum SystemFontSkipReason {
     TooLarge,
 }
 
-/// Structural chapter-splitting rule selected during manuscript import (`Wave 4C`).
+/// Structural chapter-splitting rule selected during manuscript import (`Wave 4C` / `Wave 4D`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +70,10 @@ pub enum ImportSplitRule {
     MarkdownH2Chapters,
     PlainTextHashHeadings,
     HtmlHeadings,
+    DocxQuireStyles,
+    DocxPartsAndChapters,
+    DocxH1Chapters,
+    DocxH2Chapters,
 }
 
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
@@ -219,7 +223,8 @@ pub enum WarningDetail {
         detail: String,
     },
     EpubDrmDetected,
-    EpubDuplicateArchiveEntry {
+    #[serde(alias = "epub_duplicate_archive_entry")]
+    ArchiveDuplicateEntry {
         entry: String,
     },
     EpubLegacyEncoding {
@@ -282,6 +287,72 @@ pub enum WarningDetail {
         original_columns: usize,
         max_columns: usize,
     },
+    DocxTrackChangesResolved {
+        insertions: usize,
+        deletions: usize,
+    },
+    DocxCommentsOmitted {
+        count: usize,
+    },
+    DocxHeadersFootersOmitted {
+        count: usize,
+    },
+    DocxFieldsOmitted {
+        count: usize,
+    },
+    DocxFieldsFlattened {
+        count: usize,
+    },
+    DocxLinksStripped {
+        count: usize,
+    },
+    DocxHiddenTextOmitted {
+        count: usize,
+    },
+    DocxDropCapsFlattened {
+        count: usize,
+    },
+    DocxBidiOverridesFlattened {
+        count: usize,
+    },
+    DocxTextCasingFlattened {
+        count: usize,
+    },
+    DocxSymbolsOmitted {
+        count: usize,
+    },
+    DocxTextBoxesDropped {
+        count: usize,
+    },
+    DocxShapesOmitted {
+        count: usize,
+    },
+    DocxEquationsFlattened {
+        count: usize,
+    },
+    DocxFloatingImagesInlined {
+        count: usize,
+    },
+    DocxUnsupportedMedia {
+        formats: String,
+        count: usize,
+    },
+    DocxComplexTablesSimplified {
+        count: usize,
+    },
+    DocxNestedListsFlattened {
+        count: usize,
+    },
+    DocxStrikethroughFlattened {
+        count: usize,
+    },
+    DocxMacrosIgnored,
+    CombineLanguageMismatch {
+        primary_lang: String,
+        other_lang: String,
+    },
+    CombineDirectionMismatch,
+    UndoBudgetExceeded,
     ImportNoHeadingsSingleChapter {
         format: SourceFormat,
     },
@@ -524,6 +595,214 @@ impl StructuredWarning {
         )
     }
 
+    pub fn docx_track_changes_resolved(insertions: usize, deletions: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "resolved {insertions} tracked insertion(s) (accepted) and {deletions} tracked deletion(s) (omitted) in Word document"
+            ),
+            Some(WarningDetail::DocxTrackChangesResolved {
+                insertions,
+                deletions,
+            }),
+        )
+    }
+
+    pub fn docx_comments_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("{count} Word comment(s) were omitted for print"),
+            Some(WarningDetail::DocxCommentsOmitted { count }),
+        )
+    }
+
+    pub fn docx_headers_footers_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "{count} Word header/footer part(s) were omitted (Quire generates running headers and page numbers)"
+            ),
+            Some(WarningDetail::DocxHeadersFootersOmitted { count }),
+        )
+    }
+
+    pub fn docx_fields_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "{count} generated Word layout/index field(s) (such as TOC or page numbers) were omitted"
+            ),
+            Some(WarningDetail::DocxFieldsOmitted { count }),
+        )
+    }
+
+    pub fn docx_fields_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} dynamic Word field(s) were flattened to their visible text"),
+            Some(WarningDetail::DocxFieldsFlattened { count }),
+        )
+    }
+
+    pub fn docx_links_stripped(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} hyperlink URL(s) stripped (visible link text kept for print)"),
+            Some(WarningDetail::DocxLinksStripped { count }),
+        )
+    }
+
+    pub fn docx_hidden_text_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("{count} hidden text run(s) marked vanished were omitted"),
+            Some(WarningDetail::DocxHiddenTextOmitted { count }),
+        )
+    }
+
+    pub fn docx_drop_caps_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} Word drop-cap frame(s) were merged into paragraph text (use drop-cap typography settings for print initials)"
+            ),
+            Some(WarningDetail::DocxDropCapsFlattened { count }),
+        )
+    }
+
+    pub fn docx_bidi_overrides_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} explicit bidirectional override wrapper(s) were flattened to logical text order"
+            ),
+            Some(WarningDetail::DocxBidiOverridesFlattened { count }),
+        )
+    }
+
+    pub fn docx_text_casing_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} all-caps or small-caps text run(s) kept their underlying letter casing"
+            ),
+            Some(WarningDetail::DocxTextCasingFlattened { count }),
+        )
+    }
+
+    pub fn docx_symbols_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("{count} unmapped legacy Symbol/Wingdings character(s) were omitted"),
+            Some(WarningDetail::DocxSymbolsOmitted { count }),
+        )
+    }
+
+    pub fn docx_text_boxes_dropped(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("{count} Word text box(es) were omitted to preserve main reading order"),
+            Some(WarningDetail::DocxTextBoxesDropped { count }),
+        )
+    }
+
+    pub fn docx_shapes_omitted(count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("{count} Word shape, SmartArt, or chart object(s) were omitted"),
+            Some(WarningDetail::DocxShapesOmitted { count }),
+        )
+    }
+
+    pub fn docx_equations_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} Word equation(s) were flattened to plain text"),
+            Some(WarningDetail::DocxEquationsFlattened { count }),
+        )
+    }
+
+    pub fn docx_floating_images_inlined(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} floating image(s) were placed inline in reading order"),
+            Some(WarningDetail::DocxFloatingImagesInlined { count }),
+        )
+    }
+
+    pub fn docx_unsupported_media(formats: String, count: usize) -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            format!(
+                "{count} embedded media file(s) in unsupported format(s) ({formats}) were omitted; convert to PNG, JPEG, or SVG first"
+            ),
+            Some(WarningDetail::DocxUnsupportedMedia { formats, count }),
+        )
+    }
+
+    pub fn docx_complex_tables_simplified(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} complex Word table(s) (merged cells, nested tables, or over 64 columns) were simplified to a rectangular grid"
+            ),
+            Some(WarningDetail::DocxComplexTablesSimplified { count }),
+        )
+    }
+
+    pub fn docx_nested_lists_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} nested list item(s) were flattened to a single list level"),
+            Some(WarningDetail::DocxNestedListsFlattened { count }),
+        )
+    }
+
+    pub fn docx_strikethrough_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} strikethrough span(s) were imported as plain text"),
+            Some(WarningDetail::DocxStrikethroughFlattened { count }),
+        )
+    }
+
+    pub fn docx_macros_ignored() -> Self {
+        Self::new(
+            WarningCode::DroppedContent,
+            "embedded Word macro project (vbaProject.bin) was ignored for security".into(),
+            Some(WarningDetail::DocxMacrosIgnored),
+        )
+    }
+
+    pub fn combine_language_mismatch(primary_lang: String, other_lang: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "combined files declare different languages ('{primary_lang}' vs '{other_lang}'); kept '{primary_lang}' as the book language"
+            ),
+            Some(WarningDetail::CombineLanguageMismatch {
+                primary_lang,
+                other_lang,
+            }),
+        )
+    }
+
+    pub fn combine_direction_mismatch() -> Self {
+        Self::new(
+            WarningCode::General,
+            "combined files mix left-to-right and right-to-left writing directions; verify text and page direction settings".into(),
+            Some(WarningDetail::CombineDirectionMismatch),
+        )
+    }
+
+    pub fn undo_budget_exceeded() -> Self {
+        Self::new(
+            WarningCode::General,
+            "undo/redo history exceeded the 128 MiB asset memory limit, so the oversized history entry was dropped".into(),
+            Some(WarningDetail::UndoBudgetExceeded),
+        )
+    }
+
     pub fn import_title_truncated(original_len: usize, max_len: usize) -> Self {
         Self::new(
             WarningCode::General,
@@ -566,7 +845,7 @@ impl StructuredWarning {
                 "imported as 1 chapter because no chapter headings were found; add <h1> or <h2> chapter headings to split chapters automatically"
             }
             SourceFormat::Docx => {
-                "imported as 1 chapter because no heading styles were found; apply Heading 1 styles to split chapters automatically"
+                "imported as 1 chapter because no heading styles were found; apply Heading 1 styles in Word, Google Docs, or LibreOffice to split chapters automatically"
             }
             _ => "imported as 1 chapter because no explicit chapter headings were found",
         };
@@ -598,6 +877,10 @@ impl StructuredWarning {
             ImportSplitRule::MarkdownH2Chapters => "## headings",
             ImportSplitRule::PlainTextHashHeadings => "# headings",
             ImportSplitRule::HtmlHeadings => "HTML headings",
+            ImportSplitRule::DocxQuireStyles => "Quire styles",
+            ImportSplitRule::DocxPartsAndChapters => "Heading 1 Parts, Heading 2 Chapters",
+            ImportSplitRule::DocxH1Chapters => "Heading 1 chapters",
+            ImportSplitRule::DocxH2Chapters => "Heading 2 chapters",
         };
         let message = if part_count > 0 {
             format!(
@@ -2113,10 +2396,12 @@ fn parse_general_detail(raw: &str) -> Option<WarningDetail> {
     if raw.starts_with("EPUB contains META-INF/encryption.xml declaring encrypted/DRM content") {
         return Some(WarningDetail::EpubDrmDetected);
     }
-    if let Some(rest) = raw.strip_prefix("EPUB archive contains duplicate entry '")
+    if let Some(rest) = raw
+        .strip_prefix("archive contains duplicate entry '")
+        .or_else(|| raw.strip_prefix("EPUB archive contains duplicate entry '"))
         && let Some(entry) = rest.strip_suffix("'; using last occurrence")
     {
-        return Some(WarningDetail::EpubDuplicateArchiveEntry {
+        return Some(WarningDetail::ArchiveDuplicateEntry {
             entry: entry.to_string(),
         });
     }
@@ -2731,11 +3016,24 @@ mod tests {
         let local_img = StructuredWarning::markdown_local_image_omitted("plate.png".into());
         assert!(!local_img.message.contains("Illustrations Studio"));
 
+        let legacy_dup: WarningDetail = serde_json::from_str(
+            r#"{"kind":"epub_duplicate_archive_entry","entry":"OEBPS/ch1.xhtml"}"#,
+        )
+        .expect("legacy epub_duplicate_archive_entry alias must deserialize");
+        assert_eq!(
+            legacy_dup,
+            WarningDetail::ArchiveDuplicateEntry {
+                entry: "OEBPS/ch1.xhtml".into(),
+            }
+        );
+        let wire_dup = serde_json::to_string(&legacy_dup).unwrap();
+        assert!(wire_dup.contains(r#""kind":"archive_duplicate_entry""#));
+
         // Mirror parity test: every import-emitted `WarningDetail` variant must round-trip cleanly
         // through `Work`'s zero-Value/zero-Content lenient deserializer (`model/work.rs`).
         let all_import_details = vec![
             WarningDetail::EpubDrmDetected,
-            WarningDetail::EpubDuplicateArchiveEntry {
+            WarningDetail::ArchiveDuplicateEntry {
                 entry: "OEBPS/ch1.xhtml".into(),
             },
             WarningDetail::EpubLegacyEncoding {
@@ -2786,6 +3084,38 @@ mod tests {
                 original_columns: 100,
                 max_columns: 64,
             },
+            WarningDetail::DocxTrackChangesResolved {
+                insertions: 3,
+                deletions: 2,
+            },
+            WarningDetail::DocxCommentsOmitted { count: 4 },
+            WarningDetail::DocxHeadersFootersOmitted { count: 2 },
+            WarningDetail::DocxFieldsOmitted { count: 3 },
+            WarningDetail::DocxFieldsFlattened { count: 5 },
+            WarningDetail::DocxLinksStripped { count: 6 },
+            WarningDetail::DocxHiddenTextOmitted { count: 1 },
+            WarningDetail::DocxDropCapsFlattened { count: 2 },
+            WarningDetail::DocxBidiOverridesFlattened { count: 1 },
+            WarningDetail::DocxTextCasingFlattened { count: 3 },
+            WarningDetail::DocxSymbolsOmitted { count: 2 },
+            WarningDetail::DocxTextBoxesDropped { count: 1 },
+            WarningDetail::DocxShapesOmitted { count: 2 },
+            WarningDetail::DocxEquationsFlattened { count: 1 },
+            WarningDetail::DocxFloatingImagesInlined { count: 2 },
+            WarningDetail::DocxUnsupportedMedia {
+                formats: "EMF, WMF".into(),
+                count: 2,
+            },
+            WarningDetail::DocxComplexTablesSimplified { count: 1 },
+            WarningDetail::DocxNestedListsFlattened { count: 4 },
+            WarningDetail::DocxStrikethroughFlattened { count: 2 },
+            WarningDetail::DocxMacrosIgnored,
+            WarningDetail::CombineLanguageMismatch {
+                primary_lang: "en".into(),
+                other_lang: "fr".into(),
+            },
+            WarningDetail::CombineDirectionMismatch,
+            WarningDetail::UndoBudgetExceeded,
             WarningDetail::ImportNoHeadingsSingleChapter {
                 format: SourceFormat::Html,
             },

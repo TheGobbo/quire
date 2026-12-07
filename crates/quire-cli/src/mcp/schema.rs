@@ -9,10 +9,10 @@ use quire_core::command::{
 };
 
 use super::args::{
-    BookshelfMcpArgs, CompileBookMcpArgs, ExportBookAssetsZipMcpArgs, ExportTestPrintMcpArgs,
-    GenerateCalibrationSheetMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs, LocalAssetsMcpArgs,
-    PreviewChapterMcpArgs, ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs, SetImpositionMcpArgs,
-    SetTypographyMcpArgs,
+    AppendManuscriptMcpArgs, BookshelfMcpArgs, CompileBookMcpArgs, ExportBookAssetsZipMcpArgs,
+    ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs,
+    LocalAssetsMcpArgs, PreviewChapterMcpArgs, ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs,
+    SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
 
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
@@ -261,7 +261,11 @@ pub(super) fn tool_definitions() -> Value {
     Value::Array(vec![
         tool_def::<ImportSourceMcpArgs>(
             "import_source",
-            "Import a source book file (.epub, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition). Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host `path` is disabled over HTTP). Returns literary structure (for manuscripts) or PDF page geometry (for PDF).",
+            "Import a source book file (.epub, .docx, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition), OR combine multiple literary manuscript files in order using `files` (or a Stored `.zip` batch via `bundle_upload_id` / stdio-only `bundle_path`) with `combine_mode` and optional `title`. Over stdio pass `path` or `base64_data` + `filename`; over HTTP (`quire serve`) pass `upload_id` (from POST /api/upload) or `base64_data` + `filename` (host paths are disabled over HTTP). Returns literary structure (for manuscripts) or PDF page geometry (for PDF).",
+        ),
+        tool_def::<AppendManuscriptMcpArgs>(
+            "append_manuscript",
+            "Append a literary manuscript file (.epub, .docx, .html/.xhtml, .md, or .txt) onto the active literary project without renumbering any pre-existing NodeId or layout binding, in one undoable step. Optionally target a physical volume via `target_volume_id` or create a new physical volume via `new_volume_title`. Unsupported on pre-typeset PDF projects.",
         ),
         tool_def::<InspectStructureArgs>(
             "inspect_structure",

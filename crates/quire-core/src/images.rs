@@ -13,6 +13,7 @@ use typst::utils::LazyHash;
 use typst::visualize::SvgImage;
 use typst::{Library, LibraryExt, World};
 
+use crate::diagnostics::StructuredWarning;
 use crate::model::bounds::{
     CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
 };
@@ -187,6 +188,12 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub limits: Option<ImageLimits>,
+    /// Non-fatal operation warnings (for example undo history budget exceeded on asset replace).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Machine-readable counterpart to `warnings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// Per-row outcome computed by the core during staged batch illustration replacement (`IL-R2`).
@@ -277,6 +284,10 @@ pub struct AssetBatchApplyReport {
     pub replaced_asset_ids: Vec<AssetId>,
     pub diagnostics: Vec<ImageDiagnostic>,
     pub state_version: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 /// One loose file passed into `stage_book_asset_batch`.
@@ -1150,6 +1161,8 @@ pub fn inspect_image_with_caption(
         export_name: None,
         page: None,
         limits: None,
+        warnings: Vec::new(),
+        structured_warnings: Vec::new(),
     };
 
     let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or set placement to 'hidden'")
@@ -1708,6 +1721,8 @@ fn inspect_artwork(
         export_name: None,
         page: None,
         limits: None,
+        warnings: Vec::new(),
+        structured_warnings: Vec::new(),
     };
     let (w_px, h_px) = match decode_or_finish(asset, &base, "replace or remove the artwork") {
         Ok(dims) => dims,

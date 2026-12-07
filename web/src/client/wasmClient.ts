@@ -7,6 +7,7 @@ import {
 import {
   extractOversizeErrorDetails,
   QuireError,
+  type AppendOptions,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
   type AssetBinary,
@@ -14,6 +15,7 @@ import {
   type BootProgress,
   type ChapterPreview,
   type ChapterView,
+  type CombineOptions,
   type EditBlockResult,
   type ExportedArchive,
   type FontRegisterResult,
@@ -340,6 +342,42 @@ export class WasmWorkerQuireClient implements QuireClient {
   importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
     return this.call('importManuscript', [filename, copy], [copy.buffer]);
+  }
+
+  importManuscripts(
+    files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
+    options?: CombineOptions,
+  ): Promise<StructureReport> {
+    let totalBytes = 0;
+    for (const f of files) {
+      totalBytes += f.bytes.byteLength;
+    }
+    const concatenated = new Uint8Array(totalBytes);
+    const manifest: Array<{ filename: string; byte_offset: number; byte_len: number }> = [];
+    let offset = 0;
+    for (const f of files) {
+      concatenated.set(f.bytes, offset);
+      manifest.push({
+        filename: f.filename,
+        byte_offset: offset,
+        byte_len: f.bytes.byteLength,
+      });
+      offset += f.bytes.byteLength;
+    }
+    return this.call(
+      'importManuscripts',
+      [JSON.stringify(manifest), concatenated, options ?? {}],
+      [concatenated.buffer],
+    );
+  }
+
+  appendManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: AppendOptions,
+  ): Promise<StructureReport> {
+    const copy = new Uint8Array(bytes);
+    return this.call('appendManuscript', [filename, copy, options ?? {}], [copy.buffer]);
   }
 
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {

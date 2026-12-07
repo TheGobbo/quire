@@ -1,6 +1,7 @@
 import {
   extractOversizeErrorDetails,
   QuireError,
+  type AppendOptions,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
   type AssetBinary,
@@ -8,6 +9,7 @@ import {
   type BookshelfEntry,
   type ChapterPreview,
   type ChapterView,
+  type CombineOptions,
   type EditBlockResult,
   type ExportedArchive,
   type FontRegisterResult,
@@ -555,6 +557,7 @@ export class LocalHttpQuireClient implements QuireClient {
   private invalidateCompiledUrlsForTool(name: string, args: Record<string, unknown>): void {
     switch (name) {
       case 'import_source':
+      case 'append_manuscript':
       case 'organize_literary':
       case 'set_physical_splits':
       case 'undo':
@@ -691,6 +694,52 @@ export class LocalHttpQuireClient implements QuireClient {
   async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
     return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
+  }
+
+  async importManuscripts(
+    files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
+    options?: CombineOptions,
+  ): Promise<StructureReport> {
+    const args: Record<string, unknown> = {};
+    if (options?.mode) args.combine_mode = options.mode;
+    if (options?.title?.trim()) args.title = options.title.trim();
+
+    if (files.length > 8) {
+      const manifestEntries: Array<{ entry: string; filename: string }> = [];
+      const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i]!;
+        const entry = `f${String(i).padStart(3, '0')}.bin`;
+        manifestEntries.push({ entry, filename: f.filename });
+        zipEntries.push({ name: entry, bytes: f.bytes });
+      }
+      const manifestBytes = new TextEncoder().encode(JSON.stringify({ files: manifestEntries }));
+      zipEntries.unshift({ name: '0000-manifest.json', bytes: manifestBytes });
+      const bundleZip = buildStoredZip(zipEntries);
+      const bundleUploadId = await this.uploadFile('combine-batch.zip', bundleZip);
+      args.bundle_upload_id = bundleUploadId;
+    } else {
+      const uploaded: Array<{ upload_id: string; filename: string }> = [];
+      for (const f of files) {
+        const uploadId = await this.uploadFile(f.filename, f.bytes);
+        uploaded.push({ upload_id: uploadId, filename: f.filename });
+      }
+      args.files = uploaded;
+    }
+    return this.callTool<StructureReport>('import_source', args);
+  }
+
+  async appendManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: AppendOptions,
+  ): Promise<StructureReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    const args: Record<string, unknown> = { upload_id: uploadId, filename };
+    if (options?.mode) args.mode = options.mode;
+    if (options?.target_volume_id != null) args.target_volume_id = options.target_volume_id;
+    if (options?.new_volume_title?.trim()) args.new_volume_title = options.new_volume_title.trim();
+    return this.callTool<StructureReport>('append_manuscript', args);
   }
 
   async inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {

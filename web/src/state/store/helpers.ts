@@ -318,9 +318,46 @@ export function volumeSpec(
   };
 }
 
-/** File input `accept` list for manuscript front-door imports (EPUB, Markdown, Plain Text, clean HTML). */
+/** File input `accept` list for manuscript front-door imports (EPUB, Word .docx, Markdown, Plain Text, clean HTML). */
 export const MANUSCRIPT_ACCEPT =
-  '.epub,.md,.markdown,.txt,.html,.xhtml,.htm,application/epub+zip,text/markdown,text/plain,text/html';
+  '.epub,.docx,.md,.markdown,.txt,.html,.xhtml,.htm,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/plain,text/html';
+
+// mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES)
+export const DEFAULT_IMPORT_BOUNDS = {
+  max_combine_files: 200,
+  max_combine_input_bytes: 256 * 1024 * 1024,
+} as const;
+
+export type CombineFileBadge = 'epub' | 'docx' | 'html' | 'md' | 'txt' | 'pdf' | 'quire' | 'other';
+
+/** Returns a short format badge from a filename extension for CombineImportBody display & pre-check. */
+export function detectCombineFileBadge(filename: string): CombineFileBadge {
+  const lower = filename.trim().toLowerCase();
+  const base = lower.split(/[\\/]/).pop() ?? lower;
+  const dot = base.lastIndexOf('.');
+  const ext = dot > 0 && dot + 1 < base.length ? base.slice(dot + 1) : '';
+  switch (ext) {
+    case 'epub':
+      return 'epub';
+    case 'docx':
+      return 'docx';
+    case 'html':
+    case 'xhtml':
+    case 'htm':
+      return 'html';
+    case 'md':
+    case 'markdown':
+      return 'md';
+    case 'txt':
+      return 'txt';
+    case 'pdf':
+      return 'pdf';
+    case 'quire':
+      return 'quire';
+    default:
+      return 'other';
+  }
+}
 
 // mirrors crates/quire-core/src/importer/mod.rs (ImporterRegistry::sniff)
 const MANUSCRIPT_DECLARED_EXTENSIONS = new Set([

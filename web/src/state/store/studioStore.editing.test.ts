@@ -948,4 +948,276 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     handle.dispose();
   });
+
+  it('records append_manuscript undo scope (W4D-07), preserves pendingCombineFiles across cancelled replace prompt (W4D-08), and invalidates savedUndoDepth on budget eviction (W4D-10)', async () => {
+    let undoDepth = 0;
+    const mockClient = createMockClient({
+      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
+      appendManuscript: vi.fn(async () => {
+        undoDepth += 1;
+        return makeEpubReport({ undo_depth: undoDepth, chapter_count: 3 });
+      }),
+      editBlock: vi.fn(async () => {
+        undoDepth += 1;
+        return { changed: true, warnings: [] };
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        return {
+          reverted_action: 'append_manuscript',
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('base.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // W4D-07: editBlock -> appendManuscript -> open text draft -> undo appendManuscript keeps
+    // undo scope alignment so unrelated text drafts stay intact and next undo knows edit_block.
+    await store.getState().editBlock(1, 0, 'Saved edit');
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+    expect(store.getState().structure?.undo_depth).toBe(1);
+
+    const ok = await store.getState().appendManuscript(makeFile('bonus.md', [35, 32, 66]));
+    expect(ok).toBe(true);
+    expect(store.getState().structure?.undo_depth).toBe(2);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Keep an open draft on chapter 1; undoing append_manuscript must preserve it cleanly.
+    store.getState().setTextDraft('1:0', 'Unrelated draft');
+    await store.getState().undo();
+    expect(store.getState().textDrafts['1:0']?.value).toBe('Unrelated draft');
+    store.getState().setTextDraft('1:0', null);
+    // Undid cleanly back to saved undo depth (1) -> clean again.
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // W4D-08: With unsaved work, submitting Combine opens replace confirmation WITHOUT clearing
+    // pendingCombineFiles; cancelling preserves pendingCombineFiles, confirming clears it!
+    await store.getState().editBlock(1, 0, 'Unsaved edit 2');
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    const f1 = makeFile('01.md', [35, 32, 65]);
+    const f2 = makeFile('02.md', [35, 32, 66]);
+    store.getState().openCombineImport([f1, f2]);
+    expect(store.getState().pendingCombineFiles).toEqual([f1, f2]);
+
+    const submitted = await store
+      .getState()
+      .importManuscripts([f2, f1], { mode: 'auto', title: 'Custom Saga' });
+    expect(submitted).toBe(false);
+    expect(store.getState().pendingReplace?.kind).toBe('replace');
+    expect(store.getState().pendingCombineFiles).toEqual([f1, f2]);
+
+    store.getState().cancelPendingReplace();
+    expect(store.getState().pendingReplace).toBeNull();
+    expect(store.getState().pendingCombineFiles).toEqual([f1, f2]);
+
+    await store.getState().importManuscripts([f2, f1], { mode: 'auto', title: 'Custom Saga' });
+    expect(store.getState().pendingReplace?.kind).toBe('replace');
+    await store.getState().confirmPendingReplace();
+    expect(store.getState().pendingCombineFiles).toBeNull();
+
+    // W4D-10: Budget eviction during undo (remaining_undo_depth !== prevUndoDepth - 1) must
+    // invalidate savedUndoDepth so evicted unsaved edits are NEVER falsely marked clean!
+    undoDepth = 1;
+    await store.getState().importManuscript(makeFile('fresh.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().exportArchive(); // saves at undoDepth === 1
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // Perform two edits -> undoDepth === 3 (saved anchor was at depth 1).
+    await store.getState().editBlock(1, 0, 'Edit A');
+    await store.getState().editBlock(1, 0, 'Edit B');
+    expect(store.getState().structure?.undo_depth).toBe(3);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Simulate budget eviction on undo: popping edit B AND evicting oldest entry drops
+    // remaining_undo_depth from 3 straight to 1 (matching old savedUndoDepth = 1, even though
+    // Edit A is still unsaved!).
+    vi.mocked(mockClient.undo).mockImplementationOnce(async () => {
+      undoDepth = 1;
+      return {
+        reverted_action: 'edit_block',
+        remaining_undo_depth: 1,
+        redo_depth: 1,
+      };
+    });
+    await store.getState().undo();
+    expect(store.getState().structure?.undo_depth).toBe(1);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    handle.dispose();
+  });
+
+  it('invalidates savedUndoDepth when text-budget eviction holds depth steady (6 -> 6) on generic edits (M-2)', async () => {
+    let undoDepth = 0;
+    let evictNextEdit = false;
+    const mockClient = createMockClient({
+      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
+      editBlock: vi.fn(async () => {
+        if (!evictNextEdit) {
+          undoDepth += 1;
+        }
+        evictNextEdit = false;
+        return { changed: true, warnings: [] };
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        return {
+          reverted_action: 'edit_block',
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+        };
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    for (let i = 1; i <= 5; i += 1) {
+      await store.getState().editBlock(1, 0, `Edit ${i}`);
+    }
+    expect(store.getState().structure?.undo_depth).toBe(5);
+    await store.getState().exportArchive();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // Edit 6 advances undo_depth 5 -> 6 (saved anchor is still at depth 5).
+    await store.getState().editBlock(1, 0, 'Edit 6');
+    expect(store.getState().structure?.undo_depth).toBe(6);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Edit 7 triggers text-budget eviction: pushes 1 and pops 1 oldest entry, keeping depth 6 -> 6
+    // (does not drop <= 5, yet shifts the saved snapshot down from 5 to 4!).
+    evictNextEdit = true;
+    await store.getState().editBlock(1, 0, 'Edit 7');
+    expect(store.getState().structure?.undo_depth).toBe(6);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    // Undoing Edit 7 lands on depth 5 (which is now Edit 6, NOT the saved Edit 5!).
+    await store.getState().undo();
+    expect(store.getState().structure?.undo_depth).toBe(5);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+
+    handle.dispose();
+  });
+
+  it('preserves pendingCombineFiles when combine fails after replace confirmation (L-9), awaits pending patches before append, and prunes orphan drafts after undo (L-10)', async () => {
+    let undoDepth = 0;
+    let hasAppendedNode = false;
+    const events: string[] = [];
+    let releaseTypography!: () => void;
+    const typographyBlocker = new Promise<void>((resolve) => {
+      releaseTypography = resolve;
+    });
+
+    const buildReport = () => {
+      const base = makeEpubReport({ undo_depth: undoDepth });
+      if (!hasAppendedNode) return base;
+      return {
+        ...base,
+        chapter_count: base.chapter_count + 1,
+        total_nodes: base.total_nodes + 1,
+        tree: [
+          ...base.tree,
+          {
+            id: 99,
+            kind: 'chapter' as const,
+            title: 'Appended Chapter',
+            word_count: 100,
+            block_count: 1,
+            children: [],
+          },
+        ],
+        volumes: base.volumes.map((v, idx) =>
+          idx === 0 ? { ...v, node_ids: [...(v.node_ids ?? []), 99] } : v,
+        ),
+      };
+    };
+
+    const mockClient = createMockClient({
+      inspectStructure: vi.fn(async () => buildReport()),
+      setTypography: vi.fn(async (_volId, patch) => {
+        events.push('typo:start');
+        await typographyBlocker;
+        undoDepth += 1;
+        events.push('typo:done');
+        return {
+          ...makeTestVolumeSettings(),
+          layout: {
+            ...makeTestVolumeSettings().layout,
+            font_size_pt: patch.font_size_pt ?? makeTestVolumeSettings().layout.font_size_pt,
+          },
+        };
+      }),
+      appendManuscript: vi.fn(async () => {
+        events.push('append:start');
+        undoDepth += 1;
+        hasAppendedNode = true;
+        return buildReport();
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        hasAppendedNode = false;
+        return {
+          reverted_action: 'append_manuscript',
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('base.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // L-10 part 1: appendManuscript must wait for in-flight typography patches first.
+    const typoPromise = store.getState().updateTypography({ font_size_pt: 13 }, false);
+    const appendPromise = store.getState().appendManuscript(makeFile('extra.md', [35, 32, 65]));
+    await Promise.resolve();
+    expect(events).toEqual(['typo:start']);
+    releaseTypography();
+    const [typoOk, appendOk] = await Promise.all([typoPromise, appendPromise]);
+    expect(typoOk).toBe(true);
+    expect(appendOk).toBe(true);
+    expect(events).toEqual(['typo:start', 'typo:done', 'append:start']);
+
+    // L-10 part 2: Undo of append_manuscript must prune textDrafts on removed node 99 while
+    // keeping drafts on surviving node 1.
+    store.getState().setTextDraft('1:0', 'Keep me');
+    store.getState().setTextDraft('99:0', 'Orphan draft on appended chapter');
+    await store.getState().undo();
+    expect(store.getState().textDrafts['99:0']).toBeUndefined();
+    expect(store.getState().textDrafts['1:0']?.value).toBe('Keep me');
+
+    // L-9: Confirming replace for a failing combine import must keep pendingCombineFiles open.
+    const f1 = makeFile('01.md', [35, 32, 65]);
+    const f2 = makeFile('02.md', [35, 32, 66]);
+    store.getState().openCombineImport([f1, f2]);
+    vi.mocked(mockClient.importManuscripts).mockRejectedValueOnce(new Error('corrupt file'));
+    await store.getState().importManuscripts([f2, f1], { mode: 'auto', title: 'Retry Saga' });
+    expect(store.getState().pendingReplace?.kind).toBe('replace');
+    await store.getState().confirmPendingReplace();
+    expect(store.getState().pendingCombineFiles).toEqual([f1, f2]);
+
+    handle.dispose();
+  });
 });

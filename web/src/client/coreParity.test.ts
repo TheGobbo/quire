@@ -18,7 +18,13 @@ import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/Impose
 import { markDash, markInk } from '@/features/ribbon/ImposePreview';
 import { frameAt } from '@/features/ribbon/imposePreviewStage';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
-import { ENGINE_MAX_UNDO_DEPTH, sheetSizeSlug, sniffDroppedFileKind } from '@/state/store/helpers';
+import {
+  DEFAULT_IMPORT_BOUNDS,
+  ENGINE_MAX_UNDO_DEPTH,
+  MANUSCRIPT_ACCEPT,
+  sheetSizeSlug,
+  sniffDroppedFileKind,
+} from '@/state/store/helpers';
 import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 
@@ -709,5 +715,23 @@ describe('quire-core mirror parity', () => {
     }
     expect(sniffDroppedFileKind('sample.quire', enc('%PDF-1.7\n'))).toBe('archive');
     expect(sniffDroppedFileKind('sample.pdf', enc('PK\x03\x04'))).toBe('pdf');
+  });
+
+  it('keeps DEFAULT_IMPORT_BOUNDS and MANUSCRIPT_ACCEPT aligned with core bounds and DOCX support', () => {
+    const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
+    const maxFilesMatch = /pub const MAX_COMBINE_FILES:\s*usize\s*=\s*([\d_]+);/.exec(boundsRust);
+    const maxBytesMatch = /pub const MAX_COMBINE_INPUT_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
+      boundsRust,
+    );
+    expect(maxFilesMatch).not.toBeNull();
+    expect(maxBytesMatch).not.toBeNull();
+    expect(DEFAULT_IMPORT_BOUNDS.max_combine_files).toBe(parseRustNumber(maxFilesMatch![1]!));
+    expect(DEFAULT_IMPORT_BOUNDS.max_combine_input_bytes).toBe(
+      Number(maxBytesMatch![1]!) * 1024 * 1024,
+    );
+    expect(MANUSCRIPT_ACCEPT).toContain('.docx');
+    expect(MANUSCRIPT_ACCEPT).toContain(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
   });
 });

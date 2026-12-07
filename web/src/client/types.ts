@@ -1,10 +1,12 @@
 import type {
+  AppendOptions,
   AssetBatchApplyReport,
   AssetBatchStageReport,
   BlockAlignPatch,
   BookDiagnostics as CoreBookDiagnostics,
   ChapterPreview as CoreChapterPreview,
   ChangeOccurrence,
+  CombineOptions,
   ErrorCode,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
@@ -43,6 +45,7 @@ export type {
   AddedPageKind,
   AddedPagePosition,
   AddedPageStart,
+  AppendOptions,
   AssetBatchApplyReport,
   AssetBatchRow,
   AssetBatchRowStatus,
@@ -65,6 +68,8 @@ export type {
   ChapterOverridePatch,
   ChapterStart,
   ChapterView,
+  CombineMode,
+  CombineOptions,
   ContractBounds,
   CreepMode,
   DiffMark,
@@ -379,6 +384,15 @@ export interface QuireClient {
   dispose(): Promise<void>;
 
   importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  importManuscripts(
+    files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
+    options?: CombineOptions,
+  ): Promise<StructureReport>;
+  appendManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: AppendOptions,
+  ): Promise<StructureReport>;
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport>;
   inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
   getVolumeSettings(volumeId: number): Promise<VolumeSettingsView>;

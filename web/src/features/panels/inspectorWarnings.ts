@@ -37,6 +37,7 @@ export interface InspectorWarning {
   code: WarningCode;
   message: string;
   detail?: WarningDetail | null;
+  source_file?: string | null;
   uiKind?: 'oversize' | 'excluded';
 }
 

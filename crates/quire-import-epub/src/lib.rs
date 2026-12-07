@@ -24,15 +24,6 @@ use quire_core::model::{
 
 pub use standalone_html::HtmlImporter;
 
-/// Builds the canonical literary importer registry shared identically across `quire-cli`
-/// and `quire-wasm` (`L4` runtime parity): `[EpubImporter, HtmlImporter, MarkdownImporter, PlainTextImporter]`.
-pub fn default_importer_registry() -> quire_core::importer::ImporterRegistry {
-    quire_core::importer::ImporterRegistry::new()
-        .with_importer(EpubImporter)
-        .with_importer(HtmlImporter)
-        .with_builtin_text_importers()
-}
-
 use css::{OriginAllocator, scan_css_styles};
 use opf::{TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use xhtml::{

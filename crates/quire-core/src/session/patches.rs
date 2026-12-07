@@ -185,6 +185,10 @@ pub struct UndoReport {
     pub reverted_action: String,
     pub remaining_undo_depth: usize,
     pub redo_depth: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +197,10 @@ pub struct RedoReport {
     pub reapplied_action: String,
     pub undo_depth: usize,
     pub remaining_redo_depth: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structured_warnings: Vec<StructuredWarning>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

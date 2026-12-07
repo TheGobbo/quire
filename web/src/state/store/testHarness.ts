@@ -117,6 +117,8 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
     init: vi.fn(async () => info),
     closeProject: vi.fn(async () => undefined),
     importManuscript: vi.fn(async () => currentReport),
+    importManuscripts: vi.fn(async () => currentReport),
+    appendManuscript: vi.fn(async () => currentReport),
     importPdf: vi.fn(async () =>
       makeEpubReport({
         source_kind: 'pdf',

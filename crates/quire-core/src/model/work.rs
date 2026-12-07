@@ -811,6 +811,11 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
             Label,
             OriginalColumns,
             MaxColumns,
+            Insertions,
+            Deletions,
+            Formats,
+            PrimaryLang,
+            OtherLang,
             Format,
             SplitRule,
             PartCount,
@@ -844,6 +849,11 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             "label" => Field::Label,
                             "original_columns" => Field::OriginalColumns,
                             "max_columns" => Field::MaxColumns,
+                            "insertions" => Field::Insertions,
+                            "deletions" => Field::Deletions,
+                            "formats" => Field::Formats,
+                            "primary_lang" => Field::PrimaryLang,
+                            "other_lang" => Field::OtherLang,
                             "format" => Field::Format,
                             "split_rule" => Field::SplitRule,
                             "part_count" => Field::PartCount,
@@ -882,6 +892,11 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                 let mut label: Option<String> = None;
                 let mut original_columns: Option<usize> = None;
                 let mut max_columns: Option<usize> = None;
+                let mut insertions: Option<usize> = None;
+                let mut deletions: Option<usize> = None;
+                let mut formats: Option<String> = None;
+                let mut primary_lang: Option<String> = None;
+                let mut other_lang: Option<String> = None;
                 let mut format: Option<SourceFormat> = None;
                 let mut split_rule: Option<ImportSplitRule> = None;
                 let mut part_count: Option<usize> = None;
@@ -909,6 +924,13 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             original_columns = map.next_value::<LenientOptUsize>()?.0;
                         }
                         Field::MaxColumns => max_columns = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Insertions => insertions = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Deletions => deletions = map.next_value::<LenientOptUsize>()?.0,
+                        Field::Formats => formats = map.next_value::<LenientOptString>()?.0,
+                        Field::PrimaryLang => {
+                            primary_lang = map.next_value::<LenientOptString>()?.0;
+                        }
+                        Field::OtherLang => other_lang = map.next_value::<LenientOptString>()?.0,
                         Field::Format => {
                             format = map.next_value::<LenientOptString>()?.0.and_then(|s| {
                                 SourceFormat::deserialize(serde::de::value::StrDeserializer::<
@@ -940,8 +962,8 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
 
                 let detail = match kind.as_deref() {
                     Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
-                    Some("epub_duplicate_archive_entry") => {
-                        entry.map(|entry| WarningDetail::EpubDuplicateArchiveEntry { entry })
+                    Some("archive_duplicate_entry" | "epub_duplicate_archive_entry") => {
+                        entry.map(|entry| WarningDetail::ArchiveDuplicateEntry { entry })
                     }
                     Some("epub_legacy_encoding") => {
                         path.map(|path| WarningDetail::EpubLegacyEncoding { path })
@@ -1017,6 +1039,83 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                                 max_columns,
                             }
                         }),
+                    Some("docx_track_changes_resolved") => {
+                        insertions.zip(deletions).map(|(insertions, deletions)| {
+                            WarningDetail::DocxTrackChangesResolved {
+                                insertions,
+                                deletions,
+                            }
+                        })
+                    }
+                    Some("docx_comments_omitted") => {
+                        count.map(|count| WarningDetail::DocxCommentsOmitted { count })
+                    }
+                    Some("docx_headers_footers_omitted") => {
+                        count.map(|count| WarningDetail::DocxHeadersFootersOmitted { count })
+                    }
+                    Some("docx_fields_omitted") => {
+                        count.map(|count| WarningDetail::DocxFieldsOmitted { count })
+                    }
+                    Some("docx_fields_flattened") => {
+                        count.map(|count| WarningDetail::DocxFieldsFlattened { count })
+                    }
+                    Some("docx_links_stripped") => {
+                        count.map(|count| WarningDetail::DocxLinksStripped { count })
+                    }
+                    Some("docx_hidden_text_omitted") => {
+                        count.map(|count| WarningDetail::DocxHiddenTextOmitted { count })
+                    }
+                    Some("docx_drop_caps_flattened") => {
+                        count.map(|count| WarningDetail::DocxDropCapsFlattened { count })
+                    }
+                    Some("docx_bidi_overrides_flattened") => {
+                        count.map(|count| WarningDetail::DocxBidiOverridesFlattened { count })
+                    }
+                    Some("docx_text_casing_flattened") => {
+                        count.map(|count| WarningDetail::DocxTextCasingFlattened { count })
+                    }
+                    Some("docx_symbols_omitted") => {
+                        count.map(|count| WarningDetail::DocxSymbolsOmitted { count })
+                    }
+                    Some("docx_text_boxes_dropped") => {
+                        count.map(|count| WarningDetail::DocxTextBoxesDropped { count })
+                    }
+                    Some("docx_shapes_omitted") => {
+                        count.map(|count| WarningDetail::DocxShapesOmitted { count })
+                    }
+                    Some("docx_equations_flattened") => {
+                        count.map(|count| WarningDetail::DocxEquationsFlattened { count })
+                    }
+                    Some("docx_floating_images_inlined") => {
+                        count.map(|count| WarningDetail::DocxFloatingImagesInlined { count })
+                    }
+                    Some("docx_unsupported_media") => formats.zip(count).map(|(formats, count)| {
+                        WarningDetail::DocxUnsupportedMedia { formats, count }
+                    }),
+                    Some("docx_complex_tables_simplified") => {
+                        count.map(|count| WarningDetail::DocxComplexTablesSimplified { count })
+                    }
+                    Some("docx_nested_lists_flattened") => {
+                        count.map(|count| WarningDetail::DocxNestedListsFlattened { count })
+                    }
+                    Some("docx_strikethrough_flattened") => {
+                        count.map(|count| WarningDetail::DocxStrikethroughFlattened { count })
+                    }
+                    Some("docx_macros_ignored") => Some(WarningDetail::DocxMacrosIgnored),
+                    Some("combine_language_mismatch") => {
+                        primary_lang
+                            .zip(other_lang)
+                            .map(|(primary_lang, other_lang)| {
+                                WarningDetail::CombineLanguageMismatch {
+                                    primary_lang,
+                                    other_lang,
+                                }
+                            })
+                    }
+                    Some("combine_direction_mismatch") => {
+                        Some(WarningDetail::CombineDirectionMismatch)
+                    }
+                    Some("undo_budget_exceeded") => Some(WarningDetail::UndoBudgetExceeded),
                     Some("import_no_headings_single_chapter") => {
                         format.map(|format| WarningDetail::ImportNoHeadingsSingleChapter { format })
                     }

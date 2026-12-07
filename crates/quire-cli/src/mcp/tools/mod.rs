@@ -4,6 +4,9 @@ mod output;
 mod source;
 mod text;
 
+#[cfg(test)]
+pub(crate) use source::full_importer_registry;
+
 use serde_json::Value;
 
 use super::{HttpContext, McpServer, McpToolError};
@@ -18,6 +21,7 @@ impl McpServer {
         self.sync_library();
         match name {
             "import_source" => self.tool_import_source(args, http_ctx),
+            "append_manuscript" => self.tool_append_manuscript(args, http_ctx),
             "inspect_structure" => self.tool_inspect_structure(args),
             "get_volume_settings" => self.tool_get_volume_settings(args),
             "organize_literary" => self.tool_organize_literary(args),

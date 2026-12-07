@@ -1,0 +1,1861 @@
+use std::io::{Cursor, Write};
+
+use quire_core::diagnostics::{ImportSplitRule, WarningDetail};
+use quire_core::importer::{Importer, ImporterRegistry};
+use quire_core::model::{Block, Inline, NodeKind, PageDirection, SourceFormat, TextAlign};
+use quire_import_docx::DocxImporter;
+use zip::write::SimpleFileOptions;
+
+const TRANS_OFFICE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+const TRANS_CORE_REL: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+const TRANS_STYLES_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const TRANS_NUMBERING_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+const TRANS_FOOTNOTES_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+const TRANS_ENDNOTES_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
+const TRANS_COMMENTS_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
+const TRANS_HEADER_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header";
+const TRANS_FOOTER_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer";
+const TRANS_IMAGE_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const TRANS_HYPERLINK_REL: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+
+const STRICT_OFFICE_REL: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
+const STRICT_STYLES_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/styles";
+const STRICT_NUMBERING_REL: &str =
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/numbering";
+const STRICT_IMAGE_REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/image";
+
+/// Valid 1x1 RGB PNG for image extraction tests.
+fn tiny_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    let img = image::RgbImage::from_pixel(2, 2, image::Rgb([12, 34, 56]));
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("encode 2x2 png");
+    out
+}
+
+struct DocxBuilder {
+    entries: Vec<(String, Vec<u8>)>,
+    root_rels: Vec<(String, String, String, bool)>,
+    doc_rels: Vec<(String, String, String, bool)>,
+    strict: bool,
+}
+
+impl DocxBuilder {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            root_rels: Vec::new(),
+            doc_rels: Vec::new(),
+            strict: false,
+        }
+    }
+
+    fn strict() -> Self {
+        let mut b = Self::new();
+        b.strict = true;
+        b
+    }
+
+    fn add_entry(&mut self, path: &str, bytes: impl Into<Vec<u8>>) -> &mut Self {
+        self.entries.push((path.to_string(), bytes.into()));
+        self
+    }
+
+    fn add_root_rel(&mut self, id: &str, ty: &str, target: &str) -> &mut Self {
+        self.root_rels
+            .push((id.to_string(), ty.to_string(), target.to_string(), false));
+        self
+    }
+
+    fn add_doc_rel(&mut self, id: &str, ty: &str, target: &str, external: bool) -> &mut Self {
+        self.doc_rels
+            .push((id.to_string(), ty.to_string(), target.to_string(), external));
+        self
+    }
+
+    fn set_core_props(
+        &mut self,
+        title: Option<&str>,
+        creator: Option<&str>,
+        lang: Option<&str>,
+    ) -> &mut Self {
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">"#,
+        );
+        if let Some(t) = title {
+            xml.push_str(&format!("<dc:title>{t}</dc:title>"));
+        }
+        if let Some(c) = creator {
+            xml.push_str(&format!("<dc:creator>{c}</dc:creator>"));
+        }
+        if let Some(l) = lang {
+            xml.push_str(&format!("<dc:language>{l}</dc:language>"));
+        }
+        xml.push_str("</cp:coreProperties>");
+        self.add_entry("docProps/core.xml", xml.into_bytes());
+        self.add_root_rel("rCore", TRANS_CORE_REL, "docProps/core.xml");
+        self
+    }
+
+    fn set_styles(&mut self, styles_inner: &str) -> &mut Self {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+{styles_inner}
+</w:styles>"#
+        );
+        self.add_entry("word/styles.xml", xml.into_bytes());
+        let rel = if self.strict {
+            STRICT_STYLES_REL
+        } else {
+            TRANS_STYLES_REL
+        };
+        self.add_doc_rel("rStyles", rel, "styles.xml", false);
+        self
+    }
+
+    fn set_numbering(&mut self, numbering_inner: &str) -> &mut Self {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+{numbering_inner}
+</w:numbering>"#
+        );
+        self.add_entry("word/numbering.xml", xml.into_bytes());
+        let rel = if self.strict {
+            STRICT_NUMBERING_REL
+        } else {
+            TRANS_NUMBERING_REL
+        };
+        self.add_doc_rel("rNum", rel, "numbering.xml", false);
+        self
+    }
+
+    fn build_with_body(mut self, body_xml: &str) -> Vec<u8> {
+        let doc_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:v="urn:schemas-microsoft-com:vml"
+  xmlns:o="urn:schemas-microsoft-com:office:office"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+  xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+  xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    {body_xml}
+  </w:body>
+</w:document>"#
+        );
+        let office_rel = if self.strict {
+            STRICT_OFFICE_REL
+        } else {
+            TRANS_OFFICE_REL
+        };
+        if !self.root_rels.iter().any(|(_, ty, _, _)| ty == office_rel) {
+            self.add_root_rel("rId1", office_rel, "word/document.xml");
+        }
+        self.add_entry("word/document.xml", doc_xml.into_bytes());
+
+        let content_types = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="emf" ContentType="image/x-emf"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+        self.add_entry("[Content_Types].xml", content_types.as_bytes().to_vec());
+        self.add_entry("_rels/.rels", render_rels(&self.root_rels).into_bytes());
+        if !self.doc_rels.is_empty() {
+            self.add_entry(
+                "word/_rels/document.xml.rels",
+                render_rels(&self.doc_rels).into_bytes(),
+            );
+        }
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default();
+            for (name, data) in self.entries {
+                zw.start_file(name, opts).expect("start_file");
+                zw.write_all(&data).expect("write");
+            }
+            zw.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+}
+
+fn render_rels(rels: &[(String, String, String, bool)]) -> String {
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    for (id, ty, target, external) in rels {
+        if *external {
+            xml.push_str(&format!(
+                r#"<Relationship Id="{id}" Type="{ty}" Target="{target}" TargetMode="External"/>"#
+            ));
+        } else {
+            xml.push_str(&format!(
+                r#"<Relationship Id="{id}" Type="{ty}" Target="{target}"/>"#
+            ));
+        }
+    }
+    xml.push_str("</Relationships>");
+    xml
+}
+
+fn standard_styles_xml() -> &'static str {
+    r#"
+    <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+      <w:name w:val="Normal"/>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Heading1">
+      <w:name w:val="heading 1"/>
+      <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Heading2">
+      <w:name w:val="heading 2"/>
+      <w:pPr><w:outlineLvl w:val="1"/></w:pPr>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Heading3">
+      <w:name w:val="heading 3"/>
+      <w:pPr><w:outlineLvl w:val="2"/></w:pPr>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Heading4">
+      <w:name w:val="heading 4"/>
+      <w:pPr><w:outlineLvl w:val="3"/></w:pPr>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="BoldPara">
+      <w:name w:val="BoldPara"/>
+      <w:rPr><w:b/></w:rPr>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Quote">
+      <w:name w:val="Quote"/>
+    </w:style>
+    <w:style w:type="paragraph" w:styleId="Caption">
+      <w:name w:val="caption"/>
+    </w:style>
+    "#
+}
+
+fn collect_plain(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for i in inlines {
+        match i {
+            Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => out.push_str(t),
+            Inline::Emphasis(c) | Inline::Strong(c) => out.push_str(&collect_plain(c)),
+            Inline::Ruby { base, annotation } => {
+                out.push_str(base);
+                out.push('(');
+                out.push_str(annotation);
+                out.push(')');
+            }
+            Inline::Footnote(c) => {
+                out.push('[');
+                out.push_str(&collect_plain(c));
+                out.push(']');
+            }
+            Inline::LineBreak => out.push('\n'),
+        }
+    }
+    out
+}
+
+#[test]
+fn golden_1_word_standard_formatting_notes_images_rtl_and_alignment() {
+    let mut b = DocxBuilder::new();
+    b.set_core_props(
+        Some("The Standard Novel"),
+        Some("Jane Author"),
+        Some("en-US"),
+    );
+    b.set_styles(standard_styles_xml());
+    b.add_entry("word/media/plate1.png", tiny_png());
+    b.add_doc_rel("rImg1", TRANS_IMAGE_REL, "media/plate1.png", false);
+    b.add_doc_rel(
+        "rExt1",
+        TRANS_HYPERLINK_REL,
+        "https://example.org/ref",
+        true,
+    );
+
+    // Footnotes + endnotes with Word separator entries (-1 and 0) that must be ignored.
+    let footnotes_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:id="1">
+    <w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>First footnote body.</w:t></w:r></w:p>
+  </w:footnote>
+</w:footnotes>"#;
+    b.add_entry("word/footnotes.xml", footnotes_xml.as_bytes().to_vec());
+    b.add_doc_rel("rFn", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+
+    let endnotes_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:endnote>
+  <w:endnote w:id="2">
+    <w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>Endnote citation.</w:t></w:r></w:p>
+  </w:endnote>
+</w:endnotes>"#;
+    b.add_entry("word/endnotes.xml", endnotes_xml.as_bytes().to_vec());
+    b.add_doc_rel("rEn", TRANS_ENDNOTES_REL, "endnotes.xml", false);
+
+    let body = r#"
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+
+    <!-- Drop cap frame merged onto next prose paragraph -->
+    <w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3"/></w:pPr><w:r><w:t>I</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="left"/></w:pPr>
+      <w:r><w:t>n the </w:t></w:r>
+      <w:r><w:t>beginning</w:t></w:r>
+      <w:r><w:t xml:space="preserve">, </w:t></w:r>
+      <w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN_SECRET</w:t></w:r>
+      <w:r><w:rPr><w:webHidden/></w:rPr><w:t>visible print</w:t></w:r>
+      <w:r><w:t xml:space="preserve"> </w:t></w:r>
+      <w:r><w:rPr><w:caps/></w:rPr><w:t>loud</w:t></w:r>
+      <w:r><w:t xml:space="preserve"> </w:t></w:r>
+      <w:r><w:rPr><w:strike/></w:rPr><w:t>crossed</w:t></w:r>
+      <w:r><w:t xml:space="preserve"> co</w:t><w:noBreakHyphen/><w:t>op</w:t><w:softHyphen/><w:t>erate</w:t></w:r>
+      <w:r><w:sym w:font="Symbol" w:char="F061"/></w:r>
+      <w:r><w:footnoteReference w:id="1"/></w:r>
+      <w:r><w:endnoteReference w:id="2"/></w:r>
+    </w:p>
+
+    <!-- Toggle negation: BoldPara sets bold, direct w:b w:val="0" cancels it -->
+    <w:p><w:pPr><w:pStyle w:val="BoldPara"/><w:jc w:val="left"/></w:pPr>
+      <w:r><w:t>Bold part </w:t></w:r>
+      <w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>plain part</w:t></w:r>
+    </w:p>
+
+    <!-- Centered epigraph (must keep Center while dominant left-aligned prose resets to Default) -->
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:i/></w:rPr><w:t>An epigraph.</w:t></w:r></w:p>
+
+    <!-- Extra left-aligned prose so left is dominant, plus firstLine indent NOT treated as blockquote -->
+    <w:p><w:pPr><w:jc w:val="left"/><w:ind w:firstLine="720"/></w:pPr><w:r><w:t>Normal indented prose paragraph.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Another normal left-aligned paragraph.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Third left-aligned paragraph.</w:t></w:r></w:p>
+
+    <!-- Quote style + conservative left/right indent blockquote -->
+    <w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>Styled quote.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:ind w:left="720" w:right="720"/></w:pPr><w:r><w:t>Indented quote.</w:t></w:r></w:p>
+
+    <!-- Transparent wrappers: SDT + external hyperlink + internal bookmark hyperlink -->
+    <w:sdt><w:sdtContent>
+      <w:p><w:pPr><w:jc w:val="left"/></w:pPr>
+        <w:hyperlink r:id="rExt1"><w:r><w:t>External link</w:t></w:r></w:hyperlink>
+        <w:r><w:t xml:space="preserve"> and </w:t></w:r>
+        <w:hyperlink w:anchor="sec1"><w:r><w:t>internal jump</w:t></w:r></w:hyperlink>
+      </w:p>
+    </w:sdtContent></w:sdt>
+
+    <!-- Inline image + Caption attachment -->
+    <w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Plate" descr="Mountain Plate"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rImg1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Figure 1: The Mountain.</w:t></w:r></w:p>
+
+    <!-- Nested subheadings H2, H3, H4 inside Chapter One -->
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Section A</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading3"/></w:pPr><w:r><w:t>Subsection A.1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading4"/></w:pPr><w:r><w:t>Sub-subsection A.1.1</w:t></w:r></w:p>
+
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Closing words &amp; entities &#x2019;ok.</w:t></w:r></w:p>
+    "#;
+
+    let bytes = b.build_with_body(body);
+    let importer = DocxImporter;
+    assert!(importer.can_import("novel.docx", &bytes));
+    let work = importer.import(&bytes).expect("import standard docx");
+
+    assert_eq!(work.source_format, Some(SourceFormat::Docx));
+    assert_eq!(work.metadata.title, "The Standard Novel");
+    assert_eq!(work.metadata.authors, vec!["Jane Author".to_string()]);
+    assert_eq!(work.metadata.language.as_deref(), Some("en-US"));
+    assert_eq!(work.tree.len(), 2);
+    assert_eq!(work.tree[0].title, "Chapter One");
+    assert_eq!(work.tree[1].title, "Chapter Two");
+
+    let ch1 = &work.tree[0];
+    // First block has merged drop cap, visible print (webHidden), NO vanish text, ALL CAPS,
+    // strikethrough, non-breaking + soft hyphen, Symbol alpha (α), footnote + endnote!
+    let first_text = match &ch1.blocks[0] {
+        Block::Paragraph { content, align } => {
+            assert_eq!(*align, None, "dominant left alignment suppressed");
+            assert!(
+                content
+                    .iter()
+                    .filter(|i| matches!(i, Inline::Footnote(_)))
+                    .count()
+                    == 2,
+                "expected both footnote and endnote in {content:?}"
+            );
+            collect_plain(content)
+        }
+        other => panic!("expected paragraph, got {other:?}"),
+    };
+    assert!(
+        first_text.starts_with("In the beginning"),
+        "got {first_text:?}"
+    );
+    assert!(!first_text.contains("HIDDEN_SECRET"));
+    assert!(first_text.contains("visible print"));
+    assert!(first_text.contains("loud"));
+    assert!(first_text.contains("crossed"));
+    assert!(first_text.contains("co\u{2011}operate"));
+    assert!(
+        first_text.contains('α'),
+        "Symbol F061 should map to α: {first_text:?}"
+    );
+    assert!(first_text.contains("[First footnote body.]"));
+    assert!(first_text.contains("[Endnote citation.]"));
+
+    // Toggle negation: BoldPara + w:b="0" produces [Strong("Bold part "), Text("plain part")]
+    match &ch1.blocks[1] {
+        Block::Paragraph { content, .. } => {
+            assert!(matches!(content.first(), Some(Inline::Strong(_))));
+            assert!(matches!(content.last(), Some(Inline::Text(t)) if t == "plain part"));
+        }
+        other => panic!("expected toggle-negation paragraph, got {other:?}"),
+    }
+
+    // Centered epigraph preserves Center alignment.
+    assert!(
+        ch1.blocks.iter().any(|blk| matches!(
+            blk,
+            Block::Paragraph {
+                align: Some(TextAlign::Center),
+                ..
+            }
+        )),
+        "centered epigraph must retain TextAlign::Center"
+    );
+
+    // Blockquotes: both styled Quote and conservative left+right indent coalesce into a
+    // 2-paragraph Block::BlockQuote, while firstLine indent stays a normal Paragraph.
+    let quotes: Vec<&Vec<Block>> = ch1
+        .blocks
+        .iter()
+        .filter_map(|blk| match blk {
+            Block::BlockQuote(inner) => Some(inner),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quotes.len(),
+        1,
+        "adjacent quote paragraphs coalesce cleanly"
+    );
+    assert_eq!(
+        quotes[0].len(),
+        2,
+        "both Quote style and indented quote captured"
+    );
+
+    // Image + attached Caption.
+    assert_eq!(work.assets.len(), 1);
+    assert!(ch1.blocks.iter().any(|blk| matches!(
+        blk,
+        Block::Image { alt, caption: Some(cap), .. }
+            if alt == "Mountain Plate" && cap == "Figure 1: The Mountain."
+    )));
+
+    // Canonical Block::Heading levels (2, 3, 4) inside Chapter One.
+    let heading_levels: Vec<u8> = ch1
+        .blocks
+        .iter()
+        .filter_map(|blk| match blk {
+            Block::Heading { level, .. } => Some(*level),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heading_levels, vec![2, 3, 4]);
+
+    // Entities decoded properly in Chapter Two.
+    let ch2_text = match &work.tree[1].blocks[0] {
+        Block::Paragraph { content, .. } => collect_plain(content),
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(ch2_text, "Closing words & entities \u{2019}ok.");
+
+    // Diagnostics check: DropCapsFlattened, TextCasingFlattened, StrikethroughFlattened,
+    // HiddenTextOmitted, and LinksStripped == 1 (only external hyperlink, NOT internal bookmark!).
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxDropCapsFlattened { count: 1 })
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxTextCasingFlattened { count: 1 })
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxStrikethroughFlattened { count: 1 })
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxHiddenTextOmitted { count: 1 })
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxLinksStripped { count: 1 })
+    )));
+
+    // Also verify RTL via `w:sectPr/w:bidi` + `w:dir`/`w:bdo`.
+    let mut rtl_b = DocxBuilder::new();
+    rtl_b.set_styles(standard_styles_xml());
+    let rtl_bytes = rtl_b.build_with_body(
+        r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:t>الفصل الأول</w:t></w:r></w:p>
+        <w:p><w:pPr><w:bidi/></w:pPr><w:dir w:val="rtl"><w:bdo w:val="rtl"><w:r><w:t>مرحبا</w:t></w:r></w:bdo></w:dir></w:p>
+        <w:sectPr><w:bidi/></w:sectPr>
+        "#,
+    );
+    let rtl_work = importer.import(&rtl_bytes).expect("rtl docx");
+    assert_eq!(rtl_work.source_page_direction, Some(PageDirection::Rtl));
+}
+
+#[test]
+fn golden_2_word_fields_autonum_strict_ooxml_opc_rels_and_vba_macros() {
+    let mut b = DocxBuilder::strict();
+    b.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="ListBullet">
+          <w:name w:val="List Bullet"/>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="ListNumber">
+          <w:name w:val="List Number"/>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr>
+        </w:style>
+        "#,
+    );
+    b.set_numbering(
+        r#"
+        <w:abstractNum w:abstractNumId="10">
+          <w:lvl w:ilvl="0">
+            <w:start w:val="1"/>
+            <w:numFmt w:val="decimal"/>
+            <w:lvlText w:val="Chapter %1"/>
+          </w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="20">
+          <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="30">
+          <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
+        <w:num w:numId="3">
+          <w:abstractNumId w:val="30"/>
+          <w:lvlOverride w:ilvl="0">
+            <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>
+          </w:lvlOverride>
+        </w:num>
+        "#,
+    );
+    // Valid OPC target with leading slash `/word/media/pic.png` and valid `../customXml/item1.xml`.
+    b.add_entry("word/media/pic.png", tiny_png());
+    b.add_entry("customXml/item1.xml", b"<meta/>".to_vec());
+    b.add_entry("word/vbaProject.bin", b"FAKE_VBA".to_vec());
+    b.add_doc_rel("rSlashImg", STRICT_IMAGE_REL, "/word/media/pic.png", false);
+    b.add_doc_rel(
+        "rCustom",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships/customXml",
+        "../customXml/item1.xml",
+        false,
+    );
+
+    let body = r#"
+    <!-- Multi-paragraph TOC field must be completely dropped with ZERO junk TOC chapter -->
+    <w:p>
+      <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+      <w:r><w:instrText> TOC \o "1-3" </w:instrText></w:r>
+      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+      <w:r><w:t>Table of Contents Junk</w:t></w:r>
+    </w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>TOC Entry Heading</w:t></w:r></w:p>
+    <w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+
+    <!-- Auto-numbered Heading 1 with empty text -> "Chapter 1" -->
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+    <w:p>
+      <w:r><w:t>See </w:t></w:r>
+      <w:fldSimple w:instr=" REF ch2 "><w:r><w:t>Chapter 2</w:t></w:r></w:fldSimple>
+      <w:r><w:t> on page </w:t></w:r>
+      <w:fldSimple w:instr=" PAGE "><w:r><w:t>42</w:t></w:r></w:fldSimple>
+      <w:r><w:t> and visit </w:t></w:r>
+      <w:fldSimple w:instr=" HYPERLINK &quot;https://quire.example&quot; "><w:r><w:t>Quire</w:t></w:r></w:fldSimple>
+      <w:r><w:t>.</w:t></w:r>
+    </w:p>
+    <!-- Style-inherited bullet list with duplicated manual bullet stripped -->
+    <w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>• First bullet</w:t></w:r></w:p>
+    <!-- Style-inherited numbered list whose abstractNum was bullet, overridden via w:lvlOverride to decimal! -->
+    <w:p><w:pPr><w:pStyle w:val="ListNumber"/></w:pPr><w:r><w:t>Ordered via override</w:t></w:r></w:p>
+    <w:p><w:r><w:drawing><wp:inline><wp:docPr id="2" name="StrictPic"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rSlashImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+
+    <!-- Auto-numbered Heading 1 with text -> "Chapter 2: Dawn" -->
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Dawn</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Second chapter body.</w:t></w:r></w:p>
+    "#;
+
+    let bytes = b.build_with_body(body);
+    let work = DocxImporter.import(&bytes).expect("import strict docx");
+
+    assert_eq!(work.tree.len(), 2, "TOC must NOT create a junk chapter");
+    assert_eq!(work.tree[0].title, "Chapter 1");
+    assert_eq!(work.tree[1].title, "Chapter 2 Dawn");
+
+    // Check flattened REF & HYPERLINK visible text and omitted PAGE ("42" dropped).
+    let p_text = match &work.tree[0].blocks[0] {
+        Block::Paragraph { content, .. } => collect_plain(content),
+        other => panic!("unexpected {other:?}"),
+    };
+    assert!(
+        p_text.contains("Chapter 2"),
+        "REF text preserved: {p_text:?}"
+    );
+    assert!(
+        p_text.contains("Quire"),
+        "HYPERLINK text preserved: {p_text:?}"
+    );
+    assert!(!p_text.contains("42"), "PAGE field dropped: {p_text:?}");
+
+    // Check unordered bullet list (stripped "• ") and ordered list (from w:lvlOverride).
+    assert!(work.tree[0].blocks.iter().any(|blk| matches!(
+        blk,
+        Block::List { ordered: false, items } if collect_plain(&items[0]) == "First bullet"
+    )));
+    assert!(work.tree[0].blocks.iter().any(|blk| matches!(
+        blk,
+        Block::List { ordered: true, items } if collect_plain(&items[0]) == "Ordered via override"
+    )));
+    // Leading-slash `/word/media/pic.png` resolved cleanly under Strict OOXML!
+    assert_eq!(work.assets.len(), 1);
+
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxFieldsOmitted { count }) if count >= 2
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxFieldsFlattened { count: 1 })
+    )));
+    assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxLinksStripped { count: 1 })
+    )));
+    assert!(
+        work.structured_import_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::DocxMacrosIgnored)))
+    );
+}
+
+#[test]
+fn golden_3_google_docs_libreoffice_prose_guard_alt_content_tables_and_diagnostics() {
+    // 3A. Clean two-tier Parts (H1) + Chapters (H2) with localized style inheriting outlineLvl.
+    let mut parts_b = DocxBuilder::new();
+    parts_b.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="BaseH1">
+          <w:name w:val="BaseH1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Ueberschrift1">
+          <w:name w:val="Überschrift 1"/><w:basedOn w:val="BaseH1"/>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Ueberschrift2">
+          <w:name w:val="Überschrift 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr>
+        </w:style>
+        "#,
+    );
+    let parts_bytes = parts_b.build_with_body(
+        r#"
+        <w:p><w:pPr><w:pStyle w:val="Ueberschrift1"/></w:pPr><w:r><w:t>Teil I</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Ueberschrift2"/></w:pPr><w:r><w:t>Kapitel 1</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Eins.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Ueberschrift1"/></w:pPr><w:r><w:t>Teil II</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Ueberschrift2"/></w:pPr><w:r><w:t>Kapitel 2</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Zwei.</w:t></w:r></w:p>
+        "#,
+    );
+    let parts_work = DocxImporter.import(&parts_bytes).expect("parts docx");
+    assert_eq!(parts_work.tree.len(), 2);
+    assert_eq!(parts_work.tree[0].kind, NodeKind::Part);
+    assert_eq!(parts_work.tree[0].children[0].kind, NodeKind::Chapter);
+    assert!(
+        parts_work
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::ImportStructureSummary {
+                    split_rule: ImportSplitRule::DocxPartsAndChapters,
+                    ..
+                })
+            ))
+    );
+
+    // 3B. Prose guard: H1 WITH direct prose AND H2 subheadings must NOT shatter into Parts!
+    let mut flat_b = DocxBuilder::new();
+    flat_b.set_styles(standard_styles_xml());
+    let flat_bytes = flat_b.build_with_body(
+        r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Intro prose directly under H1.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Scene A</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Scene A body.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Scene B</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Scene B body.</w:t></w:r></w:p>
+        "#,
+    );
+    let flat_work = DocxImporter
+        .import(&flat_bytes)
+        .expect("prose-guarded flat docx");
+    assert_eq!(flat_work.tree.len(), 2);
+    assert_eq!(flat_work.tree[0].kind, NodeKind::Chapter);
+    assert_eq!(flat_work.tree[1].kind, NodeKind::Chapter);
+    assert!(
+        flat_work.tree[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Heading { level: 2, .. }))
+    );
+
+    // 3C. Zero-heading `.docx` (with bold/large/centered fake heading -> ZERO Invisible Magic DA-09!).
+    let mut no_h_b = DocxBuilder::new();
+    no_h_b.set_styles(standard_styles_xml());
+    let no_h_bytes = no_h_b.build_with_body(
+        r#"
+        <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>Chapter 1</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Plain body text without heading styles.</w:t></w:r></w:p>
+        "#,
+    );
+    let no_h_work = DocxImporter.import(&no_h_bytes).expect("no-headings docx");
+    assert_eq!(no_h_work.tree.len(), 1);
+    assert!(
+        no_h_work
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::ImportNoHeadingsSingleChapter {
+                    format: SourceFormat::Docx
+                })
+            ))
+    );
+
+    // 3D. Full construct & diagnostic matrix: AlternateContent dedupe, floating anchor, nested list,
+    // wide/merged/nested tables, scene breaks (pBdr + o:hr + text), ruby, track changes (OD-2),
+    // textbox dropped (OD-3), shapes, charts, equations, comments, headers/footers, EMF media.
+    let mut rich = DocxBuilder::new();
+    rich.set_styles(standard_styles_xml());
+    rich.set_numbering(
+        r#"
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>
+          <w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="◦"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="5"><w:abstractNumId w:val="1"/></w:num>
+        "#,
+    );
+    rich.add_entry("word/media/img.png", tiny_png());
+    rich.add_entry("word/media/vec.emf", b"EMF_BYTES".to_vec());
+    rich.add_entry(
+        "word/comments.xml",
+        br#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0"><w:p><w:r><w:t>Nice line</w:t></w:r></w:p></w:comment></w:comments>"#.to_vec(),
+    );
+    rich.add_entry(
+        "word/header1.xml",
+        br#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Running Header</w:t></w:r></w:p></w:hdr>"#.to_vec(),
+    );
+    rich.add_entry(
+        "word/footer1.xml",
+        br#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Page 1</w:t></w:r></w:p></w:ftr>"#.to_vec(),
+    );
+    rich.add_doc_rel("rImg", TRANS_IMAGE_REL, "media/img.png", false);
+    rich.add_doc_rel("rEmf", TRANS_IMAGE_REL, "media/vec.emf", false);
+    rich.add_doc_rel("rCom", TRANS_COMMENTS_REL, "comments.xml", false);
+    rich.add_doc_rel("rHdr", TRANS_HEADER_REL, "header1.xml", false);
+    rich.add_doc_rel("rFtr", TRANS_FOOTER_REL, "footer1.xml", false);
+
+    // Build a 66-column table row to verify MAX_TABLE_COLUMNS = 64 cap + DocxWideTableTruncated.
+    let mut wide_cells = String::new();
+    for i in 0..66 {
+        wide_cells.push_str(&format!(
+            "<w:tc><w:p><w:r><w:t>c{i}</w:t></w:r></w:p></w:tc>"
+        ));
+    }
+
+    let body = format!(
+        r#"
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Everything</w:t></w:r></w:p>
+
+    <!-- mc:AlternateContent with Choice drawing + Fallback VML imagedata -> ONLY 1 image emitted -->
+    <w:p><w:r><mc:AlternateContent>
+      <mc:Choice Requires="wps"><w:drawing><wp:anchor><wp:docPr id="1" name="Float" descr="Floating"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>
+      <mc:Fallback><w:pict><v:shape><v:imagedata r:id="rImg"/></v:shape></w:pict></mc:Fallback>
+    </mc:AlternateContent></w:r></w:p>
+
+    <!-- Unsupported EMF media -->
+    <w:p><w:r><w:drawing><wp:inline><wp:docPr id="2" name="Emf"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rEmf"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+
+    <!-- Textbox dropped (OD-3), vector shape omitted, chart omitted -->
+    <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Callout box</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><c:chart/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+
+    <!-- Track changes (OD-2), Ruby, Equation -->
+    <w:p>
+      <w:ins w:id="1"><w:r><w:t>Added </w:t></w:r></w:ins>
+      <w:del w:id="2"><w:r><w:delText>Removed </w:delText></w:r></w:del>
+      <w:moveTo w:id="3"><w:r><w:t>Moved </w:t></w:r></w:moveTo>
+      <w:moveFrom w:id="4"><w:r><w:t>OldLoc </w:t></w:r></w:moveFrom>
+      <w:r><w:ruby><w:rt><w:r><w:t>かんじ</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r>
+      <m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath>
+    </w:p>
+
+    <!-- Nested list -->
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>Top</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="5"/></w:numPr></w:pPr><w:r><w:t>Nested</w:t></w:r></w:p>
+
+    <!-- Scene breaks: pBdr, o:hr="t", and text "* * *" -->
+    <w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6"/></w:pBdr></w:pPr></w:p>
+    <w:p><w:r><w:pict><v:rect o:hr="t"/></w:pict></w:r></w:p>
+    <w:p><w:r><w:t>* * *</w:t></w:r></w:p>
+
+    <!-- Table with merge + nested table -->
+    <w:tbl>
+      <w:tr><w:trPr><w:tblHeader/></w:trPr>
+        <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Cell 1</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc>
+        <w:tc><w:p><w:r><w:t>Cell 2</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+
+    <!-- Wide 66-column table truncated to 64 -->
+    <w:tbl><w:tr>{wide_cells}</w:tr></w:tbl>
+    "#
+    );
+
+    let rich_work = DocxImporter
+        .import(&rich.build_with_body(&body))
+        .expect("import rich docx");
+
+    let blocks = &rich_work.tree[0].blocks;
+    // AlternateContent emitted ONLY 1 image (not 2!).
+    let image_count = blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Image { .. }))
+        .count();
+    assert_eq!(
+        image_count, 1,
+        "mc:AlternateContent must not duplicate image"
+    );
+
+    // Track changes + ruby + equation paragraph.
+    let tc_para = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph { content, .. } if collect_plain(content).contains("Added") => {
+                Some(collect_plain(content))
+            }
+            _ => None,
+        })
+        .expect("track changes paragraph");
+    assert!(tc_para.contains("Added"));
+    assert!(tc_para.contains("Moved"));
+    assert!(!tc_para.contains("Removed"));
+    assert!(!tc_para.contains("OldLoc"));
+    assert!(tc_para.contains("漢字(かんじ)"));
+    assert!(tc_para.contains("E=mc^2"));
+    assert!(!tc_para.contains("Callout box"));
+
+    // 3 scene breaks (pBdr, o:hr, * * *).
+    let sb_count = blocks
+        .iter()
+        .filter(|b| matches!(b, Block::SceneBreak))
+        .count();
+    assert_eq!(sb_count, 3);
+
+    // Wide table truncated to 64 columns.
+    let wide_table = blocks
+        .iter()
+        .rev()
+        .find_map(|b| match b {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .expect("wide table");
+    assert_eq!(wide_table[0].len(), 64);
+
+    // Verify all expected diagnostics fired.
+    let details: Vec<&WarningDetail> = rich_work
+        .structured_import_warnings
+        .iter()
+        .filter_map(|w| w.detail.as_ref())
+        .collect();
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxFloatingImagesInlined { count: 1 }))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxUnsupportedMedia { count: 1, .. }))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxTextBoxesDropped { count: 1 }))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxShapesOmitted { count } if *count >= 2))
+    );
+    assert!(details.iter().any(|d| matches!(
+        d,
+        WarningDetail::DocxTrackChangesResolved {
+            insertions: 2,
+            deletions: 2
+        }
+    )));
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxEquationsFlattened { count: 1 }))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxNestedListsFlattened { count: 1 }))
+    );
+    assert!(
+        details.iter().any(
+            |d| matches!(d, WarningDetail::DocxComplexTablesSimplified { count } if *count >= 2)
+        )
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxCommentsOmitted { count: 1 }))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|d| matches!(d, WarningDetail::DocxHeadersFootersOmitted { count: 2 }))
+    );
+}
+
+#[test]
+fn golden_4_adversarial_docx_security_and_sniff_rejections() {
+    // 4A. OPC `.rels` path traversal (`../../etc/passwd`) rejected cleanly.
+    let mut trav = DocxBuilder::new();
+    trav.add_doc_rel("rEvil", TRANS_STYLES_REL, "../../etc/passwd", false);
+    let trav_bytes = trav.build_with_body("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>");
+    let err = DocxImporter.import(&trav_bytes).unwrap_err();
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("escape")
+            || err.to_string().to_ascii_lowercase().contains("path")
+            || err.to_string().to_ascii_lowercase().contains("invalid"),
+        "expected path traversal rejection, got {err}"
+    );
+
+    // 4B. External `TargetMode="External"` image SSRF probe -> never fetched, emits ImportRemoteImageOmitted.
+    let mut ssrf = DocxBuilder::new();
+    ssrf.add_doc_rel(
+        "rSsrf",
+        TRANS_IMAGE_REL,
+        "http://127.0.0.1:9999/secret.png",
+        true,
+    );
+    let ssrf_bytes = ssrf.build_with_body(
+        r#"<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:link="rSsrf"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+        <w:p><w:r><w:t>Safe prose.</w:t></w:r></w:p>"#,
+    );
+    let ssrf_work = DocxImporter
+        .import(&ssrf_bytes)
+        .expect("ssrf docx imports safely");
+    assert!(ssrf_work.assets.is_empty());
+    assert!(
+        ssrf_work
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::ImportRemoteImageOmitted { .. })
+            ))
+    );
+
+    // 4C. Circular `w:basedOn` (A -> B -> A) terminates cleanly without hang or panic.
+    let mut cyc = DocxBuilder::new();
+    cyc.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="StyleA"><w:basedOn w:val="StyleB"/></w:style>
+        <w:style w:type="paragraph" w:styleId="StyleB"><w:basedOn w:val="StyleA"/></w:style>
+        "#,
+    );
+    let cyc_bytes = cyc.build_with_body(
+        r#"<w:p><w:pPr><w:pStyle w:val="StyleA"/></w:pPr><w:r><w:t>Cycle safe.</w:t></w:r></w:p>"#,
+    );
+    let cyc_work = DocxImporter.import(&cyc_bytes).expect("cycle terminates");
+    assert_eq!(cyc_work.tree.len(), 1);
+
+    // 4D. Deep XML nesting (> 256) rejected cleanly.
+    let mut nested = String::new();
+    for _ in 0..300 {
+        nested.push_str("<w:sdt><w:sdtContent>");
+    }
+    nested.push_str("<w:p><w:r><w:t>Deep</w:t></w:r></w:p>");
+    for _ in 0..300 {
+        nested.push_str("</w:sdtContent></w:sdt>");
+    }
+    let deep_bytes = DocxBuilder::new().build_with_body(&nested);
+    assert!(
+        DocxImporter.import(&deep_bytes).is_err(),
+        "depth 300 must fail"
+    );
+
+    // 4E. Zip bomb (highly compressed > 64 MiB word/document.xml) rejected by ZipBudget.
+    let chunk = "A".repeat(65_536);
+    let mut bomb_body = String::with_capacity(65 * 1024 * 1024 + 64);
+    bomb_body.push_str("<w:p><w:r><w:t>");
+    for _ in 0..1040 {
+        bomb_body.push_str(&chunk);
+    }
+    bomb_body.push_str("</w:t></w:r></w:p>");
+    let bomb_bytes = DocxBuilder::new().build_with_body(&bomb_body);
+    assert!(
+        bomb_bytes.len() < 512 * 1024,
+        "zip bomb should compress small"
+    );
+    assert!(
+        DocxImporter.import(&bomb_bytes).is_err(),
+        "oversized document.xml must fail"
+    );
+
+    // 4E-bis. Synthetic 1M-entry ZIP64 EOCD bomb rejected pre-decompression.
+    let mut eocd_bomb = Vec::new();
+    // Minimal PK local header + ZIP64 EOCD claiming 1,000,000 entries + EOCD locator + EOCD.
+    eocd_bomb.extend_from_slice(b"PK\x03\x04");
+    eocd_bomb.extend_from_slice(&[0u8; 26]);
+    let z64_offset = eocd_bomb.len() as u64;
+    eocd_bomb.extend_from_slice(&0x0606_4b50u32.to_le_bytes()); // ZIP64 EOCD sig
+    eocd_bomb.extend_from_slice(&44u64.to_le_bytes()); // size of remaining record
+    eocd_bomb.extend_from_slice(&45u16.to_le_bytes()); // version made by
+    eocd_bomb.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    eocd_bomb.extend_from_slice(&0u32.to_le_bytes()); // disk number
+    eocd_bomb.extend_from_slice(&0u32.to_le_bytes()); // disk with cd
+    eocd_bomb.extend_from_slice(&1_000_000u64.to_le_bytes()); // entries on disk
+    eocd_bomb.extend_from_slice(&1_000_000u64.to_le_bytes()); // total entries
+    eocd_bomb.extend_from_slice(&0u64.to_le_bytes()); // cd size
+    eocd_bomb.extend_from_slice(&0u64.to_le_bytes()); // cd offset
+    eocd_bomb.extend_from_slice(&0x0706_4b50u32.to_le_bytes()); // ZIP64 EOCD locator
+    eocd_bomb.extend_from_slice(&0u32.to_le_bytes()); // disk
+    eocd_bomb.extend_from_slice(&z64_offset.to_le_bytes()); // z64 offset
+    eocd_bomb.extend_from_slice(&1u32.to_le_bytes()); // total disks
+    eocd_bomb.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // EOCD sig
+    eocd_bomb.extend_from_slice(&0u16.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0u16.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    eocd_bomb.extend_from_slice(&0u16.to_le_bytes());
+    assert!(
+        DocxImporter.import(&eocd_bomb).is_err(),
+        "1M-entry EOCD bomb must fail"
+    );
+
+    // 4F. Registry sniff rejections: `.docm`, legacy OLE2 `.doc` renamed `.docx`, `.odt`, `.xlsx`, `.pptx`.
+    let mut registry = ImporterRegistry::new();
+    registry.register(DocxImporter);
+    registry = registry.with_builtin_text_importers();
+
+    let ole2 = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1legacy doc payload";
+    assert!(registry.sniff(Some("old.docx"), ole2).is_err());
+
+    let valid_docx = DocxBuilder::new().build_with_body("<w:p><w:r><w:t>Hi</w:t></w:r></w:p>");
+    let docm_err = match registry.sniff(Some("macro.docm"), &valid_docx) {
+        Err(e) => e,
+        Ok(_) => panic!("expected .docm rejection"),
+    };
+    assert!(
+        docm_err.user_message.contains(".docx"),
+        "got {}",
+        docm_err.user_message
+    );
+
+    // Build synthetic ODT, XLSX, PPTX zips and confirm rejection.
+    for (fname, entry_name, entry_body) in [
+        (
+            "book.odt",
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text".as_slice(),
+        ),
+        ("sheet.xlsx", "xl/workbook.xml", b"<workbook/>".as_slice()),
+        (
+            "deck.pptx",
+            "ppt/presentation.xml",
+            b"<presentation/>".as_slice(),
+        ),
+    ] {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            zw.start_file(entry_name, SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(entry_body).unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_bytes = cursor.into_inner();
+        assert!(!DocxImporter.can_import(fname, &zip_bytes));
+        assert!(registry.sniff(Some(fname), &zip_bytes).is_err());
+    }
+}
+
+#[test]
+fn golden_5_quire_local_evidence_styles_depth_nesting_and_rank_fallback() {
+    // 5A. Explicit direct `outlineLvl`: `[Part I [Ch 1, Ch 2], Part II [Ch 3], Appendix A]`
+    // Appendix A has `QuireBackMatter` at depth 0, so it MUST sit at root depth 0 (NOT inside Part II!).
+    let mut b = DocxBuilder::new();
+    b.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="QuireFrontMatter"><w:name w:val="QuireFrontMatter"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuirePart"><w:name w:val="QuirePart"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireBackMatter"><w:name w:val="QuireBackMatter"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireHeading2"><w:name w:val="QuireHeading2"/></w:style>
+        "#,
+    );
+    let body = r#"
+    <w:p><w:pPr><w:pStyle w:val="QuireFrontMatter"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Prologue</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Before the dawn.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuirePart"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Part I</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireChapter"/><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Chapter 1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireHeading2"/></w:pPr><w:r><w:t>Inner Heading</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Body 1.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireChapter"/><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Chapter 2</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Body 2.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuirePart"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Part II</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireChapter"/><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Chapter 3</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Body 3.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireBackMatter"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Appendix A</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Appendix text.</w:t></w:r></w:p>
+    "#;
+    let work = DocxImporter
+        .import(&b.build_with_body(body))
+        .expect("import Quire* docx");
+
+    assert_eq!(
+        work.tree.len(),
+        4,
+        "expected [FrontMatter, Part I, Part II, BackMatter] at root"
+    );
+    assert_eq!(work.tree[0].kind, NodeKind::FrontMatter);
+    assert_eq!(work.tree[0].title, "Prologue");
+    assert_eq!(work.tree[1].kind, NodeKind::Part);
+    assert_eq!(work.tree[1].children.len(), 2);
+    assert!(
+        work.tree[1].children[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Heading { level: 2, .. }))
+    );
+    assert_eq!(work.tree[2].kind, NodeKind::Part);
+    assert_eq!(work.tree[2].children.len(), 1);
+    assert_eq!(work.tree[3].kind, NodeKind::BackMatter);
+    assert_eq!(work.tree[3].title, "Appendix A");
+
+    // 5B. Rank fallback when Word strips direct `w:outlineLvl` on Quire* styles:
+    // RFC rank order: Book(0) > Volume(1) > Part(2) > leaf(3).
+    let mut fb = DocxBuilder::new();
+    fb.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="QuireBook"><w:name w:val="QuireBook"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireVolume"><w:name w:val="QuireVolume"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuirePart"><w:name w:val="QuirePart"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/></w:style>
+        "#,
+    );
+    let fb_body = r#"
+    <w:p><w:pPr><w:pStyle w:val="QuireBook"/></w:pPr><w:r><w:t>Book 1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireVolume"/></w:pPr><w:r><w:t>Vol 1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuirePart"/></w:pPr><w:r><w:t>Part 1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireChapter"/></w:pPr><w:r><w:t>Ch 1</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Deep text.</w:t></w:r></w:p>
+    "#;
+    let fb_work = DocxImporter
+        .import(&fb.build_with_body(fb_body))
+        .expect("rank fallback docx");
+    assert_eq!(fb_work.tree.len(), 1);
+    assert_eq!(fb_work.tree[0].kind, NodeKind::Book);
+    assert_eq!(fb_work.tree[0].children[0].kind, NodeKind::Volume);
+    assert_eq!(fb_work.tree[0].children[0].children[0].kind, NodeKind::Part);
+    assert_eq!(
+        fb_work.tree[0].children[0].children[0].children[0].kind,
+        NodeKind::Chapter
+    );
+}
+
+#[test]
+fn w4d_01_footnote_reference_memory_bomb_trips_budget() {
+    // One ~128 KiB footnote referenced 600 times (~76 MiB expanded > 48 MiB MAX_IMPORT_TEXT_BYTES)
+    // must fail loudly on ImportContentBudget pre-clone rather than allocating unbounded memory.
+    let mut b = DocxBuilder::new();
+    b.set_styles(standard_styles_xml());
+    let big_note = "word ".repeat(26_000); // ~130 KiB, 26,000 words
+    let footnotes_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>{big_note}</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"#
+    );
+    b.add_entry("word/footnotes.xml", footnotes_xml.into_bytes());
+    b.add_doc_rel("rFn", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+
+    let mut body = String::from("<w:p><w:r><w:t>Start</w:t></w:r>");
+    for _ in 0..600 {
+        body.push_str(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    }
+    body.push_str("</w:p>");
+    let bytes = b.build_with_body(&body);
+    let err = DocxImporter
+        .import(&bytes)
+        .expect_err("repeated large footnote bomb must trip budget");
+    let msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        msg.contains("limit")
+            || msg.contains("budget")
+            || msg.contains("text")
+            || msg.contains("word"),
+        "expected budget limit error, got: {err}"
+    );
+}
+
+#[test]
+fn w4d_02_tracked_formatting_changes_accept_current_properties() {
+    let mut b = DocxBuilder::new();
+    b.set_styles(standard_styles_xml());
+    let body = r#"
+    <w:p>
+      <w:pPr>
+        <w:pStyle w:val="Heading1"/>
+        <w:pPrChange w:id="1" w:author="Editor" w:date="2026-01-01T00:00:00Z">
+          <w:pPr><w:pStyle w:val="Normal"/></w:pPr>
+        </w:pPrChange>
+      </w:pPr>
+      <w:r><w:t>Chapter One</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:rPr>
+          <w:b/>
+          <w:rPrChange w:id="2" w:author="Editor" w:date="2026-01-01T00:00:00Z">
+            <w:rPr><w:b w:val="0"/></w:rPr>
+          </w:rPrChange>
+        </w:rPr>
+        <w:t>Accepted bold</w:t>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:pPr>
+        <w:pStyle w:val="Heading1"/>
+        <w:pPrChange w:id="3" w:author="Editor" w:date="2026-01-01T00:00:00Z">
+          <w:pPr><w:pStyle w:val="Normal"/></w:pPr>
+        </w:pPrChange>
+      </w:pPr>
+      <w:r><w:t>Chapter Two</w:t></w:r>
+    </w:p>
+    <w:p><w:r><w:t>Second body.</w:t></w:r></w:p>
+    <w:sectPr>
+      <w:sectPrChange w:id="4" w:author="Editor" w:date="2026-01-01T00:00:00Z">
+        <w:sectPr><w:bidi/></w:sectPr>
+      </w:sectPrChange>
+    </w:sectPr>
+    "#;
+    let work = DocxImporter
+        .import(&b.build_with_body(body))
+        .expect("import docx with tracked formatting changes");
+    assert_eq!(work.tree.len(), 2, "Heading1 chapters must split cleanly");
+    assert_eq!(work.tree[0].title, "Chapter One");
+    assert_eq!(work.tree[1].title, "Chapter Two");
+    assert_eq!(
+        work.source_page_direction, None,
+        "old sectPrChange w:bidi must not flip current LTR document to RTL"
+    );
+    match &work.tree[0].blocks[0] {
+        Block::Paragraph { content, .. } => {
+            assert!(
+                matches!(content.first(), Some(Inline::Strong(_))),
+                "accepted w:b must not be overwritten by w:rPrChange w:b=0: {content:?}"
+            );
+        }
+        other => panic!("expected paragraph, got {other:?}"),
+    }
+}
+
+#[test]
+fn w4d_03_quire_part_intro_prose_stays_inside_part() {
+    let mut b = DocxBuilder::new();
+    b.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="QuirePart"><w:name w:val="QuirePart"/></w:style>
+        <w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/></w:style>
+        "#,
+    );
+    let body = r#"
+    <w:p><w:pPr><w:pStyle w:val="QuirePart"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Part I</w:t></w:r></w:p>
+    <w:p><w:r><w:t>An epigraph introducing Part I.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="QuireChapter"/><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Chapter 1</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Chapter 1 body.</w:t></w:r></w:p>
+    "#;
+    let work = DocxImporter
+        .import(&b.build_with_body(body))
+        .expect("import QuirePart with intro prose");
+    assert_eq!(
+        work.tree.len(),
+        1,
+        "Part intro prose must NOT flush to root before Part I: {:?}",
+        work.tree
+    );
+    assert_eq!(work.tree[0].kind, NodeKind::Part);
+    assert_eq!(work.tree[0].title, "Part I");
+    assert_eq!(work.tree[0].children.len(), 2);
+    assert_eq!(work.tree[0].children[0].kind, NodeKind::FrontMatter);
+    assert_eq!(work.tree[0].children[0].title, "Part I");
+    assert!(
+        work.tree[0].children[0].blocks[0]
+            .plain_text()
+            .contains("An epigraph introducing Part I.")
+    );
+    assert_eq!(work.tree[0].children[1].kind, NodeKind::Chapter);
+    assert_eq!(work.tree[0].children[1].title, "Chapter 1");
+}
+
+#[test]
+fn w4d_04_and_23_table_cell_images_preserved_and_ragged_rows_not_padded() {
+    let mut b = DocxBuilder::new();
+    b.set_styles(standard_styles_xml());
+    b.add_entry("word/media/cellpic.png", tiny_png());
+    b.add_doc_rel("rCellImg", TRANS_IMAGE_REL, "media/cellpic.png", false);
+
+    let mut wide_row = String::new();
+    for i in 0..64 {
+        wide_row.push_str(&format!(
+            "<w:tc><w:p><w:r><w:t>h{i}</w:t></w:r></w:p></w:tc>"
+        ));
+    }
+    let body = format!(
+        r#"
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Tables</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>{wide_row}</w:tr>
+      <w:tr>
+        <w:tc>
+          <w:p><w:r><w:t>Cell text</w:t></w:r></w:p>
+          <w:p><w:r><w:drawing><wp:inline><wp:docPr id="9" name="InCell" descr="Cell Photo"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rCellImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+    "#
+    );
+    let work = DocxImporter
+        .import(&b.build_with_body(&body))
+        .expect("import table with cell image and ragged row");
+    let blocks = &work.tree[0].blocks;
+    assert_eq!(work.assets.len(), 1);
+    assert_eq!(blocks.len(), 2, "expected Block::Table + Block::Image");
+    match &blocks[0] {
+        Block::Table { rows, .. } => {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].len(), 64);
+            assert_eq!(
+                rows[1].len(),
+                1,
+                "short ragged row must not be padded to 64 empty cells in memory"
+            );
+        }
+        other => panic!("expected table first, got {other:?}"),
+    }
+    match &blocks[1] {
+        Block::Image { asset_id, alt, .. } => {
+            assert_eq!(alt, "Cell Photo");
+            assert!(
+                work.assets.get(asset_id).is_some(),
+                "table cell image asset must be referenced cleanly"
+            );
+        }
+        other => panic!("expected image after table, got {other:?}"),
+    }
+}
+
+#[test]
+fn w4d_12_invisible_core_title_does_not_flip_h2_split_or_delete_differing_title() {
+    // 1. Single leading H1 + >= 2 H2 chapters must split identically on H2 whether core.xml has
+    //    dc:title or not!
+    let body_h1_h2 = r#"
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Visible Book Title</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+    <w:p><w:r><w:t>First chapter body.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Second chapter body.</w:t></w:r></w:p>
+    "#;
+    let mut b_no_core = DocxBuilder::new();
+    b_no_core.set_styles(standard_styles_xml());
+    let work_no_core = DocxImporter
+        .import(&b_no_core.build_with_body(body_h1_h2))
+        .expect("import without core title");
+
+    let mut b_with_core = DocxBuilder::new();
+    b_with_core.set_core_props(Some("Hidden Metadata Title"), None, None);
+    b_with_core.set_styles(standard_styles_xml());
+    let work_with_core = DocxImporter
+        .import(&b_with_core.build_with_body(body_h1_h2))
+        .expect("import with differing core title");
+
+    let mut b_matching_core = DocxBuilder::new();
+    b_matching_core.set_core_props(Some("  visible book title  "), None, None);
+    b_matching_core.set_styles(standard_styles_xml());
+    let work_matching_core = DocxImporter
+        .import(&b_matching_core.build_with_body(body_h1_h2))
+        .expect("import with matching core title");
+
+    // W4D-12: `core_title` alone must never flip Case A/B/C splitting; all three split on H2.
+    for work in [&work_no_core, &work_with_core, &work_matching_core] {
+        assert!(
+            work.structured_import_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::ImportStructureSummary {
+                    split_rule: ImportSplitRule::DocxH2Chapters,
+                    ..
+                })
+            )),
+            "expected DocxH2Chapters split rule, got {:?}",
+            work.structured_import_warnings
+        );
+    }
+
+    assert_eq!(work_no_core.tree.len(), 2);
+    assert_eq!(work_no_core.metadata.title, "Visible Book Title");
+    assert_eq!(work_matching_core.tree.len(), 2);
+    assert_eq!(work_matching_core.tree[0].title, "Chapter One");
+    assert_eq!(work_matching_core.tree[1].title, "Chapter Two");
+
+    // M-1: When core.xml has a DIFFERENT title, the visible leading H1 must NOT be silently
+    // deleted; it stays preserved as a visible front-matter heading ahead of the H2 chapters.
+    assert_eq!(work_with_core.metadata.title, "Hidden Metadata Title");
+    assert_eq!(work_with_core.tree.len(), 3);
+    assert_eq!(work_with_core.tree[0].kind, NodeKind::FrontMatter);
+    let fm_text: String = work_with_core.tree[0]
+        .blocks
+        .iter()
+        .map(Block::plain_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        fm_text.contains("Visible Book Title"),
+        "visible leading H1 must be preserved when core.xml title differs, got: {fm_text:?}"
+    );
+    assert_eq!(work_with_core.tree[1].title, "Chapter One");
+    assert_eq!(work_with_core.tree[2].title, "Chapter Two");
+
+    // 2. Leading Title-styled paragraph whose text differs from core.xml title must NOT be silently deleted.
+    let mut b_diff_title = DocxBuilder::new();
+    b_diff_title.set_core_props(Some("Draft Working File"), None, None);
+    b_diff_title.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>
+        <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+        "#,
+    );
+    let diff_work = DocxImporter
+        .import(&b_diff_title.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Dedication Banner</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Body text.</w:t></w:r></w:p>
+            "#,
+        ))
+        .expect("import differing Title paragraph");
+    let all_text: String = diff_work
+        .tree
+        .iter()
+        .flat_map(|n| n.blocks.iter())
+        .map(Block::plain_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_text.contains("Dedication Banner"),
+        "differing Title paragraph must be preserved, not silently deleted: {all_text:?}"
+    );
+}
+
+#[test]
+fn w4d_14_unused_broken_or_bookmark_rels_do_not_abort_import() {
+    let mut b = DocxBuilder::new();
+    b.set_styles(standard_styles_xml());
+    // Bookmark hyperlink without TargetMode="External" and unused broken relationship target.
+    b.add_doc_rel("rBookmark", TRANS_HYPERLINK_REL, "#section1", false);
+    b.add_doc_rel(
+        "rUnusedBroken",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml",
+        "../../../broken/unused.xml",
+        false,
+    );
+    let bytes = b.build_with_body("<w:p><w:r><w:t>Valid manuscript prose.</w:t></w:r></w:p>");
+    let work = DocxImporter
+        .import(&bytes)
+        .expect("unused or bookmark rels must not abort valid docx import");
+    assert_eq!(work.tree.len(), 1);
+    assert!(
+        work.tree[0].blocks[0]
+            .plain_text()
+            .contains("Valid manuscript prose.")
+    );
+}
+
+#[test]
+fn w4d_15_16_17_18_ilvl_clamp_heading_footnotes_unterminated_fields_and_prefix_boundary() {
+    // 1. W4D-15: ilvl="255" must not overflow u8 in debug or wrap to "%0".
+    let mut b15 = DocxBuilder::new();
+    b15.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="255"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        </w:style>
+        "#,
+    );
+    b15.set_numbering(
+        r#"
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="8"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val=""/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+        "#,
+    );
+    let w15 = DocxImporter
+        .import(&b15.build_with_body(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Deep</w:t></w:r></w:p>"#,
+        ))
+        .expect("ilvl=255 must clamp cleanly without overflow");
+    assert_eq!(w15.tree[0].title, "1 Deep");
+
+    // 2. W4D-16: Footnote inside Heading1 is excluded from chapter title and preserved in chapter body.
+    let mut b16 = DocxBuilder::new();
+    b16.set_styles(standard_styles_xml());
+    b16.add_entry(
+        "word/footnotes.xml",
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Source manuscript note.</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"#.to_vec(),
+    );
+    b16.add_doc_rel("rFn", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+    let w16 = DocxImporter
+        .import(&b16.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+            <w:p><w:r><w:t>Opening sentence.</w:t></w:r></w:p>
+            "#,
+        ))
+        .expect("import heading with footnote");
+    assert_eq!(
+        w16.tree[0].title, "Chapter One",
+        "footnote text must not be embedded inside chapter title"
+    );
+    assert!(
+        w16.tree[0].blocks.iter().any(|blk| matches!(
+            blk,
+            Block::Paragraph { content, .. }
+                if content.iter().any(|i| matches!(i, Inline::Footnote(_)))
+        )),
+        "heading footnote must be preserved in chapter blocks: {:?}",
+        w16.tree[0].blocks
+    );
+
+    // 3. W4D-17: Unterminated complex field (e.g. begin whose end was inside w:del) emits DocxFieldsOmitted.
+    let mut b17 = DocxBuilder::new();
+    b17.set_styles(standard_styles_xml());
+    let w17 = DocxImporter
+        .import(&b17.build_with_body(
+            r#"
+            <w:p><w:r><w:t>Visible opening.</w:t></w:r></w:p>
+            <w:p>
+              <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+              <w:r><w:instrText> HYPERLINK "https://example.com" </w:instrText></w:r>
+              <w:del w:id="1"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del>
+            </w:p>
+            <w:p><w:r><w:t>Suppressed tail.</w:t></w:r></w:p>
+            "#,
+        ))
+        .expect("import docx with unterminated field");
+    assert!(
+        w17.structured_import_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::DocxFieldsOmitted { count }) if count >= 1
+        )),
+        "unterminated suppressing field must emit DocxFieldsOmitted: {:?}",
+        w17.structured_import_warnings
+    );
+
+    // 4. W4D-18: Word/separator boundary on auto-numbering prefix so "1984" (prefix "1") and
+    //    "I Am Legend" (prefix "I") keep their full text + auto-number prefix, while "I. Dawn"
+    //    does not duplicate.
+    let mut b18 = DocxBuilder::new();
+    b18.set_styles(
+        r#"
+        <w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="RomanH1">
+          <w:name w:val="RomanH1"/>
+          <w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>
+        </w:style>
+        "#,
+    );
+    b18.set_numbering(
+        r#"
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl>
+        </w:abstractNum>
+        <w:abstractNum w:abstractNumId="2">
+          <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1"/></w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+        "#,
+    );
+    let w18 = DocxImporter
+        .import(&b18.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1984</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Body 1.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="RomanH1"/></w:pPr><w:r><w:t>I Am Legend</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Body 2.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="RomanH1"/></w:pPr><w:r><w:t>II. Already Prefixed</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Body 3.</w:t></w:r></w:p>
+            "#,
+        ))
+        .expect("import auto-numbered boundary headings");
+    assert_eq!(w18.tree[0].title, "1 1984");
+    assert_eq!(w18.tree[1].title, "I I Am Legend");
+    assert_eq!(w18.tree[2].title, "II. Already Prefixed");
+}
+
+#[test]
+fn h1_one_mib_lvl_text_and_ten_thousand_list_paragraphs_stay_fast_and_capped() {
+    let huge_lvl_text = format!("{}%1.", "A".repeat(1024 * 1024));
+    let huge_style_name = "S".repeat(64 * 1024);
+    let huge_lang = "en-US-".to_string() + &"x".repeat(4096);
+
+    let mut b = DocxBuilder::new();
+    b.set_styles(&format!(
+        r#"
+        <w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:outlineLvl w:val="0"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="ListItem">
+          <w:name w:val="{huge_style_name}"/>
+          <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+          <w:rPr><w:lang w:val="{huge_lang}"/></w:rPr>
+        </w:style>
+        "#
+    ));
+    b.set_numbering(&format!(
+        r#"
+        <w:abstractNum w:abstractNumId="1">
+          <w:lvl w:ilvl="0">
+            <w:start w:val="1"/>
+            <w:numFmt w:val="decimal"/>
+            <w:lvlText w:val="{huge_lvl_text}"/>
+          </w:lvl>
+        </w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+        "#
+    ));
+
+    let mut body = String::with_capacity(10_000 * 80 + 256);
+    body.push_str(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start</w:t></w:r></w:p>"#,
+    );
+    for i in 0..10_000 {
+        body.push_str(r#"<w:p><w:pPr><w:pStyle w:val="ListItem"/></w:pPr><w:r><w:t>Item "#);
+        body.push_str(&i.to_string());
+        body.push_str(r#"</w:t></w:r></w:p>"#);
+    }
+    let bytes = b.build_with_body(&body);
+
+    let started = std::time::Instant::now();
+    let work = DocxImporter
+        .import(&bytes)
+        .expect("1 MiB lvlText + 10,000 list items must import fast and cleanly");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed.as_secs() < 10,
+        "1 MiB lvlText + 10,000 list items took too long: {elapsed:?}"
+    );
+    assert_eq!(work.tree.len(), 1);
+    assert!(
+        work.tree[0].title.len() <= 300,
+        "heading prefix from 1 MiB lvlText must be capped, got len={}",
+        work.tree[0].title.len()
+    );
+    match &work.tree[0].blocks[0] {
+        Block::List { ordered, items } => {
+            assert!(*ordered);
+            assert_eq!(items.len(), 10_000);
+        }
+        other => panic!("expected ordered list of 10,000 items, got {other:?}"),
+    }
+}
+
+#[test]
+fn low_hardening_unresolved_notes_unterminated_drop_field_image_tables_and_bad_image_rel() {
+    // 1. L-5 (unresolved footnote/endnote refs) + L-6 (unterminated Drop-kind TOC field).
+    let mut b_notes_field = DocxBuilder::new();
+    b_notes_field.set_styles(standard_styles_xml());
+    let work_nf = DocxImporter
+        .import(&b_notes_field.build_with_body(
+            r#"
+            <w:p>
+              <w:r><w:t>Body text</w:t></w:r>
+              <w:r><w:footnoteReference w:id="99"/></w:r>
+              <w:r><w:endnoteReference w:id="77"/></w:r>
+            </w:p>
+            <w:p>
+              <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+              <w:r><w:instrText> TOC \o "1-3" </w:instrText></w:r>
+              <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+              <w:r><w:t>Suppressed TOC entry without end</w:t></w:r>
+            </w:p>
+            "#,
+        ))
+        .expect("import with unresolved notes and unterminated TOC field");
+    assert!(
+        work_nf
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("unresolved footnote reference '99'")),
+        "expected unresolved footnote warning: {:?}",
+        work_nf.import_warnings
+    );
+    assert!(
+        work_nf
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("unresolved endnote reference '77'")),
+        "expected unresolved endnote warning: {:?}",
+        work_nf.import_warnings
+    );
+    assert!(
+        work_nf
+            .import_warnings
+            .iter()
+            .any(|w| w.to_ascii_lowercase().contains("unterminated")),
+        "expected unterminated field warning: {:?}",
+        work_nf.import_warnings
+    );
+
+    // 2. L-7 (image-only table skips empty Block::Table; nested table collects images)
+    //    + L-8 (single malformed image relationship warns and skips instead of aborting import).
+    let mut b_img = DocxBuilder::new();
+    b_img.set_styles(standard_styles_xml());
+    b_img.add_entry("word/media/direct.png", tiny_png());
+    b_img.add_entry("word/media/nested.png", tiny_png());
+    b_img.add_doc_rel("rDirect", TRANS_IMAGE_REL, "media/direct.png", false);
+    b_img.add_doc_rel("rNested", TRANS_IMAGE_REL, "media/nested.png", false);
+    b_img.add_doc_rel(
+        "rMalformed",
+        TRANS_IMAGE_REL,
+        "../../outside/secret.png",
+        false,
+    );
+
+    let drawing = |rid: &str, descr: &str| {
+        format!(
+            r#"<w:r><w:drawing><wp:inline><wp:docPr id="1" name="P" descr="{descr}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="{rid}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+        )
+    };
+    let d_direct = drawing("rDirect", "Direct Plate");
+    let d_nested = drawing("rNested", "Nested Plate");
+    let d_bad = drawing("rMalformed", "Bad Plate");
+
+    let work_img = DocxImporter
+        .import(&b_img.build_with_body(&format!(
+            r#"
+            <w:p><w:r><w:t>Before layout table.</w:t></w:r></w:p>
+            <w:p>{d_bad}</w:p>
+            <w:tbl>
+              <w:tr>
+                <w:tc><w:p>{d_direct}</w:p></w:tc>
+                <w:tc>
+                  <w:tbl><w:tr><w:tc><w:p>{d_nested}</w:p></w:tc></w:tr></w:tbl>
+                </w:tc>
+              </w:tr>
+            </w:tbl>
+            "#
+        )))
+        .expect("malformed single image rel must warn and skip instead of aborting");
+
+    let blocks = &work_img.tree[0].blocks;
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::Table { .. })),
+        "image-only table must not emit an empty Block::Table: {blocks:?}"
+    );
+    let image_alts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Image { alt, .. } => Some(alt.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        image_alts,
+        vec!["Direct Plate", "Nested Plate"],
+        "both direct and nested table images must be extracted cleanly"
+    );
+    assert!(
+        work_img
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::ImportMissingImage { .. }))),
+        "malformed image target must emit ImportMissingImage warning: {:?}",
+        work_img.structured_import_warnings
+    );
+}

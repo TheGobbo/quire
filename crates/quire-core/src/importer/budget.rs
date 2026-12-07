@@ -131,8 +131,10 @@ pub fn short_path(path: &str) -> Cow<'_, str> {
 /// warnings via `push_structured_summary` / `push_summary`.
 #[derive(Debug, Default)]
 pub struct ImportWarningLog {
-    entries: Vec<StructuredWarning>,
-    seen: HashSet<String>,
+    /// `(warning, is_summary)` so multi-file combine can merge per-file summaries without losing
+    /// them to the 256 per-item warning cap (`W4D-20`).
+    entries: Vec<(StructuredWarning, bool)>,
+    seen: HashSet<(Option<String>, String)>,
     per_item_count: usize,
     omitted_count: usize,
 }
@@ -151,9 +153,12 @@ impl ImportWarningLog {
         }
         let mut warn = make();
         warn.message = truncate_utf8(&warn.message, MAX_WARNING_BYTES).into_owned();
-        if self.seen.insert(warn.message.clone()) {
+        if self
+            .seen
+            .insert((warn.source_file.clone(), warn.message.clone()))
+        {
             self.per_item_count += 1;
-            self.entries.push(warn);
+            self.entries.push((warn, false));
         }
     }
 
@@ -161,8 +166,32 @@ impl ImportWarningLog {
     /// notices are never crowded out by hundreds of missing-image warnings.
     pub fn push_structured_summary(&mut self, mut warn: StructuredWarning) {
         warn.message = truncate_utf8(&warn.message, MAX_WARNING_BYTES).into_owned();
-        if self.seen.insert(warn.message.clone()) {
-            self.entries.push(warn);
+        if self
+            .seen
+            .insert((warn.source_file.clone(), warn.message.clone()))
+        {
+            self.entries.push((warn, true));
+        }
+    }
+
+    /// Merges another file's warning log into `self`, attributing `source_file` while preserving
+    /// summary warnings via `push_structured_summary` so later files' summaries are never crowded
+    /// out by per-item warnings (`W4D-20`).
+    pub fn merge_from(&mut self, other: Self, source_file: Option<&str>) {
+        for (warn, is_summary) in other.entries {
+            let attributed = if warn.source_file.is_some() {
+                warn
+            } else {
+                warn.with_source_file(source_file.map(ToString::to_string))
+            };
+            if is_summary {
+                self.push_structured_summary(attributed);
+            } else {
+                self.push_structured_with(|| attributed);
+            }
+        }
+        if other.omitted_count > 0 {
+            self.omitted_count = self.omitted_count.saturating_add(other.omitted_count);
         }
     }
 
@@ -181,14 +210,14 @@ impl ImportWarningLog {
         self.push_structured_summary(classify_warning(&bounded));
     }
 
-    pub fn into_structured_vec(mut self) -> Vec<StructuredWarning> {
+    pub fn into_structured_vec(self) -> Vec<StructuredWarning> {
+        let mut out: Vec<StructuredWarning> = self.entries.into_iter().map(|(w, _)| w).collect();
         if self.omitted_count > 0 {
-            self.entries
-                .push(StructuredWarning::import_warnings_omitted(
-                    self.omitted_count,
-                ));
+            out.push(StructuredWarning::import_warnings_omitted(
+                self.omitted_count,
+            ));
         }
-        self.entries
+        out
     }
 
     pub fn into_vec(self) -> Vec<String> {

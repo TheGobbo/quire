@@ -231,6 +231,21 @@ function classifyUnsupportedImportFormat(raw: string, t: Translate): string | nu
   ) {
     return t('errors.importHtmlTagSoup');
   }
+  if (/cannot combine more than (\d+) manuscript files/i.test(raw)) {
+    const m = /cannot combine more than (\d+) manuscript files/i.exec(raw);
+    return t('errors.combineTooManyFiles', { max: m ? m[1] : '200' });
+  }
+  if (/combined input exceeds maximum (\d+)\s*MiB/i.test(raw)) {
+    const m = /combined input exceeds maximum (\d+)\s*MiB/i.exec(raw);
+    const maxMib = m ? Number(m[1]) : 256;
+    return t('errors.combineTooLarge', { size: formatByteLimit(maxMib * 1024 * 1024, t) });
+  }
+  if (/PDF and \.quire files cannot be combined/i.test(raw)) {
+    return t('errors.combineUnsupportedPdfOrQuire');
+  }
+  if (/PDF and \.quire files cannot be appended/i.test(raw)) {
+    return t('errors.appendUnsupportedPdfOrQuire');
+  }
   if (/unsupported source format/i.test(raw)) {
     return t('errors.unsupportedFormat');
   }
@@ -691,6 +706,14 @@ function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
       return t('import.splitRule.plain_text_hash_headings');
     case 'html_headings':
       return t('import.splitRule.html_headings');
+    case 'docx_quire_styles':
+      return t('import.splitRule.docx_quire_styles');
+    case 'docx_parts_and_chapters':
+      return t('import.splitRule.docx_parts_and_chapters');
+    case 'docx_h1_chapters':
+      return t('import.splitRule.docx_h1_chapters');
+    case 'docx_h2_chapters':
+      return t('import.splitRule.docx_h2_chapters');
   }
   const _exhaustive: never = rule;
   return String(_exhaustive);
@@ -899,8 +922,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.droppedContent', { detail: detail.detail });
     case 'epub_drm_detected':
       return t('warn.epubDrmDetected');
-    case 'epub_duplicate_archive_entry':
-      return t('warn.epubDuplicateArchiveEntry', { entry: detail.entry });
+    case 'archive_duplicate_entry':
+      return t('warn.archiveDuplicateEntry', { entry: detail.entry });
     case 'epub_legacy_encoding':
       return t('warn.epubLegacyEncoding', { path: detail.path });
     case 'epub_duplicate_spine_item':
@@ -948,6 +971,61 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         original: fi(detail.original_columns),
         max: fi(detail.max_columns),
       });
+    case 'docx_track_changes_resolved':
+      return t('warn.docxTrackChangesResolved', {
+        insertions: fi(detail.insertions),
+        deletions: fi(detail.deletions),
+      });
+    case 'docx_comments_omitted':
+      return tp('warn.docxCommentsOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_headers_footers_omitted':
+      return tp('warn.docxHeadersFootersOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_fields_omitted':
+      return tp('warn.docxFieldsOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_fields_flattened':
+      return tp('warn.docxFieldsFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_links_stripped':
+      return tp('warn.docxLinksStripped', detail.count, { count: fi(detail.count) });
+    case 'docx_hidden_text_omitted':
+      return tp('warn.docxHiddenTextOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_drop_caps_flattened':
+      return tp('warn.docxDropCapsFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_bidi_overrides_flattened':
+      return tp('warn.docxBidiOverridesFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_text_casing_flattened':
+      return tp('warn.docxTextCasingFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_symbols_omitted':
+      return tp('warn.docxSymbolsOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_text_boxes_dropped':
+      return tp('warn.docxTextBoxesDropped', detail.count, { count: fi(detail.count) });
+    case 'docx_shapes_omitted':
+      return tp('warn.docxShapesOmitted', detail.count, { count: fi(detail.count) });
+    case 'docx_equations_flattened':
+      return tp('warn.docxEquationsFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_floating_images_inlined':
+      return tp('warn.docxFloatingImagesInlined', detail.count, { count: fi(detail.count) });
+    case 'docx_unsupported_media':
+      return tp('warn.docxUnsupportedMedia', detail.count, {
+        count: fi(detail.count),
+        formats: detail.formats,
+      });
+    case 'docx_complex_tables_simplified':
+      return tp('warn.docxComplexTablesSimplified', detail.count, { count: fi(detail.count) });
+    case 'docx_nested_lists_flattened':
+      return tp('warn.docxNestedListsFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_strikethrough_flattened':
+      return tp('warn.docxStrikethroughFlattened', detail.count, { count: fi(detail.count) });
+    case 'docx_macros_ignored':
+      return t('warn.docxMacrosIgnored');
+    case 'combine_language_mismatch':
+      return t('warn.combineLanguageMismatch', {
+        primary: detail.primary_lang,
+        other: detail.other_lang,
+      });
+    case 'combine_direction_mismatch':
+      return t('warn.combineDirectionMismatch');
+    case 'undo_budget_exceeded':
+      return t('warn.undoBudgetExceeded');
     case 'import_no_headings_single_chapter': {
       const format = formatSourceFormatLabel(detail.format, t);
       if (detail.format === 'html') {
@@ -1050,13 +1128,16 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
  * has no structured detail (e.g. an older host or an unclassified message).
  */
 export function formatStructuredWarning(
-  warn: Pick<StructuredWarning, 'code' | 'message' | 'detail'>,
+  warn: Pick<StructuredWarning, 'code' | 'message' | 'detail' | 'source_file'>,
   i18n: WarningI18n = defaultTranslator,
 ): string {
-  if (warn.detail) {
-    return formatWarningDetail(warn.detail, i18n);
+  const body = warn.detail
+    ? formatWarningDetail(warn.detail, i18n)
+    : humanizeWarningText(warn.message, i18n.t);
+  if (warn.source_file) {
+    return i18n.t('warn.withSourceFile', { file: warn.source_file, message: body });
   }
-  return humanizeWarningText(warn.message, i18n.t);
+  return body;
 }
 
 /**

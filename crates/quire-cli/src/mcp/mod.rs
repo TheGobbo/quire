@@ -28,12 +28,12 @@ use self::schema::tool_definitions;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 const MCP_INSTRUCTIONS: &str = "\
-Quire is a local-first craft bookbinding engine that turns books (EPUB or pre-typeset PDF) into \
+Quire is a local-first craft bookbinding engine that turns manuscripts (EPUB, Word .docx, HTML, Markdown, plain text, or pre-typeset PDF) into \
 imposed, print-ready Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
 
 Recommended workflow:
-1. Import a book with `import_source` (.epub, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition; stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), or resume a saved book from the local `bookshelf` (`list`/`open`).
-2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3–6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
+1. Import a book with `import_source` (.epub, .docx, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition; combine multiple literary files in order with `files` or a Stored batch `.zip` via `bundle_upload_id`; stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), append a manuscript to an open literary book without renumbering existing nodes via `append_manuscript`, or resume a saved book from the local `bookshelf` (`list`/`open`).
+2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3-6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
 3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`), exclude/restore individual leaf nodes (`toggle_node_excluded`), and split into bindable physical books (`set_physical_splits`: `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
 4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and inspect, configure, export, or replace book illustrations (`inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`). Revert or reapply edits anytime with `undo` / `redo`.
 5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `page_number_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, `creep_mm` or `creep_mode` = auto to derive creep from `paper_caliper_mm`, flip_edge, marks, calibration offsets).

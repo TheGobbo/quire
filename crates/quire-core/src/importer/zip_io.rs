@@ -430,12 +430,12 @@ impl ZipIndex {
             }
             let norm_nfc: String = normalize_path(&owned).nfc().collect();
             if !owned.ends_with('/')
-                && !exact.insert(owned.clone())
-                && warned_dups.insert(owned.clone())
+                && (!exact.insert(owned.clone()) || by_nfc.contains_key(&norm_nfc))
+                && warned_dups.insert(norm_nfc.clone())
             {
                 warnings.push_with(|| {
                     format!(
-                        "EPUB archive contains duplicate entry '{}'; using last occurrence",
+                        "archive contains duplicate entry '{}'; using last occurrence",
                         short_path(&owned)
                     )
                 });
@@ -506,8 +506,14 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     }
     if read_bytes > allowed {
         budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
+        if read_bytes > MAX_IMPORT_ENTRY_BYTES {
+            return Err(ImportError::InvalidArchive(format!(
+                "{}: entry exceeds per-entry decompressed size limit ({MAX_IMPORT_ENTRY_BYTES} bytes)",
+                short_path(&normalized)
+            )));
+        }
         return Err(ImportError::InvalidArchive(format!(
-            "{}: entry exceeds decompressed size limit ({allowed} bytes)",
+            "{}: archive exceeds aggregate decompressed size limit ({MAX_IMPORT_TOTAL_BYTES} bytes total)",
             short_path(&normalized)
         )));
     }
@@ -1259,6 +1265,38 @@ mod tests {
             sniff_zip_container(&raw),
             Ok(ZipContainerKind::Epub),
             "non-sentinel standard EOCD must ignore unrequested ZIP64 locator"
+        );
+    }
+
+    #[test]
+    fn w4d_26_zip_io_uses_neutral_archive_wording_and_distinguishes_aggregate_budget() {
+        let dup_zip = make_zip(&[
+            ("a.xml", b"first", zip::CompressionMethod::Stored),
+            ("./a.xml", b"second", zip::CompressionMethod::Stored),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(dup_zip)).expect("open zip");
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).expect("build index");
+        let w = warnings.into_structured_vec();
+        assert_eq!(w.len(), 1);
+        assert!(
+            w[0].message.starts_with("archive contains duplicate entry"),
+            "duplicate entry warning must be format-neutral: {}",
+            w[0].message
+        );
+        assert!(matches!(
+            w[0].detail,
+            Some(crate::warning_classify::WarningDetail::ArchiveDuplicateEntry { .. })
+        ));
+
+        let mut tiny_budget = ZipBudget { remaining_total: 2 };
+        let mut out = Vec::new();
+        let err = read_zip_into(&mut archive, &idx, "a.xml", &mut out, &mut tiny_budget)
+            .expect_err("exhausted aggregate ZipBudget must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("aggregate decompressed size limit"),
+            "expected aggregate budget distinction, got: {msg}"
         );
     }
 }

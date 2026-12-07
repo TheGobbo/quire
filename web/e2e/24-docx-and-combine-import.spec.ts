@@ -1,0 +1,368 @@
+import { expect, type Page, test } from './test';
+import { openStudio } from './helpers';
+
+interface AuditReport {
+  clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
+  horizontalOverflows: Array<{ testId: string | null; scrollWidth: number; clientWidth: number }>;
+  contrastIssues: Array<{ testId: string | null; ratio: number }>;
+  overlappingControls: Array<{ a: string | null; b: string | null }>;
+  occludedControls: Array<{ testId: string | null; coveredBy: string | null }>;
+  runtimeErrors: string[];
+}
+
+async function auditLayout(page: Page): Promise<AuditReport> {
+  return page.evaluate(() => {
+    const bridge = (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } })
+      .__quireAgent;
+    return bridge.auditLayout();
+  });
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc ^= bytes[i]!;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildStoredZipBuffer(entries: Array<{ name: string; content: string }>): Buffer {
+  const enc = new TextEncoder();
+  const prepared = entries.map((e) => {
+    const nameBytes = enc.encode(e.name);
+    const data = enc.encode(e.content);
+    return { nameBytes, data, crc: crc32(data) };
+  });
+  let localSize = 0;
+  let cdSize = 0;
+  for (const item of prepared) {
+    localSize += 30 + item.nameBytes.length + item.data.length;
+    cdSize += 46 + item.nameBytes.length;
+  }
+  const out = new Uint8Array(localSize + cdSize + 22);
+  const view = new DataView(out.buffer);
+  const offsets: number[] = [];
+  let pos = 0;
+
+  for (const item of prepared) {
+    offsets.push(pos);
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 14, item.crc, true);
+    view.setUint32(pos + 18, item.data.length, true);
+    view.setUint32(pos + 22, item.data.length, true);
+    view.setUint16(pos + 26, item.nameBytes.length, true);
+    pos += 30;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+    out.set(item.data, pos);
+    pos += item.data.length;
+  }
+
+  const cdOffset = pos;
+  for (let i = 0; i < prepared.length; i += 1) {
+    const item = prepared[i]!;
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 12, 0x0021, true);
+    view.setUint32(pos + 16, item.crc, true);
+    view.setUint32(pos + 20, item.data.length, true);
+    view.setUint32(pos + 24, item.data.length, true);
+    view.setUint16(pos + 28, item.nameBytes.length, true);
+    view.setUint32(pos + 42, offsets[i]!, true);
+    pos += 46;
+    out.set(item.nameBytes, pos);
+    pos += item.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 8, prepared.length, true);
+  view.setUint16(pos + 10, prepared.length, true);
+  view.setUint32(pos + 12, cdSize, true);
+  view.setUint32(pos + 16, cdOffset, true);
+  return Buffer.from(out);
+}
+
+function buildSampleDocx(title: string, chapters: Array<[string, string]>): Buffer {
+  const body = chapters
+    .map(
+      ([heading, prose]) =>
+        `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${heading}</w:t></w:r></w:p>` +
+        `<w:p><w:r><w:t>${prose}</w:t></w:r></w:p>`,
+    )
+    .join('');
+  return buildStoredZipBuffer([
+    {
+      name: '[Content_Types].xml',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '</Types>',
+    },
+    {
+      name: '_rels/.rels',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>' +
+        '</Relationships>',
+    },
+    {
+      name: 'docProps/core.xml',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${title}</dc:title><dc:creator>Ada Binder</dc:creator></cp:coreProperties>`,
+    },
+    {
+      name: 'word/styles.xml',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>' +
+        '</w:styles>',
+    },
+    {
+      name: 'word/_rels/document.xml.rels',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+        '</Relationships>',
+    },
+    {
+      name: 'word/document.xml',
+      content:
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`,
+    },
+  ]);
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', () => {
+  test('imports .docx from Welcome Screen, shows .docx in Format Guide, and compiles cleanly', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+
+    await page.getByTestId('welcome-format-guide-toggle').click();
+    await expect(page.getByTestId('welcome-format-guide')).toContainText('.docx');
+
+    const docx = buildSampleDocx('Pressroom Draft', [
+      ['Chapter One', 'Type metal gleams along the composing stick.'],
+      ['Chapter Two', 'Signature sheets dry across the wooden racks.'],
+    ]);
+    await page.getByTestId('input-import-epub').setInputFiles({
+      name: 'pressroom-draft.docx',
+      mimeType: DOCX_MIME,
+      buffer: docx,
+    });
+
+    await expect(page.getByTestId('project-title')).toHaveText('Pressroom Draft', {
+      timeout: 30_000,
+    });
+
+    await page.getByTestId('ribbon-compile-book').click();
+    const telemetry = await page.evaluate(async () => {
+      const bridge = (
+        window as unknown as {
+          __quireAgent: {
+            waitForCompile: (ms: number) => Promise<{ compileState: string; pages: number }>;
+          };
+        }
+      ).__quireAgent;
+      return bridge.waitForCompile(30_000);
+    });
+    expect(telemetry.compileState).toBe('ready');
+    expect(telemetry.pages).toBeGreaterThanOrEqual(2);
+  });
+
+  test('opens CombineImportBody for multi-file picks, runs Natural Sort, audits Light/Dark on desktop and phone, and combines mixed .docx + .md files', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+
+    const docxPart = buildSampleDocx('Book Ten', [['Finale', 'The tenth installment closes.']]);
+    await page.getByTestId('input-import-epub').setInputFiles([
+      { name: 'part-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
+      { name: 'part-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Second\n\nTwo.\n') },
+      { name: 'part-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# First\n\nOne.\n') },
+    ]);
+
+    const dialog = page.getByTestId('combine-import-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('combine-file-row-0')).toContainText('part-10.docx');
+
+    // Natural sort reorders 10, 2, 1 -> 1, 2, 10!
+    await page.getByTestId('combine-natural-sort').click();
+    await expect(page.getByTestId('combine-file-row-0')).toContainText('part-1.md');
+    await expect(page.getByTestId('combine-file-row-1')).toContainText('part-2.md');
+    await expect(page.getByTestId('combine-file-row-2')).toContainText('part-10.docx');
+
+    // W4D-08: Cancel must route through QDialog dirty guard on BOTH desktop and phone!
+    await page.getByTestId('combine-cancel').click();
+    await expect(page.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await page.getByTestId('dialog-dirty-keep').click();
+    await expect(page.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByTestId('combine-cancel').click();
+    await expect(page.getByTestId('dialog-dirty-guard')).toBeVisible();
+    await page.getByTestId('dialog-dirty-keep').click();
+    await expect(page.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    // Audit Light & Dark across desktop (1366x768) and phone (390x844).
+    // Reduced motion zeroes color transitions (global.css) so theme audits never sample mid-fade.
+    const shotsDir = process.env.QUIRE_SHOTS_DIR;
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+      for (const vp of [
+        { width: 1366, height: 768 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expect(dialog).toBeVisible();
+        if (shotsDir) {
+          const kind = vp.width <= 640 ? 'phone' : 'desktop';
+          await page.screenshot({ path: `${shotsDir}/combine-en-${kind}-${theme}.png` });
+        }
+        const report = await auditLayout(page);
+        expect(report.clippedControls, `${theme} clipped @ ${vp.width}x${vp.height}`).toEqual([]);
+        expect(report.horizontalOverflows, `${theme} overflow @ ${vp.width}x${vp.height}`).toEqual([]);
+        expect(report.contrastIssues, `${theme} contrast @ ${vp.width}x${vp.height}`).toEqual([]);
+        expect(report.overlappingControls, `${theme} overlaps @ ${vp.width}x${vp.height}`).toEqual([]);
+        expect(report.occludedControls, `${theme} occluded @ ${vp.width}x${vp.height}`).toEqual([]);
+        expect(report.runtimeErrors, `${theme} errors @ ${vp.width}x${vp.height}`).toEqual([]);
+      }
+    }
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // Also audit German (`de`) inside CombineImportBody on desktop and phone for long-string fit.
+    // Reload before resizing out of phone layout so the phone back-dismiss history cleanup
+    // does not race the reload navigation.
+    await page.evaluate(() => {
+      window.localStorage.setItem('quire.locale', 'de');
+    });
+    await page.reload();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await page.getByTestId('input-import-epub').setInputFiles([
+      { name: 'teil-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
+      { name: 'teil-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Zwei\n\nZwei.\n') },
+      { name: 'teil-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Eins\n\nEins.\n') },
+    ]);
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('combine-natural-sort').click();
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await expect(dialog).toBeVisible();
+      if (shotsDir) {
+        const kind = vp.width <= 640 ? 'phone' : 'desktop';
+        await page.screenshot({ path: `${shotsDir}/combine-de-${kind}-light.png` });
+      }
+      const reportDe = await auditLayout(page);
+      expect(reportDe.clippedControls, `de clipped @ ${vp.width}x${vp.height}`).toEqual([]);
+      expect(reportDe.horizontalOverflows, `de overflow @ ${vp.width}x${vp.height}`).toEqual([]);
+      expect(reportDe.contrastIssues, `de contrast @ ${vp.width}x${vp.height}`).toEqual([]);
+      expect(reportDe.overlappingControls, `de overlaps @ ${vp.width}x${vp.height}`).toEqual([]);
+      expect(reportDe.occludedControls, `de occluded @ ${vp.width}x${vp.height}`).toEqual([]);
+      expect(reportDe.runtimeErrors, `de errors @ ${vp.width}x${vp.height}`).toEqual([]);
+    }
+
+    // Return to English desktop Light, set custom series title, combine & open!
+    await page.evaluate(() => {
+      window.localStorage.setItem('quire.locale', 'en');
+      document.documentElement.dataset.theme = 'light';
+    });
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.getByTestId('combine-title-input').fill('Three Part Saga');
+    await page.getByTestId('combine-submit').click();
+
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId('project-title')).toHaveText('Three Part Saga', {
+      timeout: 30_000,
+    });
+  });
+
+  test('combines 9 loose files (> 8 Stored-ZIP batch threshold on HTTP) and appends a manuscript via ribbon-input-append', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+
+    const nineFiles = Array.from({ length: 9 }, (_, i) => ({
+      name: `episode-${i + 1}.md`,
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(`# Episode ${i + 1}\n\nParagraph for episode ${i + 1}.\n`),
+    }));
+    await page.getByTestId('input-import-epub').setInputFiles(nineFiles);
+
+    const dialog = page.getByTestId('combine-import-dialog');
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('combine-title-input').fill('Nine Episode Serial');
+    await page.getByTestId('combine-submit').click();
+
+    await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId('project-title')).toHaveText('Nine Episode Serial', {
+      timeout: 30_000,
+    });
+
+    // Append a 10th chapter into the open literary book without renumbering existing chapters.
+    const extraDocx = buildSampleDocx('Episode Ten', [
+      ['Episode 10', 'Appended seamlessly at the end.'],
+    ]);
+    await page.getByTestId('ribbon-input-append').setInputFiles({
+      name: 'episode-10.docx',
+      mimeType: DOCX_MIME,
+      buffer: extraDocx,
+    });
+
+    await expect(page.getByTestId('left-pane')).toContainText('Episode 10', { timeout: 30_000 });
+
+    // W4D-08: With unsaved edits (from the append above), opening Combine, reordering files,
+    // editing the title, clicking Combine, and then Cancelling the Replace confirmation MUST
+    // preserve the user's carefully reordered file list and custom title!
+    await page.getByTestId('ribbon-input-epub').setInputFiles([
+      { name: 'vol-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 2\n\nTwo.\n') },
+      { name: 'vol-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Vol 1\n\nOne.\n') },
+    ]);
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('combine-natural-sort').click();
+    await expect(page.getByTestId('combine-file-row-0')).toContainText('vol-1.md');
+    await page.getByTestId('combine-title-input').fill('Preserved Anthology');
+    await page.getByTestId('combine-submit').click();
+
+    const replaceConfirm = page.getByTestId('replace-book-confirm');
+    await expect(replaceConfirm).toBeVisible();
+    // Click Cancel on replace-book-confirm -> Combine dialog re-opens with edits intact!
+    await replaceConfirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(replaceConfirm).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('combine-file-row-0')).toContainText('vol-1.md');
+    await expect(page.getByTestId('combine-file-row-1')).toContainText('vol-2.md');
+    await expect(page.getByTestId('combine-title-input')).toHaveValue('Preserved Anthology');
+  });
+});

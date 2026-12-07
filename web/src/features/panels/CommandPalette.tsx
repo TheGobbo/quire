@@ -617,6 +617,19 @@ export function CommandPalette() {
 
       // File, Assets & Studio
       {
+        id: 'append-manuscript',
+        label: t('palette.cmd.appendManuscript.label'),
+        group: gFile,
+        hint: t('palette.cmd.appendManuscript.hint'),
+        keywords: 'append manuscript chapter part docx epub markdown html txt combine add series',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => {
+          const input = document.querySelector<HTMLInputElement>('[data-testid="ribbon-input-append"]');
+          input?.click();
+        },
+      },
+      {
         id: 'reading-pdf',
         label: t('palette.cmd.readingPdf.label'),
         group: gFile,

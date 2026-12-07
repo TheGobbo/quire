@@ -35,10 +35,14 @@ export function FileImportInputs({
   archiveRef: RefObject<HTMLInputElement | null>;
 }) {
   const { t } = useI18n();
-  const { importDroppedFile, loadArchive } = useStudioShallow((s) => ({
-    importDroppedFile: s.importDroppedFile,
-    loadArchive: s.loadArchive,
-  }));
+  const { importDroppedFile, importDroppedFiles, appendManuscript, loadArchive } = useStudioShallow(
+    (s) => ({
+      importDroppedFile: s.importDroppedFile,
+      importDroppedFiles: s.importDroppedFiles,
+      appendManuscript: s.appendManuscript,
+      loadArchive: s.loadArchive,
+    }),
+  );
 
   return (
     <>
@@ -46,13 +50,28 @@ export function FileImportInputs({
         ref={epubRef}
         type="file"
         accept={MANUSCRIPT_ACCEPT}
+        multiple
         tabIndex={-1}
         aria-label={t('file.importEpub')}
         className="q-sr-only"
         data-testid="ribbon-input-epub"
         onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void importDroppedFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        type="file"
+        accept={MANUSCRIPT_ACCEPT}
+        tabIndex={-1}
+        aria-label={t('file.appendManuscript')}
+        className="q-sr-only"
+        data-testid="ribbon-input-append"
+        onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) void importDroppedFile(f);
+          if (f) void appendManuscript(f);
           e.target.value = '';
         }}
       />

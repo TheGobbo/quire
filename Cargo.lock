@@ -1906,6 +1906,7 @@ dependencies = [
  "getrandom",
  "mimalloc",
  "quire-core",
+ "quire-import-docx",
  "quire-import-epub",
  "schemars",
  "serde",
@@ -1938,6 +1939,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "quire-import-docx"
+version = "2026.11.29"
+dependencies = [
+ "image",
+ "quick-xml 0.42.0",
+ "quire-core",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "quire-import-epub"
 version = "2026.11.29"
 dependencies = [
@@ -1956,6 +1968,7 @@ name = "quire-wasm"
 version = "2026.11.29"
 dependencies = [
  "quire-core",
+ "quire-import-docx",
  "quire-import-epub",
  "serde",
  "serde_json",
