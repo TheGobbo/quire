@@ -105,6 +105,7 @@ export function imageResetDefaults(bounds: ContractBounds): ImageSpecPatch {
     offset_x: img.offset_x.default,
     offset_y: img.offset_y.default,
     caption_override: null,
+    occurrence_caption_overrides: null,
   };
 }
 
@@ -127,7 +128,8 @@ export function isImageModified(
     Math.abs(values.zoom - bounds.image.zoom.default) > 0.01 ||
     Math.abs(values.offsetX - bounds.image.offset_x.default) > 0.01 ||
     Math.abs(values.offsetY - bounds.image.offset_y.default) > 0.01 ||
-    (item.caption_override ?? null) !== null
+    (item.caption_override ?? null) !== null ||
+    (item.occurrences ?? []).some((occ) => (occ.caption_override ?? null) !== null)
   );
 }
 

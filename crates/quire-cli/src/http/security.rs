@@ -142,3 +142,10 @@ pub(super) fn is_allowed_origin(origin: &str, endpoints: &ServerEndpoints) -> bo
     }
     is_loopback_host(orig_host)
 }
+
+/// Validates Fetch Metadata `Sec-Fetch-Site` on `/api/*` and `/mcp` routes so cross-site or
+/// same-site no-CORS requests (such as `<link rel="stylesheet">` loading `/api/theme.css`
+/// without an `Origin` header) are rejected (`R2-26`).
+pub(super) fn is_allowed_sec_fetch_site(val: &str) -> bool {
+    val.eq_ignore_ascii_case("same-origin") || val.eq_ignore_ascii_case("none")
+}

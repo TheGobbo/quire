@@ -1220,4 +1220,218 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     handle.dispose();
   });
+
+  it('blocks Find & Replace and Smart Typography over conflicting drafts and flags stale draft saves (R2-03)', async () => {
+    let ch1Block0Text = 'Original teh text.';
+    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
+      node_id: nodeId,
+      title: `Chapter ${nodeId}`,
+      kind: 'chapter' as const,
+      word_count: 50,
+      total_blocks: 2,
+      blocks: [
+        {
+          index: 0,
+          kind: 'paragraph',
+          text: nodeId === 1 ? ch1Block0Text : `Chapter ${nodeId} block 0`,
+          markup: nodeId === 1 ? ch1Block0Text : `Chapter ${nodeId} block 0`,
+        },
+        {
+          index: 1,
+          kind: 'paragraph',
+          text: `Chapter ${nodeId} block 1`,
+          markup: `Chapter ${nodeId} block 1`,
+        },
+      ].slice(offset, offset + limit),
+    }));
+    const replaceText = vi.fn(async (opts: { dryRun?: boolean }) => ({
+      dry_run: Boolean(opts.dryRun),
+      replacements: 1,
+      affected_nodes: [1],
+      by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, is_container: false }],
+      samples: [],
+      samples_total: 1,
+      state_version: 1,
+    }));
+    const applySmartTypography = vi.fn(async (opts: { dryRun?: boolean }) => ({
+      dry_run: Boolean(opts.dryRun),
+      blocks_modified: 1,
+      titles_modified: 0,
+      substitutions: 1,
+      by_rule: {},
+      by_node: [{ node_id: 1, title: 'Chapter 1', blocks: 1, substitutions: 1, is_container: false }],
+      samples: [],
+      samples_total: 1,
+      state_version: 1,
+    }));
+    const editBlock = vi.fn(async () => ({ changed: true, warnings: [] }));
+    const mockClient = createMockClient({
+      readChapter,
+      replaceText,
+      applySmartTypography,
+      editBlock,
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('drafts.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().selectNode(1);
+
+    // Open an unsaved draft on chapter 1, block 0.
+    store.getState().setTextDraft('1:0', { value: 'DRAFTMARK Original teh text.', format: 'plain' });
+
+    // 1. Dry-run previews are still allowed while drafts are open.
+    const dryFind = await store.getState().replaceText({
+      find: 'teh',
+      replace: 'the',
+      caseSensitive: false,
+      includeTitles: false,
+      dryRun: true,
+    });
+    expect(dryFind?.replacements).toBe(1);
+    const drySmart = await store.getState().applySmartTypography({ dryRun: true });
+    expect(drySmart?.blocks_modified).toBe(1);
+    expect(replaceText).toHaveBeenCalledTimes(1);
+    expect(applySmartTypography).toHaveBeenCalledTimes(1);
+
+    // 2. Book-wide and chapter-1 real applies are blocked with a warning toast.
+    const blockedFind = await store.getState().replaceText({
+      find: 'teh',
+      replace: 'the',
+      caseSensitive: false,
+      includeTitles: false,
+      dryRun: false,
+    });
+    expect(blockedFind).toBeNull();
+    expect(replaceText).toHaveBeenCalledTimes(1);
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+
+    const blockedSmart = await store
+      .getState()
+      .applySmartTypography({ scopeNodeIds: [1], dryRun: false });
+    expect(blockedSmart).toBeNull();
+    expect(applySmartTypography).toHaveBeenCalledTimes(1);
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+
+    // 3. Single-occurrence apply targeting a different block (1:1) or different chapter (2) succeeds.
+    const siblingBlockRes = await store.getState().replaceText({
+      find: 'block',
+      replace: 'para',
+      caseSensitive: false,
+      includeTitles: false,
+      scopeNodeIds: [1],
+      only: [{ node_id: 1, block_index: 1, ordinal: 0 }],
+      dryRun: false,
+    });
+    expect(siblingBlockRes?.replacements).toBe(1);
+    expect(replaceText).toHaveBeenCalledTimes(2);
+
+    const otherChapterRes = await store
+      .getState()
+      .applySmartTypography({ scopeNodeIds: [2], dryRun: false });
+    expect(otherChapterRes?.blocks_modified).toBe(1);
+    expect(applySmartTypography).toHaveBeenCalledTimes(2);
+
+    // 4. Defensive stale-draft conflict check: if engine block 1:0 changed underneath the open
+    //    draft (e.g. via external MCP), first Save refuses with inline conflict error + warn toast
+    //    instead of silently reverting newer text; second Save after review proceeds.
+    ch1Block0Text = 'Original the text.';
+    const conflictRes = await store
+      .getState()
+      .editBlock(1, 0, { newText: 'DRAFTMARK Original teh text.', format: 'plain' });
+    expect(conflictRes).toBeNull();
+    expect(editBlock).not.toHaveBeenCalled();
+    expect(store.getState().textBlockErrors['1:0']).toBeTruthy();
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+    expect(store.getState().activeChapter?.blocks[0]?.text).toBe('Original the text.');
+
+    // Second explicit save after reviewing succeeds.
+    const retryRes = await store
+      .getState()
+      .editBlock(1, 0, { newText: 'DRAFTMARK Original the text.', format: 'plain' });
+    expect(retryRes?.changed).toBe(true);
+    expect(editBlock).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+  });
+
+  it('refreshes textDraftBases from the freshly saved block so rapid typing during save never triggers a false conflict (R2A-10)', async () => {
+    let engineText = 'Initial paragraph.';
+    let releaseRefresh: (() => void) | null = null;
+    let pauseFirstRefresh = false;
+    let pausedOnce = false;
+
+    const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80) => {
+      if (pauseFirstRefresh && !pausedOnce && offset === 0 && limit >= 80) {
+        pauseFirstRefresh = false;
+        pausedOnce = true;
+        await new Promise<void>((resolve) => {
+          releaseRefresh = resolve;
+        });
+      }
+      return {
+        node_id: nodeId,
+        title: 'Chapter 1',
+        kind: 'chapter' as const,
+        word_count: 20,
+        total_blocks: 1,
+        blocks: [{ index: 0, kind: 'paragraph', text: engineText, markup: engineText }],
+      };
+    });
+
+    const editBlock = vi.fn(
+      async (_nodeId: number, _blockIndex: number, opts: { newText?: string }) => {
+        if (opts.newText !== undefined) {
+          engineText = opts.newText;
+          if (!pausedOnce) pauseFirstRefresh = true;
+        }
+        return { changed: true, warnings: [] };
+      },
+    );
+
+    const mockClient = createMockClient({ readChapter, editBlock });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('rapid.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().selectNode(1);
+
+    // 1. User types first edit and triggers Save.
+    store.getState().setTextDraft('1:0', { value: 'First edit.', format: 'plain' });
+    const firstSave = store
+      .getState()
+      .editBlock(1, 0, { newText: 'First edit.', format: 'plain' });
+
+    // Wait until post-save readChapter refresh is paused in flight.
+    await vi.waitFor(() => expect(releaseRefresh).not.toBeNull());
+
+    // 2. While activeChapter has NOT refreshed yet, user rapidly types a follow-up edit.
+    store.getState().setTextDraft('1:0', { value: 'Second edit.', format: 'plain' });
+
+    // Let the first save's refresh complete.
+    releaseRefresh!();
+    const res1 = await firstSave;
+    expect(res1?.changed).toBe(true);
+    expect(store.getState().activeChapter?.blocks[0]?.text).toBe('First edit.');
+
+    // 3. Saving the second edit must succeed cleanly with zero false conflict toast/error.
+    const res2 = await store
+      .getState()
+      .editBlock(1, 0, { newText: 'Second edit.', format: 'plain' });
+    expect(res2?.changed).toBe(true);
+    expect(store.getState().textBlockErrors['1:0']).toBeUndefined();
+    expect(editBlock).toHaveBeenCalledTimes(2);
+
+    handle.dispose();
+  });
 });

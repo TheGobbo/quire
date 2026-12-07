@@ -26,8 +26,9 @@ pub use layout::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
     ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS,
-    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDirection, PageNumberPosition,
-    SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
+    MAX_OCCURRENCE_CAPTION_OVERRIDES, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
+    PageDirection, PageNumberPosition, SourceWritingMode, TextDirection, TocConfig, TocStyle,
+    format_f64_compact, validate_text_field,
 };
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, MAX_TREE_DEPTH, NodeId,
@@ -608,6 +609,40 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Prunes valid-syntax `occurrence_caption_overrides` entries that no longer point to a live
+    /// `Block::Image` of that `AssetId` (e.g. after loading an older archive or removing a node).
+    /// Malformed keys are left intact so [`Self::validate`] still rejects corrupt manifests.
+    pub fn prune_orphaned_occurrence_caption_overrides(&mut self) {
+        if !self
+            .image_overrides
+            .values()
+            .any(|spec| !spec.occurrence_caption_overrides.is_empty())
+        {
+            return;
+        }
+        match &self.source {
+            ProjectSource::Literary(work) => {
+                let node_map = work.node_map();
+                for (asset_id, spec) in &mut self.image_overrides {
+                    if spec.occurrence_caption_overrides.is_empty() {
+                        continue;
+                    }
+                    spec.occurrence_caption_overrides.retain(|key, _| {
+                        ImageSpec::parse_occurrence_key(key).is_none()
+                            || Work::image_asset_at_occurrence_key_with_map(&node_map, key)
+                                == Some(asset_id)
+                    });
+                }
+            }
+            ProjectSource::PreTypesetPdf(_) => {
+                for spec in self.image_overrides.values_mut() {
+                    spec.occurrence_caption_overrides
+                        .retain(|key, _| ImageSpec::parse_occurrence_key(key).is_none());
+                }
+            }
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {

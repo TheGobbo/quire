@@ -484,7 +484,9 @@ fn footnote_marker_that_repeats_the_noteref_label_is_stripped_once() {
         ("1", "<p>(1) Actual note text</p>"),
         ("1", "<p>1) Actual note text</p>"),
         ("1", "<p>1: Actual note text</p>"),
-        ("1", "<p>1 Actual note text</p>"),
+        ("1", "<p>1\u{00A0}Actual note text</p>"),
+        ("1", "<p>1 — Actual note text</p>"),
+        ("1", "<p>1 – Actual note text</p>"),
         ("[1]", "<p>1. Actual note text</p>"),
         ("1.", "<p>[1] Actual note text</p>"),
         ("*", "<p>* Actual note text</p>"),
@@ -542,6 +544,26 @@ fn footnote_text_that_does_not_repeat_the_noteref_label_is_untouched() {
         // A note that is only the marker keeps it. An empty note would lose the reference.
         ("1", "<p>1</p>", "1"),
         ("1", "<p>1.</p>", "1."),
+        // Bare leading numerals in prose, ranges, fractions, and book citations stay intact (R2-19).
+        (
+            "1",
+            "<p>1 – 3 pages later the text resumes.</p>",
+            "1 – 3 pages later the text resumes.",
+        ),
+        (
+            "1",
+            "<p>1 - 3 pages later the text resumes.</p>",
+            "1 - 3 pages later the text resumes.",
+        ),
+        ("1", "<p>1 1/2 cups of flour.</p>", "1 1/2 cups of flour."),
+        ("1", "<p>1 2 3 go.</p>", "1 2 3 go."),
+        (
+            "1",
+            "<p>1 Corinthians 13:4 says love.</p>",
+            "1 Corinthians 13:4 says love.",
+        ),
+        ("1", "<p>1–2 Samuel is cited.</p>", "1–2 Samuel is cited."),
+        ("1", "<p>1 mile north.</p>", "1 mile north."),
     ];
     for (label, note_html, expected) in cases {
         assert_eq!(
@@ -849,5 +871,277 @@ fn cross_file_standard_ebooks_endnotes_resolve_without_duplicate_backmatter() {
             .any(|w| w.contains("unresolved cross-file note reference") && w.contains("note-99")),
         "unresolved cross-file noteref must emit warning: {:?}",
         work.import_warnings
+    );
+}
+
+#[test]
+fn consumed_cross_file_endnotes_keep_part_divider_in_same_file_and_drop_endnotes_shell() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Part Endnotes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="p2" href="part2.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="p2"/><itemref idref="c3"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter One</a></li><li><a href="part2.xhtml#p2">Part Two</a><ol><li><a href="part2.xhtml#c2">Chapter Two</a></li><li><a href="ch3.xhtml">Chapter Three</a></li></ol></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter One</title></head><body><section epub:type="chapter"><h2>Chapter One</h2><p>Body one<a href="part2.xhtml#n1" epub:type="noteref">1</a> continues.</p></section></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/part2.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Part Two</title></head><body><section id="p2" epub:type="part"><h1>Part Two</h1></section><section id="c2" epub:type="chapter"><h2>Chapter Two</h2><p>Body two.</p></section><section id="notes" epub:type="endnotes"><h2>Endnotes</h2><ol><li id="n1" epub:type="endnote"><p>The endnote text.</p></li></ol></section></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/ch3.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter Three</title></head><body><section epub:type="chapter"><h2>Chapter Three</h2><p>Body three.</p></section></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import part + endnotes epub");
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["Chapter One", "Part Two", "Chapter Two", "Chapter Three"],
+        "Part Two divider must be preserved and consumed Endnotes shell dropped: {:?}",
+        work.tree
+    );
+    assert!(
+        !work.tree[2]
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().contains("Endnotes")),
+        "orphan Endnotes heading must not merge into Chapter Two: {:?}",
+        work.tree[2].blocks
+    );
+}
+
+#[test]
+fn plain_non_noteref_prose_links_to_notes_preserve_anchor_text_while_markers_resolve() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Plain Links</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="notes"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">C1</a></li><li><a href="notes.xhtml">Notes</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C1</title></head><body><h2>C1</h2><p>See <a href="notes.xhtml#n1">the discussion in the appendix of notes</a> for details.</p><p>Also <a href="#a1">read the aside below</a> now.</p><p>Legacy marker<a href="notes.xhtml#n2">[2]</a> still resolves.</p><aside id="a1" epub:type="footnote"><p>Aside body.</p></aside></body></html>"##,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/notes.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Notes</title></head><body><section epub:type="endnotes"><h2>Notes</h2><ol><li id="n1" epub:type="endnote"><p>Endnote one body.</p></li><li id="n2" epub:type="endnote"><p>2. Endnote two body.</p></li></ol></section></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import plain prose link epub");
+    let texts: Vec<String> = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("See the discussion in the appendix of notes for details.")),
+        "cross-file prose link text must stay intact: {texts:?}"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Also read the aside below now.")),
+        "same-file prose link text must stay intact: {texts:?}"
+    );
+    // Legacy `[2]` plain marker still resolves to an inline footnote cleanly.
+    let has_fn2 = work.tree[0].blocks.iter().any(|b| match b {
+        Block::Paragraph { content, .. } => content.iter().any(|inl| match inl {
+            Inline::Footnote(inner) => {
+                let mut s = String::new();
+                for c in inner {
+                    c.plain_text(&mut s);
+                }
+                s.contains("Endnote two body.")
+            }
+            _ => false,
+        }),
+        _ => false,
+    });
+    assert!(
+        has_fn2,
+        "legacy [2] plain marker should resolve to footnote"
+    );
+}
+
+#[test]
+fn pandoc_trailing_and_mid_chapter_footnotes_containers_keep_single_chapter() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Pandoc Footnotes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter One</a></li><li><a href="ch2.xhtml">Chapter Two</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        // (1) Pandoc trailing `<section epub:type="footnotes"><hr/><ol>...</ol></section>`.
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter One</title></head><body><h1>Chapter One</h1><p>Opening prose<a href="#fn1" epub:type="noteref">1</a> ends here.</p><section id="footnotes" class="footnotes" epub:type="footnotes"><hr/><ol><li id="fn1" epub:type="footnote"><p>Pandoc footnote text.</p></li></ol></section></body></html>"##,
+        )
+        .unwrap();
+        // (2) Mid-chapter footnotes container: prose after it stays in Chapter Two.
+        zw.start_file("OEBPS/ch2.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter Two</title></head><body><h1>Chapter Two</h1><p>First half<a href="#fn2" epub:type="noteref">1</a>.</p><section epub:type="footnotes"><hr/><ol><li id="fn2" epub:type="footnote"><p>Mid-chapter note.</p></li></ol></section><p>Second half continues cleanly.</p></body></html>"##,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import pandoc footnotes epub");
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec!["Chapter One", "Chapter Two"],
+        "footnotes containers must never spawn spurious extra chapters: {:?}",
+        work.tree
+    );
+    assert!(
+        !work.tree[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::SceneBreak)),
+        "pandoc <hr/> inside consumed footnotes section must not leak into Chapter One: {:?}",
+        work.tree[0].blocks
+    );
+    let ch2_texts: Vec<String> = work.tree[1].blocks.iter().map(Block::plain_text).collect();
+    assert!(
+        ch2_texts.iter().any(|t| t.contains("First half")),
+        "Chapter Two missing first half: {ch2_texts:?}"
+    );
+    assert!(
+        ch2_texts
+            .iter()
+            .any(|t| t.contains("Second half continues cleanly.")),
+        "prose after mid-chapter footnotes container must remain in Chapter Two: {ch2_texts:?}"
+    );
+}
+
+#[test]
+fn same_file_heading_with_noteref_preserves_part_divider_section() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Part Footnote</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="p1" href="part1.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p1"/><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="part1.xhtml">Part One</a><ol><li><a href="ch1.xhtml">Chapter One</a></li></ol></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/part1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Part One</title></head><body><h1>Part One<a epub:type="noteref" href="#n1">*</a></h1><aside epub:type="footnote" id="n1"><p>Translator note on Part One.</p></aside></body></html>"##,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/ch1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter One</title></head><body><h2>Chapter One</h2><p>Chapter body.</p></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import part with same-file footnote");
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert!(
+        titles.contains(&"Part One"),
+        "Part One section with same-file footnote on heading must never be dropped: {:?}",
+        work.tree
+    );
+    let part = work.tree.iter().find(|n| n.title == "Part One").unwrap();
+    let has_note = part.blocks.iter().any(|b| match b {
+        Block::Heading { content, .. } => content.iter().any(|inl| match inl {
+            Inline::Footnote(inner) => {
+                let mut s = String::new();
+                for c in inner {
+                    c.plain_text(&mut s);
+                }
+                s.contains("Translator note on Part One.")
+            }
+            _ => false,
+        }),
+        _ => false,
+    });
+    assert!(
+        has_note,
+        "Part One heading must retain inlined same-file footnote: {:?}",
+        part.blocks
     );
 }

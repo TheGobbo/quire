@@ -197,13 +197,21 @@ pub fn apply_smart_typography(
                 }
 
                 for bidx in 0..node.blocks.len() {
-                    if masked_paired_image_at(&node.blocks, bidx, image_overrides).is_some() {
+                    if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
+                        .is_some()
+                    {
                         continue;
                     }
-                    let loc_kind =
-                        sample_location_kind_for_block(&node.blocks[bidx], image_overrides);
+                    let loc_kind = sample_location_kind_for_block(
+                        node.id,
+                        bidx,
+                        &node.blocks[bidx],
+                        image_overrides,
+                    );
                     pass.begin(node.id, Some(bidx), cursor.wants(node.id, Some(bidx)));
                     let n = smarten_block(
+                        node.id,
+                        &[bidx],
                         &mut node.blocks[bidx],
                         image_overrides,
                         handled_overrides,
@@ -829,6 +837,8 @@ fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
 /// Smartens every text leaf of `block`, visiting them in `Block::plain_text` order so a traced
 /// sample reads like the Text view. Returns the substitution count.
 fn smarten_block(
+    node_id: NodeId,
+    path: &[usize],
     block: &mut Block,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
@@ -846,13 +856,23 @@ fn smarten_block(
             let mut n = 0;
             let mut emitted_any = false;
             for idx in 0..blocks.len() {
-                if masked_paired_image_at(blocks, idx, image_overrides).is_some() {
+                if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
                     continue;
                 }
                 if emitted_any {
                     pass.literal("\n");
                 }
-                n += smarten_block(&mut blocks[idx], image_overrides, handled_overrides, pass);
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
+                n += smarten_block(
+                    node_id,
+                    &child_path,
+                    &mut blocks[idx],
+                    image_overrides,
+                    handled_overrides,
+                    pass,
+                );
                 emitted_any = true;
             }
             n
@@ -904,12 +924,14 @@ fn smarten_block(
             caption,
         } => {
             pass.literal(&format!("[Image: {}]", asset_id.0));
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             let is_source = matches!(
-                image_caption_state(image_overrides, asset_id),
+                image_caption_state(image_overrides, asset_id, &occ_key),
                 ImageCaptionState::Source
             );
             match resolve_editable_image_caption(
                 asset_id,
+                &occ_key,
                 caption,
                 image_overrides,
                 handled_overrides,

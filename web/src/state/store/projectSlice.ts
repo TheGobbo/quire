@@ -143,6 +143,7 @@ export function createProjectSlice(
     rt.lastSyncedTextSeq = 0;
     rt.lastNavSource = null;
     rt.textReadingBlockByNode.clear();
+    rt.textDraftBases.clear();
 
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = opts.savedUndoDepth;

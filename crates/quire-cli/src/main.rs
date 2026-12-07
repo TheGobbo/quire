@@ -100,6 +100,11 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
                     .ok_or("--port requires value")?
                     .parse()
                     .map_err(|_| "invalid port")?;
+                if port == 0 {
+                    return Err(
+                        "invalid port: 0 is not a reachable URL port (expected 1..=65535)".into(),
+                    );
+                }
             }
             "--help" | "-h" => {
                 println!(
@@ -122,6 +127,10 @@ fn run_mcp_config(args: &[String]) -> Result<(), String> {
 
 fn render_mcp_config(exe: &str, port: u16) -> Result<String, String> {
     use std::fmt::Write as _;
+
+    if port == 0 {
+        return Err("invalid port: 0 is not a reachable URL port (expected 1..=65535)".into());
+    }
 
     let http_url = format!("http://127.0.0.1:{port}/mcp");
     let upload_url = format!("http://127.0.0.1:{port}/api/upload?filename=book.epub");
@@ -684,6 +693,8 @@ mod tests {
         assert!(run_serve(&["--token".into(), "secret".into()]).is_err());
         assert!(run_mcp_config(&["--lan".into()]).is_err());
         assert!(run_mcp_config(&["--token".into(), "secret".into()]).is_err());
+        assert!(run_mcp_config(&["--port".into(), "0".into()]).is_err());
+        assert!(render_mcp_config("/usr/local/bin/quire", 0).is_err());
     }
 
     fn collect_prod_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {

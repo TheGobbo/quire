@@ -165,6 +165,8 @@ function RailCard({
   );
 }
 
+const SINGLE_CAPTION_KEY = '__single__';
+
 /**
  * Pure shell-agnostic Illustrations studio body (`DA-10`).
  * Mounts inside desktop `IllustrationsDialog` and Wave 3 phone sheets without duplicating logic.
@@ -247,14 +249,16 @@ export function IllustrationsBody({
   const [cropHitMax, setCropHitMax] = useState(false);
   const pinnedBlockRef = useRef<HTMLDivElement | null>(null);
 
-  // Caption draft (commit-on-blur / Enter / selection change / close; no dirty guard per Decision 5)
-  const [captionDraft, setCaptionDraft] = useState<string | null>(null);
-  const [captionError, setCaptionError] = useState<string | null>(null);
+  // Caption drafts keyed by occurrence_key (or SINGLE_CAPTION_KEY for single-use images).
+  // Commit-on-blur / Enter / selection change / close; no dirty guard per Decision 5.
+  const [captionDrafts, setCaptionDrafts] = useState<Record<string, string>>({});
+  const [captionErrors, setCaptionErrors] = useState<Record<string, string>>({});
+  const [activeOccurrenceKey, setActiveOccurrenceKey] = useState<string | null>(null);
   const captionInputId = useId();
   const captionErrorId = useId();
   const capReasonId = useId();
-  const captionInputRef = useRef<HTMLInputElement | null>(null);
-  const captionDraftRef = useRef<string | null>(null);
+  const captionInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const captionDraftsRef = useRef<Record<string, string>>({});
   const captionCommitInFlightRef = useRef<Promise<boolean> | null>(null);
 
   // Replace All staged batch state
@@ -285,8 +289,8 @@ export function IllustrationsBody({
   }, [batchReport?.batch_id]);
 
   useEffect(() => {
-    captionDraftRef.current = captionDraft;
-  }, [captionDraft]);
+    captionDraftsRef.current = captionDrafts;
+  }, [captionDrafts]);
 
   // Reset per-image transient drafts when selection changes.
   const currentAssetId = selected?.asset_id ?? null;
@@ -294,8 +298,9 @@ export function IllustrationsBody({
   if (prevAssetId !== currentAssetId) {
     setPrevAssetId(currentAssetId);
     setDrafts({});
-    setCaptionDraft(null);
-    setCaptionError(null);
+    setCaptionDrafts({});
+    setCaptionErrors({});
+    setActiveOccurrenceKey(null);
     setCropHitMax(false);
     setShowOriginal(false);
     setInspectOpen(false);
@@ -370,61 +375,141 @@ export function IllustrationsBody({
     [configureImage],
   );
 
+  const buildOccurrenceCaptionPatch = useCallback(
+    (item: ImageDiagnostic, occKey: string, nextOverride: string | null): ImageSpecPatch => {
+      const legacyGlobal = item.caption_override ?? null;
+      if (legacyGlobal !== null) {
+        const nextMap: Record<string, string | null> = {};
+        for (const occ of item.occurrences ?? []) {
+          nextMap[occ.occurrence_key] =
+            occ.occurrence_key === occKey ? nextOverride : (occ.caption_override ?? legacyGlobal);
+        }
+        return { caption_override: null, occurrence_caption_overrides: nextMap };
+      }
+      return { occurrence_caption_overrides: { [occKey]: nextOverride } };
+    },
+    [],
+  );
+
   // Caption commit (spec 2.7: commits on blur, Enter, selection change, close; refused keeps draft & focuses field)
-  const commitCaption = useCallback(async (): Promise<boolean> => {
-    if (captionCommitInFlightRef.current) {
-      const prevOk = await captionCommitInFlightRef.current;
-      if (!prevOk || captionDraftRef.current === null) return prevOk;
-    }
-    const draftSnapshot = captionDraftRef.current;
-    if (!selected || draftSnapshot === null) return true;
-    const sourceCaption = selected.source_caption ?? '';
-    const savedOverride = selected.caption_override ?? null;
-    const savedCaption = savedOverride ?? sourceCaption;
-    const nextTrimmed = draftSnapshot.trim();
-    if (nextTrimmed === savedCaption.trim()) {
-      if (captionDraftRef.current === draftSnapshot) {
-        captionDraftRef.current = null;
-        setCaptionDraft(null);
-        setCaptionError(null);
+  const commitCaption = useCallback(
+    async (onlyKey?: string): Promise<boolean> => {
+      if (captionCommitInFlightRef.current) {
+        const prevOk = await captionCommitInFlightRef.current;
+        if (!prevOk) return false;
       }
-      return true;
-    }
-    const maxChars = bounds?.image.max_caption_chars;
-    if (typeof maxChars === 'number' && [...nextTrimmed].length > maxChars) {
-      setCaptionError(
-        t('err.captionTooLong', { max: maxChars, got: [...nextTrimmed].length }),
-      );
-      captionInputRef.current?.focus();
-      return false;
-    }
-    const targetAssetId = selected.asset_id;
-    const promise = (async (): Promise<boolean> => {
-      const ok = await configureImage(targetAssetId, {
-        caption_override: nextTrimmed === sourceCaption.trim() ? null : nextTrimmed,
-      });
-      if (!ok) {
-        const lastErr = storeApi.getState().lastError;
-        setCaptionError(lastErr ? humanizeError(lastErr, t).message : t('images.captionNotSaved'));
-        captionInputRef.current?.focus();
-        return false;
+      if (!selected) return true;
+      const keys =
+        onlyKey !== undefined
+          ? onlyKey in captionDraftsRef.current
+            ? [onlyKey]
+            : []
+          : Object.keys(captionDraftsRef.current);
+      if (keys.length === 0) return true;
+
+      const targetAssetId = selected.asset_id;
+      const maxChars = bounds?.image.max_caption_chars;
+      const promise = (async (): Promise<boolean> => {
+        for (const key of keys) {
+          const draftSnapshot = captionDraftsRef.current[key];
+          if (draftSnapshot === undefined) continue;
+          const latest =
+            storeApi.getState().images.find((img) => img.asset_id === targetAssetId) ?? selected;
+          const occs = latest.occurrences ?? [];
+          const isMulti = occs.length > 1;
+          const nextTrimmed = draftSnapshot.trim();
+
+          let sourceCaption: string;
+          let savedCaption: string;
+          let patch: ImageSpecPatch;
+
+          if (isMulti) {
+            const occ = occs.find((o) => o.occurrence_key === key);
+            if (!occ) {
+              if (captionDraftsRef.current[key] === draftSnapshot) {
+                const copy = { ...captionDraftsRef.current };
+                delete copy[key];
+                captionDraftsRef.current = copy;
+                setCaptionDrafts(copy);
+              }
+              continue;
+            }
+            sourceCaption = occ.source_caption ?? '';
+            savedCaption = occ.caption_override ?? sourceCaption;
+            const nextOverride = nextTrimmed === sourceCaption.trim() ? null : nextTrimmed;
+            patch = buildOccurrenceCaptionPatch(latest, key, nextOverride);
+          } else {
+            const singleOcc = occs[0] ?? null;
+            sourceCaption = singleOcc?.source_caption ?? latest.source_caption ?? '';
+            savedCaption =
+              singleOcc?.caption_override ?? latest.caption_override ?? sourceCaption;
+            patch = {
+              caption_override: nextTrimmed === sourceCaption.trim() ? null : nextTrimmed,
+              occurrence_caption_overrides: null,
+            };
+          }
+
+          if (nextTrimmed === savedCaption.trim()) {
+            if (captionDraftsRef.current[key] === draftSnapshot) {
+              const copy = { ...captionDraftsRef.current };
+              delete copy[key];
+              captionDraftsRef.current = copy;
+              setCaptionDrafts(copy);
+              setCaptionErrors((prev) => {
+                if (!(key in prev)) return prev;
+                const next = { ...prev };
+                delete next[key];
+                return next;
+              });
+            }
+            continue;
+          }
+
+          if (typeof maxChars === 'number' && [...nextTrimmed].length > maxChars) {
+            setCaptionErrors((prev) => ({
+              ...prev,
+              [key]: t('err.captionTooLong', { max: maxChars, got: [...nextTrimmed].length }),
+            }));
+            captionInputRefs.current[key]?.focus();
+            return false;
+          }
+
+          const ok = await configureImage(targetAssetId, patch);
+          if (!ok) {
+            const lastErr = storeApi.getState().lastError;
+            setCaptionErrors((prev) => ({
+              ...prev,
+              [key]: lastErr ? humanizeError(lastErr, t).message : t('images.captionNotSaved'),
+            }));
+            captionInputRefs.current[key]?.focus();
+            return false;
+          }
+          if (captionDraftsRef.current[key] === draftSnapshot) {
+            const copy = { ...captionDraftsRef.current };
+            delete copy[key];
+            captionDraftsRef.current = copy;
+            setCaptionDrafts(copy);
+            setCaptionErrors((prev) => {
+              if (!(key in prev)) return prev;
+              const next = { ...prev };
+              delete next[key];
+              return next;
+            });
+          }
+        }
+        return true;
+      })();
+      captionCommitInFlightRef.current = promise;
+      try {
+        return await promise;
+      } finally {
+        if (captionCommitInFlightRef.current === promise) {
+          captionCommitInFlightRef.current = null;
+        }
       }
-      if (captionDraftRef.current === draftSnapshot) {
-        captionDraftRef.current = null;
-        setCaptionDraft(null);
-        setCaptionError(null);
-      }
-      return true;
-    })();
-    captionCommitInFlightRef.current = promise;
-    try {
-      return await promise;
-    } finally {
-      if (captionCommitInFlightRef.current === promise) {
-        captionCommitInFlightRef.current = null;
-      }
-    }
-  }, [selected, bounds?.image.max_caption_chars, configureImage, storeApi, t]);
+    },
+    [selected, bounds?.image.max_caption_chars, buildOccurrenceCaptionPatch, configureImage, storeApi, t],
+  );
 
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
     const captionOk = await commitCaption();
@@ -642,9 +727,9 @@ export function IllustrationsBody({
     const ok = await configureImage(selected.asset_id, imageResetDefaults(bounds));
     if (ok) {
       setDrafts({});
-      captionDraftRef.current = null;
-      setCaptionDraft(null);
-      setCaptionError(null);
+      captionDraftsRef.current = {};
+      setCaptionDrafts({});
+      setCaptionErrors({});
       setCropHitMax(false);
     }
   }, [selected, commitCaption, cancelPendingTimer, configureImage, bounds]);
@@ -721,11 +806,31 @@ export function IllustrationsBody({
   const isPlate = values.placement === 'full_page_plate';
   const railHeld = structuralBusy || batchBusy || batchApplying;
 
-  const sourceCaption = selected.source_caption ?? '';
-  const savedCaption = selected.caption_override ?? sourceCaption;
-  const shownCaption = captionDraft ?? savedCaption;
-  const hasCaption = !isHidden && Boolean((captionError ? savedCaption : shownCaption).trim());
-  const hasCaptionOverride = (selected.caption_override ?? null) !== null;
+  const occurrences = selected.occurrences ?? [];
+  const isMultiOccurrence = occurrences.length > 1;
+  const singleOcc = occurrences[0] ?? null;
+  const sourceCaption = singleOcc?.source_caption ?? selected.source_caption ?? '';
+  const savedCaption = singleOcc?.caption_override ?? selected.caption_override ?? sourceCaption;
+  const singleCaptionDraft = captionDrafts[SINGLE_CAPTION_KEY];
+  const shownCaption = singleCaptionDraft ?? savedCaption;
+  const singleCaptionError = captionErrors[SINGLE_CAPTION_KEY] ?? null;
+  const hasCaptionOverride =
+    (singleOcc?.caption_override ?? selected.caption_override ?? null) !== null;
+
+  const previewOcc = isMultiOccurrence
+    ? (occurrences.find((o) => o.occurrence_key === activeOccurrenceKey) ?? occurrences[0])
+    : null;
+  const stageCaption = previewOcc
+    ? (() => {
+        const occSaved = previewOcc.caption_override ?? previewOcc.source_caption ?? '';
+        const occErr = captionErrors[previewOcc.occurrence_key];
+        const occShown = captionDrafts[previewOcc.occurrence_key] ?? occSaved;
+        return occErr ? occSaved : occShown;
+      })()
+    : singleCaptionError
+      ? savedCaption
+      : shownCaption;
+  const hasCaption = !isHidden && Boolean(stageCaption.trim());
 
   const tone = imageTonePreview({
     mime: selected.mime,
@@ -1014,7 +1119,7 @@ export function IllustrationsBody({
         metrics={metrics}
         bounds={bounds}
         layout={layout}
-        caption={captionError ? savedCaption : shownCaption}
+        caption={stageCaption}
         hasCaption={hasCaption}
         filterCss={showOriginal ? 'none' : tone.filter}
         toneApproximate={!showOriginal && tone.approximate}
@@ -1272,17 +1377,25 @@ export function IllustrationsBody({
               {/* Caption: commit-on-blur / Enter / selection / close; no Save button */}
               <div className={styles.captionField} {...linkAttrs('caption')}>
                 <div className={styles.captionLabelLine}>
-                  <label htmlFor={captionInputId} className={styles.fieldLabelText}>
+                  <label
+                    htmlFor={isMultiOccurrence ? `${captionInputId}-0` : captionInputId}
+                    className={styles.fieldLabelText}
+                  >
                     {t('images.caption')}
                   </label>
                   <span className={styles.captionReasonSlot}>
-                    {captionError && (
+                    {isMultiOccurrence && (
+                      <QBadge tone="neutral" testId="image-usage-badge">
+                        {t('images.usedInPlaces', { count: formatNumber(occurrences.length, 0) })}
+                      </QBadge>
+                    )}
+                    {!isMultiOccurrence && singleCaptionError && (
                       <span
                         id={captionErrorId}
                         className={`${styles.compactNote} ${styles.compactNoteError}`}
                         role="note"
                         tabIndex={0}
-                        data-q-tip={captionError}
+                        data-q-tip={singleCaptionError}
                         data-testid="image-caption-error"
                       >
                         {t('images.captionNotSaved')}
@@ -1290,46 +1403,190 @@ export function IllustrationsBody({
                     )}
                   </span>
                 </div>
-                <div className={styles.captionInputRow}>
-                  <QInput
-                    id={captionInputId}
-                    inputRef={captionInputRef}
-                    value={shownCaption}
-                    placeholder={
-                      sourceCaption ? t('images.captionPlaceholderEdit') : t('images.captionPlaceholderAdd')
-                    }
-                    disabled={isHidden || isUnreadable}
-                    invalid={captionError !== null}
-                    ariaLabel={t('images.caption')}
-                    ariaDescribedBy={captionError ? captionErrorId : undefined}
-                    title={t('images.captionTip')}
-                    testId="image-caption-input"
-                    className={styles.captionInputGrow}
-                    onChange={(next) => {
-                      followView('page');
-                      captionDraftRef.current = next;
-                      setCaptionDraft(next);
-                      if (captionError) setCaptionError(null);
-                    }}
-                    onBlur={() => void commitCaption()}
-                    onEnter={() => void commitCaption()}
-                  />
-                  <QButton
-                    variant="secondary"
-                    size="xs"
-                    icon={<RotateCcw size={13} />}
-                    disabled={isHidden || isUnreadable || !hasCaptionOverride}
-                    ariaLabel={t('images.captionReset')}
-                    title={t('images.captionResetTip')}
-                    testId="image-caption-reset"
-                    onClick={async () => {
-                      captionDraftRef.current = null;
-                      setCaptionDraft(null);
-                      setCaptionError(null);
-                      await configureImage(selected.asset_id, { caption_override: null });
-                    }}
-                  />
-                </div>
+                {isMultiOccurrence ? (
+                  <div className={styles.captionOccurrencesList} data-testid="image-caption-occurrences">
+                    {occurrences.map((occ, idx) => {
+                      const occKey = occ.occurrence_key;
+                      const occSource = occ.source_caption ?? '';
+                      const occSaved = occ.caption_override ?? occSource;
+                      const occShown = captionDrafts[occKey] ?? occSaved;
+                      const occError = captionErrors[occKey] ?? null;
+                      const occHasOverride = (occ.caption_override ?? null) !== null;
+                      const occInputId = `${captionInputId}-${idx}`;
+                      const occErrorId = `${captionErrorId}-${idx}`;
+                      const sameTitleCount = occurrences.filter(
+                        (o) => o.node_title === occ.node_title,
+                      ).length;
+                      const baseLabel =
+                        occ.node_title.trim() ||
+                        t('images.occurrenceLabel', { index: formatNumber(idx + 1, 0) });
+                      const occLabel =
+                        sameTitleCount > 1
+                          ? `${baseLabel} (${t('images.occurrenceLabel', { index: formatNumber(idx + 1, 0) })})`
+                          : baseLabel;
+                      return (
+                        <div
+                          key={occKey}
+                          className={styles.captionOccurrenceRow}
+                          data-occurrence-key={occKey}
+                          onFocusCapture={() => setActiveOccurrenceKey(occKey)}
+                        >
+                          <div className={styles.captionOccurrenceMeta}>
+                            <label htmlFor={occInputId} className={styles.captionOccurrenceLabel}>
+                              {occLabel}
+                            </label>
+                            {occError && (
+                              <span
+                                id={occErrorId}
+                                className={`${styles.compactNote} ${styles.compactNoteError}`}
+                                role="note"
+                                tabIndex={0}
+                                data-q-tip={occError}
+                                data-testid={
+                                  idx === 0 ? 'image-caption-error' : `image-caption-error-${idx}`
+                                }
+                              >
+                                {t('images.captionNotSaved')}
+                              </span>
+                            )}
+                          </div>
+                          <div className={styles.captionInputRow}>
+                            <QInput
+                              id={occInputId}
+                              inputRef={(el) => {
+                                captionInputRefs.current[occKey] = el;
+                              }}
+                              value={occShown}
+                              placeholder={
+                                occSource
+                                  ? t('images.captionPlaceholderEdit')
+                                  : t('images.captionPlaceholderAdd')
+                              }
+                              disabled={isHidden || isUnreadable}
+                              invalid={occError !== null}
+                              ariaLabel={`${t('images.caption')} (${occLabel})`}
+                              ariaDescribedBy={occError ? occErrorId : undefined}
+                              title={t('images.captionTip')}
+                              testId={
+                                idx === 0 ? 'image-caption-input' : `image-caption-input-${idx}`
+                              }
+                              className={styles.captionInputGrow}
+                              onChange={(next) => {
+                                followView('page');
+                                setActiveOccurrenceKey(occKey);
+                                captionDraftsRef.current = {
+                                  ...captionDraftsRef.current,
+                                  [occKey]: next,
+                                };
+                                setCaptionDrafts((prev) => ({ ...prev, [occKey]: next }));
+                                if (occError) {
+                                  setCaptionErrors((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[occKey];
+                                    return copy;
+                                  });
+                                }
+                              }}
+                              onBlur={() => void commitCaption(occKey)}
+                              onEnter={() => void commitCaption(occKey)}
+                            />
+                            <QButton
+                              variant="secondary"
+                              size="xs"
+                              icon={<RotateCcw size={13} />}
+                              disabled={isHidden || isUnreadable || !occHasOverride}
+                              ariaLabel={`${t('images.captionReset')} (${occLabel})`}
+                              title={t('images.captionResetTip')}
+                              testId={
+                                idx === 0 ? 'image-caption-reset' : `image-caption-reset-${idx}`
+                              }
+                              onClick={async () => {
+                                const copy = { ...captionDraftsRef.current };
+                                delete copy[occKey];
+                                captionDraftsRef.current = copy;
+                                setCaptionDrafts(copy);
+                                setCaptionErrors((prev) => {
+                                  if (!(occKey in prev)) return prev;
+                                  const next = { ...prev };
+                                  delete next[occKey];
+                                  return next;
+                                });
+                                await configureImage(
+                                  selected.asset_id,
+                                  buildOccurrenceCaptionPatch(selected, occKey, null),
+                                );
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className={styles.captionInputRow}>
+                    <QInput
+                      id={captionInputId}
+                      inputRef={(el) => {
+                        captionInputRefs.current[SINGLE_CAPTION_KEY] = el;
+                      }}
+                      value={shownCaption}
+                      placeholder={
+                        sourceCaption
+                          ? t('images.captionPlaceholderEdit')
+                          : t('images.captionPlaceholderAdd')
+                      }
+                      disabled={isHidden || isUnreadable}
+                      invalid={singleCaptionError !== null}
+                      ariaLabel={t('images.caption')}
+                      ariaDescribedBy={singleCaptionError ? captionErrorId : undefined}
+                      title={t('images.captionTip')}
+                      testId="image-caption-input"
+                      className={styles.captionInputGrow}
+                      onChange={(next) => {
+                        followView('page');
+                        captionDraftsRef.current = {
+                          ...captionDraftsRef.current,
+                          [SINGLE_CAPTION_KEY]: next,
+                        };
+                        setCaptionDrafts((prev) => ({ ...prev, [SINGLE_CAPTION_KEY]: next }));
+                        if (singleCaptionError) {
+                          setCaptionErrors((prev) => {
+                            const copy = { ...prev };
+                            delete copy[SINGLE_CAPTION_KEY];
+                            return copy;
+                          });
+                        }
+                      }}
+                      onBlur={() => void commitCaption(SINGLE_CAPTION_KEY)}
+                      onEnter={() => void commitCaption(SINGLE_CAPTION_KEY)}
+                    />
+                    <QButton
+                      variant="secondary"
+                      size="xs"
+                      icon={<RotateCcw size={13} />}
+                      disabled={isHidden || isUnreadable || !hasCaptionOverride}
+                      ariaLabel={t('images.captionReset')}
+                      title={t('images.captionResetTip')}
+                      testId="image-caption-reset"
+                      onClick={async () => {
+                        const copy = { ...captionDraftsRef.current };
+                        delete copy[SINGLE_CAPTION_KEY];
+                        captionDraftsRef.current = copy;
+                        setCaptionDrafts(copy);
+                        setCaptionErrors((prev) => {
+                          if (!(SINGLE_CAPTION_KEY in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[SINGLE_CAPTION_KEY];
+                          return next;
+                        });
+                        await configureImage(selected.asset_id, {
+                          caption_override: null,
+                          occurrence_caption_overrides: null,
+                        });
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             </QTabsPanel>
 

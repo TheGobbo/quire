@@ -8,6 +8,7 @@ import {
   QButton,
   QInput,
   useBackDismiss,
+  useCoarsePointer,
   useKeyboardInset,
   usePhoneLayout,
   useSingleFlightDryRun,
@@ -72,6 +73,7 @@ export function QuickFindBar() {
   }));
 
   const isPhone = usePhoneLayout();
+  const isTouch = useCoarsePointer();
   const { keyboardOpen } = useKeyboardInset(isPhone);
   const isShown = editFindBarOpen && rightToolPanel === null;
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
@@ -82,6 +84,41 @@ export function QuickFindBar() {
   const applyingRef = useRef(false);
   const [manualRescan, setManualRescan] = useState(0);
   const [focusedField, setFocusedField] = useState<'find' | 'replace' | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  // Capture opener when transitioning closed -> open so closing returns focus cleanly (`R2-18`).
+  useEffect(() => {
+    if (isShown) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !active.closest('[data-testid="quick-find-bar"]')
+      ) {
+        openerRef.current = active;
+      }
+    }
+  }, [isShown]);
+
+  const handleClose = useCallback(() => {
+    const savedOpener = openerRef.current;
+    closeQuickFind();
+    window.requestAnimationFrame(() => {
+      const candidates = [
+        savedOpener,
+        document.querySelector<HTMLElement>('[data-testid="ribbon-find-replace"]'),
+        document.querySelector<HTMLElement>('[data-testid="ribbon-tab-edit"]'),
+        document.querySelector<HTMLElement>('[data-testid="view-mode-edit"]'),
+        document.querySelector<HTMLElement>('[data-testid="canvas-area"] button:not(:disabled)'),
+      ];
+      for (const el of candidates) {
+        if (el && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert]')) {
+          el.focus();
+          return;
+        }
+      }
+    });
+  }, [closeQuickFind]);
 
   const kbCollapse: 'query' | 'replace' | null =
     isPhone && isShown && keyboardOpen && focusedField !== null
@@ -95,7 +132,7 @@ export function QuickFindBar() {
     return () => setPhoneFindKeyboardOpen(false);
   }, [kbCollapse, setPhoneFindKeyboardOpen]);
 
-  useBackDismiss(isPhone && isShown, closeQuickFind);
+  useBackDismiss((isPhone || isTouch) && isShown, handleClose);
 
   // Global Ctrl+F / Cmd+F opens Quick Find in Text view (or focuses input in Find review).
   useEffect(() => {
@@ -143,11 +180,11 @@ export function QuickFindBar() {
       const target = e.target instanceof Element ? e.target : document.activeElement;
       if (target?.closest('[data-q-active-block-editor="true"]')) return;
       e.preventDefault();
-      closeQuickFind();
+      handleClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isShown, closeQuickFind]);
+  }, [isShown, handleClose]);
 
   const dryRun = useSingleFlightDryRun<
     { query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>; chapterId: number | null },
@@ -435,7 +472,7 @@ export function QuickFindBar() {
               ariaLabel={t('common.close')}
               title={t('common.close')}
               testId="btn-quick-find-close"
-              onClick={closeQuickFind}
+              onClick={handleClose}
             />
           </div>
         </div>

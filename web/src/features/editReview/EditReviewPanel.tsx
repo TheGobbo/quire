@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import {
@@ -37,6 +37,40 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
   const [rescanRequest, setRescanRequest] = useState(0);
   const [scanPending, setScanPending] = useState(false);
   const [savedOpenNodes, setSavedOpenNodes] = useState<ReadonlySet<number> | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (rightToolPanel) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !active.closest('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
+      ) {
+        openerRef.current = active;
+      }
+    }
+  }, [rightToolPanel]);
+
+  const restoreFocusAfterClose = useCallback((panel: 'smart' | 'find' | null) => {
+    const savedOpener = openerRef.current;
+    window.requestAnimationFrame(() => {
+      const fallbackTestId =
+        panel === 'smart' ? 'ribbon-smart-typography' : 'ribbon-find-replace';
+      const candidates = [
+        savedOpener,
+        document.querySelector<HTMLElement>(`[data-testid="${fallbackTestId}"]`),
+        document.querySelector<HTMLElement>('[data-testid="ribbon-tab-edit"]'),
+        document.querySelector<HTMLElement>('[data-testid="view-mode-edit"]'),
+      ];
+      for (const el of candidates) {
+        if (el && el.isConnected && el.getClientRects().length > 0 && !el.closest('[inert]')) {
+          el.focus();
+          return;
+        }
+      }
+    });
+  }, []);
 
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
@@ -45,13 +79,19 @@ export function EditReviewPanel({ showInlineRules = false }: { showInlineRules?:
   }
 
   const handleEscapeClose = useCallback(() => {
+    const closingPanel = rightToolPanel;
     closeEditReview('return_to_quick');
-  }, [closeEditReview]);
+    if (closingPanel === 'smart') {
+      restoreFocusAfterClose(closingPanel);
+    }
+  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
 
   const handleButtonClose = useCallback(() => {
+    const closingPanel = rightToolPanel;
     setRulesView(false);
     closeEditReview('close');
-  }, [closeEditReview]);
+    restoreFocusAfterClose(closingPanel);
+  }, [closeEditReview, rightToolPanel, restoreFocusAfterClose]);
 
   const handleReturnFromPeek = useCallback(() => {
     patchEditTool({ peeking: false });

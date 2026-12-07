@@ -842,7 +842,7 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
                 SessionError::VolumeTablesTooLarge {
                     volume_id: 1,
                     table_cells: 64_064,
-                    max_table_cells: 12_000,
+                    max_table_cells: 4_000,
                 }
             ),
             "expected VolumeTablesTooLarge, got {table_err:?}"
@@ -852,6 +852,49 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
             quire_core::error::ErrorCode::VolumeTooLarge
         );
     }
+
+    // R2-11: 200 small 7x10 tables (14,000 total cells, max single table = 70) must pass the
+    // table-cell guard cleanly without lifting caps.
+    let small_headers: Vec<Vec<Inline>> = (0..7)
+        .map(|c| vec![Inline::Text(format!("H{c}"))])
+        .collect();
+    let small_rows: Vec<Vec<Vec<Inline>>> = (0..9)
+        .map(|r| {
+            (0..7)
+                .map(|c| vec![Inline::Text(format!("{r}.{c}"))])
+                .collect()
+        })
+        .collect();
+    let many_small_tables_work = Work {
+        metadata: WorkMetadata {
+            title: "200 Recipe Tables".into(),
+            ..Default::default()
+        },
+        tree: (1u32..=200)
+            .map(|id| LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: format!("Recipe {id}"),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Intro.".into())]),
+                    Block::Table {
+                        headers: small_headers.clone(),
+                        rows: small_rows.clone(),
+                    },
+                ],
+                children: Vec::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let proj_many = Project::from_work(many_small_tables_work);
+    let (total_cells, max_single) = quire_core::structure::count_volume_table_cells(
+        proj_many.work().unwrap(),
+        &proj_many.volumes[0],
+    );
+    assert_eq!((total_cells, max_single), (14_000, 70));
+    assert!(total_cells <= quire_core::typeset::MAX_COMPILE_TABLE_CELLS);
+    assert!(max_single <= quire_core::typeset::MAX_SINGLE_TABLE_CELLS);
 
     let normal_headers: Vec<Vec<Inline>> = (0..5)
         .map(|c| vec![Inline::Text(format!("Col {c}"))])

@@ -55,10 +55,21 @@
   .diagActionsGrid > button {
     width: 100%;
     justify-content: center;
+    white-space: normal;
+    text-align: center;
+    height: auto;
+    min-height: 36px;
+    padding-block: 6px;
   }
 
   .diagGithubBtn {
     grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 440px) {
+  .diagActionsGrid {
+    grid-template-columns: 1fr;
   }
 }
 

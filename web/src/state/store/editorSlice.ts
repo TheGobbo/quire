@@ -6,9 +6,11 @@ import {
 import {
   QuireError,
   type AssetBatchApplyReport,
+  type ChangeOccurrence,
   type ChapterPreview,
   type EditBlockOptions,
   type ImageSpecPatch,
+  type NodeSummary,
   type QuireClient,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
@@ -212,6 +214,53 @@ export function createEditorSlice(
     return draftKeys.some((key) => {
       const parsed = parseDraftKey(key);
       return parsed !== null && affected.has(parsed.nodeId);
+    });
+  };
+
+  const collectSubtreeNodeIds = (
+    nodes: readonly NodeSummary[],
+    targets: ReadonlySet<number>,
+    out: Set<number>,
+    insideMatch = false,
+  ) => {
+    for (const node of nodes) {
+      const matched = insideMatch || targets.has(node.id);
+      if (matched) out.add(node.id);
+      if (node.children.length > 0) {
+        collectSubtreeNodeIds(node.children, targets, out, matched);
+      }
+    }
+  };
+
+  const hasConflictingTextDraftsForScope = (
+    scopeNodeIds?: readonly number[],
+    only?: readonly ChangeOccurrence[],
+  ): boolean => {
+    const draftKeys = Object.keys(get().textDrafts);
+    if (draftKeys.length === 0) return false;
+    if (only && only.length > 0) {
+      return draftKeys.some((key) => {
+        const parsed = parseDraftKey(key);
+        if (!parsed) return false;
+        return only.some(
+          (occ) =>
+            occ.node_id === parsed.nodeId &&
+            (occ.block_index == null || occ.block_index === parsed.blockIndex),
+        );
+      });
+    }
+    if (!scopeNodeIds || scopeNodeIds.length === 0) {
+      return true;
+    }
+    const targetSet = new Set(scopeNodeIds);
+    const expanded = new Set<number>(scopeNodeIds);
+    const tree = get().structure?.tree;
+    if (tree) {
+      collectSubtreeNodeIds(tree, targetSet, expanded);
+    }
+    return draftKeys.some((key) => {
+      const parsed = parseDraftKey(key);
+      return parsed !== null && expanded.has(parsed.nodeId);
     });
   };
 
@@ -732,12 +781,26 @@ export function createEditorSlice(
           : typeof draft === 'string'
             ? { value: draft, format: get().textEditFormat }
             : draft;
-      if (normalized !== null) {
+      if (normalized === null) {
+        rt.textDraftBases.delete(key);
+      } else {
         const parsed = parseDraftKey(key);
         if (parsed) {
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
           rt.textNavSeq += 1;
           rt.lastNavSource = 'text';
+          if (!rt.textDraftBases.has(key)) {
+            const active = get().activeChapter;
+            if (active && active.node_id === parsed.nodeId) {
+              const block = active.blocks.find((b) => b.index === parsed.blockIndex);
+              if (block) {
+                rt.textDraftBases.set(key, {
+                  text: block.text,
+                  markup: block.markup ?? null,
+                });
+              }
+            }
+          }
         }
       }
       set((s) => {
@@ -1090,6 +1153,48 @@ export function createEditorSlice(
           get().selectedNodeId === nodeId ||
           (get().activeChapter?.node_id === nodeId &&
             get().selectedNodeId === initialSelectedNodeId);
+        // Defensively guard against overwriting a block that changed in the engine underneath an
+        // open draft (e.g. via external MCP edit or another session write).
+        if (opts.newText !== undefined) {
+          const base = rt.textDraftBases.get(draftKey);
+          if (base) {
+            const liveCh = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+            if (gen !== get().projectGen) return null;
+            const liveBlock = liveCh.blocks.find((b) => b.index === blockIndex);
+            const changedUnderneath =
+              liveBlock !== undefined &&
+              (liveBlock.text !== base.text ||
+                (base.markup !== null &&
+                  liveBlock.markup !== undefined &&
+                  liveBlock.markup !== base.markup));
+            if (changedUnderneath && liveBlock) {
+              rt.textDraftBases.set(draftKey, {
+                text: liveBlock.text,
+                markup: liveBlock.markup ?? null,
+              });
+              if (isStillViewingNode()) {
+                const loadedCount =
+                  get().activeChapter?.node_id === nodeId
+                    ? get().activeChapter!.blocks.length
+                    : 80;
+                const ch = await readChapterBlocks(client, nodeId, Math.max(80, loadedCount));
+                if (gen === get().projectGen && isStillViewingNode()) {
+                  set({ activeChapter: ch });
+                }
+              }
+              if (gen === get().projectGen) {
+                set((s) => ({
+                  textBlockErrors: {
+                    ...s.textBlockErrors,
+                    [draftKey]: deps.i18n.t('errors.draftConflict'),
+                  },
+                }));
+                h.pushToast('warn', deps.i18n.t('toast.draftSaveConflict'));
+              }
+              return null;
+            }
+          }
+        }
         let res;
         try {
           res = await client.editBlock(nodeId, blockIndex, opts);
@@ -1147,6 +1252,33 @@ export function createEditorSlice(
           if (gen !== get().projectGen) return res;
           if (isStillViewingNode()) {
             set({ activeChapter: ch });
+          }
+          if (opts.newText !== undefined) {
+            const refreshed = ch.blocks.find((b) => b.index === blockIndex);
+            if (refreshed && draftKey in get().textDrafts) {
+              rt.textDraftBases.set(draftKey, {
+                text: refreshed.text,
+                markup: refreshed.markup ?? null,
+              });
+            } else {
+              rt.textDraftBases.delete(draftKey);
+            }
+          }
+        } else if (opts.newText !== undefined) {
+          if (draftKey in get().textDrafts) {
+            const single = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+            if (gen !== get().projectGen) return res;
+            const refreshed = single.blocks.find((b) => b.index === blockIndex);
+            if (refreshed && draftKey in get().textDrafts) {
+              rt.textDraftBases.set(draftKey, {
+                text: refreshed.text,
+                markup: refreshed.markup ?? null,
+              });
+            } else {
+              rt.textDraftBases.delete(draftKey);
+            }
+          } else {
+            rt.textDraftBases.delete(draftKey);
           }
         }
         await internals.refreshStructureAndSettings();
@@ -1289,9 +1421,17 @@ export function createEditorSlice(
     },
 
     replaceText: async (opts: ReplaceTextOptions) => {
+      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+        h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
+        return null;
+      }
       return h.runAction(
         async (client) => {
           const gen = get().projectGen;
+          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+            h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
+            return null;
+          }
           const report = await client.replaceText(opts);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
@@ -1316,9 +1456,17 @@ export function createEditorSlice(
     },
 
     applySmartTypography: async (opts: SmartTypographyOptions) => {
+      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+        h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
+        return null;
+      }
       return h.runAction(
         async (client) => {
           const gen = get().projectGen;
+          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+            h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
+            return null;
+          }
           const report = await client.applySmartTypography(opts);
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
@@ -1403,7 +1551,12 @@ export function createEditorSlice(
           ...(sameVol ? { images: imgs } : {}),
           ...structureSlicePatch(struct),
         });
-        if (patch.caption_override !== undefined) await refreshLoadedChapter(client);
+        if (
+          patch.caption_override !== undefined ||
+          patch.occurrence_caption_overrides !== undefined
+        ) {
+          await refreshLoadedChapter(client);
+        }
         if (gen !== get().projectGen) return false;
         h.markUnsaved();
         const s = get();

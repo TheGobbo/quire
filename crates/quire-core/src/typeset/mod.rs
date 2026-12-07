@@ -23,14 +23,17 @@ use crate::model::{
 };
 
 pub use fonts::{
-    ExtractedFontFile, FontRegistry, FontZipExtraction, Os2EmbedPolicy, SystemFontEntry,
-    extract_fonts_from_zip, font_face_embed_policy, font_face_embedding_permitted,
+    ExtractedFontFile, FontRegistry, FontZipExtraction, MAX_TTC_FACES, Os2EmbedPolicy,
+    SystemFontEntry, extract_fonts_from_zip, font_face_embed_policy, font_face_embedding_permitted,
     font_family_names, font_file_embed_policy, has_sfnt_fvar_table, is_zip_bytes,
+    validate_font_container_bytes,
 };
 use fonts::{
     QuireWorld, collect_content_warnings, collect_divider_warnings, is_cursive_joining_char,
 };
-pub(crate) use fonts::{collect_cjk_ext_b_chars, resolve_font_list_families};
+pub(crate) use fonts::{
+    collect_cjk_ext_b_chars, collect_volume_fallback_families, resolve_font_list_families,
+};
 pub use markup::{
     EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
@@ -60,9 +63,12 @@ pub enum PreviewPageKind {
 pub const MAX_COMPILE_WORDS: usize = 450_000;
 /// Default pre-compile estimated single-volume page ceiling for Balanced / Fast profiles.
 pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
-/// Default pre-compile single-volume table-cell ceiling protecting Native and 4 GiB wasm32
-/// against Typst's super-linear memory usage on giant multi-thousand-cell tables (`P5-04`).
-pub const MAX_COMPILE_TABLE_CELLS: usize = 12_000;
+/// Default pre-compile single-table cell ceiling protecting Native and 4 GiB wasm32 against
+/// Typst's super-linear memory usage on a single giant multi-thousand-cell table (`P5-04`, `R2-11`).
+pub const MAX_SINGLE_TABLE_CELLS: usize = 4_000;
+/// Default pre-compile volume-wide total table-cell ceiling allowing books with many small
+/// tables (e.g. 200 recipe tables) while bounding total table work (`R2-11`).
+pub const MAX_COMPILE_TABLE_CELLS: usize = 40_000;
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
 /// against pathological layout combinations that bypass pre-compile heuristics.
 pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
@@ -118,9 +124,16 @@ impl MemoryProfile {
         }
     }
 
+    pub fn max_single_table_cells(self) -> usize {
+        match self {
+            Self::LowMemory => 2_000,
+            Self::Balanced | Self::Fast => MAX_SINGLE_TABLE_CELLS,
+        }
+    }
+
     pub fn max_compile_table_cells(self) -> usize {
         match self {
-            Self::LowMemory => 4_000,
+            Self::LowMemory => 16_000,
             Self::Balanced | Self::Fast => MAX_COMPILE_TABLE_CELLS,
         }
     }
@@ -416,20 +429,54 @@ pub fn preview_chapter_window(
             (None, false, 0, 0, None)
         };
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
-    // Remap `keep_with_next_blocks` indices into the sliced preview window so a shifted
-    // window keeps the intended block sticky rather than hitting an unrelated earlier block.
+    // Remap `keep_with_next_blocks` and per-occurrence image caption overrides into the sliced
+    // preview window so a shifted window keeps the intended block sticky and captioned.
     if was_truncated
         && let Some(indices) = preview_book.layout.keep_with_next_blocks.get_mut(&node.id)
     {
         *indices =
             remap_keep_with_next_indices(indices, slice_start_idx, effective_node.blocks.len());
     }
+    let remapped_image_overrides = if was_truncated
+        && slice_start_idx > 0
+        && image_overrides
+            .values()
+            .any(|s| !s.occurrence_caption_overrides.is_empty())
+    {
+        let mut cloned = image_overrides.clone();
+        for spec in cloned.values_mut() {
+            if spec.occurrence_caption_overrides.is_empty() {
+                continue;
+            }
+            let mut next_map = BTreeMap::new();
+            for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
+                if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
+                    && nid == node.id
+                {
+                    if let Some(first) = path.first_mut()
+                        && *first >= slice_start_idx
+                        && *first - slice_start_idx < effective_node.blocks.len()
+                    {
+                        *first -= slice_start_idx;
+                        next_map.insert(ImageSpec::occurrence_key_path(nid, &path), val);
+                    }
+                } else {
+                    next_map.insert(key, val);
+                }
+            }
+            spec.occurrence_caption_overrides = next_map;
+        }
+        Some(cloned)
+    } else {
+        None
+    };
+    let effective_image_overrides = remapped_image_overrides.as_ref().unwrap_or(image_overrides);
 
     let needed = collect_needed_assets(effective_node, &preview_book.layout);
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets(
         &work.assets,
         extra_assets,
-        image_overrides,
+        effective_image_overrides,
         &preview_book.layout,
         Some(&needed),
     );
@@ -442,7 +489,7 @@ pub fn preview_chapter_window(
         &preview_book,
         &[effective_node],
         &prepared_assets,
-        image_overrides,
+        effective_image_overrides,
         false,
         Some(fonts),
         &BTreeSet::new(),
@@ -456,7 +503,7 @@ pub fn preview_chapter_window(
         &[effective_node],
         false,
         fonts,
-        image_overrides,
+        effective_image_overrides,
         &bad_assets,
     );
     if was_truncated {

@@ -127,6 +127,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     lastNavSource: null,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),
+    textDraftBases: new Map(),
     importQueue: Promise.resolve(),
     pendingReplace: null,
     lastProblem: null,

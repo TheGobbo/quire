@@ -220,8 +220,13 @@
 
 .footerActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   width: 100%;
+}
+
+.footerActions > button {
+  max-width: 100%;
 }

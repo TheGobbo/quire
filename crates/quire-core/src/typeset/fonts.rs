@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read};
 
@@ -13,9 +14,9 @@ use crate::diagnostics::{StructuredWarning, classify_warning};
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline,
-    LayoutSpec, LiteraryNode, PageDirection, PhysicalBook, SourceWritingMode, TextDirection, Work,
-    image_source_caption, is_cjk_traditionally_vertical_language, is_rtl_language,
-    primary_lang_subtag,
+    LayoutSpec, LiteraryNode, NodeId, PageDirection, PhysicalBook, SourceWritingMode,
+    TextDirection, Work, image_source_caption, is_cjk_traditionally_vertical_language,
+    is_rtl_language, primary_lang_subtag,
 };
 
 use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
@@ -205,10 +206,87 @@ fn raw_sfnt_face_embed_policy(data: &[u8], face_index: u32) -> Os2EmbedPolicy {
     worst
 }
 
+/// Maximum number of faces permitted inside a single TrueType / OpenType Collection (`.ttc`).
+pub const MAX_TTC_FACES: usize = 64;
+
+/// Validates the outer SFNT / TrueType Collection (`.ttf`, `.otf`, `.ttc`) container header
+/// before passing untrusted bytes to `ttf_parser` or `typst::text::Font::iter`.
+///
+/// Rejects truncated headers, `numFonts` DoS bombs (e.g. `0xFFFFFFFF`), excessive face counts,
+/// duplicate collection face offsets, out-of-bounds offset tables, and truncated SFNT table
+/// directories.
+pub fn validate_font_container_bytes(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 12 {
+        return Err("font file is truncated (fewer than 12 bytes)".into());
+    }
+    if bytes.starts_with(b"ttcf") {
+        let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        if num_fonts == 0 {
+            return Err("font collection declares zero faces".into());
+        }
+        if num_fonts > MAX_TTC_FACES {
+            return Err(format!(
+                "font collection declares {num_fonts} faces, exceeding the limit of {MAX_TTC_FACES}"
+            ));
+        }
+        let table_end = num_fonts
+            .checked_mul(4)
+            .and_then(|n| 12usize.checked_add(n))
+            .ok_or_else(|| "font collection offset table overflows".to_string())?;
+        if table_end > bytes.len() {
+            return Err(format!(
+                "font collection offset table for {num_fonts} face(s) is truncated"
+            ));
+        }
+        let mut seen_offsets = HashSet::with_capacity(num_fonts);
+        for i in 0..num_fonts {
+            let pos = 12 + i * 4;
+            let raw_off =
+                u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+            if !seen_offsets.insert(raw_off) {
+                return Err(format!(
+                    "font collection contains duplicate face offset 0x{raw_off:08x}"
+                ));
+            }
+            let off = raw_off as usize;
+            let face_hdr_end = off
+                .checked_add(12)
+                .ok_or_else(|| "font collection face offset overflows".to_string())?;
+            if off < table_end || face_hdr_end > bytes.len() {
+                return Err(format!(
+                    "font collection face {i} offset {off} is out of bounds"
+                ));
+            }
+        }
+        return Ok(());
+    }
+    if !matches!(
+        &bytes[..4],
+        b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1"
+    ) {
+        return Err("unrecognized font header signature".into());
+    }
+    let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+    if num_tables == 0 {
+        return Err("font table directory is empty".into());
+    }
+    let dir_end = num_tables
+        .checked_mul(16)
+        .and_then(|n| 12usize.checked_add(n))
+        .ok_or_else(|| "font table directory overflows".to_string())?;
+    if dir_end > bytes.len() {
+        return Err("font table directory is truncated".into());
+    }
+    Ok(())
+}
+
 /// Evaluates the most restrictive OpenType `OS/2.fsType` embedding policy across EVERY face in a
 /// font file (`.ttf`, `.otf`, or `.ttc`). Fails closed to [`Os2EmbedPolicy::Restricted`] on
 /// truncated headers, unreadable `OS/2` tables, bit `0x0200` (bitmap-only), or unparsable faces.
 pub fn font_file_embed_policy(data: &[u8]) -> Os2EmbedPolicy {
+    if validate_font_container_bytes(data).is_err() {
+        return Os2EmbedPolicy::Restricted;
+    }
     if data.starts_with(b"ttcf") {
         let Some(count_bytes) = data.get(8..12) else {
             return Os2EmbedPolicy::Restricted;
@@ -309,6 +387,10 @@ pub(crate) fn font_mime_for_name(name: &str) -> &'static str {
 pub struct FontRegistry {
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
+    /// Precomputed lowercased family name for each face in `self.fonts` (parallel indexing).
+    face_families_lower: Vec<String>,
+    /// Precomputed lowercase family name -> face indices into `self.fonts` for O(1) lookups.
+    family_index: HashMap<String, Vec<usize>>,
     system_fonts: Vec<SystemFontEntry>,
 }
 
@@ -318,13 +400,37 @@ impl Default for FontRegistry {
     }
 }
 
+fn family_key_lower(family: &str) -> Cow<'_, str> {
+    if family
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        Cow::Borrowed(family)
+    } else {
+        Cow::Owned(family.to_lowercase())
+    }
+}
+
 impl FontRegistry {
     pub fn new() -> Self {
         Self {
             book: LazyHash::new(FontBook::new()),
             fonts: Vec::new(),
+            face_families_lower: Vec::new(),
+            family_index: HashMap::new(),
             system_fonts: Vec::new(),
         }
+    }
+
+    fn push_face(&mut self, font: Font, fam_lower: String) {
+        let idx = self.fonts.len();
+        self.book.push(font.info().clone());
+        self.fonts.push(font);
+        self.family_index
+            .entry(fam_lower.clone())
+            .or_default()
+            .push(idx);
+        self.face_families_lower.push(fam_lower);
     }
 
     /// Loads all faces from a bundled `.ttf`, `.otf`, or `.ttc` byte buffer (never embedded into
@@ -338,6 +444,9 @@ impl FontRegistry {
     /// its filename, `OS/2.fsType` embedding permission, and shared `Arc`-backed `Bytes` buffer so
     /// `.quire` exports can embed referenced system fonts for cross-system reproducibility.
     pub fn add_system_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        if validate_font_container_bytes(&bytes).is_err() {
+            return 0;
+        }
         let name = name.into();
         let data = Bytes::new(bytes);
         let mut added = 0;
@@ -356,12 +465,11 @@ impl FontRegistry {
                 face_variants.push(variant_key);
             }
             if !families_lower.contains(&fam_lower) {
-                families_lower.push(fam_lower);
+                families_lower.push(fam_lower.clone());
                 families_display.push(info.family.clone());
             }
             embed_policy = embed_policy.max(font_face_embed_policy(&font));
-            self.book.push(info);
-            self.fonts.push(font);
+            self.push_face(font, fam_lower);
             added += 1;
         }
         if added > 0 {
@@ -389,10 +497,10 @@ impl FontRegistry {
 
     pub(crate) fn face_variants(&self) -> Vec<FaceVariantKey> {
         let mut out = Vec::with_capacity(self.fonts.len());
-        for font in &self.fonts {
+        for (font, fam_lower) in self.fonts.iter().zip(self.face_families_lower.iter()) {
             let info = font.info();
             let key = (
-                info.family.to_lowercase(),
+                fam_lower.clone(),
                 info.variant,
                 info.flags.contains(FontFlags::VARIABLE),
             );
@@ -406,17 +514,18 @@ impl FontRegistry {
     /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer and returns
     /// `(faces_added, distinct_lowercase_family_names)`.
     pub fn add_font_bytes_with_families(&mut self, bytes: Vec<u8>) -> (usize, Vec<String>) {
+        if validate_font_container_bytes(&bytes).is_err() {
+            return (0, Vec::new());
+        }
         let data = Bytes::new(bytes);
         let mut added = 0;
         let mut families = Vec::new();
         for font in Font::iter(data) {
-            let info = font.info().clone();
-            let fam_lower = info.family.to_lowercase();
+            let fam_lower = font.info().family.to_lowercase();
             if !families.contains(&fam_lower) {
-                families.push(fam_lower);
+                families.push(fam_lower.clone());
             }
-            self.book.push(info);
-            self.fonts.push(font);
+            self.push_face(font, fam_lower);
             added += 1;
         }
         (added, families)
@@ -428,9 +537,8 @@ impl FontRegistry {
         if other.fonts.is_empty() {
             return 0;
         }
-        for font in &other.fonts {
-            self.book.push(font.info().clone());
-            self.fonts.push(font.clone());
+        for (font, fam_lower) in other.fonts.iter().zip(other.face_families_lower.iter()) {
+            self.push_face(font.clone(), fam_lower.clone());
         }
         self.system_fonts.extend(other.system_fonts.iter().cloned());
         other.fonts.len()
@@ -447,14 +555,12 @@ impl FontRegistry {
         stage: &mut FontShadowState,
     ) -> usize {
         let mut added = 0;
-        for font in &other.fonts {
+        for (font, fam_lower) in other.fonts.iter().zip(other.face_families_lower.iter()) {
             let info = font.info();
-            let fam_lower = info.family.to_lowercase();
             let is_variable = info.flags.contains(FontFlags::VARIABLE);
-            if !higher_tiers.is_shadowed(&fam_lower, info.variant, is_variable) {
-                stage.record(fam_lower, info.variant, is_variable);
-                self.book.push(info.clone());
-                self.fonts.push(font.clone());
+            if !higher_tiers.is_shadowed(fam_lower, info.variant, is_variable) {
+                stage.record(fam_lower.clone(), info.variant, is_variable);
+                self.push_face(font.clone(), fam_lower.clone());
                 added += 1;
             }
         }
@@ -464,6 +570,22 @@ impl FontRegistry {
 
     pub fn face_count(&self) -> usize {
         self.fonts.len()
+    }
+
+    fn family_face_indices(&self, family: &str) -> Option<&[usize]> {
+        let key = family_key_lower(family);
+        self.family_index.get(key.as_ref()).map(Vec::as_slice)
+    }
+
+    fn family_face_indices_lower(&self, family_lower: &str) -> Option<&[usize]> {
+        self.family_index.get(family_lower).map(Vec::as_slice)
+    }
+
+    #[inline]
+    fn face_has_codepoint(&self, idx: usize, cp: u32) -> bool {
+        self.fonts
+            .get(idx)
+            .is_some_and(|f| f.info().coverage.contains(cp))
     }
 
     pub fn families(&self) -> Vec<String> {
@@ -478,27 +600,25 @@ impl FontRegistry {
     }
 
     pub fn has_family(&self, family: &str) -> bool {
-        let target = family.to_lowercase();
-        self.book
-            .families()
-            .any(|(name, _)| name.to_lowercase() == target)
+        self.family_face_indices(family).is_some()
     }
 
     pub fn family_has_bold(&self, family: &str) -> bool {
-        let target = family.to_lowercase();
-        self.fonts.iter().any(|f| {
-            f.info().family.to_lowercase() == target && f.info().variant.weight.to_number() >= 600
+        self.family_face_indices(family).is_some_and(|indices| {
+            indices
+                .iter()
+                .any(|&i| self.fonts[i].info().variant.weight.to_number() >= 600)
         })
     }
 
     pub fn family_has_italic(&self, family: &str) -> bool {
-        let target = family.to_lowercase();
-        self.fonts.iter().any(|f| {
-            f.info().family.to_lowercase() == target
-                && matches!(
-                    f.info().variant.style,
+        self.family_face_indices(family).is_some_and(|indices| {
+            indices.iter().any(|&i| {
+                matches!(
+                    self.fonts[i].info().variant.style,
                     FontStyle::Italic | FontStyle::Oblique
                 )
+            })
         })
     }
 
@@ -510,21 +630,21 @@ impl FontRegistry {
 
     /// Returns `true` if a loaded face belonging to `family` contains a glyph for `ch`.
     pub fn family_has_glyph(&self, family: &str, ch: char) -> bool {
-        let target = family.to_lowercase();
         let cp = ch as u32;
-        self.fonts
-            .iter()
-            .any(|f| f.info().family.to_lowercase() == target && f.info().coverage.contains(cp))
+        self.family_face_indices(family).is_some_and(|indices| {
+            indices
+                .iter()
+                .any(|&i| self.fonts[i].info().coverage.contains(cp))
+        })
     }
 
     /// Returns `true` if a loaded face belonging to `family` broadly covers CJK Extension B (Plane 2).
     pub fn family_covers_cjk_ext_b(&self, family: &str) -> bool {
-        let target = family.to_lowercase();
-        self.fonts.iter().any(|f| {
-            f.info().family.to_lowercase() == target
-                && CJK_EXT_B_SAMPLES
-                    .iter()
-                    .all(|&ch| f.info().coverage.contains(ch as u32))
+        self.family_face_indices(family).is_some_and(|indices| {
+            indices.iter().any(|&i| {
+                let cov = &self.fonts[i].info().coverage;
+                CJK_EXT_B_SAMPLES.iter().all(|&ch| cov.contains(ch as u32))
+            })
         })
     }
 
@@ -536,24 +656,41 @@ impl FontRegistry {
         require_all: bool,
         exclude: &[String],
     ) -> Option<String> {
-        let exclude_lower: Vec<String> = exclude.iter().map(|e| e.to_lowercase()).collect();
-        self.fonts.iter().find_map(|f| {
-            let fam = &f.info().family;
-            let fam_lower = fam.to_lowercase();
-            if exclude_lower.iter().any(|e| e == &fam_lower) {
-                return None;
-            }
-            let matches = if require_all {
-                samples
-                    .iter()
-                    .all(|&ch| f.info().coverage.contains(ch as u32))
-            } else {
-                samples
-                    .iter()
-                    .any(|&ch| f.info().coverage.contains(ch as u32))
-            };
-            matches.then(|| fam.clone())
-        })
+        let exclude_lower: HashSet<String> = exclude.iter().map(|e| e.to_lowercase()).collect();
+        self.fonts
+            .iter()
+            .zip(self.face_families_lower.iter())
+            .find_map(|(f, fam_lower)| {
+                if exclude_lower.contains(fam_lower) {
+                    return None;
+                }
+                let cov = &f.info().coverage;
+                let matches = if require_all {
+                    samples.iter().all(|&ch| cov.contains(ch as u32))
+                } else {
+                    samples.iter().any(|&ch| cov.contains(ch as u32))
+                };
+                matches.then(|| f.info().family.clone())
+            })
+    }
+
+    fn find_family_for_codepoint_excluding_lower(
+        &self,
+        cp: u32,
+        exclude_lower: &HashSet<String>,
+    ) -> Option<String> {
+        self.fonts
+            .iter()
+            .zip(self.face_families_lower.iter())
+            .find_map(|(f, fam_lower)| {
+                if exclude_lower.contains(fam_lower) {
+                    return None;
+                }
+                f.info()
+                    .coverage
+                    .contains(cp)
+                    .then(|| f.info().family.clone())
+            })
     }
 }
 
@@ -1144,7 +1281,13 @@ pub(super) fn collect_content_warnings(
             }
         }
 
-        fn scan_blocks(&mut self, node_title: &str, blocks: &[Block]) {
+        fn scan_blocks(
+            &mut self,
+            node_id: NodeId,
+            node_title: &str,
+            path_prefix: &[usize],
+            blocks: &[Block],
+        ) {
             let mut idx = 0usize;
             while idx < blocks.len() {
                 let block = &blocks[idx];
@@ -1158,7 +1301,12 @@ pub(super) fn collect_content_warnings(
                     Block::SceneBreak => {
                         self.uses_scene_break = true;
                     }
-                    Block::BlockQuote(inner) => self.scan_blocks(node_title, inner),
+                    Block::BlockQuote(inner) => {
+                        let mut next = Vec::with_capacity(path_prefix.len() + 1);
+                        next.extend_from_slice(path_prefix);
+                        next.push(idx);
+                        self.scan_blocks(node_id, node_title, &next, inner);
+                    }
                     Block::List { items, .. } => {
                         for item in items {
                             self.scan_inlines(item);
@@ -1184,6 +1332,13 @@ pub(super) fn collect_content_warnings(
                         let consumed_caption =
                             !hidden && matches!(source, Some(Caption::Paired(_)));
                         let printed = match spec {
+                            Some(s) if !s.occurrence_caption_overrides.is_empty() => {
+                                let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                                path.extend_from_slice(path_prefix);
+                                path.push(idx);
+                                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
+                                s.resolve_caption_for_key(&occ_key, source)
+                            }
                             Some(s) => s.resolve_caption(source),
                             None => source,
                         };
@@ -1325,7 +1480,7 @@ pub(super) fn collect_content_warnings(
         if let Some(ref mut hg) = heading_glyphs {
             hg.scan_str(fonts, &node.title);
         }
-        scan.scan_blocks(&node.title, &node.blocks);
+        scan.scan_blocks(node.id, &node.title, &[], &node.blocks);
         let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
             || layout
                 .chapter_overrides
@@ -1419,28 +1574,410 @@ pub(super) fn collect_content_warnings(
     out
 }
 
+pub(super) fn build_font_list_expr_with_extras(
+    primaries: &[&str],
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+    extra_fallbacks: &[String],
+) -> String {
+    let mut families = resolve_font_list_families(primaries, effective_lang, fonts, ext_b_chars);
+    for extra in extra_fallbacks {
+        if !families.iter().any(|f| f.eq_ignore_ascii_case(extra)) {
+            families.push(extra.clone());
+        }
+    }
+    format_font_list_expr(&families, primaries)
+}
+
+#[cfg(test)]
 pub(super) fn build_font_list_expr(
     primary: &str,
     effective_lang: Option<&str>,
     fonts: Option<&FontRegistry>,
     ext_b_chars: &[char],
 ) -> String {
-    build_font_list_expr_with_primaries(&[primary], effective_lang, fonts, ext_b_chars)
+    let families = resolve_font_list_families(&[primary], effective_lang, fonts, ext_b_chars);
+    format_font_list_expr(&families, &[primary])
 }
 
-pub(super) fn build_heading_font_list_expr(
-    heading_primary: &str,
-    body_primary: &str,
-    effective_lang: Option<&str>,
-    fonts: Option<&FontRegistry>,
-    ext_b_chars: &[char],
-) -> String {
-    build_font_list_expr_with_primaries(
-        &[heading_primary, body_primary],
-        effective_lang,
-        fonts,
-        ext_b_chars,
-    )
+fn format_font_list_expr(families: &[String], primaries: &[&str]) -> String {
+    if families.len() <= 1 {
+        let sole = families
+            .first()
+            .map(String::as_str)
+            .or_else(|| primaries.first().map(|s| s.trim()))
+            .unwrap_or("");
+        format!("\"{}\"", escape_typst_string(sole))
+    } else {
+        let joined: Vec<String> = families
+            .iter()
+            .map(|f| format!("\"{}\"", escape_typst_string(f)))
+            .collect();
+        format!("({})", joined.join(", "))
+    }
+}
+
+fn script_candidates_for_char(ch: char, effective_lang: Option<&str>) -> &'static [&'static str] {
+    let cp = ch as u32;
+    match cp {
+        // Arabic + Arabic Supplement/Extended/Presentation Forms
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            &[
+                "Noto Naskh Arabic",
+                "Noto Kufi Arabic",
+                "Noto Sans Arabic",
+                "Geeza Pro",
+                "Arial",
+                "Tahoma",
+            ]
+        }
+        // Hebrew
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => &[
+            "Noto Serif Hebrew",
+            "Noto Sans Hebrew",
+            "New Peninim MT",
+            "David",
+        ],
+        // Devanagari
+        0x0900..=0x097F => &[
+            "Noto Serif Devanagari",
+            "Noto Sans Devanagari",
+            "Nirmala UI",
+        ],
+        // Bengali
+        0x0980..=0x09FF => &[
+            "Noto Serif Bengali",
+            "Noto Sans Bengali",
+            "Kohinoor Bangla",
+            "Nirmala UI",
+        ],
+        // Thai
+        0x0E00..=0x0E7F => &[
+            "Noto Serif Thai",
+            "Noto Looped Thai",
+            "Noto Sans Thai",
+            "Thonburi",
+            "Leelawadee UI",
+        ],
+        // Hangul
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => &[
+            "Noto Serif CJK KR",
+            "Noto Sans CJK KR",
+            "Apple SD Gothic Neo",
+            "Malgun Gothic",
+        ],
+        // Hiragana / Katakana
+        0x3040..=0x30FF | 0x31F0..=0x31FF => &[
+            "Noto Serif CJK JP",
+            "Noto Sans CJK JP",
+            "Hiragino Mincho ProN",
+            "Yu Mincho",
+        ],
+        // CJK Unified Ideographs + punctuation (pick language-preferred CJK variant first)
+        0x3000..=0x303F | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => {
+            let lang = effective_lang.unwrap_or("").to_ascii_lowercase();
+            let primary = primary_lang_subtag(&lang);
+            match primary.as_str() {
+                "ja" | "jpn" => &[
+                    "Noto Serif CJK JP",
+                    "Noto Sans CJK JP",
+                    "Noto Serif CJK SC",
+                    "Hiragino Mincho ProN",
+                    "Yu Mincho",
+                ],
+                "ko" | "kor" => &[
+                    "Noto Serif CJK KR",
+                    "Noto Sans CJK KR",
+                    "Noto Serif CJK SC",
+                    "Apple SD Gothic Neo",
+                ],
+                "zh" | "zho" | "chi"
+                    if lang.contains("-hk")
+                        || lang.contains("_hk")
+                        || lang.contains("hant")
+                        || lang.contains("-tw")
+                        || lang.contains("_tw") =>
+                {
+                    &[
+                        "Noto Serif CJK TC",
+                        "Noto Serif CJK HK",
+                        "Noto Serif CJK SC",
+                        "Noto Sans CJK TC",
+                    ]
+                }
+                _ => &[
+                    "Noto Serif CJK SC",
+                    "Noto Serif CJK JP",
+                    "Noto Serif CJK TC",
+                    "Noto Serif CJK KR",
+                    "Noto Sans CJK SC",
+                    "Noto Sans CJK JP",
+                ],
+            }
+        }
+        _ => &[],
+    }
+}
+
+/// Cap on distinct uncovered code points probed during fallback family discovery so pathological
+/// manuscripts with thousands of missing glyphs stay strictly bounded (`R2A-02`).
+pub(crate) const MAX_FALLBACK_SCAN_UNCOVERED_CHARS: usize = 256;
+
+/// Cap on unsuccessful fallback probes within any single Unicode script/block bucket so a run of
+/// missing glyphs (e.g. Private Use Area or uncovered CJK extension) never starves later scripts.
+const MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET: u8 = 4;
+
+fn fallback_script_bucket(ch: char) -> u32 {
+    let cp = ch as u32;
+    match cp {
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            1
+        }
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => 2,
+        0x0900..=0x097F => 3,
+        0x0980..=0x09FF => 4,
+        0x0E00..=0x0E7F => 5,
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => 6,
+        0x3040..=0x309F => 7,
+        0x30A0..=0x30FF | 0x31F0..=0x31FF => 8,
+        0x4E00..=0x9FFF => 9,
+        0x3400..=0x4DBF => 10,
+        0x20000..=0x2FA1F => 11,
+        0xE000..=0xF8FF => 12,
+        0xF0000..=0x10FFFF => 13,
+        _ => 0x8000_0000 | (cp >> 7),
+    }
+}
+
+/// Scans all rendered text in a physical volume for characters missing from `base_families`
+/// and resolves the loaded fallback font families Typst needs to render those scripts (`R2-10`).
+pub(crate) fn collect_volume_fallback_families(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    fonts: &FontRegistry,
+    base_families: &[String],
+) -> Vec<String> {
+    let eff_lang = work.effective_language();
+    fn add_covered_family(
+        fonts: &FontRegistry,
+        fam_lower: &str,
+        covered_faces: &mut Vec<usize>,
+        covered_face_keys: &mut HashSet<(usize, u32)>,
+    ) {
+        if let Some(indices) = fonts.family_face_indices_lower(fam_lower) {
+            for &idx in indices {
+                if let Some(font) = fonts.fonts.get(idx) {
+                    let key = (font.data().as_ptr() as usize, font.index());
+                    if covered_face_keys.insert(key) {
+                        covered_faces.push(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut covered_lower: HashSet<String> = HashSet::with_capacity(base_families.len() + 4);
+    let mut covered_faces: Vec<usize> = Vec::new();
+    let mut covered_face_keys: HashSet<(usize, u32)> = HashSet::new();
+    for fam in base_families {
+        let lower = fam.to_lowercase();
+        if covered_lower.insert(lower.clone()) {
+            add_covered_family(fonts, &lower, &mut covered_faces, &mut covered_face_keys);
+        }
+    }
+    let mut extras: Vec<String> = Vec::new();
+    let mut seen_chars: HashSet<char> = HashSet::new();
+    let mut uncovered_scanned: usize = 0;
+    let mut bucket_misses: HashMap<u32, u8> = HashMap::new();
+    let mut missing_candidates: HashSet<&'static str> = HashSet::new();
+    let mut last_hit_face: Option<usize> = None;
+
+    let mut scan_str = |s: &str| {
+        if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
+            return;
+        }
+        for ch in s.chars() {
+            if ch.is_whitespace()
+                || ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{00AD}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+            {
+                continue;
+            }
+            if !seen_chars.insert(ch) {
+                continue;
+            }
+            let bucket = fallback_script_bucket(ch);
+            if bucket_misses.get(&bucket).copied().unwrap_or(0)
+                >= MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET
+            {
+                continue;
+            }
+            let cp = ch as u32;
+            if let Some(hit_idx) = last_hit_face
+                && fonts.face_has_codepoint(hit_idx, cp)
+            {
+                continue;
+            }
+            if let Some(&hit_idx) = covered_faces
+                .iter()
+                .find(|&&idx| fonts.face_has_codepoint(idx, cp))
+            {
+                last_hit_face = Some(hit_idx);
+                continue;
+            }
+            uncovered_scanned += 1;
+            let mut found: Option<String> = None;
+            for &cand in script_candidates_for_char(ch, eff_lang) {
+                if missing_candidates.contains(cand) {
+                    continue;
+                }
+                let cand_lower = cand.to_lowercase();
+                let Some(indices) = fonts.family_face_indices_lower(&cand_lower) else {
+                    missing_candidates.insert(cand);
+                    continue;
+                };
+                if !covered_lower.contains(&cand_lower)
+                    && indices.iter().any(|&idx| fonts.face_has_codepoint(idx, cp))
+                {
+                    found = Some(cand.to_string());
+                    break;
+                }
+            }
+            if found.is_none() {
+                found = fonts.find_family_for_codepoint_excluding_lower(cp, &covered_lower);
+            }
+            if let Some(fam) = found {
+                let fam_lower = fam.to_lowercase();
+                if covered_lower.insert(fam_lower.clone()) {
+                    add_covered_family(
+                        fonts,
+                        &fam_lower,
+                        &mut covered_faces,
+                        &mut covered_face_keys,
+                    );
+                    extras.push(fam);
+                }
+            } else {
+                *bucket_misses.entry(bucket).or_insert(0) += 1;
+            }
+            if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
+                break;
+            }
+        }
+    };
+
+    fn scan_inlines(inlines: &[Inline], scan: &mut impl FnMut(&str)) {
+        for inl in inlines {
+            match inl {
+                Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => scan(t),
+                Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
+                    scan_inlines(ch, scan);
+                }
+                Inline::Ruby { base, annotation } => {
+                    scan(base);
+                    scan(annotation);
+                }
+                Inline::LineBreak => {}
+            }
+        }
+    }
+
+    fn scan_blocks(blocks: &[Block], scan: &mut impl FnMut(&str)) {
+        for b in blocks {
+            match b {
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                    scan_inlines(content, scan);
+                }
+                Block::BlockQuote(inner) => scan_blocks(inner, scan),
+                Block::List { items, .. } => {
+                    for item in items {
+                        scan_inlines(item, scan);
+                    }
+                }
+                Block::Table { headers, rows } => {
+                    for cell in headers {
+                        scan_inlines(cell, scan);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            scan_inlines(cell, scan);
+                        }
+                    }
+                }
+                Block::Image { caption, .. } => {
+                    if let Some(cap) = caption {
+                        scan(cap);
+                    }
+                }
+                Block::SceneBreak => {}
+            }
+        }
+    }
+
+    scan_str(&book.title);
+    if let Some(ref sub) = book.subtitle {
+        scan_str(sub);
+    }
+    if let Some(ref auth) = book.author_line {
+        scan_str(auth);
+    }
+    scan_str(&work.metadata.title);
+    for a in &work.metadata.authors {
+        scan_str(a);
+    }
+    if book.toc.enabled {
+        scan_str(&book.toc.title);
+    }
+    if book.layout.scene_break_asset.is_none() {
+        scan_str(&book.layout.scene_break_glyph);
+    }
+    if book.layout.include_end_page {
+        let end_lines = resolve_end_page_lines_for_work(work, book);
+        scan_str(&end_lines.title);
+        if let Some(ref s) = end_lines.subtitle {
+            scan_str(s);
+        }
+    }
+    for page in &book.layout.added_pages {
+        if !page.enabled {
+            continue;
+        }
+        scan_str(&page.name);
+        if let Some(ref h) = page.heading {
+            scan_str(h);
+        }
+        if let Some(ref t) = page.text {
+            scan_str(t);
+        }
+        if let Some(ref s) = page.source {
+            scan_str(s);
+        }
+    }
+
+    let ancestors_map = work.ancestor_containers_map();
+    let mut seen_dividers = HashSet::new();
+    for node in nodes {
+        if let Some(ancs) = ancestors_map.get(&node.id) {
+            for (anc_id, title) in ancs {
+                if seen_dividers.insert(*anc_id) {
+                    scan_str(title);
+                }
+            }
+        }
+        scan_str(&node.title);
+        scan_blocks(&node.blocks, &mut scan_str);
+    }
+
+    extras
 }
 
 pub(crate) fn resolve_font_list_families(
@@ -1630,30 +2167,6 @@ pub(crate) fn resolve_font_list_families(
     families
 }
 
-fn build_font_list_expr_with_primaries(
-    primaries: &[&str],
-    effective_lang: Option<&str>,
-    fonts: Option<&FontRegistry>,
-    ext_b_chars: &[char],
-) -> String {
-    let families = resolve_font_list_families(primaries, effective_lang, fonts, ext_b_chars);
-
-    if families.len() <= 1 {
-        let sole = families
-            .first()
-            .map(String::as_str)
-            .or_else(|| primaries.first().map(|s| s.trim()))
-            .unwrap_or("");
-        format!("\"{}\"", escape_typst_string(sole))
-    } else {
-        let joined: Vec<String> = families
-            .iter()
-            .map(|f| format!("\"{}\"", escape_typst_string(f)))
-            .collect();
-        format!("({})", joined.join(", "))
-    }
-}
-
 const MAX_FONT_ZIP_ENTRIES: usize = 512;
 const MAX_FONT_ZIP_FILES: usize = 64;
 const MAX_FONT_FILE_BYTES: usize = 32 * 1024 * 1024;
@@ -1675,6 +2188,9 @@ pub struct FontZipExtraction {
 /// Extracts unique display family names (for example `"Times New Roman"`) from raw
 /// TTF/OTF/TTC font bytes using Typst's font parser.
 pub fn font_family_names(bytes: &[u8]) -> Vec<String> {
+    if validate_font_container_bytes(bytes).is_err() {
+        return Vec::new();
+    }
     let data = Bytes::new(bytes.to_vec());
     let mut families = Vec::new();
     for font in Font::iter(data) {
@@ -1731,14 +2247,12 @@ fn sfnt_at_offset_has_fvar(bytes: &[u8], offset: usize) -> bool {
 /// Reports whether a TTF, OTF, or TTC font buffer declares an OpenType `fvar`
 /// variation table, indicating a variable font.
 pub fn has_sfnt_fvar_table(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 {
+    if validate_font_container_bytes(bytes).is_err() {
         return false;
     }
     if &bytes[..4] == b"ttcf" {
         let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-        let max_possible = (bytes.len() - 12) / 4;
-        let count = num_fonts.min(max_possible).min(1024);
-        for i in 0..count {
+        for i in 0..num_fonts {
             let pos = 12 + i * 4;
             let font_off =
                 u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
@@ -1932,7 +2446,9 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         remaining_total = remaining_total.saturating_sub(raw_bytes.len());
 
         let data = Bytes::new(raw_bytes);
-        if Font::iter(data.clone()).next().is_none() {
+        if validate_font_container_bytes(data.as_slice()).is_err()
+            || Font::iter(data.clone()).next().is_none()
+        {
             skipped_corrupt += 1;
             continue;
         }
@@ -2015,4 +2531,151 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         fonts: resolved,
         skipped_variable_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::{FontRegistry, collect_volume_fallback_families};
+    use crate::model::{
+        Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    fn load_bundled_font(name: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts")
+            .join(name);
+        std::fs::read(&path).expect("read bundled test font")
+    }
+
+    #[test]
+    fn family_index_and_fallback_scan_stay_fast_and_bounded_with_many_uncovered_chars() {
+        let mut single = FontRegistry::new();
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Regular.ttf"));
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Bold.ttf"));
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Italic.ttf"));
+        assert!(single.has_family("Liberation Serif"));
+        assert!(single.has_family("liberation serif"));
+        assert!(!single.has_family("Missing Family"));
+        assert!(single.family_has_bold("LIBERATION SERIF"));
+        assert!(single.family_has_italic("liberation serif"));
+        assert!(single.family_has_glyph("Liberation Serif", 'A'));
+        assert!(!single.family_has_glyph("Liberation Serif", '\u{E000}'));
+
+        // Replicate into >1,000 faces to simulate a large OS font registry.
+        let mut large = FontRegistry::new();
+        for _ in 0..350 {
+            large.extend_from(&single);
+        }
+        assert!(large.face_count() >= 1000);
+        assert!(large.has_family("Liberation Serif"));
+        assert!(large.family_has_glyph("Liberation Serif", 'Z'));
+
+        // 2,000 distinct uncovered PUA code points + 2,000 distinct uncovered CJK Ext-B code points
+        // followed by normal Latin text that Liberation Serif DOES cover.
+        let mut huge_text = String::with_capacity(16_000);
+        for cp in 0xE000u32..0xE7D0u32 {
+            if let Some(ch) = char::from_u32(cp) {
+                huge_text.push(ch);
+            }
+        }
+        for cp in 0x20000u32..0x207D0u32 {
+            if let Some(ch) = char::from_u32(cp) {
+                huge_text.push(ch);
+            }
+        }
+        huge_text.push_str(" Final Latin sentence.");
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: String::new(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: String::new(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(huge_text)])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(work);
+        proj.volumes[0].title.clear();
+        proj.volumes[0].toc.enabled = false;
+        proj.volumes[0].layout.include_end_page = false;
+        proj.volumes[0].layout.scene_break_glyph.clear();
+        let work_ref = proj.work().unwrap();
+        let nodes = work_ref.reading_order_nodes();
+
+        let started = Instant::now();
+        let extras = collect_volume_fallback_families(
+            work_ref,
+            &proj.volumes[0],
+            &nodes,
+            &large,
+            &["NonExistentBaseFont".to_string()],
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            extras
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+            "uncovered PUA/Ext-B runs must not starve later covered scripts: {extras:?}"
+        );
+        assert!(
+            elapsed.as_secs_f64() < 0.5,
+            "fallback scan with 4,000+ uncovered chars and 1,000+ faces took too long: {elapsed:?}"
+        );
+
+        // Also verify the global MAX_FALLBACK_SCAN_UNCOVERED_CHARS cap when uncovered code points
+        // span hundreds of distinct Unicode blocks.
+        let mut multi_block_text = String::with_capacity(4096);
+        for block in 0x10000u32..0x1F000u32 {
+            if block % 64 == 0
+                && let Some(ch) = char::from_u32(block)
+            {
+                multi_block_text.push(ch);
+            }
+        }
+        let multi_work = Work {
+            metadata: WorkMetadata {
+                title: String::new(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: String::new(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(multi_block_text)])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut multi_proj = Project::from_work(multi_work);
+        multi_proj.volumes[0].title.clear();
+        multi_proj.volumes[0].toc.enabled = false;
+        multi_proj.volumes[0].layout.include_end_page = false;
+        multi_proj.volumes[0].layout.scene_break_glyph.clear();
+        let multi_work_ref = multi_proj.work().unwrap();
+        let multi_nodes = multi_work_ref.reading_order_nodes();
+
+        let started_multi = Instant::now();
+        let multi_extras = collect_volume_fallback_families(
+            multi_work_ref,
+            &multi_proj.volumes[0],
+            &multi_nodes,
+            &large,
+            &["Liberation Serif".to_string()],
+        );
+        let elapsed_multi = started_multi.elapsed();
+        assert!(multi_extras.is_empty());
+        assert!(
+            elapsed_multi.as_secs_f64() < 0.5,
+            "multi-block uncovered scan exceeded budget: {elapsed_multi:?}"
+        );
+    }
 }

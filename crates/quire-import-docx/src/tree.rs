@@ -238,8 +238,8 @@ fn build_quire_style_tree(
     };
 
     // Flush prose accumulated while no leaf is active: if a container (`Book`/`Volume`/`Part`) is
-    // currently open on `stack`, attach it as a leading `FrontMatter` child of that container
-    // instead of reordering it to root (`W4D-03`).
+    // currently open on `stack`, attach it directly onto the container node's own `blocks` so
+    // DOCX round-trip matches EPUB and Markdown container intro prose semantics (`R2-20`).
     let flush_pending_prose = |preamble_acc: &mut BlockAccumulator,
                                fallback_title: &str,
                                stack: &mut Vec<OpenContainer>,
@@ -250,15 +250,12 @@ fn build_quire_style_tree(
             let (temp_id, blocks) =
                 std::mem::replace(preamble_acc, BlockAccumulator::new()).finish(reg);
             if !blocks.is_empty() {
-                *chapter_count = chapter_count.saturating_add(1);
-                let intro_title = parent.node.title.clone();
-                parent.node.children.push(LiteraryNode {
-                    id: temp_id,
-                    kind: NodeKind::FrontMatter,
-                    title: intro_title,
-                    blocks,
-                    children: Vec::new(),
-                });
+                if parent.node.blocks.is_empty() {
+                    parent.node.id = temp_id;
+                    parent.node.blocks = blocks;
+                } else {
+                    parent.node.blocks.extend(blocks);
+                }
             }
         } else {
             flush_preamble(preamble_acc, fallback_title, root_nodes, chapter_count, reg);
@@ -790,18 +787,8 @@ fn split_parts_and_chapters(
                 root.push(part);
             } else {
                 if !direct.is_empty() {
-                    let intro_title = part.title.clone();
-                    part.children.insert(
-                        0,
-                        LiteraryNode {
-                            id: temp_id,
-                            kind: NodeKind::FrontMatter,
-                            title: intro_title,
-                            blocks: direct,
-                            children: Vec::new(),
-                        },
-                    );
-                    *chapter_count = chapter_count.saturating_add(1);
+                    part.id = temp_id;
+                    part.blocks = direct;
                 }
                 *part_count = part_count.saturating_add(1);
                 root.push(part);

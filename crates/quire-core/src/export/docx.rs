@@ -289,6 +289,7 @@ impl<'a> DocxBuildCtx<'a> {
                 self.emit_structural_heading(style_id, outline_lvl, node.title)?;
                 if !node.blocks.is_empty() {
                     let resolved = resolve_export_blocks(
+                        node.node_id,
                         node.blocks,
                         &self.project.image_overrides,
                         self.include_hidden_images,
@@ -308,6 +309,7 @@ impl<'a> DocxBuildCtx<'a> {
                 };
                 self.emit_structural_heading(style_id, outline_lvl, node.title)?;
                 let resolved = resolve_export_blocks(
+                    node.node_id,
                     node.blocks,
                     &self.project.image_overrides,
                     self.include_hidden_images,

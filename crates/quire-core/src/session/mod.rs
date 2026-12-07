@@ -117,6 +117,44 @@ pub(super) struct ProjectSnapshot {
     pub(super) replaced_asset_ids_delta: Vec<ReplacedAssetMetaDelta>,
 }
 
+impl ProjectSnapshot {
+    /// Returns `true` if restoring this undo/redo snapshot would reference `id` in any volume
+    /// layout artwork (`title_page_asset`, `end_page_asset`, `chapter_heading_ornament_asset`,
+    /// `scene_break_asset`, woodcut drop caps, `added_pages`, `divider_page_assets`,
+    /// `chapter_overrides`), `image_overrides`, or snapshotted tree blocks (`R2A-04`).
+    fn references_asset_id(&self, id: &AssetId) -> bool {
+        fn blocks_reference(blocks: &[Block], id: &AssetId) -> bool {
+            blocks.iter().any(|b| match b {
+                Block::Image { asset_id, .. } => asset_id == id,
+                Block::BlockQuote(inner) => blocks_reference(inner, id),
+                _ => false,
+            })
+        }
+        fn nodes_reference(nodes: &[LiteraryNode], id: &AssetId) -> bool {
+            nodes
+                .iter()
+                .any(|n| blocks_reference(&n.blocks, id) || nodes_reference(&n.children, id))
+        }
+        if self.image_overrides.contains_key(id) {
+            return true;
+        }
+        if self
+            .volumes
+            .iter()
+            .any(|vol| vol.layout.layout_artwork_assets().contains(&id))
+        {
+            return true;
+        }
+        match &self.tree {
+            TreeSnapshot::Unchanged => false,
+            TreeSnapshot::Nodes(nodes) => nodes
+                .iter()
+                .any(|(_, n)| blocks_reference(&n.blocks, id) || nodes_reference(&n.children, id)),
+            TreeSnapshot::Full(nodes) => nodes_reference(nodes, id),
+        }
+    }
+}
+
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
 pub(super) struct StagedBatchReplacement {
     pub(super) asset_id: AssetId,
@@ -460,9 +498,33 @@ impl QuireSession {
         true
     }
 
-    /// Removes a custom craft asset from the active project if present and invalidates
-    /// compiled caches so subsequent previews/compiles reflect the removal.
+    /// Removes an unreferenced custom craft asset from the active project if present and
+    /// invalidates compiled caches so subsequent previews/compiles reflect the removal.
+    ///
+    /// If the active project OR any undo/redo snapshot still references `id` (in any volume
+    /// layout chrome, added page, divider artwork, woodcut drop cap, chapter override, image
+    /// override, or inline image) and `work.assets` does not supply `id`, the bytes stay pinned
+    /// in `project.custom_assets` so removing an item from the host library never breaks an open
+    /// book, an undo/redo step, or a `.quire` save (`R2-02`, `R2A-04`).
     pub fn remove_custom_asset(&mut self, id: &AssetId) -> bool {
+        let Some(project) = self.project.as_ref() else {
+            return false;
+        };
+        if !project.custom_assets.items.contains_key(id) {
+            return false;
+        }
+        let supplied_by_work = project.work().is_some_and(|w| w.assets.get(id).is_some());
+        if !supplied_by_work {
+            let referenced_live = project.referenced_custom_asset_ids().contains(id);
+            let referenced_history = self
+                .undo_stack
+                .iter()
+                .chain(self.redo_stack.iter())
+                .any(|snap| snap.references_asset_id(id));
+            if referenced_live || referenced_history {
+                return false;
+            }
+        }
         let Some(project) = self.project.as_mut() else {
             return false;
         };
@@ -688,6 +750,9 @@ impl QuireSession {
     /// archive, any user font whose family is referenced by a volume's typography is embedded
     /// automatically so the archive stays self-contained across Native and Browser WASM.
     pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
+        if crate::typeset::validate_font_container_bytes(&bytes).is_err() {
+            return 0;
+        }
         let name = name.into();
         if let Some(existing) = self.user_fonts.get(&name)
             && existing.bytes == bytes
@@ -1426,6 +1491,58 @@ fn ascii_slug(raw: &str) -> String {
         "quire".to_string()
     } else {
         slug
+    }
+}
+
+fn prune_occurrence_caption_overrides_for_node(
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    node_id: NodeId,
+) {
+    for spec in image_overrides.values_mut() {
+        if spec.occurrence_caption_overrides.is_empty() {
+            continue;
+        }
+        spec.occurrence_caption_overrides.retain(|key, _| {
+            match ImageSpec::parse_occurrence_key(key) {
+                Some((nid, _)) => nid != node_id,
+                None => true,
+            }
+        });
+    }
+}
+
+fn remap_occurrence_caption_overrides_after_delete(
+    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
+    node_id: NodeId,
+    deleted: &[usize],
+) {
+    if deleted.is_empty() {
+        return;
+    }
+    let mut sorted_deleted: Vec<usize> = deleted.to_vec();
+    sorted_deleted.sort_unstable();
+    sorted_deleted.dedup();
+    for spec in image_overrides.values_mut() {
+        if spec.occurrence_caption_overrides.is_empty() {
+            continue;
+        }
+        let mut next = BTreeMap::new();
+        for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
+            if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
+                && nid == node_id
+                && let Some(first) = path.first_mut()
+            {
+                if sorted_deleted.binary_search(first).is_ok() {
+                    continue;
+                }
+                let shift = sorted_deleted.partition_point(|&d| d < *first);
+                *first -= shift;
+                next.insert(ImageSpec::occurrence_key_path(nid, &path), val);
+            } else {
+                next.insert(key, val);
+            }
+        }
+        spec.occurrence_caption_overrides = next;
     }
 }
 
@@ -2299,5 +2416,83 @@ mod tests {
         assert!(!traces[0].summary.contains("secret-draft"));
         assert_eq!(session.state_version(), ver_before);
         assert!(session.staged_asset_batch.is_some());
+    }
+
+    #[test]
+    fn remove_custom_asset_pins_bytes_while_referenced_in_undo_or_redo_history() {
+        let mut session = make_session_with_asset(
+            "Opening prose for ornament pin test.",
+            "inline.svg",
+            make_svg(16),
+        );
+        let font_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        let font_bytes = std::fs::read(&font_path).expect("read LiberationSerif-Regular.ttf");
+        session.add_font_bytes(font_bytes.clone());
+
+        let fleuron = AssetId("fleuron".into());
+        session
+            .add_custom_asset(fleuron.0.clone(), "image/svg+xml", make_svg(32))
+            .expect("register fleuron ornament");
+
+        // 1. Set ornament -> unlink -> remove from library -> Undo -> compile + save + load succeed.
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_heading_ornament_asset: Some(Some(fleuron.clone())),
+                    ..Default::default()
+                },
+            )
+            .expect("set chapter heading ornament");
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    chapter_heading_ornament_asset: Some(None),
+                    ..Default::default()
+                },
+            )
+            .expect("unlink chapter heading ornament");
+
+        assert!(
+            !session.remove_custom_asset(&fleuron),
+            "ornament referenced in undo_stack must remain pinned in project.custom_assets"
+        );
+        assert!(session.has_custom_asset(&fleuron.0));
+
+        session.undo().expect("undo unlink");
+        session
+            .compile_and_inspect(1)
+            .expect("compile after undo succeeds");
+        let saved = session
+            .export_project_archive_with_options(false)
+            .expect("export_project_archive after undo succeeds");
+
+        let mut fresh = QuireSession::new();
+        fresh.add_font_bytes(font_bytes);
+        fresh
+            .load_project_archive(&saved.bytes)
+            .expect("load_project_archive succeeds cleanly");
+        fresh
+            .compile_and_inspect(1)
+            .expect("compile reloaded archive succeeds");
+
+        // 2. Also verify redo_stack pinning: Undo back to initial state (ornament only in redo_stack).
+        session.undo().expect("undo setting ornament");
+        assert!(
+            !session.remove_custom_asset(&fleuron),
+            "ornament referenced in redo_stack must remain pinned in project.custom_assets"
+        );
+        session.redo().expect("redo setting ornament");
+        session
+            .compile_and_inspect(1)
+            .expect("compile after redo succeeds");
+        let saved_redo = session
+            .export_project_archive_with_options(false)
+            .expect("export_project_archive after redo succeeds");
+        fresh
+            .load_project_archive(&saved_redo.bytes)
+            .expect("reload archive after redo succeeds");
     }
 }

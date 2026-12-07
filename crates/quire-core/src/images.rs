@@ -116,6 +116,27 @@ pub enum ImageRole {
     DropCap,
 }
 
+/// One figure occurrence of a book illustration, carrying its own source/override caption (`R2-04`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ImageOccurrenceCaption {
+    /// Stable key matching `ImageSpec::occurrence_caption_overrides` (`"{node_id}:{block_index}"`,
+    /// or `"{node_id}:{outer}.{inner}"` inside nested blockquotes).
+    pub occurrence_key: String,
+    pub node_id: NodeId,
+    pub block_index: usize,
+    pub node_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub source_caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub caption_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub effective_caption: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ImageDiagnostic {
@@ -133,6 +154,10 @@ pub struct ImageDiagnostic {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub used_in_node_ids: Vec<NodeId>,
+    /// Every figure occurrence of this illustration in reading order with its own caption (`R2-04`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub occurrences: Vec<ImageOccurrenceCaption>,
     pub asset_id: AssetId,
     pub mime: String,
     pub size_bytes: usize,
@@ -900,6 +925,11 @@ pub fn sanitize_mime_essence(raw: &str) -> Option<String> {
 /// `image/webp`, `image/svg+xml`) or `"application/octet-stream"` when `raw` is empty or invalid.
 pub fn sanitize_mime_type(raw: &str, bytes: &[u8]) -> String {
     if let Some(essence) = sanitize_mime_essence(raw) {
+        if (essence.starts_with("image/") || essence == "application/octet-stream")
+            && let Some(sniffed) = sniff_safe_image_mime(bytes)
+        {
+            return sniffed.to_string();
+        }
         return essence;
     }
     sniff_safe_image_mime(bytes)
@@ -1128,15 +1158,62 @@ pub fn inspect_image_with_caption(
     layout: &LayoutSpec,
     source_caption: Option<String>,
 ) -> ImageDiagnostic {
-    let resolved_caption = spec
-        .resolve_caption(source_caption.as_deref().map(Caption::Text))
-        .map(|c| c.plain_text());
+    inspect_image_with_occurrences(asset_id, asset, spec, layout, source_caption, Vec::new())
+}
+
+/// Inspects an image asset with its per-figure occurrences attached (`R2-04`).
+pub fn inspect_image_with_occurrences(
+    asset_id: &AssetId,
+    asset: &Asset,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    source_caption: Option<String>,
+    occurrences: Vec<ImageOccurrenceCaption>,
+) -> ImageDiagnostic {
+    inspect_image_with_occurrences_for_volume(
+        asset_id,
+        asset,
+        spec,
+        layout,
+        source_caption,
+        occurrences,
+        None,
+    )
+}
+
+/// Inspects an image asset with its per-figure occurrences attached, scoping `has_caption` /
+/// height-budget calculation to the target volume's included nodes when `volume_node_order` is
+/// supplied so `inspect_images(volume)` agrees with `analyze_document` in multi-volume books.
+pub(crate) fn inspect_image_with_occurrences_for_volume(
+    asset_id: &AssetId,
+    asset: &Asset,
+    spec: &ImageSpec,
+    layout: &LayoutSpec,
+    source_caption: Option<String>,
+    occurrences: Vec<ImageOccurrenceCaption>,
+    volume_node_order: Option<&std::collections::HashMap<NodeId, usize>>,
+) -> ImageDiagnostic {
+    let scoped_occ = match volume_node_order {
+        Some(vol_order) => occurrences
+            .iter()
+            .filter(|o| vol_order.contains_key(&o.node_id))
+            .min_by_key(|o| vol_order[&o.node_id])
+            .or_else(|| occurrences.first()),
+        None => occurrences.first(),
+    };
+    let resolved_caption = if let Some(occ) = scoped_occ {
+        occ.effective_caption.clone()
+    } else {
+        spec.resolve_caption(source_caption.as_deref().map(Caption::Text))
+            .map(|c| c.plain_text())
+    };
     let has_caption = resolved_caption.is_some();
     let base = ImageDiagnostic {
         role: ImageRole::Illustration,
         node_id: None,
         added_page_id: None,
         used_in_node_ids: Vec::new(),
+        occurrences,
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         size_bytes: asset.bytes.len(),
@@ -1428,6 +1505,68 @@ pub fn collect_source_captions(blocks: &[Block], out: &mut BTreeMap<AssetId, Opt
     }
 }
 
+/// Collects every figure occurrence of every referenced image in `node` in reading order (`R2-04`).
+pub fn collect_image_occurrences(
+    node: &LiteraryNode,
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    out: &mut BTreeMap<AssetId, Vec<ImageOccurrenceCaption>>,
+) {
+    fn walk(
+        node_id: NodeId,
+        node_title: &str,
+        blocks: &[Block],
+        path_prefix: &[usize],
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+        out: &mut BTreeMap<AssetId, Vec<ImageOccurrenceCaption>>,
+    ) {
+        for (idx, block) in blocks.iter().enumerate() {
+            match block {
+                Block::Image { asset_id, .. } => {
+                    let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                    path.extend_from_slice(path_prefix);
+                    path.push(idx);
+                    let occurrence_key = ImageSpec::occurrence_key_path(node_id, &path);
+                    let block_index = path[0];
+                    let source = image_source_caption(blocks, idx);
+                    let source_caption = source.map(|c| c.plain_text());
+                    let spec = overrides.get(asset_id);
+                    let caption_override = spec.and_then(|s| {
+                        s.occurrence_caption_overrides
+                            .get(&occurrence_key)
+                            .cloned()
+                            .or_else(|| s.caption_override.clone())
+                    });
+                    let effective_caption = match spec {
+                        Some(s) => s.resolve_caption_for_key(&occurrence_key, source),
+                        None => source,
+                    }
+                    .map(|c| c.plain_text());
+                    out.entry(asset_id.clone())
+                        .or_default()
+                        .push(ImageOccurrenceCaption {
+                            occurrence_key,
+                            node_id,
+                            block_index,
+                            node_title: node_title.to_string(),
+                            source_caption,
+                            caption_override,
+                            effective_caption,
+                        });
+                }
+                Block::BlockQuote(inner) => {
+                    let mut next = Vec::with_capacity(path_prefix.len() + 1);
+                    next.extend_from_slice(path_prefix);
+                    next.push(idx);
+                    walk(node_id, node_title, inner, &next, overrides, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    walk(node.id, &node.title, &node.blocks, &[], overrides, out);
+}
+
 /// Inspects each referenced image asset (see `collect_source_captions`).
 pub fn inspect_referenced_images(
     referenced: &BTreeMap<AssetId, Option<String>>,
@@ -1697,6 +1836,7 @@ fn inspect_artwork(
         node_id,
         added_page_id,
         used_in_node_ids: Vec::new(),
+        occurrences: Vec::new(),
         asset_id: asset_id.clone(),
         mime: asset.mime.clone(),
         size_bytes: asset.bytes.len(),
@@ -1953,6 +2093,13 @@ mod tests {
         assert_eq!(
             sanitize_mime_type(injected_after_param, b"raw"),
             "application/octet-stream"
+        );
+
+        // R2-09: mislabeled image MIME (PNG bytes declared as image/jpeg) canonicalizes from magic bytes.
+        assert_eq!(sanitize_mime_type("image/jpeg", PNG_MAGIC), "image/png");
+        assert_eq!(
+            sanitize_mime_type("application/octet-stream", PNG_MAGIC),
+            "image/png"
         );
     }
 

@@ -926,23 +926,34 @@ impl BodyMetrics {
 
 /// Counts total table cells (`headers.len() + sum(row.len())`) in `block`, recursing into
 /// `Block::BlockQuote` (`P5-04`).
-pub fn count_block_table_cells(block: &Block) -> usize {
+pub(crate) fn count_block_table_cells(block: &Block) -> usize {
+    count_block_table_cells_and_max(block).0
+}
+
+fn count_block_table_cells_and_max(block: &Block) -> (usize, usize) {
     match block {
-        Block::Table { headers, rows } => headers.len().saturating_add(
-            rows.iter()
+        Block::Table { headers, rows } => {
+            let hdr_cells = headers.len();
+            let row_cells = rows
+                .iter()
                 .map(Vec::len)
-                .fold(0usize, usize::saturating_add),
-        ),
+                .fold(0usize, usize::saturating_add);
+            let total = hdr_cells.saturating_add(row_cells);
+            (total, total)
+        }
         Block::BlockQuote(inner) => inner
             .iter()
-            .map(count_block_table_cells)
-            .fold(0usize, usize::saturating_add),
-        _ => 0,
+            .map(count_block_table_cells_and_max)
+            .fold((0usize, 0usize), |(tot, max_s), (t, m)| {
+                (tot.saturating_add(t), max_s.max(m))
+            }),
+        _ => (0, 0),
     }
 }
 
-/// Counts total table cells across all included nodes of `vol` (`P5-04`).
-pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> usize {
+/// Counts `(total_table_cells, max_single_table_cells)` across all included nodes of `vol`
+/// (`P5-04`, `R2-11`).
+pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> (usize, usize) {
     let node_map = work.node_map();
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
@@ -950,8 +961,10 @@ pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> usize {
         .iter()
         .filter_map(|id| node_map.get(id))
         .flat_map(|node| node.blocks.iter())
-        .map(count_block_table_cells)
-        .fold(0usize, usize::saturating_add)
+        .map(count_block_table_cells_and_max)
+        .fold((0usize, 0usize), |(tot, max_s), (t, m)| {
+            (tot.saturating_add(t), max_s.max(m))
+        })
 }
 
 /// Estimates how many body lines a single block occupies under `layout`.

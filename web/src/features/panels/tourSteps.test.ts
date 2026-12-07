@@ -66,15 +66,24 @@ describe('tourSteps', () => {
     expect(Object.values(STEP)).toEqual(Array.from({ length: TUTORIAL_STEP_COUNT }, (_, i) => i));
   });
 
-  it('keeps the navigation pane clear on every step, and lets the focused block (and the Step 2 paragraph) yield to a card beside its target', () => {
+  it('keeps the navigation pane and docked panels clear on every step, and lets the focused block (and the Step 2 paragraph) yield to a card beside its target', () => {
+    const dockedPanels = [
+      '[data-testid="craft-inspector"]:not([data-q-slot="dialog"])',
+      '[data-testid="smart-typography-dialog"]:not([data-q-slot="dialog"])',
+      '[data-testid="find-replace-dialog"]:not([data-q-slot="dialog"])',
+    ];
     expect(TOUR_KEEP_CLEAR).toEqual([
       '[data-testid="left-pane"]',
+      ...dockedPanels,
       '[data-testid^="block-card-"]:has([data-testid^="block-editor-"])',
       '[data-q-canvas-pill]',
       '[data-q-empty-card]',
     ]);
     expect(TOUR_KEEP_CLEAR_NEAR).toEqual(['[data-testid^="block-card-"]:focus-within']);
-    expect(keepClearForStep(STEP.turnPage)).toEqual({ strict: ['[data-testid="left-pane"]'], yielding: [] });
+    expect(keepClearForStep(STEP.turnPage)).toEqual({
+      strict: ['[data-testid="left-pane"]', ...dockedPanels],
+      yielding: [],
+    });
     expect(keepClearForStep(STEP.editText)).toEqual({
       strict: TOUR_KEEP_CLEAR,
       yielding: [...TOUR_KEEP_CLEAR_NEAR, '[data-testid^="block-card-"][data-testid$="-0"]'],
@@ -84,6 +93,9 @@ describe('tourSteps', () => {
     }
     for (let i = 0; i < TUTORIAL_STEP_COUNT; i += 1) {
       expect(keepClearForStep(i).strict).toContain('[data-testid="left-pane"]');
+      for (const panel of dockedPanels) {
+        expect(keepClearForStep(i).strict).toContain(panel);
+      }
     }
   });
 

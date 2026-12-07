@@ -154,6 +154,12 @@ cap_to_natural_size: boolean,
  */
 caption_override: string | null, 
 /**
+ * Per-occurrence caption overrides keyed by `"{node_id}:{block_idx}"` (or
+ * `"{node_id}:{block_idx}.{child_idx}"` inside nested blockquotes). Checked before
+ * `caption_override` so editing one figure does not clobber another use of the same asset.
+ */
+occurrence_caption_overrides?: { [key in string]: string }, 
+/**
  * Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
  */
 rotation: ImageRotation, 
@@ -201,6 +207,13 @@ cap_to_natural_size?: boolean,
  * Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
  */
 caption_override?: string | null, 
+/**
+ * Per-occurrence caption overrides keyed by `"{node_id}:{block_idx}"`.
+ * Omitted leaves existing entries unchanged; `null` clears all occurrence overrides; a map
+ * merges entries (`null` value removes that occurrence's override, `""` hides it, other text
+ * replaces it).
+ */
+occurrence_caption_overrides?: Record<string, string | null> | null, 
 /**
  * Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
  */
@@ -889,6 +902,13 @@ export type ImageDpiMark = { dpi: number, width_pct?: number | null, zoom?: numb
 
 export type ImageLimits = { dpi_marks: Array<ImageDpiMark>, column_width_mm: number, width_pct_page_height?: number | null, width_pct_minimum?: number | null, min_width_mm: number, held_by: ImageHeldBy, visible_px?: number | null, };
 
+export type ImageOccurrenceCaption = { 
+/**
+ * Stable key matching `ImageSpec::occurrence_caption_overrides` (`"{node_id}:{block_index}"`,
+ * or `"{node_id}:{outer}.{inner}"` inside nested blockquotes).
+ */
+occurrence_key: string, node_id: NodeId, block_index: number, node_title: string, source_caption?: string | null, caption_override?: string | null, effective_caption?: string | null, };
+
 export type ImageDiagnostic = { role: ImageRole, 
 /**
  * The divider page's container, or the chapter whose override sets a drop-cap initial.
@@ -901,7 +921,11 @@ added_page_id?: string | null,
 /**
  * Reading-order literary node IDs where this book illustration is referenced.
  */
-used_in_node_ids?: Array<NodeId>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
+used_in_node_ids?: Array<NodeId>, 
+/**
+ * Every figure occurrence of this illustration in reading order with its own caption (`R2-04`).
+ */
+occurrences?: Array<ImageOccurrenceCaption>, asset_id: AssetId, mime: string, size_bytes: number, width_px?: number | null, height_px?: number | null, placement: ImagePlacement, grayscale: boolean, contrast: number, brightness: number, width_percent: number, cap_to_natural_size: boolean, rotation: ImageRotation, alignment: ImageAlignment, plate_fit: PageArtworkFit, zoom: number, offset_x: number, offset_y: number, caption_override?: string | null, 
 /**
  * The caption the image carries from its source: its own caption, else a paired
  * figure-caption paragraph. `caption_override` replaces or hides it in print.

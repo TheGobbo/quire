@@ -1352,16 +1352,15 @@ fn w4d_03_quire_part_intro_prose_stays_inside_part() {
     );
     assert_eq!(work.tree[0].kind, NodeKind::Part);
     assert_eq!(work.tree[0].title, "Part I");
-    assert_eq!(work.tree[0].children.len(), 2);
-    assert_eq!(work.tree[0].children[0].kind, NodeKind::FrontMatter);
-    assert_eq!(work.tree[0].children[0].title, "Part I");
+    assert_eq!(work.tree[0].blocks.len(), 1);
     assert!(
-        work.tree[0].children[0].blocks[0]
+        work.tree[0].blocks[0]
             .plain_text()
             .contains("An epigraph introducing Part I.")
     );
-    assert_eq!(work.tree[0].children[1].kind, NodeKind::Chapter);
-    assert_eq!(work.tree[0].children[1].title, "Chapter 1");
+    assert_eq!(work.tree[0].children.len(), 1);
+    assert_eq!(work.tree[0].children[0].kind, NodeKind::Chapter);
+    assert_eq!(work.tree[0].children[0].title, "Chapter 1");
 }
 
 #[test]
@@ -2430,14 +2429,14 @@ fn docx_export_preserves_container_own_prose_and_roundtrips() {
     assert_eq!(reimported.tree.len(), 1);
     assert_eq!(reimported.tree[0].kind, NodeKind::Part);
     assert_eq!(reimported.tree[0].title, "Part I");
-    // DocxImporter keeps Part intro prose inside Part I as a leading FrontMatter child (W4D-03).
-    assert_eq!(reimported.tree[0].children.len(), 2);
-    assert_eq!(reimported.tree[0].children[0].kind, NodeKind::FrontMatter);
+    // DocxImporter attaches Part intro prose directly onto Part I's own blocks, matching EPUB and Markdown (R2-20).
+    assert_eq!(reimported.tree[0].blocks.len(), 1);
     assert_eq!(
-        reimported.tree[0].children[0].blocks[0],
+        reimported.tree[0].blocks[0],
         Block::paragraph(vec![Inline::Text("An opening epigraph for Part I.".into())])
     );
-    assert_eq!(reimported.tree[0].children[1].title, "Chapter One");
+    assert_eq!(reimported.tree[0].children.len(), 1);
+    assert_eq!(reimported.tree[0].children[0].title, "Chapter One");
 }
 
 #[test]

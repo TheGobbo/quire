@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::images::{
     FramedImageGeometry, compute_framed_geometry, image_mime_to_ext, page_artwork_frame_mm,
-    prepare_image_for_print, validate_image_intrinsic_dims,
+    prepare_image_for_print, sniff_safe_image_mime, validate_image_intrinsic_dims,
 };
 use crate::model::{
     AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, ImageRotation, ImageSpec, LayoutSpec,
@@ -151,7 +151,7 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
             {
                 continue;
             }
-            let spec = image_overrides.get(id).cloned().unwrap_or_default();
+            let spec = image_overrides.get(id).unwrap_or(ImageSpec::default_ref());
             // Hiding a book image inline does not hide it as layout chrome (page art, ornaments, drop caps).
             if spec.placement == ImagePlacement::Hidden && !layout_artwork.contains(id) {
                 continue;
@@ -163,8 +163,9 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
                     continue;
                 }
             };
-            let (mime, bytes) = prepare_image_for_print(asset, &spec);
-            let ext = image_mime_to_ext(&mime);
+            let (mime, bytes) = prepare_image_for_print(asset, spec);
+            let effective_mime = sniff_safe_image_mime(&bytes).unwrap_or(&mime);
+            let ext = image_mime_to_ext(effective_mime);
             seq += 1;
             let vpath = format!("{asset_prefix}a{seq:04}.{ext}");
             let raster_px = dims.raster_px();

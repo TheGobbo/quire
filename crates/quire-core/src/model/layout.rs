@@ -500,6 +500,26 @@ impl PageArtworkFraming {
 /// Maximum character length for edited or overridden image captions.
 pub const MAX_IMAGE_CAPTION_CHARS: usize = 500;
 
+/// Maximum per-occurrence caption override entries allowed on a single image asset.
+pub const MAX_OCCURRENCE_CAPTION_OVERRIDES: usize = 256;
+
+static DEFAULT_IMAGE_SPEC: ImageSpec = ImageSpec {
+    placement: ImagePlacement::Inline,
+    grayscale: false,
+    contrast: 1.0,
+    brightness: 0.0,
+    width_percent: 85.0,
+    cap_to_natural_size: true,
+    caption_override: None,
+    occurrence_caption_overrides: BTreeMap::new(),
+    rotation: ImageRotation::Deg0,
+    alignment: ImageAlignment::Center,
+    plate_fit: PageArtworkFit::Margins,
+    zoom: 1.0,
+    offset_x: 0.0,
+    offset_y: 0.0,
+};
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -530,6 +550,11 @@ pub struct ImageSpec {
     /// `None` prints the source caption, a blank string hides it, any other text replaces it.
     #[serde(default)]
     pub caption_override: Option<String>,
+    /// Per-occurrence caption overrides keyed by `"{node_id}:{block_idx}"` (or
+    /// `"{node_id}:{block_idx}.{child_idx}"` inside nested blockquotes). Checked before
+    /// `caption_override` so editing one figure does not clobber another use of the same asset.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub occurrence_caption_overrides: BTreeMap<String, String>,
     /// Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
     #[serde(default)]
     pub rotation: ImageRotation,
@@ -624,6 +649,20 @@ pub struct ImageSpecPatch {
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub caption_override: Option<Option<String>>,
+    /// Per-occurrence caption overrides keyed by `"{node_id}:{block_idx}"`.
+    /// Omitted leaves existing entries unchanged; `null` clears all occurrence overrides; a map
+    /// merges entries (`null` value removes that occurrence's override, `""` hides it, other text
+    /// replaces it).
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "Option<BTreeMap<String, Option<String>>>")
+    )]
+    #[cfg_attr(
+        feature = "ts-rs",
+        ts(optional = nullable, type = "Record<string, string | null> | null")
+    )]
+    pub occurrence_caption_overrides: Option<Option<BTreeMap<String, Option<String>>>>,
     /// Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
     pub rotation: Option<ImageRotation>,
     /// Horizontal alignment in the text column for `Inline` placement (`left`, `center`, `right`).
@@ -642,6 +681,66 @@ pub struct ImageSpecPatch {
 }
 
 impl ImageSpec {
+    /// Canonical key for a top-level image occurrence in `occurrence_caption_overrides`.
+    pub fn occurrence_key(node_id: NodeId, block_idx: usize) -> String {
+        format!("{}:{}", node_id.0, block_idx)
+    }
+
+    /// Canonical key for an image occurrence at `path` (top-level `[block_idx]` or nested
+    /// blockquote `[outer_idx, inner_idx, ...]`).
+    pub fn occurrence_key_path(node_id: NodeId, path: &[usize]) -> String {
+        if let [single] = path {
+            return Self::occurrence_key(node_id, *single);
+        }
+        let mut key = format!("{}:", node_id.0);
+        for (i, seg) in path.iter().enumerate() {
+            if i > 0 {
+                key.push('.');
+            }
+            use std::fmt::Write as _;
+            let _ = write!(key, "{seg}");
+        }
+        key
+    }
+
+    /// Borrows the canonical default [`ImageSpec`] without allocating or cloning.
+    pub const fn default_ref() -> &'static Self {
+        &DEFAULT_IMAGE_SPEC
+    }
+
+    /// Parses and validates a canonical `occurrence_caption_overrides` key (`"{node_id}:{idx}"`
+    /// or `"{node_id}:{outer}.{inner}"`). Block indices are parsed as `u32` so wasm32 and 64-bit
+    /// native accept and reject the exact same keys.
+    pub fn parse_occurrence_key(key: &str) -> Option<(NodeId, Vec<usize>)> {
+        if key.is_empty() || key.len() > 64 {
+            return None;
+        }
+        let (node_str, path_str) = key.split_once(':')?;
+        if path_str.contains(':')
+            || node_str.is_empty()
+            || !node_str.bytes().all(|b| b.is_ascii_digit())
+            || (node_str.len() > 1 && node_str.starts_with('0'))
+        {
+            return None;
+        }
+        let node_id = NodeId(node_str.parse::<u32>().ok()?);
+        let mut path = Vec::new();
+        for seg in path_str.split('.') {
+            if seg.is_empty()
+                || !seg.bytes().all(|b| b.is_ascii_digit())
+                || (seg.len() > 1 && seg.starts_with('0'))
+            {
+                return None;
+            }
+            let idx = seg.parse::<u32>().ok()?;
+            path.push(usize::try_from(idx).ok()?);
+        }
+        if path.is_empty() {
+            return None;
+        }
+        Some((node_id, path))
+    }
+
     /// Resolves the caption that prints, given the image's `source` caption
     /// (see `image_source_caption`) and this spec's `caption_override`.
     pub fn resolve_caption<'a>(&'a self, source: Option<Caption<'a>>) -> Option<Caption<'a>> {
@@ -650,6 +749,38 @@ impl ImageSpec {
             Some(ov) if ov.trim().is_empty() => None,
             Some(ov) => Some(Caption::Text(ov)),
         }
+    }
+
+    /// Resolves the caption for a specific figure occurrence key, preferring
+    /// `occurrence_caption_overrides[key]` over asset-level `caption_override` and `source`.
+    pub fn resolve_caption_for_key<'a>(
+        &'a self,
+        key: &str,
+        source: Option<Caption<'a>>,
+    ) -> Option<Caption<'a>> {
+        if let Some(ov) = self.occurrence_caption_overrides.get(key) {
+            if ov.trim().is_empty() {
+                None
+            } else {
+                Some(Caption::Text(ov.as_str()))
+            }
+        } else {
+            self.resolve_caption(source)
+        }
+    }
+
+    /// Resolves the caption for a top-level figure occurrence `(node_id, block_idx)`.
+    pub fn resolve_caption_for_occurrence<'a>(
+        &'a self,
+        node_id: NodeId,
+        block_idx: usize,
+        source: Option<Caption<'a>>,
+    ) -> Option<Caption<'a>> {
+        if self.occurrence_caption_overrides.is_empty() {
+            return self.resolve_caption(source);
+        }
+        let key = Self::occurrence_key(node_id, block_idx);
+        self.resolve_caption_for_key(&key, source)
     }
 
     pub fn apply_patch(&mut self, patch: ImageSpecPatch) {
@@ -671,8 +802,37 @@ impl ImageSpec {
         if let Some(v) = patch.cap_to_natural_size {
             self.cap_to_natural_size = v;
         }
+        let has_explicit_occ_patch = patch.occurrence_caption_overrides.is_some();
         if let Some(v) = patch.caption_override {
             self.caption_override = v;
+            if !has_explicit_occ_patch {
+                self.occurrence_caption_overrides.clear();
+            }
+        }
+        if let Some(ov_map) = patch.occurrence_caption_overrides {
+            match ov_map {
+                None => self.occurrence_caption_overrides.clear(),
+                Some(entries) => {
+                    let mut additions = Vec::new();
+                    for (key, val) in entries {
+                        match val {
+                            None => {
+                                self.occurrence_caption_overrides.remove(&key);
+                            }
+                            Some(text) => additions.push((key, text)),
+                        }
+                    }
+                    for (key, text) in additions {
+                        if self.occurrence_caption_overrides.len()
+                            > MAX_OCCURRENCE_CAPTION_OVERRIDES
+                            && !self.occurrence_caption_overrides.contains_key(&key)
+                        {
+                            break;
+                        }
+                        self.occurrence_caption_overrides.insert(key, text);
+                    }
+                }
+            }
         }
         if let Some(v) = patch.rotation {
             self.rotation = v;
@@ -744,6 +904,20 @@ impl ImageSpec {
         if let Some(ref cap) = self.caption_override {
             validate_text_field(cap, "caption_override", MAX_IMAGE_CAPTION_CHARS)?;
         }
+        if self.occurrence_caption_overrides.len() > MAX_OCCURRENCE_CAPTION_OVERRIDES {
+            return Err(format!(
+                "occurrence_caption_overrides exceeds maximum of {MAX_OCCURRENCE_CAPTION_OVERRIDES} entries (got {})",
+                self.occurrence_caption_overrides.len()
+            ));
+        }
+        for (key, cap) in &self.occurrence_caption_overrides {
+            if Self::parse_occurrence_key(key).is_none() {
+                return Err(format!(
+                    "invalid occurrence_caption_overrides key '{key}'; expected '<node_id>:<block_index>'"
+                ));
+            }
+            validate_text_field(cap, "caption_override", MAX_IMAGE_CAPTION_CHARS)?;
+        }
         Ok(())
     }
 }
@@ -758,6 +932,7 @@ impl Default for ImageSpec {
             width_percent: 85.0,
             cap_to_natural_size: true,
             caption_override: None,
+            occurrence_caption_overrides: BTreeMap::new(),
             rotation: ImageRotation::Deg0,
             alignment: ImageAlignment::Center,
             plate_fit: PageArtworkFit::Margins,

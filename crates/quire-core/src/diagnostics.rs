@@ -7,8 +7,8 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, collect_image_usages, collect_source_captions,
-    inspect_layout_artwork, inspect_referenced_images,
+    DpiSeverity, ImageDiagnostic, collect_image_occurrences, collect_image_usages,
+    collect_source_captions, inspect_image_with_occurrences, inspect_layout_artwork,
 };
 use crate::impose::{
     ImpositionSpec, SignaturePlan, creep_excessive_structured_warning,
@@ -393,9 +393,11 @@ pub fn analyze_document(
 
     let mut referenced_images = BTreeMap::new();
     let mut image_usages = BTreeMap::new();
+    let mut image_occurrences = BTreeMap::new();
     for node in nodes {
         collect_source_captions(&node.blocks, &mut referenced_images);
         collect_image_usages(node.id, &node.blocks, &mut image_usages);
+        collect_image_occurrences(node, image_overrides, &mut image_occurrences);
     }
     let title_page_num = special_pages
         .iter()
@@ -421,52 +423,60 @@ pub fn analyze_document(
         crate::images::compute_book_asset_export_names(work)
             .into_iter()
             .collect();
-    let image_warnings = inspect_referenced_images(
-        &referenced_images,
-        &work.assets,
-        image_overrides,
-        &book.layout,
-    )
-    .into_iter()
-    .map(|mut diag| {
-        if let Some(node_ids) = image_usages.remove(&diag.asset_id) {
-            diag.used_in_node_ids = node_ids;
-        }
-        diag.export_name = export_names.get(&diag.asset_id).cloned();
-        diag.page = image_first_page.get(&diag.asset_id).copied();
-        diag
-    })
-    .chain(
-        inspect_layout_artwork(work, extra_assets, book, nodes, continued_containers)
-            .into_iter()
-            .map(|mut diag| {
-                diag.page = match diag.role {
-                    crate::images::ImageRole::TitlePage => title_page_num,
-                    crate::images::ImageRole::EndPage => end_page_num,
-                    crate::images::ImageRole::DividerPage => diag
-                        .node_id
-                        .and_then(|nid| divider_page_nums.get(&nid).copied()),
-                    crate::images::ImageRole::DropCap => diag
-                        .node_id
-                        .and_then(|nid| chapter_start_map.get(&nid).copied())
-                        .or_else(|| chapters.first().map(|c| c.start_page)),
-                    crate::images::ImageRole::AddedPage => diag
-                        .added_page_id
-                        .as_deref()
-                        .and_then(|id| added_page_nums.get(id).copied()),
-                    crate::images::ImageRole::ChapterHeadingOrnament => {
-                        chapters.first().map(|c| c.start_page)
-                    }
-                    crate::images::ImageRole::SceneBreak
-                    | crate::images::ImageRole::Illustration => {
-                        image_first_page.get(&diag.asset_id).copied()
-                    }
-                };
-                diag
-            }),
-    )
-    .filter(|d| d.severity != DpiSeverity::Ok)
-    .collect();
+    let image_warnings = referenced_images
+        .iter()
+        .filter_map(|(id, source_caption)| {
+            let asset = work.assets.get(id)?;
+            let spec = image_overrides
+                .get(id)
+                .unwrap_or(crate::model::ImageSpec::default_ref());
+            let occurrences = image_occurrences.remove(id).unwrap_or_default();
+            let mut diag = inspect_image_with_occurrences(
+                id,
+                asset,
+                spec,
+                &book.layout,
+                source_caption.clone(),
+                occurrences,
+            );
+            if let Some(node_ids) = image_usages.remove(&diag.asset_id) {
+                diag.used_in_node_ids = node_ids;
+            }
+            diag.export_name = export_names.get(&diag.asset_id).cloned();
+            diag.page = image_first_page.get(&diag.asset_id).copied();
+            Some(diag)
+        })
+        .chain(
+            inspect_layout_artwork(work, extra_assets, book, nodes, continued_containers)
+                .into_iter()
+                .map(|mut diag| {
+                    diag.page = match diag.role {
+                        crate::images::ImageRole::TitlePage => title_page_num,
+                        crate::images::ImageRole::EndPage => end_page_num,
+                        crate::images::ImageRole::DividerPage => diag
+                            .node_id
+                            .and_then(|nid| divider_page_nums.get(&nid).copied()),
+                        crate::images::ImageRole::DropCap => diag
+                            .node_id
+                            .and_then(|nid| chapter_start_map.get(&nid).copied())
+                            .or_else(|| chapters.first().map(|c| c.start_page)),
+                        crate::images::ImageRole::AddedPage => diag
+                            .added_page_id
+                            .as_deref()
+                            .and_then(|id| added_page_nums.get(id).copied()),
+                        crate::images::ImageRole::ChapterHeadingOrnament => {
+                            chapters.first().map(|c| c.start_page)
+                        }
+                        crate::images::ImageRole::SceneBreak
+                        | crate::images::ImageRole::Illustration => {
+                            image_first_page.get(&diag.asset_id).copied()
+                        }
+                    };
+                    diag
+                }),
+        )
+        .filter(|d| d.severity != DpiSeverity::Ok)
+        .collect();
 
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
     let full_sig_pages = imposition

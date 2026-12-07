@@ -409,6 +409,102 @@ function WorkspaceBody({
 }) {
   const { t } = useI18n();
   const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
+  const mobileDrawerActive = hasStructure && leftPaneOpen && isMobileDrawer;
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const backgroundRef = useRef<HTMLDivElement | null>(null);
+  const drawerOpenerRef = useRef<HTMLElement | null>(null);
+
+  // Mark the covered canvas shell inert while the mobile drawer overlay is open (R2-23).
+  useEffect(() => {
+    const bg = backgroundRef.current;
+    if (!bg) return;
+    bg.inert = mobileDrawerActive;
+    return () => {
+      bg.inert = false;
+    };
+  }, [mobileDrawerActive]);
+
+  // Move initial focus into the mobile drawer, contain Tab/Shift+Tab inside it, and restore focus
+  // when closing (R2-23).
+  useEffect(() => {
+    if (!mobileDrawerActive) return;
+    const prevActive = document.activeElement;
+    drawerOpenerRef.current =
+      prevActive instanceof HTMLElement && prevActive !== document.body ? prevActive : null;
+
+    const getFocusable = (): HTMLElement[] => {
+      const root = drawerRef.current;
+      if (!root) return [];
+      const selector =
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
+        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
+      );
+    };
+
+    const frame = window.requestAnimationFrame(() => {
+      const root = drawerRef.current;
+      if (!root || root.contains(document.activeElement)) return;
+      const focusable = getFocusable();
+      if (focusable.length > 0) focusable[0].focus();
+      else root.focus();
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      if (
+        document.querySelector(
+          '[role="alertdialog"], [role="dialog"]:not([data-testid="left-pane-drawer"])',
+        ) !== null
+      ) {
+        return;
+      }
+      const root = drawerRef.current;
+      if (!root) return;
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        e.preventDefault();
+        root.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (!active || !root.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+      if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onKeyDown, true);
+      const opener = drawerOpenerRef.current;
+      drawerOpenerRef.current = null;
+      window.requestAnimationFrame(() => {
+        if (document.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return;
+        const target =
+          opener &&
+          opener.isConnected &&
+          opener.getClientRects().length > 0 &&
+          !opener.closest('[inert]')
+            ? opener
+            : document.querySelector<HTMLElement>('[data-testid="toggle-left-pane"]');
+        if (target && target.isConnected && target.getClientRects().length > 0) {
+          target.focus();
+        }
+      });
+    };
+  }, [mobileDrawerActive]);
 
   return (
     <div className={styles.workspaceBody}>
@@ -438,7 +534,7 @@ function WorkspaceBody({
           </QSplitPane>
         ) : (
           <>
-            <div className={styles.mainSplit}>
+            <div ref={backgroundRef} className={styles.mainSplit}>
               <CanvasArea />
             </div>
             {leftPaneOpen && isMobileDrawer && (
@@ -449,7 +545,15 @@ function WorkspaceBody({
                   aria-hidden="true"
                   onClick={() => setLeftPaneOpen(false)}
                 />
-                <div className={styles.leftPaneDrawer} data-testid="left-pane-drawer">
+                <div
+                  ref={drawerRef}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={t('pane.navAria')}
+                  tabIndex={-1}
+                  className={styles.leftPaneDrawer}
+                  data-testid="left-pane-drawer"
+                >
                   <LeftPane onRequestClose={() => setLeftPaneOpen(false)} />
                 </div>
               </>
@@ -668,12 +772,20 @@ function StudioShell() {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      if (modalDialogOpen(e)) return;
+      // Yield to any modal dialog or alert open above the drawer; only dismiss this drawer when
+      // no higher modal layer owns the Escape press.
+      if (
+        document.querySelector(
+          '[role="alertdialog"], [role="dialog"]:not([data-testid="left-pane-drawer"])',
+        ) !== null
+      ) {
+        return;
+      }
       e.preventDefault();
       setLeftPaneOpen(false);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [isMobileDrawer, leftPaneOpen, hasStructure, setLeftPaneOpen]);
 
   // Global drag-and-drop for .epub / .pdf / .quire anywhere on the Studio window.

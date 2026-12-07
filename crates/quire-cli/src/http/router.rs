@@ -27,12 +27,12 @@ use super::parser::{
     query_param, read_bounded_body, read_request_head, stream_bounded_body,
 };
 use super::responses::{
-    ResponseOptions, write_embedded_asset, write_head_response, write_json, write_plain,
-    write_response, write_session_error,
+    ResponseOptions, format_content_disposition, write_embedded_asset, write_head_response,
+    write_json, write_plain, write_response, write_session_error,
 };
 use super::security::{
     HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, is_allowed_origin,
-    is_safe_host_header, is_valid_session_id, validate_host_header,
+    is_allowed_sec_fetch_site, is_safe_host_header, is_valid_session_id, validate_host_header,
 };
 use super::session_table::{CreateSessionError, HttpAppState, MAX_SESSIONS, SharedSession};
 
@@ -187,6 +187,22 @@ pub(super) fn handle_connection(
     let method = head.method.as_str();
     let path = head.path.as_str();
     let query = head.query.as_str();
+
+    // Reject Fetch Metadata cross-site / same-site loads on `/api/*` and `/mcp` routes even when
+    // browsers omit the `Origin` header (e.g. `<link rel="stylesheet">` no-cors loads, `R2-26`).
+    if is_api_or_mcp_path(path)
+        && let Some(sfs) = head.sec_fetch_site.as_deref()
+        && !is_allowed_sec_fetch_site(sfs)
+    {
+        return write_json_error(
+            &mut stream,
+            "403 Forbidden",
+            "forbidden",
+            "cross-site request rejected",
+            None,
+            None,
+        );
+    }
 
     if method == "OPTIONS" {
         return write_response(
@@ -990,12 +1006,153 @@ fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(body: &[u8]) -> Re
     Ok(parsed)
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StrictSewingMarksSpec {
+    mode: quire_core::impose::SewingMarksMode,
+    stations: usize,
+    margin_mm: f64,
+    tape_width_mm: f64,
+    style: quire_core::impose::SewingMarkStyle,
+}
+
+impl Default for StrictSewingMarksSpec {
+    fn default() -> Self {
+        let d = quire_core::impose::SewingMarksSpec::default();
+        Self {
+            mode: d.mode,
+            stations: d.stations,
+            margin_mm: d.margin_mm,
+            tape_width_mm: d.tape_width_mm,
+            style: d.style,
+        }
+    }
+}
+
+impl From<StrictSewingMarksSpec> for quire_core::impose::SewingMarksSpec {
+    fn from(s: StrictSewingMarksSpec) -> Self {
+        Self {
+            mode: s.mode,
+            stations: s.stations,
+            margin_mm: s.margin_mm,
+            tape_width_mm: s.tape_width_mm,
+            style: s.style,
+        }
+    }
+}
+
+/// Strict `deny_unknown_fields` wrapper for HTTP `/api/impose/preview` so typos such as
+/// `creep_mmm: 5` return `400 invalid_input` instead of silently falling back to defaults,
+/// while keeping `ImpositionSpec` lenient for forward-compatible `.quire` archives (`R2-27`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictImpositionSpec {
+    sheet_width_mm: f64,
+    sheet_height_mm: f64,
+    #[serde(default)]
+    format: quire_core::impose::ImpositionFormat,
+    sheets_per_signature: usize,
+    balance_signatures: bool,
+    #[serde(default)]
+    uniform_signatures: bool,
+    #[serde(default)]
+    custom_signatures: Option<Vec<usize>>,
+    flip_edge: quire_core::impose::FlipEdge,
+    #[serde(default)]
+    duplex_mode: quire_core::impose::DuplexMode,
+    #[serde(default = "default_true")]
+    reverse_manual_backs: bool,
+    creep_mm: f64,
+    #[serde(default)]
+    creep_mode: quire_core::impose::CreepMode,
+    back_offset_x_mm: f64,
+    back_offset_y_mm: f64,
+    #[serde(default)]
+    sheet_margin_mm: f64,
+    #[serde(default)]
+    scaling_mode: quire_core::impose::ScalingMode,
+    #[serde(default)]
+    page_positioning: quire_core::impose::PagePositioning,
+    fold_marks: bool,
+    trim_marks: bool,
+    collation_marks: bool,
+    #[serde(default)]
+    spine_bounds_marks: bool,
+    #[serde(default)]
+    mark_tone: quire_core::impose::MarkTone,
+    #[serde(default)]
+    mark_line_style: quire_core::impose::MarkLineStyle,
+    #[serde(default)]
+    sewing_marks: StrictSewingMarksSpec,
+    #[serde(default)]
+    page_direction: quire_core::model::PageDirection,
+    #[serde(default)]
+    blank_placement: quire_core::impose::BlankPlacement,
+    #[serde(default)]
+    front_flyleaves: usize,
+    #[serde(default)]
+    back_flyleaves: usize,
+    #[serde(default)]
+    page_range: Option<String>,
+    #[serde(default)]
+    source_rotation: quire_core::impose::SourceRotation,
+}
+
+impl From<StrictImpositionSpec> for quire_core::impose::ImpositionSpec {
+    fn from(s: StrictImpositionSpec) -> Self {
+        Self {
+            sheet_width_mm: s.sheet_width_mm,
+            sheet_height_mm: s.sheet_height_mm,
+            format: s.format,
+            sheets_per_signature: s.sheets_per_signature,
+            balance_signatures: s.balance_signatures,
+            uniform_signatures: s.uniform_signatures,
+            custom_signatures: s.custom_signatures,
+            flip_edge: s.flip_edge,
+            duplex_mode: s.duplex_mode,
+            reverse_manual_backs: s.reverse_manual_backs,
+            creep_mm: s.creep_mm,
+            creep_mode: s.creep_mode,
+            back_offset_x_mm: s.back_offset_x_mm,
+            back_offset_y_mm: s.back_offset_y_mm,
+            sheet_margin_mm: s.sheet_margin_mm,
+            scaling_mode: s.scaling_mode,
+            page_positioning: s.page_positioning,
+            fold_marks: s.fold_marks,
+            trim_marks: s.trim_marks,
+            collation_marks: s.collation_marks,
+            spine_bounds_marks: s.spine_bounds_marks,
+            mark_tone: s.mark_tone,
+            mark_line_style: s.mark_line_style,
+            sewing_marks: s.sewing_marks.into(),
+            page_direction: s.page_direction,
+            blank_placement: s.blank_placement,
+            front_flyleaves: s.front_flyleaves,
+            back_flyleaves: s.back_flyleaves,
+            page_range: s.page_range,
+            source_rotation: s.source_rotation,
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictPreviewImpositionRequest {
+    spec: StrictImpositionSpec,
+    #[serde(default)]
+    query: quire_core::impose::ImpositionPreviewQuery,
+}
+
 fn handle_impose_preview(
     stream: &mut TcpStream,
     body: &[u8],
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let req: PreviewImpositionArgs = match deserialize_json_with_path(body) {
+    let strict: StrictPreviewImpositionRequest = match deserialize_json_with_path(body) {
         Ok(v) => v,
         Err(e) => {
             return write_session_error(
@@ -1005,6 +1162,10 @@ fn handle_impose_preview(
                 cors_origin,
             );
         }
+    };
+    let req = PreviewImpositionArgs {
+        spec: strict.spec.into(),
+        query: strict.query,
     };
     let result = match execute_preview_imposition(&req) {
         Ok(v) => v,
@@ -1207,7 +1368,7 @@ fn handle_download_file(
     } else {
         "attachment"
     };
-    let disp = format!("{kind}; filename=\"{}\"", entry.filename);
+    let disp = format_content_disposition(kind, &entry.filename);
     let opts = ResponseOptions {
         content_type: Some(&entry.content_type),
         content_disposition: Some(&disp),

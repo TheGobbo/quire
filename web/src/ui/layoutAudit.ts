@@ -613,7 +613,10 @@ export function measureLayout(): LayoutMeasurements {
   }
 
   const dialogs = [...document.querySelectorAll<HTMLElement>(MODAL_QUERY)].filter(shown);
-  const panels = [...document.querySelectorAll<HTMLElement>(PANEL_QUERY)].filter(shown);
+  const modalSet = new Set<Element>(dialogs);
+  const panels = [...document.querySelectorAll<HTMLElement>(PANEL_QUERY)].filter(
+    (el) => shown(el) && !modalSet.has(el) && !dialogs.some((d) => d.contains(el)),
+  );
   const topDialog = dialogs.at(-1);
   const openDialogs = [
     ...dialogs.map((el) => ['modal', el] as const),

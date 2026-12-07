@@ -760,6 +760,8 @@ export interface StudioRuntime {
   lastNavSource: 'spread' | 'text' | null;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
+  /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
+  textDraftBases: Map<string, { text: string; markup: string | null }>;
   importQueue: Promise<unknown>;
   pendingReplace: (() => Promise<void>) | null;
   lastProblem: { raw: string; at: number } | null;

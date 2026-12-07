@@ -11,7 +11,7 @@ import { ArrowLeft, ChevronDown, X } from './icons';
 import { useUiLabels } from './labels';
 import { QButton } from './QButton';
 import { useBackDismiss } from './useBackDismiss';
-import { isPhoneLayout } from './useMediaQuery';
+import { useCoarsePointer, usePhoneLayout } from './useMediaQuery';
 import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import React from 'react';
 import { createPortal } from 'react-dom';
@@ -271,7 +271,11 @@ export function QDialog({
     afterConfirm?.();
   };
 
-  useBackDismiss(open && isPhoneLayout(), () => {
+  const isPhone = usePhoneLayout();
+  const isTouch = useCoarsePointer();
+  const backDismissActive = isPhone || isTouch;
+
+  useBackDismiss(open && backDismissActive, () => {
     if (confirmingDiscard) {
       keepEditing();
     } else {
@@ -752,7 +756,9 @@ export function QLightbox({
   testId,
   children,
 }: QLightboxProps) {
-  useBackDismiss(open && isPhoneLayout(), () => onOpenChange(false));
+  const isPhone = usePhoneLayout();
+  const isTouch = useCoarsePointer();
+  useBackDismiss(open && (isPhone || isTouch), () => onOpenChange(false));
 
   return (
     <Dialog

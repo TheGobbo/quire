@@ -1581,12 +1581,24 @@ impl QuireSession {
                     max_pages,
                 });
             }
-            let max_table_cells = if max_actual_pages_override == Some(0) {
-                usize::MAX
+            let (max_single_table_cells, max_table_cells) = if max_actual_pages_override == Some(0)
+            {
+                (usize::MAX, usize::MAX)
             } else {
-                self.memory_profile.max_compile_table_cells()
+                (
+                    self.memory_profile.max_single_table_cells(),
+                    self.memory_profile.max_compile_table_cells(),
+                )
             };
-            let table_cells = crate::structure::count_volume_table_cells(work, vol);
+            let (table_cells, max_single_cells) =
+                crate::structure::count_volume_table_cells(work, vol);
+            if max_single_cells > max_single_table_cells {
+                return Err(SessionError::VolumeTablesTooLarge {
+                    volume_id,
+                    table_cells: max_single_cells,
+                    max_table_cells: max_single_table_cells,
+                });
+            }
             if table_cells > max_table_cells {
                 return Err(SessionError::VolumeTablesTooLarge {
                     volume_id,

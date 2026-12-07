@@ -180,7 +180,7 @@ impl FileStore {
             }
         }
 
-        let safe_name = sanitize_filename(filename);
+        let safe_name = sanitize_download_filename(filename);
         let token = generate_opaque_token()
             .map_err(HostOpError::io)
             .map_err(StreamStoreError::Host)?;
@@ -265,7 +265,7 @@ impl FileStore {
             )));
         }
 
-        let safe_name = sanitize_filename(filename);
+        let safe_name = sanitize_download_filename(filename);
         let token = generate_opaque_token().map_err(HostOpError::io)?;
         let disk_path = self.root.join(&token);
         let mut file = OpenOptions::new()
@@ -585,6 +585,68 @@ pub fn sanitize_filename(raw: &str) -> String {
         let short_stem: String = stem.chars().take(max_stem).collect();
         safe = format!("{short_stem}.{ext}");
         return safe;
+    }
+    safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
+}
+
+/// Returns `true` for Unicode bidi override/isolate/mark and line/paragraph separator format
+/// characters that can spoof file extensions or inject line breaks into filenames (`R2A-12`).
+pub(crate) fn is_unsafe_filename_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{2028}'..='\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Sanitizes a user-facing download filename while preserving Unicode letters and digits
+/// (for RFC 5987 `Content-Disposition` `filename*=UTF-8''...`) and stripping path separators,
+/// control characters, Unicode bidi/line-separator format characters, quotes, Windows-forbidden
+/// characters, trailing dots/spaces, and Windows reserved device names (`R2-21`, `R2A-12`).
+pub fn sanitize_download_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("file.bin");
+    let cleaned: String = base
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !is_unsafe_filename_format_char(c)
+                && !matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\''
+                )
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return "file.bin".to_string();
+    }
+    let safe = if crate::host::is_windows_reserved_name(trimmed) {
+        format!("file_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    if safe.chars().count() <= MAX_SAFE_FILENAME_LEN {
+        return safe;
+    }
+    if let Some((stem, ext)) = safe.rsplit_once('.')
+        && !ext.is_empty()
+        && ext.chars().count() <= 16
+    {
+        let max_stem = MAX_SAFE_FILENAME_LEN
+            .saturating_sub(ext.chars().count() + 1)
+            .max(1);
+        let short_stem: String = stem.chars().take(max_stem).collect();
+        let short_stem = short_stem.trim_end_matches(['.', ' ']);
+        let stem_part = if short_stem.is_empty() {
+            "file"
+        } else {
+            short_stem
+        };
+        return format!("{stem_part}.{ext}");
     }
     safe.chars().take(MAX_SAFE_FILENAME_LEN).collect()
 }
@@ -1026,5 +1088,25 @@ mod tests {
         iso_store.cleanup();
 
         store.cleanup();
+    }
+
+    #[test]
+    fn sanitize_download_filename_strips_bidi_and_line_separator_format_chars() {
+        assert_eq!(
+            sanitize_download_filename("invoice\u{202E}fdp.exe"),
+            "invoicefdp.exe"
+        );
+        assert_eq!(
+            sanitize_download_filename(
+                "book\u{202A}\u{202B}\u{202C}\u{202D}\u{2066}\u{2067}\u{2068}\u{2069}\u{2028}\u{2029}\u{200E}\u{200F}\u{061C}.pdf"
+            ),
+            "book.pdf"
+        );
+        // Legitimate RTL/CJK/accented Unicode filenames stay intact.
+        assert_eq!(
+            sanitize_download_filename("كتاب-التجليد.epub"),
+            "كتاب-التجليد.epub"
+        );
+        assert_eq!(sanitize_download_filename("\u{202E}\u{2066}"), "file.bin");
     }
 }

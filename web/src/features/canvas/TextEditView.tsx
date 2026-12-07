@@ -774,15 +774,19 @@ export function TextEditView({
 
               const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
               const imageItem = assetId ? imageByAsset.get(assetId) : undefined;
+              const imageOccKey = `${activeChapter.node_id}:${block.index}`;
+              const imageOcc = imageItem?.occurrences?.find(
+                (occ) => occ.occurrence_key === imageOccKey,
+              );
+              const effectiveImageOverride =
+                imageOcc?.caption_override ?? imageItem?.caption_override ?? null;
               const parsedImage =
                 block.kind === 'image'
                   ? {
                       assetId,
                       caption:
                         block.caption?.trim() ||
-                        ((imageItem?.caption_override ?? null) === null
-                          ? block.alt?.trim()
-                          : null) ||
+                        (effectiveImageOverride === null ? block.alt?.trim() : null) ||
                         null,
                     }
                   : null;
@@ -903,9 +907,9 @@ export function TextEditView({
                   nextSelEnd = nextSelStart;
                 } else if (tool === 'ruby') {
                   if (!selected) return;
-                  insertedText = `<ruby rt="">${selected}</ruby>`;
-                  // Place caret right inside `rt=""` so the author can type the annotation immediately.
-                  nextSelStart = start + '<ruby rt="'.length;
+                  insertedText = `<ruby>${selected}<rt></rt></ruby>`;
+                  // Place caret inside `<rt>|</rt>` so typed furigana lands cleanly in the annotation.
+                  nextSelStart = start + `<ruby>${selected}<rt>`.length;
                   nextSelEnd = nextSelStart;
                 } else {
                   insertedText = `<${tool}>${selected}</${tool}>`;
@@ -932,9 +936,14 @@ export function TextEditView({
                     expected === markupBaseline ? null : { value: expected, format: 'markup' },
                   );
                 }
+                if (el.value === expected) {
+                  el.setSelectionRange(nextSelStart, nextSelEnd);
+                }
                 window.requestAnimationFrame(() => {
                   el.focus();
-                  el.setSelectionRange(nextSelStart, nextSelEnd);
+                  if (el.value === expected) {
+                    el.setSelectionRange(nextSelStart, nextSelEnd);
+                  }
                 });
               };
 

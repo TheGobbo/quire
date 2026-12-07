@@ -11,6 +11,7 @@ use crate::model::{
     AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
     Project, ProjectSource, SourceKind, Work, WorkMetadata,
 };
+use crate::typeset::validate_font_container_bytes;
 
 /// Per-entry decompressed byte limit for manifest and asset entries in `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
@@ -253,6 +254,9 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
 
     for (id, font) in &mut manifest.custom_fonts.items {
         let bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+        validate_font_container_bytes(&bytes).map_err(|reason| {
+            ArchiveError::InvalidProject(format!("invalid embedded font '{}': {reason}", id.0))
+        })?;
         font.set_bytes(bytes);
         font.mime = sanitize_mime_type(&font.mime, &font.bytes);
     }
@@ -281,14 +285,26 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         }
     };
 
-    Ok(Project {
+    let mut project = Project {
         version: manifest.version,
         source,
         volumes: manifest.volumes,
         custom_assets: manifest.custom_assets,
         custom_fonts: manifest.custom_fonts,
         image_overrides: manifest.image_overrides,
-    })
+    };
+    for spec in project.image_overrides.values() {
+        if spec.occurrence_caption_overrides.len() > crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES
+        {
+            return Err(ArchiveError::InvalidProject(format!(
+                "occurrence_caption_overrides exceeds maximum of {} entries (got {})",
+                crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES,
+                spec.occurrence_caption_overrides.len()
+            )));
+        }
+    }
+    project.prune_orphaned_occurrence_caption_overrides();
+    Ok(project)
 }
 
 fn validate_archive_entry_paths<R: Read + std::io::Seek>(

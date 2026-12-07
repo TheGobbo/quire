@@ -18,9 +18,10 @@ use crate::edit::{
 use crate::error::SessionError;
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
-    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES, collect_image_usages,
-    collect_source_captions, compute_book_asset_export_names, inspect_image_with_caption,
-    inspect_layout_artwork, validate_and_decode_image_asset,
+    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES, collect_image_occurrences,
+    collect_image_usages, collect_source_captions, compute_book_asset_export_names,
+    inspect_image_with_caption, inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
+    validate_and_decode_image_asset,
 };
 use crate::impose::{
     compute_imposition_summary, creep_excessive_structured_warning,
@@ -29,8 +30,9 @@ use crate::impose::{
 };
 use crate::model::{
     AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
-    NodeId, NodeKind, PageDirection, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode,
-    TextDirection, is_cjk_traditionally_vertical_language, is_rtl_language,
+    MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, NodeKind, PageDirection, ProjectSource,
+    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work,
+    is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate, auto_split_physical_books,
@@ -46,7 +48,8 @@ use crate::typeset::{
 
 use super::{
     MAX_READ_CHAPTER_BLOCKS, QuireSession, StructureReport, VolumeSettingsView,
-    remap_keep_with_next_after_delete, summarize_node,
+    prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
+    remap_occurrence_caption_overrides_after_delete, summarize_node,
 };
 
 impl QuireSession {
@@ -517,6 +520,7 @@ impl QuireSession {
                     )
                 });
             }
+            prune_occurrence_caption_overrides_for_node(&mut project.image_overrides, container_id);
             self.invalidate_compiled_all();
             Ok(restored)
         })();
@@ -1091,6 +1095,11 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("delete_block"))?;
             delete_block(work, node_id, block_index).map_err(SessionError::InvalidInput)?;
             remap_keep_with_next_after_delete(&mut project.volumes, node_id, &[block_index]);
+            remap_occurrence_caption_overrides_after_delete(
+                &mut project.image_overrides,
+                node_id,
+                &[block_index],
+            );
             self.invalidate_compiled_all();
             Ok(())
         })();
@@ -1126,6 +1135,11 @@ impl QuireSession {
             let n =
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
             remap_keep_with_next_after_delete(&mut project.volumes, node_id, block_indices);
+            remap_occurrence_caption_overrides_after_delete(
+                &mut project.image_overrides,
+                node_id,
+                block_indices,
+            );
             self.invalidate_compiled_all();
             Ok(n)
         })();
@@ -1330,20 +1344,40 @@ impl QuireSession {
             return Ok(Vec::new());
         };
         let node_map = work.node_map();
+        let vol_node_order: HashMap<NodeId, usize> =
+            Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                .unwrap_or_else(|_| vol.node_ids.clone())
+                .into_iter()
+                .enumerate()
+                .map(|(idx, nid)| (nid, idx))
+                .collect();
         let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
         let mut image_usages = BTreeMap::new();
+        let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
+            collect_image_occurrences(node, &project.image_overrides, &mut image_occurrences);
         }
 
         let export_names: HashMap<AssetId, String> =
             compute_book_asset_export_names(work).into_iter().collect();
         let mut out = Vec::with_capacity(work.assets.len());
         for (id, asset) in &work.assets.items {
-            let spec = project.image_overrides.get(id).cloned().unwrap_or_default();
+            let spec = project
+                .image_overrides
+                .get(id)
+                .unwrap_or(ImageSpec::default_ref());
             let source_caption = source_captions.get(id).cloned().flatten();
-            let mut diag =
-                inspect_image_with_caption(id, asset, &spec, &vol.layout, source_caption);
+            let occurrences = image_occurrences.remove(id).unwrap_or_default();
+            let mut diag = inspect_image_with_occurrences_for_volume(
+                id,
+                asset,
+                spec,
+                &vol.layout,
+                source_caption,
+                occurrences,
+                Some(&vol_node_order),
+            );
             if let Some(nodes) = image_usages.remove(id) {
                 diag.used_in_node_ids = nodes;
             }
@@ -1367,10 +1401,13 @@ impl QuireSession {
             .get(asset_id)
             .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
         let mut image_usages = BTreeMap::new();
+        let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
+            collect_image_occurrences(node, &project.image_overrides, &mut image_occurrences);
         }
         let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
+        let occurrences = image_occurrences.remove(asset_id).unwrap_or_default();
         let node_map = work.node_map();
         let target_vol = if let Some(vid) = volume_id {
             Some(
@@ -1392,16 +1429,31 @@ impl QuireSession {
                 })
                 .or_else(|| project.volumes.first())
         };
+        let vol_node_order: Option<HashMap<NodeId, usize>> = target_vol.map(|v| {
+            Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                .unwrap_or_else(|_| v.node_ids.clone())
+                .into_iter()
+                .enumerate()
+                .map(|(idx, nid)| (nid, idx))
+                .collect()
+        });
         let source_captions = collect_volume_source_captions(work, target_vol, &node_map);
         let default_layout = LayoutSpec::default();
         let layout = target_vol.map_or(&default_layout, |v| &v.layout);
         let spec = project
             .image_overrides
             .get(asset_id)
-            .cloned()
-            .unwrap_or_default();
+            .unwrap_or(ImageSpec::default_ref());
         let source_caption = source_captions.get(asset_id).cloned().flatten();
-        let mut diag = inspect_image_with_caption(asset_id, asset, &spec, layout, source_caption);
+        let mut diag = inspect_image_with_occurrences_for_volume(
+            asset_id,
+            asset,
+            spec,
+            layout,
+            source_caption,
+            occurrences,
+            vol_node_order.as_ref(),
+        );
         diag.used_in_node_ids = used_in_node_ids;
         diag.export_name = compute_book_asset_export_names(work)
             .into_iter()
@@ -2256,15 +2308,48 @@ impl QuireSession {
             {
                 return Err(SessionError::AssetNotFound(asset_id.0));
             }
+            let mut patch_occ_keys: Vec<String> = Vec::new();
+            if let Some(Some(ref entries)) = patch.occurrence_caption_overrides {
+                if entries.len() > MAX_OCCURRENCE_CAPTION_OVERRIDES * 2 {
+                    return Err(SessionError::InvalidInput(format!(
+                        "occurrence_caption_overrides exceeds maximum of {MAX_OCCURRENCE_CAPTION_OVERRIDES} entries (got {})",
+                        entries.len()
+                    )));
+                }
+                patch_occ_keys.extend(entries.keys().cloned());
+            }
             let current = project
                 .image_overrides
                 .get(&asset_id)
-                .cloned()
-                .unwrap_or_default();
+                .unwrap_or(ImageSpec::default_ref());
             let mut merged = current.clone();
             merged.apply_patch(patch);
             merged.validate().map_err(SessionError::InvalidInput)?;
-            if merged != current {
+            if !patch_occ_keys.is_empty() || !merged.occurrence_caption_overrides.is_empty() {
+                let work = project
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("configure_image"))?;
+                let node_map = work.node_map();
+                for key in patch_occ_keys
+                    .iter()
+                    .chain(merged.occurrence_caption_overrides.keys())
+                {
+                    if ImageSpec::parse_occurrence_key(key).is_none() {
+                        return Err(SessionError::InvalidInput(format!(
+                            "invalid occurrence_caption_overrides key '{key}'; expected '<node_id>:<block_index>'"
+                        )));
+                    }
+                    if Work::image_asset_at_occurrence_key_with_map(&node_map, key)
+                        != Some(&asset_id)
+                    {
+                        return Err(SessionError::InvalidInput(format!(
+                            "occurrence_caption_overrides key '{key}' does not match an image block for asset '{}'",
+                            asset_id.0
+                        )));
+                    }
+                }
+            }
+            if merged != *current {
                 snap = Some(super::ProjectSnapshot {
                     action: "configure_image".into(),
                     tree: super::TreeSnapshot::Unchanged,

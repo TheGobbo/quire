@@ -135,6 +135,32 @@ pub(super) fn write_embedded_asset(
     }
 }
 
+/// Formats a strict-ASCII RFC 6266 / RFC 5987 `Content-Disposition` header value.
+/// Always includes an ASCII fallback `filename="..."`, and adds `filename*=UTF-8''...`
+/// when `filename` contains non-ASCII UTF-8 characters (`R2-21`).
+pub(super) fn format_content_disposition(kind: &str, filename: &str) -> String {
+    let ascii_fallback = crate::files::sanitize_filename(filename);
+    if filename.is_ascii() && filename == ascii_fallback {
+        return format!("{kind}; filename=\"{ascii_fallback}\"");
+    }
+    let mut encoded = String::with_capacity(filename.len().saturating_mul(3));
+    for &b in filename.as_bytes() {
+        // RFC 5987 §3.2.1 `attr-char`
+        let is_attr_char = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        if is_attr_char {
+            encoded.push(char::from(b));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(encoded, "%{b:02X}");
+        }
+    }
+    format!("{kind}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
+}
+
 fn is_disallowed_header_char(c: char) -> bool {
     c.is_ascii_control() && c != '\t'
 }

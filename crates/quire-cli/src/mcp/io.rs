@@ -215,11 +215,57 @@ pub(super) fn guess_image_mime_from_filename(filename: &str) -> Option<&'static 
 }
 
 pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
-    let clean = quire_core::slugify_ascii(title, 48);
-    if clean.is_empty() {
-        format!("quire-{suffix}")
+    use unicode_normalization::UnicodeNormalization;
+
+    // Mirrors `web/src/state/store/helpers.ts` (`slugFile`): preserve Unicode letters/digits
+    // after NFKC + lowercase folding while stripping bidi/line-separator format characters,
+    // separators, quotes, control chars, and Windows-forbidden characters so Native and
+    // Browser WASM produce identical download names for non-Latin book titles (`R2-21`, `R2A-12`).
+    let mut slug = String::new();
+    let mut last_dash = false;
+    let mut chars_written = 0usize;
+    for ch in title.nfkc().flat_map(char::to_lowercase) {
+        if crate::files::is_unsafe_filename_format_char(ch) {
+            continue;
+        }
+        if ch.is_alphabetic() || ch.is_numeric() {
+            if chars_written >= 48 {
+                break;
+            }
+            slug.push(ch);
+            chars_written += 1;
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            if chars_written >= 48 {
+                break;
+            }
+            slug.push('-');
+            chars_written += 1;
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    let clean_suffix: Cow<'_, str> = if suffix
+        .chars()
+        .any(crate::files::is_unsafe_filename_format_char)
+    {
+        Cow::Owned(
+            suffix
+                .chars()
+                .filter(|&c| !crate::files::is_unsafe_filename_format_char(c))
+                .collect(),
+        )
     } else {
-        format!("{clean}-{suffix}")
+        Cow::Borrowed(suffix)
+    };
+    if slug.is_empty() {
+        format!("quire-{clean_suffix}")
+    } else if crate::host::is_windows_reserved_name(&slug) {
+        format!("file-{slug}-{clean_suffix}")
+    } else {
+        format!("{slug}-{clean_suffix}")
     }
 }
 

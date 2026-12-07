@@ -1072,6 +1072,9 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let res = (|| {
             let project = self.project()?;
+            project
+                .validate()
+                .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let ref_assets = project.referenced_custom_asset_ids();
             let mut filtered_custom_assets = AssetStore::default();
             for (id, asset) in &project.custom_assets.items {

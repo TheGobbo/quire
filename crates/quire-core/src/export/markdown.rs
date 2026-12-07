@@ -6,12 +6,16 @@ use std::fmt::Write as _;
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
-use crate::model::{AssetId, Inline, Project, Work};
+use crate::model::{
+    AssetId, Inline, PageDirection, Project, SourceWritingMode, Work,
+    is_cjk_traditionally_vertical_language,
+};
 
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
     ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
-    is_already_compressed_mime, resolve_export_blocks, resolve_export_selection,
+    is_already_compressed_mime, is_export_horizontal_rtl, resolve_export_blocks,
+    resolve_export_selection,
 };
 
 struct MdImageEntry<'a> {
@@ -116,6 +120,7 @@ impl<'a> MdBuildCtx<'a> {
                     self.check_out_growth(before)?;
                     if has_own_blocks {
                         let resolved = resolve_export_blocks(
+                            node.node_id,
                             node.blocks,
                             &self.project.image_overrides,
                             self.include_hidden_images,
@@ -131,7 +136,10 @@ impl<'a> MdBuildCtx<'a> {
                     self.emit_nodes(&node.children, &next_ancestors)?;
                 }
             } else {
-                let hashes = if self.containerized { "##" } else { "#" };
+                // Top-level leaf nodes (e.g. Foreword, Prologue, Epilogue) stay `#` even in a
+                // Parts book so re-import does not merge them into a preamble or nest a trailing
+                // Epilogue under the previous Part (`R2-07`). Only leaves inside a container emit `##`.
+                let hashes = if ancestors.is_empty() { "#" } else { "##" };
                 let heading = escape_md_heading_text(node.title);
                 let heading = if heading.is_empty() {
                     "Untitled".to_string()
@@ -142,6 +150,7 @@ impl<'a> MdBuildCtx<'a> {
                 let _ = writeln!(self.out, "{hashes} {heading}\n");
                 self.check_out_growth(before)?;
                 let resolved = resolve_export_blocks(
+                    node.node_id,
                     node.blocks,
                     &self.project.image_overrides,
                     self.include_hidden_images,
@@ -592,6 +601,7 @@ fn build_frontmatter(
     title: &str,
     authors: &[String],
     language: Option<&str>,
+    dir: Option<&str>,
     containerized: bool,
 ) -> String {
     let mut out = String::from("---\n");
@@ -610,6 +620,9 @@ fn build_frontmatter(
     }
     if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "language: {}", quote_yaml_scalar(lang));
+    }
+    if let Some(dir_val) = dir {
+        let _ = writeln!(out, "dir: {dir_val}");
     }
     let structure = if containerized { "parts" } else { "flat" };
     let _ = writeln!(out, "quire_structure: {structure}");
@@ -645,12 +658,28 @@ fn export_markdown_with_budget(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let containerized = has_containers(&selection.nodes);
+    let frontmatter_dir = if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
+        Some("vertical-rl")
+    } else if is_export_horizontal_rtl(work, selection.layout, lang) {
+        Some("rtl")
+    } else if work.source_page_direction == Some(PageDirection::Rtl)
+        || selection.layout.page_direction == PageDirection::Rtl
+    {
+        if lang.is_some_and(is_cjk_traditionally_vertical_language) {
+            Some("vertical-rl")
+        } else {
+            Some("rtl")
+        }
+    } else {
+        None
+    };
 
     let mut out = String::with_capacity(16 * 1024);
     out.push_str(&build_frontmatter(
         &title,
         &work.metadata.authors,
         lang,
+        frontmatter_dir,
         containerized,
     ));
     let mut initial_bytes = 0usize;
@@ -1242,5 +1271,74 @@ mod tests {
             &re_work.tree[0].blocks[1],
             Block::Image { alt, caption, .. } if alt == "Crest" && caption.as_deref() == Some("Fig. 1")
         ));
+    }
+
+    #[test]
+    fn markdown_roundtrip_preserves_mixed_toplevel_leaves_with_parts_and_direction() {
+        use crate::importer::{Importer, MarkdownImporter};
+
+        let src = "---\ntitle: Parts Book\nlanguage: ja\ndir: vertical-rl\nquire_structure: parts\n---\n\n# Foreword\n\nForeword prose.\n\n### Subheading\n\nMore foreword.\n\n# Prologue\n\nPrologue prose.\n\n# Part One\n\n## Chapter 1\n\nBody 1.\n\n# Part Two\n\n## Chapter 2\n\nBody 2.\n\n# Epilogue\n\nEpilogue prose.\n";
+        let work = MarkdownImporter.import(src.as_bytes()).expect("import src");
+        assert_eq!(work.source_page_direction, Some(PageDirection::Rtl));
+        assert_eq!(
+            work.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
+
+        let proj = Project::from_work(work.clone());
+        assert_eq!(proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+
+        let exported = export_markdown(
+            &proj,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+        let md_str = std::str::from_utf8(&exported.bytes).expect("utf-8");
+        assert!(
+            md_str.contains("dir: vertical-rl\n"),
+            "exported frontmatter must preserve vertical-rl direction:\n{md_str}"
+        );
+        assert!(
+            md_str.contains("# Foreword\n"),
+            "Foreword must be H1:\n{md_str}"
+        );
+        assert!(
+            md_str.contains("# Prologue\n"),
+            "Prologue must be H1:\n{md_str}"
+        );
+        assert!(
+            md_str.contains("# Epilogue\n"),
+            "Epilogue must be H1:\n{md_str}"
+        );
+        assert!(
+            md_str.contains("## Chapter 1\n"),
+            "Chapter 1 must be H2:\n{md_str}"
+        );
+
+        let reimported = MarkdownImporter
+            .import(&exported.bytes)
+            .expect("reimport markdown");
+        type NodeSummary = (NodeKind, String, Vec<(NodeKind, String)>);
+        let summary = |nodes: &[LiteraryNode]| -> Vec<NodeSummary> {
+            nodes
+                .iter()
+                .map(|n| {
+                    (
+                        n.kind,
+                        n.title.clone(),
+                        n.children
+                            .iter()
+                            .map(|c| (c.kind, c.title.clone()))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(summary(&work.tree), summary(&reimported.tree));
+        assert_eq!(reimported.source_page_direction, Some(PageDirection::Rtl));
+        assert_eq!(
+            reimported.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
     }
 }

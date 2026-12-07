@@ -14,7 +14,10 @@ use unicode_normalization::UnicodeNormalization;
 use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
-use quire_core::typeset::{FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes};
+use quire_core::typeset::{
+    FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes,
+    validate_font_container_bytes,
+};
 
 use crate::files::sanitize_filename;
 use crate::host::{
@@ -383,6 +386,7 @@ impl AssetLibrary {
                         n += 1;
                     }
                 }
+                validate_font_container_bytes(&font.bytes).map_err(HostOpError::invalid_input)?;
                 let mut probe = FontRegistry::new();
                 let faces = probe.add_font_bytes(font.bytes.clone());
                 if faces == 0 {
@@ -505,7 +509,8 @@ impl AssetLibrary {
     ) -> Result<(String, usize, u64), HostOpError> {
         let safe_name = normalize_font_filename(raw_filename, &bytes)?;
 
-        // Validate font faces upfront before locking or touching disk/session state.
+        // Validate font container and faces upfront before locking or touching disk/session state.
+        validate_font_container_bytes(&bytes).map_err(HostOpError::invalid_input)?;
         let mut probe = FontRegistry::new();
         let faces = probe.add_font_bytes(bytes.clone());
         if faces == 0 {

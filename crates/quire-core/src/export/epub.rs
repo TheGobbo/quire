@@ -116,6 +116,7 @@ impl<'a> EpubBuildCtx<'a> {
                     let manifest_id = format!("node-{seq:04}");
                     let rel_href = format!("text/node-{seq:04}.xhtml");
                     let resolved = resolve_export_blocks(
+                        node.node_id,
                         node.blocks,
                         &self.project.image_overrides,
                         self.include_hidden_images,
@@ -150,6 +151,7 @@ impl<'a> EpubBuildCtx<'a> {
                 let manifest_id = format!("node-{seq:04}");
                 let rel_href = format!("text/node-{seq:04}.xhtml");
                 let resolved = resolve_export_blocks(
+                    node.node_id,
                     node.blocks,
                     &self.project.image_overrides,
                     self.include_hidden_images,

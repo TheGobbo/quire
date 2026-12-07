@@ -21,8 +21,8 @@ use crate::model::{
 };
 
 use super::fonts::{
-    FontRegistry, build_font_list_expr, build_heading_font_list_expr, collect_cjk_ext_b_chars,
-    is_cursive_joining_char,
+    FontRegistry, build_font_list_expr_with_extras, collect_cjk_ext_b_chars,
+    collect_volume_fallback_families, is_cursive_joining_char, resolve_font_list_families,
 };
 pub use assets::PreparedAsset;
 pub(super) use assets::collect_needed_assets;
@@ -255,7 +255,7 @@ pub(crate) fn generate_typst_source_with_options(
     let max_container_depth = if let Some(ref map) = ancestors_map {
         nodes
             .iter()
-            .map(|n| map.get(&n.id).map_or(0, Vec::len))
+            .map(|n| map.get(&n.id).map_or(0, Vec::len) + usize::from(!n.children.is_empty()))
             .max()
             .unwrap_or(0)
             .min(2)
@@ -280,11 +280,21 @@ pub(crate) fn generate_typst_source_with_options(
     };
     let typst_lang = sanitize_typst_lang(work.effective_language());
     let ext_b_chars = collect_cjk_ext_b_chars(nodes);
-    let font_expr = build_font_list_expr(
-        l.font_family.trim(),
+    let body_base_families = resolve_font_list_families(
+        &[l.font_family.trim()],
         work.effective_language(),
         fonts,
         &ext_b_chars,
+    );
+    let extra_script_fallbacks = fonts
+        .map(|reg| collect_volume_fallback_families(work, book, nodes, reg, &body_base_families))
+        .unwrap_or_default();
+    let font_expr = build_font_list_expr_with_extras(
+        &[l.font_family.trim()],
+        work.effective_language(),
+        fonts,
+        &ext_b_chars,
+        &extra_script_fallbacks,
     );
     let heading_font_expr = l
         .chapter_heading_font
@@ -292,12 +302,12 @@ pub(crate) fn generate_typst_source_with_options(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|hf| {
-            build_heading_font_list_expr(
-                hf,
-                l.font_family.trim(),
+            build_font_list_expr_with_extras(
+                &[hf, l.font_family.trim()],
                 work.effective_language(),
                 fonts,
                 &ext_b_chars,
+                &extra_script_fallbacks,
             )
         });
     let heading_rules = build_heading_rules(
@@ -598,17 +608,26 @@ pub(crate) fn generate_typst_source_with_options(
         &mut emitted_any_body,
     );
 
-    let mut active_ancestors: &[(NodeId, &str)] = &[];
+    let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
 
     for (idx, node) in nodes.iter().enumerate() {
-        let ancestors: &[(NodeId, &str)] = if let Some(ref map) = ancestors_map {
+        let mut ancestors: Vec<(NodeId, &str)> = if let Some(ref map) = ancestors_map {
             map.get(&node.id)
-                .map(|v| &v[..v.len().min(max_container_depth)])
-                .unwrap_or(&[])
+                .map(|v| v[..v.len().min(max_container_depth)].to_vec())
+                .unwrap_or_default()
         } else {
-            &[]
+            Vec::new()
         };
+        // A container carrying its own intro prose (e.g. a Part with intro blocks before child
+        // chapters) opens its own divider page ONCE before its intro prose, suppresses the
+        // redundant chapter heading, and stays in `active_ancestors` so its first child does not
+        // emit a duplicate second divider (`R2-08`).
+        let is_self_container =
+            emit_dividers && !node.children.is_empty() && ancestors.len() < max_container_depth;
+        if is_self_container {
+            ancestors.push((node.id, node.title.as_str()));
+        }
 
         // Emit half-title divider pages whenever we enter a new literary Volume / Part / Book.
         let mut common = 0usize;
@@ -666,6 +685,7 @@ pub(crate) fn generate_typst_source_with_options(
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
             prev_ended_with_plate,
+            is_self_container,
             l,
             prepared_assets,
             image_overrides,
@@ -1357,6 +1377,7 @@ pub(super) fn emit_chapter(
     after_preceding_content: bool,
     same_page_continuation: bool,
     prev_ended_with_plate: bool,
+    suppress_heading: bool,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -1425,16 +1446,18 @@ pub(super) fn emit_chapter(
         "#metadata((kind: \"chapter-start\", id: {})) <quire-marker>",
         node.id.0
     );
-    let heading_label = if starts_fresh_page {
-        "<quire-chapter-heading>"
-    } else {
-        "<quire-chapter-heading-flow>"
-    };
-    let _ = writeln!(
-        out,
-        "#heading(level: {chapter_level})[{}] {heading_label}\n",
-        escape_typst_markup(&node.title)
-    );
+    if !suppress_heading {
+        let heading_label = if starts_fresh_page {
+            "<quire-chapter-heading>"
+        } else {
+            "<quire-chapter-heading-flow>"
+        };
+        let _ = writeln!(
+            out,
+            "#heading(level: {chapter_level})[{}] {heading_label}\n",
+            escape_typst_markup(&node.title)
+        );
+    }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
     let eff_par_gap = (layout.leading_pt + override_cfg.map_or(0.0, |o| o.leading_delta_pt)
@@ -1485,7 +1508,9 @@ pub(super) fn emit_chapter(
         // captions so they never print twice). Hiding an image leaves a heuristically paired
         // prose paragraph untouched.
         if let Block::Image { asset_id, alt, .. } = block {
-            let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+            let spec = image_overrides
+                .get(asset_id)
+                .unwrap_or(ImageSpec::default_ref());
             let source = image_source_caption(&node.blocks, bi);
             let consumed_caption = spec.placement != ImagePlacement::Hidden
                 && matches!(source, Some(Caption::Paired(_)));
@@ -1502,8 +1527,8 @@ pub(super) fn emit_chapter(
                 out,
                 asset_id,
                 alt,
-                spec.resolve_caption(source),
-                &spec,
+                spec.resolve_caption_for_occurrence(node.id, bi, source),
+                spec,
                 layout,
                 prepared_assets,
                 sticky,
@@ -1562,6 +1587,8 @@ pub(super) fn emit_chapter(
                 let mut open_pads = 0usize;
                 emit_blockquote_blocks(
                     out,
+                    node.id,
+                    &[bi],
                     inner,
                     chapter_level,
                     layout,
@@ -1897,6 +1924,8 @@ fn close_quote_pads(out: &mut String, open_pads: &mut usize, target: usize) {
 #[allow(clippy::too_many_arguments)]
 fn emit_blockquote_blocks(
     out: &mut String,
+    node_id: NodeId,
+    path_prefix: &[usize],
     blocks: &[Block],
     chapter_level: usize,
     layout: &LayoutSpec,
@@ -1910,8 +1939,15 @@ fn emit_blockquote_blocks(
     while idx < blocks.len() {
         match &blocks[idx] {
             Block::Image { asset_id, alt, .. } => {
-                let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+                let spec = image_overrides
+                    .get(asset_id)
+                    .unwrap_or(ImageSpec::default_ref());
                 let source = image_source_caption(blocks, idx);
+                let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                path.extend_from_slice(path_prefix);
+                path.push(idx);
+                let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
+                let resolved_caption = spec.resolve_caption_for_key(&occ_key, source);
                 let consumed_caption = spec.placement != ImagePlacement::Hidden
                     && matches!(source, Some(Caption::Paired(_)));
                 match spec.placement {
@@ -1925,8 +1961,8 @@ fn emit_blockquote_blocks(
                             out,
                             asset_id,
                             alt,
-                            spec.resolve_caption(source),
-                            &spec,
+                            resolved_caption,
+                            spec,
                             layout,
                             prepared_assets,
                             false,
@@ -1941,8 +1977,8 @@ fn emit_blockquote_blocks(
                             out,
                             asset_id,
                             alt,
-                            spec.resolve_caption(source),
-                            &spec,
+                            resolved_caption,
+                            spec,
                             layout,
                             prepared_assets,
                             false,
@@ -1953,8 +1989,13 @@ fn emit_blockquote_blocks(
                 continue;
             }
             Block::BlockQuote(inner) => {
+                let mut next_path = Vec::with_capacity(path_prefix.len() + 1);
+                next_path.extend_from_slice(path_prefix);
+                next_path.push(idx);
                 emit_blockquote_blocks(
                     out,
+                    node_id,
+                    &next_path,
                     inner,
                     chapter_level,
                     layout,

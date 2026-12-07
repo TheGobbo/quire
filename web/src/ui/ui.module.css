@@ -2550,7 +2550,7 @@
   .dialogWide .dialogFooter,
   .dialogXl .dialogFooter {
     min-height: 56px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 

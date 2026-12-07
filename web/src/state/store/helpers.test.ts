@@ -21,6 +21,9 @@ describe('studioStore helpers', () => {
       'the-little-gingerbread-man-project.quire',
     );
     expect(slugFile('   ', 'reading.pdf')).toBe('quire-reading.pdf');
+    expect(slugFile('Book\u202Efdp\u2066\u2028\u200F\u061C', 'manuscript\u202E.epub')).toBe(
+      'bookfdp-manuscript.epub',
+    );
     expect(sheetSizeSlug({ sheet_width_mm: 297, sheet_height_mm: 210 })).toBe('a4');
     expect(sheetSizeSlug({ sheet_width_mm: 215.9, sheet_height_mm: 279.4 })).toBe('letter-portrait');
     expect(sheetSizeSlug({ sheet_width_mm: 300, sheet_height_mm: 220 })).toBe('300x220mm');

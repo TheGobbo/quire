@@ -61,6 +61,7 @@ pub(crate) struct ParsedSection {
     pub(crate) has_quire_chapter_title: bool,
     pub(crate) used_html_title_fallback: bool,
     pub(crate) matched_fragment: Option<String>,
+    pub(crate) skipped_footnote_ids: Vec<String>,
 }
 
 pub(crate) struct PendingNode {

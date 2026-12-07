@@ -108,6 +108,7 @@ pub(super) struct ParsedRequestHead {
     pub content_length: Option<usize>,
     pub host: Option<String>,
     pub origin: Option<String>,
+    pub sec_fetch_site: Option<String>,
     pub accept: Option<String>,
     pub session_id: Option<String>,
     pub x_filename: Option<String>,
@@ -208,6 +209,7 @@ pub(super) fn read_request_head(
         content_length: None,
         host: None,
         origin: None,
+        sec_fetch_site: None,
         accept: None,
         session_id: None,
         x_filename: None,
@@ -216,6 +218,7 @@ pub(super) fn read_request_head(
     let mut header_count = 0usize;
     let mut seen_host = false;
     let mut seen_origin = false;
+    let mut seen_sec_fetch_site = false;
     let mut seen_session_id = false;
     loop {
         let line = match read_bounded_line(reader, &mut total_header_bytes, header_deadline) {
@@ -284,6 +287,16 @@ pub(super) fn read_request_head(
             seen_origin = true;
             if !val.is_empty() {
                 head.origin = Some(val.to_string());
+            }
+        } else if key.eq_ignore_ascii_case("sec-fetch-site") {
+            if seen_sec_fetch_site {
+                return Err(HeadParseError::BadRequest(
+                    "Duplicate Sec-Fetch-Site header",
+                ));
+            }
+            seen_sec_fetch_site = true;
+            if !val.is_empty() {
+                head.sec_fetch_site = Some(val.to_string());
             }
         } else if key.eq_ignore_ascii_case("accept") && !val.is_empty() {
             head.accept = Some(val.to_string());

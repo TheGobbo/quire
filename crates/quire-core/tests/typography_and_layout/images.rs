@@ -1688,3 +1688,459 @@ fn chapter_ending_full_page_plate_suppresses_blank_verso_header_and_folio() {
         mid_diag.chapters
     );
 }
+
+#[test]
+fn occurrence_caption_override_preserves_other_figures_across_typst_and_exports() {
+    let mut assets = AssetStore::default();
+    let red = assets.insert("red.png", "image/png", common::make_png(600, 400));
+
+    let work = Work {
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    Block::Paragraph {
+                        content: vec![Inline::Text("Opening paragraph.".into())],
+                        align: None,
+                    },
+                    Block::Image {
+                        asset_id: red.clone(),
+                        alt: "red".into(),
+                        caption: Some("Plate 1: the red folio".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![
+                    Block::Paragraph {
+                        content: vec![Inline::Text("Later chapter.".into())],
+                        align: None,
+                    },
+                    Block::Image {
+                        asset_id: red.clone(),
+                        alt: "red".into(),
+                        caption: Some("Plate 4: red again".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        ..Work::default()
+    };
+
+    let mut sess = common::make_session(work, false).unwrap();
+
+    let imgs_before = sess.inspect_images(1).expect("inspect_images");
+    let red_before = imgs_before
+        .iter()
+        .find(|d| d.asset_id == red)
+        .expect("red diagnostic");
+    assert_eq!(red_before.occurrences.len(), 2);
+    assert_eq!(red_before.occurrences[0].occurrence_key, "1:1");
+    assert_eq!(
+        red_before.occurrences[0].effective_caption.as_deref(),
+        Some("Plate 1: the red folio")
+    );
+    assert_eq!(red_before.occurrences[1].occurrence_key, "2:1");
+    assert_eq!(
+        red_before.occurrences[1].effective_caption.as_deref(),
+        Some("Plate 4: red again")
+    );
+
+    let mut map = BTreeMap::new();
+    map.insert(
+        "1:1".to_string(),
+        Some("Plate 1: the red folio, restored".to_string()),
+    );
+    sess.configure_image(
+        red.clone(),
+        ImageSpecPatch {
+            occurrence_caption_overrides: Some(Some(map)),
+            ..Default::default()
+        },
+    )
+    .expect("configure occurrence override");
+
+    // 1. Typst source has restored Plate 1 and untouched Plate 4.
+    let proj = sess.project().unwrap();
+    let work_ref = proj.work().unwrap();
+    let nodes = work_ref.reading_order_nodes();
+    let mut prepared = std::collections::HashMap::new();
+    prepared.insert(
+        red.clone(),
+        quire_core::typeset::PreparedAsset {
+            vpath: format!("/assets/{}", red.0),
+            width_px: Some(600),
+            height_px: Some(400),
+            intrinsic_size: Some((600.0, 400.0)),
+        },
+    );
+    let typst_src = quire_core::typeset::generate_typst_source(
+        work_ref,
+        &proj.volumes[0],
+        &nodes,
+        &prepared,
+        &proj.image_overrides,
+    );
+    assert_eq!(
+        typst_src
+            .matches("Plate 1: the red folio, restored")
+            .count(),
+        1
+    );
+    assert_eq!(typst_src.matches("Plate 4: red again").count(), 1);
+
+    // 2. read_chapter reflects each figure's own caption.
+    let ch1 = sess.read_chapter(NodeId(1), 0, 10).unwrap();
+    let ch2 = sess.read_chapter(NodeId(2), 0, 10).unwrap();
+    assert_eq!(
+        ch1.blocks[1].caption.as_deref(),
+        Some("Plate 1: the red folio, restored")
+    );
+    assert_eq!(ch2.blocks[1].caption.as_deref(), Some("Plate 4: red again"));
+
+    // 3. Markdown, EPUB, and DOCX exports all preserve both distinct captions.
+    for format in [
+        quire_core::export::ExportManuscriptFormat::Markdown,
+        quire_core::export::ExportManuscriptFormat::Epub,
+        quire_core::export::ExportManuscriptFormat::Docx,
+    ] {
+        let exported = sess
+            .export_manuscript(&quire_core::export::ExportManuscriptArgs::new(format))
+            .expect("export manuscript");
+        let text = if format == quire_core::export::ExportManuscriptFormat::Markdown {
+            String::from_utf8(exported.bytes.clone()).unwrap_or_else(|_| {
+                let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported.bytes)).unwrap();
+                let mut out = String::new();
+                for i in 0..z.len() {
+                    let mut f = z.by_index(i).unwrap();
+                    if f.name().unwrap().ends_with(".md") {
+                        std::io::Read::read_to_string(&mut f, &mut out).unwrap();
+                    }
+                }
+                out
+            })
+        } else {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(&exported.bytes)).unwrap();
+            let mut out = String::new();
+            for i in 0..z.len() {
+                let mut f = z.by_index(i).unwrap();
+                let name = f.name().unwrap();
+                if name.ends_with(".xhtml") || name.ends_with(".xml") {
+                    let mut part = String::new();
+                    let _ = std::io::Read::read_to_string(&mut f, &mut part);
+                    out.push_str(&part);
+                }
+            }
+            out
+        };
+        assert!(
+            text.contains("Plate 1: the red folio, restored"),
+            "{format:?} missing overridden Plate 1 caption"
+        );
+        assert!(
+            text.contains("Plate 4: red again"),
+            "{format:?} clobbered Plate 4 caption"
+        );
+    }
+
+    // 4. Deleting block 0 in Chapter 1 shifts "1:1" -> "1:0" cleanly.
+    sess.delete_block(NodeId(1), 0).expect("delete block 0");
+    let ch1_after_del = sess.read_chapter(NodeId(1), 0, 10).unwrap();
+    assert_eq!(
+        ch1_after_del.blocks[0].caption.as_deref(),
+        Some("Plate 1: the red folio, restored")
+    );
+}
+
+#[test]
+fn occurrence_caption_overrides_bounds_anchoring_pruning_and_explicit_clear() {
+    use quire_core::archive::{export_project_archive, import_project_archive};
+    use quire_core::model::{
+        AssetId, Block, ImageSpec, ImageSpecPatch, Inline, LiteraryNode,
+        MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    assert_eq!(*ImageSpec::default_ref(), ImageSpec::default());
+
+    // R2A-05: block index parsed as u32 for wasm32/native parity.
+    assert!(ImageSpec::parse_occurrence_key("1:4294967295").is_some());
+    assert!(ImageSpec::parse_occurrence_key("1:4294967296").is_none());
+
+    // R2A-01: >256 keys rejected by ImageSpec::validate(), apply_patch, and Project::validate().
+    let mut oversized_spec = ImageSpec::default();
+    let mut oversized_patch_map = BTreeMap::new();
+    for i in 0..=MAX_OCCURRENCE_CAPTION_OVERRIDES {
+        oversized_patch_map.insert(format!("1:{i}"), Some(format!("Cap {i}")));
+    }
+    oversized_spec.apply_patch(ImageSpecPatch {
+        occurrence_caption_overrides: Some(Some(oversized_patch_map)),
+        ..Default::default()
+    });
+    assert!(
+        oversized_spec.occurrence_caption_overrides.len() <= MAX_OCCURRENCE_CAPTION_OVERRIDES + 1
+    );
+    let err = oversized_spec
+        .validate()
+        .expect_err(">256 occurrence overrides must be rejected");
+    assert!(err.contains("256"), "unexpected error: {err}");
+
+    // Build a 2-chapter work with two assets so anchoring can verify missing node, paragraph block,
+    // and wrong asset_id rejections.
+    let img_a = AssetId("img-a.png".into());
+    let img_b = AssetId("img-b.png".into());
+    let mut work = Work {
+        metadata: WorkMetadata {
+            title: "Anchoring Test".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Intro paragraph.".into())]),
+                    Block::Image {
+                        asset_id: img_a.clone(),
+                        alt: "A".into(),
+                        caption: Some("Source A1".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 2".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: img_a.clone(),
+                        alt: "A2".into(),
+                        caption: Some("Source A2".into()),
+                    },
+                    Block::Image {
+                        asset_id: img_b.clone(),
+                        alt: "B".into(),
+                        caption: Some("Source B".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    work.assets
+        .insert(img_a.0.clone(), "image/png", common::make_png(300, 300));
+    work.assets
+        .insert(img_b.0.clone(), "image/png", common::make_png(300, 300));
+
+    let mut sess = common::make_session(work.clone(), false).unwrap();
+
+    // Rejects non-existent node:block key.
+    let mut bad_node = BTreeMap::new();
+    bad_node.insert("99:0".to_string(), Some("Ghost".to_string()));
+    assert!(
+        sess.configure_image(
+            img_a.clone(),
+            ImageSpecPatch {
+                occurrence_caption_overrides: Some(Some(bad_node)),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // Rejects key pointing to a Paragraph instead of a Block::Image.
+    let mut bad_para = BTreeMap::new();
+    bad_para.insert("1:0".to_string(), Some("Not an image".to_string()));
+    assert!(
+        sess.configure_image(
+            img_a.clone(),
+            ImageSpecPatch {
+                occurrence_caption_overrides: Some(Some(bad_para)),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // Rejects key pointing to a Block::Image belonging to a DIFFERENT asset.
+    let mut bad_asset = BTreeMap::new();
+    bad_asset.insert("2:1".to_string(), Some("Wrong asset".to_string()));
+    assert!(
+        sess.configure_image(
+            img_a.clone(),
+            ImageSpecPatch {
+                occurrence_caption_overrides: Some(Some(bad_asset)),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+
+    // Accepts valid anchored key.
+    let mut valid_map = BTreeMap::new();
+    valid_map.insert("1:1".to_string(), Some("Custom A1".to_string()));
+    sess.configure_image(
+        img_a.clone(),
+        ImageSpecPatch {
+            occurrence_caption_overrides: Some(Some(valid_map)),
+            ..Default::default()
+        },
+    )
+    .expect("valid anchored occurrence key");
+
+    // R2A-06: Explicit asset-level caption_override (without occurrence_caption_overrides) clears
+    // stale occurrence overrides so it is never silently shadowed.
+    let updated = sess
+        .configure_image(
+            img_a.clone(),
+            ImageSpecPatch {
+                caption_override: Some(Some("Global Override".to_string())),
+                ..Default::default()
+            },
+        )
+        .expect("explicit asset-level caption override");
+    assert!(updated.occurrence_caption_overrides.is_empty());
+    assert_eq!(updated.caption_override.as_deref(), Some("Global Override"));
+    let ch1 = sess.read_chapter(NodeId(1), 0, 10).unwrap();
+    assert_eq!(ch1.blocks[1].caption.as_deref(), Some("Global Override"));
+
+    // Archive load prunes orphaned occurrence keys while preserving live ones, and rejects >256.
+    let mut proj = Project::from_work(work);
+    let mut spec = ImageSpec::default();
+    spec.occurrence_caption_overrides
+        .insert("1:1".to_string(), "Live A1".to_string());
+    spec.occurrence_caption_overrides
+        .insert("99:0".to_string(), "Orphan node".to_string());
+    spec.occurrence_caption_overrides
+        .insert("2:1".to_string(), "Wrong asset".to_string());
+    proj.image_overrides.insert(img_a.clone(), spec);
+    let zip_bytes = export_project_archive(&proj).expect("export archive");
+    let imported = import_project_archive(&zip_bytes).expect("import archive");
+    let pruned_map = &imported.image_overrides[&img_a].occurrence_caption_overrides;
+    assert_eq!(pruned_map.len(), 1);
+    assert_eq!(pruned_map.get("1:1").map(String::as_str), Some("Live A1"));
+
+    // Oversized (>256) occurrence map in a crafted archive is rejected cleanly on import.
+    let mut crafted = proj.clone();
+    let crafted_spec = crafted.image_overrides.entry(img_a.clone()).or_default();
+    for i in 0..=MAX_OCCURRENCE_CAPTION_OVERRIDES {
+        crafted_spec
+            .occurrence_caption_overrides
+            .insert(format!("88:{i}"), "X".to_string());
+    }
+    assert!(crafted.validate().is_err());
+    let bad_zip = export_project_archive(&crafted).expect("export crafted");
+    assert!(
+        import_project_archive(&bad_zip).is_err(),
+        "archive with >256 occurrence_caption_overrides must be rejected"
+    );
+}
+
+#[test]
+fn inspect_images_scopes_has_caption_to_target_volume_matching_compile() {
+    use quire_core::model::{
+        AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+    };
+    use quire_core::structure::PhysicalSplitSpec;
+
+    let img_id = AssetId("tall-plate.png".into());
+    // Tall 200x1000 image so caption height reservation changes the height-clamped effective DPI.
+    let png = common::make_png(200, 1000);
+    let mut work = Work {
+        metadata: WorkMetadata {
+            title: "Multi-Vol Image Parity".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Vol 1 Chapter".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Volume one prose.".into())]),
+                    Block::Image {
+                        asset_id: img_id.clone(),
+                        alt: "Tall".into(),
+                        caption: Some("Long caption in Volume One.".into()),
+                    },
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Vol 2 Chapter".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Volume two prose.".into())]),
+                    Block::Image {
+                        asset_id: img_id.clone(),
+                        alt: "Tall".into(),
+                        caption: None,
+                    },
+                ],
+                children: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    work.assets.insert(img_id.0.clone(), "image/png", png);
+
+    let Some(mut sess) = common::make_session(work, true) else {
+        return;
+    };
+    sess.set_physical_splits(vec![
+        PhysicalSplitSpec {
+            title: "Volume 1".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            include_toc: None,
+            toc: None,
+        },
+        PhysicalSplitSpec {
+            title: "Volume 2".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(2)],
+            include_toc: None,
+            toc: None,
+        },
+    ])
+    .expect("split into 2 volumes");
+
+    let inspected_v1 = sess.inspect_images(1).expect("inspect vol 1");
+    let inspected_v2 = sess.inspect_images(2).expect("inspect vol 2");
+    let d_v1 = inspected_v1.iter().find(|d| d.asset_id == img_id).unwrap();
+    let d_v2 = inspected_v2.iter().find(|d| d.asset_id == img_id).unwrap();
+
+    let compiled_v2 = sess.compile_and_inspect(2).expect("compile vol 2");
+    let c_v2 = compiled_v2
+        .image_warnings
+        .iter()
+        .find(|d| d.asset_id == img_id)
+        .unwrap();
+
+    assert_eq!(
+        d_v2.effective_dpi, c_v2.effective_dpi,
+        "inspect_images(2) must agree with analyze_document(2) effective_dpi"
+    );
+    assert_eq!(
+        d_v2.limits, c_v2.limits,
+        "inspect_images(2) must agree with analyze_document(2) limits"
+    );
+    // Vol 1 has a caption (smaller height budget) while Vol 2 does not (larger height budget).
+    assert_ne!(
+        d_v1.limits, d_v2.limits,
+        "Vol 1 captioned vs Vol 2 uncaptioned height budgets should differ"
+    );
+}

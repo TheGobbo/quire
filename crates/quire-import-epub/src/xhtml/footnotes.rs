@@ -25,6 +25,7 @@ pub(super) struct FootnoteDef {
     pub(super) word_count: usize,
     pub(super) text_bytes: usize,
     pub(super) stripped_leading_backlink: bool,
+    pub(super) has_leading_backlink_anchor: bool,
 }
 
 /// Spine-wide cross-file footnote/endnote resolution cache (`P5-05`).
@@ -162,6 +163,7 @@ pub(super) fn prescan_xhtml(
     let mut sub_depth = 0usize;
     let mut skip_backlink_depth = 0usize;
     let mut stripped_leading_backlink = false;
+    let mut has_leading_backlink_anchor = false;
     let mut svg_depth = 0usize;
     let mut skip_svg_meta_depth = 0usize;
     let mut ruby = RubyState::default();
@@ -231,6 +233,7 @@ pub(super) fn prescan_xhtml(
                         sub_depth = 0;
                         skip_backlink_depth = 0;
                         stripped_leading_backlink = false;
+                        has_leading_backlink_anchor = false;
                         svg_depth = 0;
                         skip_svg_meta_depth = 0;
                         ruby.reset();
@@ -262,6 +265,12 @@ pub(super) fn prescan_xhtml(
                         if !ruby.active && !has_non_ws_inline(&buf) {
                             stripped_leading_backlink = true;
                         }
+                    } else if tag == "a"
+                        && !ruby.active
+                        && !has_non_ws_inline(&buf)
+                        && attr_value(&e, "href").is_some_and(|h| h.contains('#'))
+                    {
+                        has_leading_backlink_anchor = true;
                     } else {
                         match tag.as_str() {
                             "ruby" => ruby.start(),
@@ -419,6 +428,7 @@ pub(super) fn prescan_xhtml(
                                 word_count,
                                 text_bytes,
                                 stripped_leading_backlink,
+                                has_leading_backlink_anchor,
                             },
                         );
                     }
@@ -480,13 +490,17 @@ fn is_backlink_anchor(e: &BytesStart<'_>) -> bool {
 /// Only a token equal to the label is removed, in one of the forms `1`, `1.`, `1:`, `1)`,
 /// `[1]`, or `(1)`. A different number, or a longer one such as the year in `1984 was`, is
 /// note content and stays. A note that holds nothing but the marker also stays.
-pub(super) fn strip_leading_note_marker(note: &mut Vec<Inline>, noteref_label: &str) {
+pub(super) fn strip_leading_note_marker(
+    note: &mut Vec<Inline>,
+    noteref_label: &str,
+    has_leading_backlink_anchor: bool,
+) {
     let label = collapse_ws(noteref_label);
     let core = marker_core(&label);
     if core.is_empty() {
         return;
     }
-    match leading_marker(note, core) {
+    match leading_marker(note, core, has_leading_backlink_anchor) {
         Some(MarkerCut::Prefix(len)) => {
             if let Some(Inline::Text(text)) = note.first_mut() {
                 text.drain(..len);
@@ -561,16 +575,21 @@ fn match_marker(text: &str, core: &str) -> Option<MarkerMatch> {
         None => (rest, decorated),
     };
     // Optional dash separator (`1 — text`, `1 – text`, `1 - text`, `1—text`).
-    // Never treat an unspaced numeric range (`1–2 Samuel`) as a footnote marker (`W5-09`).
+    // Never treat a numeric range (`1–2 Samuel`, `1 – 3 pages`, `1 - 3 pages`) as a footnote marker.
     let (rest, decorated) = if !decorated {
         let ws_trimmed = rest.trim_start();
         if let Some(after_dash) = ws_trimmed.strip_prefix(['\u{2014}', '\u{2013}'])
-            && !after_dash.starts_with(|c: char| c.is_ascii_digit())
+            && !after_dash
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_digit())
         {
             (after_dash, true)
         } else if ws_trimmed.len() < rest.len()
             && let Some(after_hyphen) = ws_trimmed.strip_prefix('-')
             && after_hyphen.starts_with(char::is_whitespace)
+            && !after_hyphen
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_digit())
         {
             (after_hyphen, true)
         } else {
@@ -597,13 +616,20 @@ fn match_marker(text: &str, core: &str) -> Option<MarkerMatch> {
     })
 }
 
-fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
+fn leading_marker(
+    note: &[Inline],
+    core: &str,
+    has_leading_backlink_anchor: bool,
+) -> Option<MarkerCut> {
     let (first, rest) = note.split_first()?;
     let next = rest.first();
     // A bare letter or word can be the first word of the note, so it needs more evidence.
     let is_bare_word = |m: &MarkerMatch| !m.decorated && core.chars().any(char::is_alphabetic);
     let is_bare_numeral = |m: &MarkerMatch| {
-        !m.decorated && !m.special_sep && core.chars().all(|c| c.is_ascii_digit())
+        !m.decorated
+            && !m.special_sep
+            && !has_leading_backlink_anchor
+            && core.chars().all(|c| c.is_ascii_digit())
     };
     match first {
         Inline::Text(text) => {
@@ -612,11 +638,10 @@ fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
                 return None;
             }
             if m.len < text.len() {
-                // Do not strip a bare numeral followed by an ordinary space and lowercase prose
-                // word (e.g. `"1 mile north of the village."`, P5-16).
-                if is_bare_numeral(&m)
-                    && text[m.len..].chars().next().is_some_and(char::is_lowercase)
-                {
+                // Never strip a bare leading numeral separated only by an ordinary ASCII space
+                // (e.g. `"1 Corinthians"`, `"1 2 3 go."`, `"1 1/2 cups"`, `"1 mile north"`):
+                // genuine footnote markers carry punctuation, a dash, a tab, an NBSP, or markup.
+                if is_bare_numeral(&m) {
                     return None;
                 }
                 return Some(MarkerCut::Prefix(m.len));
@@ -624,20 +649,8 @@ fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
             // The text run is only the marker. Without whitespace or punctuation after it, the
             // next inline can continue the token, as the superscript does in `1<sup>st</sup>`.
             let ends_token = m.spaced || m.decorated || matches!(next, Some(Inline::LineBreak));
-            if is_bare_numeral(&m)
-                && !matches!(next, Some(Inline::LineBreak))
-                && let Some(next_inl) = next
-            {
-                let mut next_plain = String::new();
-                next_inl.plain_text(&mut next_plain);
-                if next_plain
-                    .trim_start()
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_lowercase)
-                {
-                    return None;
-                }
+            if is_bare_numeral(&m) && !matches!(next, Some(Inline::LineBreak)) {
+                return None;
             }
             (ends_token && rest.iter().any(has_text)).then_some(MarkerCut::Whole)
         }

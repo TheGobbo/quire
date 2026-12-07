@@ -885,3 +885,97 @@ fn craft_asset_and_font_collisions_fold_case_and_unicode_normalization() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn install_font_rejects_ttc_bombs_with_invalid_input_and_preserves_session() {
+    let tmp = std::env::temp_dir().join(format!("quire-ttc-bomb-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(FontRegistry::new()));
+    let mut session = session_with_project();
+
+    let bomb = b"ttcf\x00\x01\x00\x00\xff\xff\xff\xff".to_vec();
+    let err = lib
+        .install_font_upload(&mut session, "x.ttc", bomb, false)
+        .expect_err("12-byte numFonts=0xFFFFFFFF .ttc must fail with InvalidInput");
+    assert!(
+        matches!(err, HostOpError::InvalidInput(_)),
+        "expected InvalidInput for TTC bomb, got {err:?}"
+    );
+    assert!(session.has_project());
+    assert!(lib.list().fonts.is_empty());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_and_saveable() {
+    use quire_core::session::TypographyPatch;
+
+    let tmp = std::env::temp_dir().join(format!("quire-orn-pin-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let mut bundled = FontRegistry::new();
+    for f in BUNDLED_LIBERATION_SERIF {
+        bundled.add_font_bytes(f.to_vec());
+    }
+    let lib = AssetLibrary::with_system_fonts(tmp.clone(), Arc::new(bundled));
+
+    let mut s1 = session_with_project();
+    let _ = lib.load_fonts_into(&mut s1);
+    let mut s1_ids = HashSet::new();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 8"><rect width="24" height="8"/></svg>"#;
+    let (_, rev1) = lib
+        .install_craft_asset_bytes(
+            &mut s1,
+            &mut s1_ids,
+            "ornaments",
+            "fleuron",
+            "fleuron.svg",
+            svg.to_vec(),
+            false,
+        )
+        .unwrap();
+    s1.set_typography(
+        1,
+        TypographyPatch {
+            chapter_heading_ornament_asset: Some(Some(AssetId("fleuron".into()))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Sibling session also loads and references `fleuron`.
+    let mut s2 = session_with_project();
+    let _ = lib.load_fonts_into(&mut s2);
+    let mut s2_ids = HashSet::new();
+    let (_, rev_s2) = lib.load_craft_assets_into(&mut s2, &mut s2_ids);
+    assert_eq!(rev_s2, rev1);
+    s2.set_typography(
+        1,
+        TypographyPatch {
+            chapter_heading_ornament_asset: Some(Some(AssetId("fleuron".into()))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Removing from host library deletes disk copy but keeps both open sessions valid.
+    let (removed, _) = lib
+        .remove_asset(&mut s1, &mut s1_ids, "ornaments", "fleuron")
+        .unwrap();
+    assert!(removed);
+    let _ = lib.sync_craft_assets_into(&mut s2, &mut s2_ids, rev_s2);
+
+    for (label, sess) in [("owning session", &mut s1), ("sibling session", &mut s2)] {
+        sess.compile_and_inspect(1)
+            .unwrap_or_else(|e| panic!("{label} must compile after library remove: {e}"));
+        let saved = sess
+            .export_project_archive()
+            .unwrap_or_else(|e| panic!("{label} must export archive after library remove: {e}"));
+        let mut reopened = QuireSession::new();
+        reopened
+            .load_project_archive(&saved)
+            .unwrap_or_else(|e| panic!("{label} saved archive must reopen cleanly: {e}"));
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

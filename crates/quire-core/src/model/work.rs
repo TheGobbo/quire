@@ -108,6 +108,7 @@ impl AssetStore {
         dims: Result<crate::images::ImageIntrinsicDims, String>,
     ) -> AssetId {
         let key = AssetId(id.into());
+        let mime = crate::images::sanitize_mime_type(&mime.into(), &bytes);
         self.items
             .insert(key.clone(), Asset::with_intrinsic_dims(mime, bytes, dims));
         key
@@ -1591,6 +1592,32 @@ impl Work {
         let mut out = HashMap::new();
         walk(&self.tree, &mut out);
         out
+    }
+
+    /// Resolves a canonical `occurrence_caption_overrides` key (`"{node_id}:{idx}"` or
+    /// `"{node_id}:{outer}.{inner}"`) to the [`AssetId`] of the `Block::Image` at that path,
+    /// returning `None` if the key is malformed or does not point to an image block.
+    pub fn image_asset_at_occurrence_key_with_map<'a>(
+        node_map: &HashMap<NodeId, &'a LiteraryNode>,
+        key: &str,
+    ) -> Option<&'a AssetId> {
+        let (node_id, path) = super::layout::ImageSpec::parse_occurrence_key(key)?;
+        let node = node_map.get(&node_id)?;
+        let mut blocks: &[Block] = &node.blocks;
+        for (depth, &idx) in path.iter().enumerate() {
+            let block = blocks.get(idx)?;
+            if depth + 1 == path.len() {
+                return match block {
+                    Block::Image { asset_id, .. } => Some(asset_id),
+                    _ => None,
+                };
+            }
+            match block {
+                Block::BlockQuote(inner) => blocks = inner,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Expands a list of `NodeId`s using a prebuilt `node_map` in `O(|expanded|)` time.

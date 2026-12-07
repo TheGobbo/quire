@@ -232,7 +232,27 @@ fn import_markdown_bytes(
             ));
     }
 
-    let is_rtl = frontmatter.language.as_deref().is_some_and(is_rtl_language);
+    let (source_page_direction, source_writing_mode) = match frontmatter.dir {
+        Some(MdDirection::Rtl) => (
+            Some(PageDirection::Rtl),
+            Some(SourceWritingMode::HorizontalRtl),
+        ),
+        Some(MdDirection::Ltr) => (
+            Some(PageDirection::Ltr),
+            Some(SourceWritingMode::HorizontalLtr),
+        ),
+        Some(MdDirection::VerticalRl) => (
+            Some(PageDirection::Rtl),
+            Some(SourceWritingMode::VerticalRl),
+        ),
+        None => {
+            let is_rtl = frontmatter.language.as_deref().is_some_and(is_rtl_language);
+            (
+                is_rtl.then_some(PageDirection::Rtl),
+                is_rtl.then_some(SourceWritingMode::HorizontalRtl),
+            )
+        }
+    };
     let work = Work {
         metadata: WorkMetadata {
             title: work_title,
@@ -243,8 +263,8 @@ fn import_markdown_bytes(
         tree,
         assets: state.assets,
         source_format: Some(SourceFormat::Markdown),
-        source_page_direction: is_rtl.then_some(PageDirection::Rtl),
-        source_writing_mode: is_rtl.then_some(SourceWritingMode::HorizontalRtl),
+        source_page_direction,
+        source_writing_mode,
         ..Work::default()
     };
     Ok(work)
@@ -256,12 +276,29 @@ enum MdStructureHint {
     Flat,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdDirection {
+    Ltr,
+    Rtl,
+    VerticalRl,
+}
+
 #[derive(Default)]
 struct Frontmatter {
     title: Option<String>,
     authors: Vec<String>,
     language: Option<String>,
     structure_hint: Option<MdStructureHint>,
+    dir: Option<MdDirection>,
+}
+
+fn parse_md_direction(raw: &str) -> Option<MdDirection> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "rtl" => Some(MdDirection::Rtl),
+        "ltr" => Some(MdDirection::Ltr),
+        "vertical-rl" | "vertical_rl" | "ttb-rl" => Some(MdDirection::VerticalRl),
+        _ => None,
+    }
 }
 
 struct ActiveBlockScalar {
@@ -284,6 +321,16 @@ fn finish_yaml_block_scalar(fm: &mut Frontmatter, scalar: ActiveBlockScalar) {
         }
         "lang" | "language" => {
             fm.language = Some(joined);
+        }
+        "dir" | "direction" => {
+            if let Some(d) = parse_md_direction(&joined) {
+                fm.dir = Some(d);
+            }
+        }
+        "writing-mode" | "writing_mode"
+            if parse_md_direction(&joined) == Some(MdDirection::VerticalRl) =>
+        {
+            fm.dir = Some(MdDirection::VerticalRl);
         }
         _ => {}
     }
@@ -489,6 +536,18 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
                     "flat" => Some(MdStructureHint::Flat),
                     _ => None,
                 };
+            }
+            "dir" | "direction" => {
+                let s = unquote_yaml_scalar(val_trim);
+                if let Some(d) = parse_md_direction(&s) {
+                    fm.dir = Some(d);
+                }
+            }
+            "writing-mode" | "writing_mode" => {
+                let s = unquote_yaml_scalar(val_trim);
+                if parse_md_direction(&s) == Some(MdDirection::VerticalRl) {
+                    fm.dir = Some(MdDirection::VerticalRl);
+                }
             }
             _ => {}
         }
@@ -4215,6 +4274,31 @@ Third body paragraph.
         assert_eq!(
             rtl_work.source_writing_mode,
             Some(SourceWritingMode::HorizontalRtl)
+        );
+
+        // R2-13: explicit `dir:` and `direction:` frontmatter keys (rtl, ltr, vertical-rl).
+        for key in ["dir", "direction"] {
+            let md = format!("---\ntitle: ספר\n{key}: rtl\n---\n\n# פרק א\n\nשלום.\n");
+            let w = MarkdownImporter.import(md.as_bytes()).unwrap();
+            assert_eq!(w.source_page_direction, Some(PageDirection::Rtl));
+            assert_eq!(
+                w.source_writing_mode,
+                Some(SourceWritingMode::HorizontalRtl)
+            );
+        }
+        let ltr_override = "---\ntitle: Book\nlang: ar\ndir: ltr\n---\n\n# One\n\nText.\n";
+        let w_ltr = MarkdownImporter.import(ltr_override.as_bytes()).unwrap();
+        assert_eq!(w_ltr.source_page_direction, Some(PageDirection::Ltr));
+        assert_eq!(
+            w_ltr.source_writing_mode,
+            Some(SourceWritingMode::HorizontalLtr)
+        );
+        let vrl = "---\ntitle: 縦書き\nlang: ja\ndir: vertical-rl\n---\n\n# 第一章\n\n本文。\n";
+        let w_vrl = MarkdownImporter.import(vrl.as_bytes()).unwrap();
+        assert_eq!(w_vrl.source_page_direction, Some(PageDirection::Rtl));
+        assert_eq!(
+            w_vrl.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
         );
     }
 

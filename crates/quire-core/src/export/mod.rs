@@ -150,6 +150,7 @@ impl ManuscriptExportResult {
 
 /// Filtered literary tree node ready for manuscript export.
 pub(crate) struct ExportNode<'a> {
+    pub(crate) node_id: NodeId,
     pub(crate) kind: NodeKind,
     pub(crate) title: &'a str,
     pub(crate) blocks: &'a [Block],
@@ -272,6 +273,7 @@ fn filter_nodes<'a>(
             };
             if !own_blocks.is_empty() || !children.is_empty() {
                 out.push(ExportNode {
+                    node_id: node.id,
                     kind: node.kind,
                     title: &node.title,
                     blocks: own_blocks,
@@ -280,6 +282,7 @@ fn filter_nodes<'a>(
             }
         } else if self_included {
             out.push(ExportNode {
+                node_id: node.id,
                 kind: node.kind,
                 title: &node.title,
                 blocks: &node.blocks,
@@ -331,6 +334,25 @@ pub(crate) enum ExportBlock<'a> {
 /// Resolves a chapter's blocks through the shared manuscript export image & override policy
 /// (matching `typeset/fonts.rs` paired-caption consumption and hidden-image omission identically).
 pub(crate) fn resolve_export_blocks<'a>(
+    node_id: NodeId,
+    blocks: &'a [Block],
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    include_hidden_images: bool,
+    hidden_images_omitted: &mut usize,
+) -> Vec<ExportBlock<'a>> {
+    resolve_export_blocks_inner(
+        node_id,
+        &[],
+        blocks,
+        image_overrides,
+        include_hidden_images,
+        hidden_images_omitted,
+    )
+}
+
+fn resolve_export_blocks_inner<'a>(
+    node_id: NodeId,
+    path_prefix: &[usize],
     blocks: &'a [Block],
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     include_hidden_images: bool,
@@ -364,7 +386,12 @@ pub(crate) fn resolve_export_blocks<'a>(
                 idx += 1;
             }
             Block::BlockQuote(inner) => {
-                let resolved = resolve_export_blocks(
+                let mut next_path = Vec::with_capacity(path_prefix.len() + 1);
+                next_path.extend_from_slice(path_prefix);
+                next_path.push(idx);
+                let resolved = resolve_export_blocks_inner(
+                    node_id,
+                    &next_path,
                     inner,
                     image_overrides,
                     include_hidden_images,
@@ -396,6 +423,13 @@ pub(crate) fn resolve_export_blocks<'a>(
                     *hidden_images_omitted = hidden_images_omitted.saturating_add(1);
                 } else {
                     let resolved = match spec {
+                        Some(s) if !s.occurrence_caption_overrides.is_empty() => {
+                            let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                            path.extend_from_slice(path_prefix);
+                            path.push(idx);
+                            let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
+                            s.resolve_caption_for_key(&occ_key, source)
+                        }
                         Some(s) => s.resolve_caption(source),
                         None => source,
                     };

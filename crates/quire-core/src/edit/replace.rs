@@ -59,6 +59,8 @@ pub enum SampleLocationKind {
 }
 
 pub(super) fn sample_location_kind_for_block(
+    node_id: NodeId,
+    bidx: usize,
     block: &Block,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
 ) -> SampleLocationKind {
@@ -68,10 +70,15 @@ pub(super) fn sample_location_kind_for_block(
         Block::BlockQuote(_) => SampleLocationKind::Blockquote,
         Block::List { .. } => SampleLocationKind::List,
         Block::Table { .. } => SampleLocationKind::Table,
-        Block::Image { asset_id, .. } => match image_caption_state(image_overrides, asset_id) {
-            ImageCaptionState::Override(_) => SampleLocationKind::CaptionOverride,
-            _ => SampleLocationKind::Caption,
-        },
+        Block::Image { asset_id, .. } => {
+            let occ_key = ImageSpec::occurrence_key(node_id, bidx);
+            match image_caption_state(image_overrides, asset_id, &occ_key) {
+                ImageCaptionState::OccurrenceOverride(_) | ImageCaptionState::Override(_) => {
+                    SampleLocationKind::CaptionOverride
+                }
+                _ => SampleLocationKind::Caption,
+            }
+        }
         Block::SceneBreak => SampleLocationKind::Paragraph,
     }
 }
@@ -662,7 +669,9 @@ pub fn replace_text(
                 }
 
                 for bidx in 0..node.blocks.len() {
-                    if masked_paired_image_at(&node.blocks, bidx, image_overrides).is_some() {
+                    if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
+                        .is_some()
+                    {
                         continue;
                     }
                     // ED-13: test/count immutably FIRST; zero Block::clone() on dry-runs or no-ops.
@@ -677,14 +686,19 @@ pub fn replace_text(
                         opts,
                         node.id,
                         bidx,
+                        &[bidx],
                         filter,
                         &mut count_ord,
                     );
                     if bc == 0 {
                         continue;
                     }
-                    let loc_kind =
-                        sample_location_kind_for_block(&node.blocks[bidx], image_overrides);
+                    let loc_kind = sample_location_kind_for_block(
+                        node.id,
+                        bidx,
+                        &node.blocks[bidx],
+                        image_overrides,
+                    );
                     let want_sample = cursor.wants(node.id, Some(bidx));
                     if want_sample || !dry_run {
                         for id in &newly_handled {
@@ -727,6 +741,7 @@ pub fn replace_text(
                             opts,
                             node.id,
                             bidx,
+                            &[bidx],
                             filter,
                             &mut apply_ord,
                         );
@@ -820,13 +835,14 @@ fn validate_replace_limits(
         grows_bytes: bool,
     ) -> Result<(), String> {
         for (bidx, block) in blocks.iter().enumerate() {
-            if masked_paired_image_at(blocks, bidx, image_overrides).is_some() {
+            if masked_paired_image_at(node_id, &[], blocks, bidx, image_overrides).is_some() {
                 continue;
             }
             let mut ord = 0usize;
             check_single_block(
                 node_id,
                 bidx,
+                &[bidx],
                 block,
                 image_overrides,
                 checked,
@@ -846,6 +862,7 @@ fn validate_replace_limits(
     fn check_single_block(
         node_id: NodeId,
         bidx: usize,
+        path: &[usize],
         block: &Block,
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
         checked: &mut HashSet<AssetId>,
@@ -860,63 +877,94 @@ fn validate_replace_limits(
         match block {
             Block::Image {
                 asset_id, caption, ..
-            } => match active_image_caption(asset_id, caption.as_deref(), image_overrides, checked)
-            {
-                ActiveImageCaption::Override(ov) => {
-                    checked.insert(asset_id.clone());
-                    let mut cand = ov.to_string();
-                    if replace_selected_in_string(
-                        &mut cand,
-                        find,
-                        replace,
-                        opts,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ord,
-                    ) > 0
-                    {
-                        let field = format!("caption_override on image '{}'", asset_id.0);
-                        validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
-                    }
-                }
-                ActiveImageCaption::Source(src) => {
-                    let mut cand = src.to_string();
-                    if replace_selected_in_string(
-                        &mut cand,
-                        find,
-                        replace,
-                        opts,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ord,
-                    ) > 0
-                    {
-                        let src_chars = src.chars().count();
-                        let cand_chars = cand.chars().count();
-                        if cand.contains('\0')
-                            || (cand_chars > MAX_IMAGE_CAPTION_CHARS && cand_chars > src_chars)
+            } => {
+                let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+                match active_image_caption(
+                    asset_id,
+                    &occ_key,
+                    caption.as_deref(),
+                    image_overrides,
+                    checked,
+                ) {
+                    ActiveImageCaption::OccurrenceOverride(ov) => {
+                        let mut cand = ov.to_string();
+                        if replace_selected_in_string(
+                            &mut cand,
+                            find,
+                            replace,
+                            opts,
+                            node_id,
+                            Some(bidx),
+                            filter,
+                            ord,
+                        ) > 0
                         {
-                            let field = format!("image caption on image '{}'", asset_id.0);
+                            let field = format!("caption_override on image '{}'", asset_id.0);
                             validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
                         }
                     }
+                    ActiveImageCaption::Override(ov) => {
+                        checked.insert(asset_id.clone());
+                        let mut cand = ov.to_string();
+                        if replace_selected_in_string(
+                            &mut cand,
+                            find,
+                            replace,
+                            opts,
+                            node_id,
+                            Some(bidx),
+                            filter,
+                            ord,
+                        ) > 0
+                        {
+                            let field = format!("caption_override on image '{}'", asset_id.0);
+                            validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                        }
+                    }
+                    ActiveImageCaption::Source(src) => {
+                        let mut cand = src.to_string();
+                        if replace_selected_in_string(
+                            &mut cand,
+                            find,
+                            replace,
+                            opts,
+                            node_id,
+                            Some(bidx),
+                            filter,
+                            ord,
+                        ) > 0
+                        {
+                            let src_chars = src.chars().count();
+                            let cand_chars = cand.chars().count();
+                            if cand.contains('\0')
+                                || (cand_chars > MAX_IMAGE_CAPTION_CHARS && cand_chars > src_chars)
+                            {
+                                let field = format!("image caption on image '{}'", asset_id.0);
+                                validate_text_field(&cand, &field, MAX_IMAGE_CAPTION_CHARS)?;
+                            }
+                        }
+                    }
+                    ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
                 }
-                ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
-            },
+            }
             Block::BlockQuote(children) => {
                 // Keep ordinals synchronized across paragraphs and nested image captions even when
                 // `grows_bytes == false` so `skip`/`only` targets the exact same caption ordinals.
                 let advance_children =
                     must_advance_ord || children.iter().any(Block::contains_image);
                 for (ci, child) in children.iter().enumerate() {
-                    if masked_paired_image_at(children, ci, image_overrides).is_some() {
+                    if masked_paired_image_at(node_id, path, children, ci, image_overrides)
+                        .is_some()
+                    {
                         continue;
                     }
+                    let mut child_path = Vec::with_capacity(path.len() + 1);
+                    child_path.extend_from_slice(path);
+                    child_path.push(ci);
                     check_single_block(
                         node_id,
                         bidx,
+                        &child_path,
                         child,
                         image_overrides,
                         checked,
@@ -1425,6 +1473,7 @@ fn replace_block_segments(
         opts,
         node_id,
         bidx,
+        &[bidx],
         filter,
         ordinal_cursor,
         plain_utf16_base,
@@ -1442,6 +1491,7 @@ fn replace_block_segments_inner(
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
+    path: &[usize],
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
     plain_utf16_base: usize,
@@ -1559,14 +1609,16 @@ fn replace_block_segments_inner(
                     (lead_u16, Some(trimmed_u16))
                 }
             };
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             match active_image_caption(
                 asset_id,
+                &occ_key,
                 caption.as_deref(),
                 image_overrides,
                 handled_overrides,
             ) {
                 ActiveImageCaption::Hidden => {}
-                ActiveImageCaption::Override(ov) => {
+                ActiveImageCaption::OccurrenceOverride(ov) | ActiveImageCaption::Override(ov) => {
                     push_same_seg(&mut out, ": ");
                     pos += 2;
                     let (lead_u16, trimmed_u16) = trim_params(ov);
@@ -1616,7 +1668,7 @@ fn replace_block_segments_inner(
                 }
                 ActiveImageCaption::None => {
                     if matches!(
-                        image_caption_state(image_overrides, asset_id),
+                        image_caption_state(image_overrides, asset_id, &occ_key),
                         ImageCaptionState::Source
                     ) && !alt.is_empty()
                     {
@@ -1636,7 +1688,7 @@ fn replace_block_segments_inner(
                     pos += 1;
                 }
                 let child_plain_len = child.plain_text().encode_utf16().count();
-                if masked_paired_image_at(children, idx, image_overrides).is_some() {
+                if masked_paired_image_at(node_id, path, children, idx, image_overrides).is_some() {
                     pos += child_plain_len;
                     continue;
                 }
@@ -1649,6 +1701,9 @@ fn replace_block_segments_inner(
                     emitted_any = true;
                     continue;
                 }
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
                 let child_segs = replace_block_segments_inner(
                     child,
                     image_overrides,
@@ -1658,6 +1713,7 @@ fn replace_block_segments_inner(
                     opts,
                     node_id,
                     bidx,
+                    &child_path,
                     filter,
                     ordinal_cursor,
                     pos,
@@ -1672,6 +1728,8 @@ fn replace_block_segments_inner(
                     }
                 }
                 mark_image_overrides_seen(
+                    node_id,
+                    &child_path,
                     child,
                     image_overrides,
                     handled_overrides,
@@ -1689,6 +1747,8 @@ fn replace_block_segments_inner(
 }
 
 fn mark_image_overrides_seen(
+    node_id: NodeId,
+    path: &[usize],
     block: &Block,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     seen: &mut HashSet<AssetId>,
@@ -1696,8 +1756,9 @@ fn mark_image_overrides_seen(
 ) {
     match block {
         Block::Image { asset_id, .. } => {
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             if matches!(
-                image_caption_state(image_overrides, asset_id),
+                image_caption_state(image_overrides, asset_id, &occ_key),
                 ImageCaptionState::Override(_)
             ) && seen.insert(asset_id.clone())
             {
@@ -1705,8 +1766,18 @@ fn mark_image_overrides_seen(
             }
         }
         Block::BlockQuote(children) => {
-            for child in children {
-                mark_image_overrides_seen(child, image_overrides, seen, inserted);
+            for (ci, child) in children.iter().enumerate() {
+                let mut next_path = Vec::with_capacity(path.len() + 1);
+                next_path.extend_from_slice(path);
+                next_path.push(ci);
+                mark_image_overrides_seen(
+                    node_id,
+                    &next_path,
+                    child,
+                    image_overrides,
+                    seen,
+                    inserted,
+                );
             }
         }
         _ => {}
@@ -1724,6 +1795,7 @@ fn count_selected_in_block(
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
+    path: &[usize],
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> usize {
@@ -1734,9 +1806,12 @@ fn count_selected_in_block(
         Block::BlockQuote(blocks) => {
             let mut total = 0;
             for (idx, child) in blocks.iter().enumerate() {
-                if masked_paired_image_at(blocks, idx, image_overrides).is_some() {
+                if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
                     continue;
                 }
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
                 total += count_selected_in_block(
                     child,
                     image_overrides,
@@ -1746,6 +1821,7 @@ fn count_selected_in_block(
                     opts,
                     node_id,
                     bidx,
+                    &child_path,
                     filter,
                     ordinal_cursor,
                 );
@@ -1788,17 +1864,16 @@ fn count_selected_in_block(
         }
         Block::Image {
             asset_id, caption, ..
-        } => match active_image_caption(
-            asset_id,
-            caption.as_deref(),
-            image_overrides,
-            handled_overrides,
-        ) {
-            ActiveImageCaption::Override(ov) => {
-                if handled_overrides.insert(asset_id.clone()) {
-                    newly_handled.push(asset_id.clone());
-                }
-                count_selected_in_string(
+        } => {
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+            match active_image_caption(
+                asset_id,
+                &occ_key,
+                caption.as_deref(),
+                image_overrides,
+                handled_overrides,
+            ) {
+                ActiveImageCaption::OccurrenceOverride(ov) => count_selected_in_string(
                     ov,
                     find,
                     opts,
@@ -1806,19 +1881,33 @@ fn count_selected_in_block(
                     Some(bidx),
                     filter,
                     ordinal_cursor,
-                )
+                ),
+                ActiveImageCaption::Override(ov) => {
+                    if handled_overrides.insert(asset_id.clone()) {
+                        newly_handled.push(asset_id.clone());
+                    }
+                    count_selected_in_string(
+                        ov,
+                        find,
+                        opts,
+                        node_id,
+                        Some(bidx),
+                        filter,
+                        ordinal_cursor,
+                    )
+                }
+                ActiveImageCaption::Source(src) => count_selected_in_string(
+                    src,
+                    find,
+                    opts,
+                    node_id,
+                    Some(bidx),
+                    filter,
+                    ordinal_cursor,
+                ),
+                ActiveImageCaption::Hidden | ActiveImageCaption::None => 0,
             }
-            ActiveImageCaption::Source(src) => count_selected_in_string(
-                src,
-                find,
-                opts,
-                node_id,
-                Some(bidx),
-                filter,
-                ordinal_cursor,
-            ),
-            ActiveImageCaption::Hidden | ActiveImageCaption::None => 0,
-        },
+        }
         Block::SceneBreak => 0,
     }
 }
@@ -1833,6 +1922,7 @@ fn replace_selected_in_block(
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
+    path: &[usize],
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> usize {
@@ -1855,9 +1945,12 @@ fn replace_selected_in_block(
         Block::BlockQuote(blocks) => {
             let mut total = 0;
             for idx in 0..blocks.len() {
-                if masked_paired_image_at(blocks, idx, image_overrides).is_some() {
+                if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
                     continue;
                 }
+                let mut child_path = Vec::with_capacity(path.len() + 1);
+                child_path.extend_from_slice(path);
+                child_path.push(idx);
                 total += replace_selected_in_block(
                     &mut blocks[idx],
                     image_overrides,
@@ -1867,6 +1960,7 @@ fn replace_selected_in_block(
                     opts,
                     node_id,
                     bidx,
+                    &child_path,
                     filter,
                     ordinal_cursor,
                 );
@@ -1920,34 +2014,38 @@ fn replace_selected_in_block(
         }
         Block::Image {
             asset_id, caption, ..
-        } => match resolve_editable_image_caption(
-            asset_id,
-            caption,
-            image_overrides,
-            handled_overrides,
-        ) {
-            EditableImageCaption::Skip => 0,
-            EditableImageCaption::Override(ov_mut) => replace_selected_in_string(
-                ov_mut,
-                find,
-                replace,
-                opts,
-                node_id,
-                Some(bidx),
-                filter,
-                ordinal_cursor,
-            ),
-            EditableImageCaption::Source(c_mut) => replace_selected_in_string(
-                c_mut,
-                find,
-                replace,
-                opts,
-                node_id,
-                Some(bidx),
-                filter,
-                ordinal_cursor,
-            ),
-        },
+        } => {
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+            match resolve_editable_image_caption(
+                asset_id,
+                &occ_key,
+                caption,
+                image_overrides,
+                handled_overrides,
+            ) {
+                EditableImageCaption::Skip => 0,
+                EditableImageCaption::Override(ov_mut) => replace_selected_in_string(
+                    ov_mut,
+                    find,
+                    replace,
+                    opts,
+                    node_id,
+                    Some(bidx),
+                    filter,
+                    ordinal_cursor,
+                ),
+                EditableImageCaption::Source(c_mut) => replace_selected_in_string(
+                    c_mut,
+                    find,
+                    replace,
+                    opts,
+                    node_id,
+                    Some(bidx),
+                    filter,
+                    ordinal_cursor,
+                ),
+            }
+        }
         Block::SceneBreak => 0,
     }
 }
@@ -2320,6 +2418,7 @@ pub(super) fn replace_in_block(
             opts,
             NodeId(1),
             0,
+            &[0],
             &filter,
             &mut ord,
         )
@@ -2333,6 +2432,7 @@ pub(super) fn replace_in_block(
             opts,
             NodeId(1),
             0,
+            &[0],
             &filter,
             &mut ord,
         )

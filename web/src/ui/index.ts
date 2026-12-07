@@ -12,9 +12,12 @@ export {
   type VerticalScrollEdges,
 } from './useVerticalScrollEdges';
 export {
+  COARSE_POINTER_MEDIA_QUERY,
+  isCoarsePointer,
   isPhoneLayout,
   matchesMedia,
   PHONE_LAYOUT_MEDIA_QUERY,
+  useCoarsePointer,
   useMediaQuery,
   usePhoneLayout,
 } from './useMediaQuery';

@@ -2620,3 +2620,133 @@ fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocatio
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn http_wave5_r2_sec_fetch_site_strict_impose_preview_and_rfc5987_downloads() {
+    let (tmp_root, host) = temp_host("r2-http");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+
+    // 1. R2-26: Reject Sec-Fetch-Site: cross-site and same-site on /api/* even without Origin.
+    let css = ":root{--secret-token:\"private\"}";
+    let put_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: {}\r\n\r\n{css}",
+            css.len()
+        ),
+    );
+    assert!(put_resp.starts_with("HTTP/1.1 200 OK"), "{put_resp}");
+
+    for bad_site in ["cross-site", "same-site", "CROSS-SITE"] {
+        let resp = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nSec-Fetch-Site: {bad_site}\r\nSec-Fetch-Mode: no-cors\r\nSec-Fetch-Dest: style\r\n\r\n"
+            ),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 403 Forbidden"),
+            "Sec-Fetch-Site: {bad_site} must be rejected with 403, got: {resp}"
+        );
+        assert!(!resp.contains("secret-token"), "must not leak theme CSS");
+    }
+    for ok_site in ["same-origin", "none"] {
+        let resp = send_raw_http(
+            &state,
+            &format!(
+                "GET /api/theme.css HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nSec-Fetch-Site: {ok_site}\r\n\r\n"
+            ),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "Sec-Fetch-Site: {ok_site} must be allowed, got: {resp}"
+        );
+    }
+
+    // 2. R2-27: POST /api/impose/preview rejects unknown keys inside `spec` and `spec.sewing_marks`.
+    let mut spec_val = serde_json::to_value(ImpositionSpec::default()).unwrap();
+    spec_val
+        .as_object_mut()
+        .unwrap()
+        .insert("creep_mmm".into(), serde_json::json!(5.0));
+    let typo_body = serde_json::json!({
+        "spec": spec_val,
+        "query": { "logical_pages": 32 }
+    })
+    .to_string();
+    let typo_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{typo_body}",
+            typo_body.len()
+        ),
+    );
+    assert!(
+        typo_resp.starts_with("HTTP/1.1 400 Bad Request"),
+        "misspelled spec field must return 400, got: {typo_resp}"
+    );
+    assert!(
+        typo_resp.contains("\"code\":\"invalid_input\"") && typo_resp.contains("creep_mmm"),
+        "expected invalid_input mentioning creep_mmm, got: {typo_resp}"
+    );
+
+    let mut sm_spec = serde_json::to_value(ImpositionSpec::default()).unwrap();
+    sm_spec["sewing_marks"]
+        .as_object_mut()
+        .unwrap()
+        .insert("bogus_mark".into(), serde_json::json!(1));
+    let sm_body = serde_json::json!({
+        "spec": sm_spec,
+        "query": { "logical_pages": 32 }
+    })
+    .to_string();
+    let sm_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{sm_body}",
+            sm_body.len()
+        ),
+    );
+    assert!(
+        sm_resp.starts_with("HTTP/1.1 400 Bad Request") && sm_resp.contains("bogus_mark"),
+        "unknown field inside spec.sewing_marks must return 400, got: {sm_resp}"
+    );
+
+    // 3. R2-21: Non-ASCII download filename produces strict-ASCII RFC 5987 Content-Disposition.
+    let (sid, _srv) = state.create_session().expect("create session");
+    let (tok, _) = state
+        .files
+        .put(
+            &sid,
+            "كتاب-التجليد-manuscript.epub",
+            "application/epub+zip",
+            b"EPUB",
+        )
+        .expect("store unicode file");
+    let dl_resp = send_raw_http(
+        &state,
+        &format!(
+            "GET /api/files/{tok} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(dl_resp.starts_with("HTTP/1.1 200 OK"), "{dl_resp}");
+    let headers_part = dl_resp.split("\r\n\r\n").next().unwrap_or("");
+    assert!(
+        headers_part.is_ascii(),
+        "HTTP response headers must remain strict ASCII: {headers_part}"
+    );
+    assert!(
+        headers_part.contains("filename*=UTF-8''%D9%83%D8%AA%D8%A7%D8%A8"),
+        "expected RFC 5987 UTF-8 filename* parameter, got:\n{headers_part}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

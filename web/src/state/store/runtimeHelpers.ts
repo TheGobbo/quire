@@ -314,6 +314,7 @@ export function createRuntimeHelpers(
   // Drop drafts and selection globally, or scoped to specific chapter node IDs.
   const clearTextDrafts = (nodeIds?: readonly number[]) => {
     if (!nodeIds) {
+      rt.textDraftBases.clear();
       const dirty = rt.editRevision !== rt.savedRevision;
       set({ textDrafts: {}, textBlockErrors: {}, textSelection: null, hasUnsavedChanges: dirty });
       return;
@@ -326,6 +327,9 @@ export function createRuntimeHelpers(
       const parsed = Number(key.slice(0, sep));
       return Number.isInteger(parsed) && targetSet.has(parsed);
     };
+    for (const k of Array.from(rt.textDraftBases.keys())) {
+      if (matchesTarget(k)) rt.textDraftBases.delete(k);
+    }
     set((s) => {
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {
@@ -358,6 +362,12 @@ export function createRuntimeHelpers(
   ) => {
     const deletedSet = new Set(deletedIndices);
     const sortedDeleted = Array.from(deletedSet).sort((a, b) => a - b);
+    const nextBases = new Map<string, { text: string; markup: string | null }>();
+    for (const [k, v] of rt.textDraftBases.entries()) {
+      const mapped = remapDeletedBlockKey(k, nodeId, sortedDeleted, deletedSet);
+      if (mapped !== null) nextBases.set(mapped, v);
+    }
+    rt.textDraftBases = nextBases;
     set((s) => {
       const nextDrafts: typeof s.textDrafts = {};
       for (const [k, v] of Object.entries(s.textDrafts)) {

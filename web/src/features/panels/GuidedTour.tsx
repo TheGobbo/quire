@@ -78,7 +78,9 @@ export { TOUR_STEP_TITLES };
 
 /** Topmost visible modal dialog element, or null when none is open. */
 function topOpenDialog(): HTMLElement | null {
-  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]');
+  const dialogs = document.querySelectorAll<HTMLElement>(
+    '[role="dialog"]:not([data-testid="left-pane-drawer"]), [role="alertdialog"]',
+  );
   for (let i = dialogs.length - 1; i >= 0; i -= 1) {
     const el = dialogs[i];
     const rect = el.getBoundingClientRect();
@@ -142,11 +144,15 @@ function regionRects(selectors: readonly string[]): RectLike[] {
   return rects;
 }
 
-function openRightPanelRect(): DOMRect | null {
-  const rect =
-    document
-      .querySelector('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
-      ?.getBoundingClientRect() ?? null;
+const DOCKED_TOOL_PANEL_SELECTOR =
+  '[data-testid="smart-typography-dialog"]:not([data-q-slot="dialog"]), ' +
+  '[data-testid="find-replace-dialog"]:not([data-q-slot="dialog"]), ' +
+  '[data-testid="craft-inspector"]:not([data-q-slot="dialog"])';
+
+function openRightPanelRect(targetEl?: Element | null): DOMRect | null {
+  const containing = targetEl?.closest(DOCKED_TOOL_PANEL_SELECTOR) ?? null;
+  const el = containing ?? document.querySelector(DOCKED_TOOL_PANEL_SELECTOR);
+  const rect = el?.getBoundingClientRect() ?? null;
   return rect && rect.width > 0 ? rect : null;
 }
 
@@ -298,13 +304,14 @@ function useTourLayout(
 
         if (!dialog) {
           const cardW = tourCardWidth(false, viewport);
+          const targetFound = findVisibleTarget(selectors);
           const measured = () =>
             computeLayout(
-              findVisibleTarget(selectors)?.rect ?? null,
+              targetFound?.rect ?? null,
               cardW,
               floatingHeight.current,
               null,
-              openRightPanelRect(),
+              openRightPanelRect(targetFound?.el),
               viewport,
               openRibbonPanelBottom(),
               regionRects(keepClear.strict),
@@ -448,7 +455,7 @@ function useTourLayout(
       if (publishRightLane(Boolean(dialog && needsDialogRightLane(dialog, viewport)))) {
         dialog = openDialogBounds(targetEl);
       }
-      const rightPanelRect = openRightPanelRect();
+      const rightPanelRect = openRightPanelRect(targetEl);
       const flags: DomFlags = {
         dialogOpen: dialog !== null,
         renameDialogOpen: Boolean(document.querySelector('[data-testid="rename-node-dialog"]')),
@@ -895,10 +902,10 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     // Capture phase, so an open dialog is seen BEFORE its own Escape handler unmounts it:
     // Escape closes only the open dialog, never the tour.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (
         document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [data-q-sheet], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="quick-find-bar"], [data-testid="left-pane-drawer"]',
+          '[role="dialog"], [role="alertdialog"], [data-q-sheet], [data-testid="craft-inspector"], [data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"], [data-testid="quick-find-bar"], [data-testid="left-pane-drawer"]',
         )
       ) {
         return;

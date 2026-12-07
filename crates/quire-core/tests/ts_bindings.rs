@@ -25,7 +25,7 @@ use quire_core::export::{
 };
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
-    ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageRole,
+    ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole,
 };
 use quire_core::importer::{AppendOptions, CombineMode, CombineOptions};
 use quire_core::impose::{
@@ -204,6 +204,7 @@ fn render_core_ts() -> String {
     export_decl::<ImageHeldBy>(&cfg, &mut out);
     export_decl::<ImageDpiMark>(&cfg, &mut out);
     export_decl::<ImageLimits>(&cfg, &mut out);
+    export_decl::<ImageOccurrenceCaption>(&cfg, &mut out);
     export_decl::<ImageDiagnostic>(&cfg, &mut out);
     export_decl::<AssetBatchRowStatus>(&cfg, &mut out);
     export_decl::<AssetBatchRow>(&cfg, &mut out);

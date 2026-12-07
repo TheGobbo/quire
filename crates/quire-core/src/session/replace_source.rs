@@ -1635,19 +1635,62 @@ impl QuireSession {
             }
 
             // 8. Migrate `project.image_overrides` (matching `work.assets` > `custom_assets` precedence).
+            // Prune per-occurrence caption overrides whose `(node_id, block_path)` no longer points
+            // to the same image asset in `incoming` (block indices shift after manuscript edits).
+            let mut incoming_occurrences: BTreeMap<AssetId, HashSet<String>> = BTreeMap::new();
+            for node in incoming.reading_order_nodes() {
+                fn collect_keys(
+                    node_id: NodeId,
+                    path_prefix: &[usize],
+                    blocks: &[Block],
+                    out: &mut BTreeMap<AssetId, HashSet<String>>,
+                ) {
+                    for (idx, block) in blocks.iter().enumerate() {
+                        let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                        path.extend_from_slice(path_prefix);
+                        path.push(idx);
+                        match block {
+                            Block::Image { asset_id, .. } => {
+                                out.entry(asset_id.clone())
+                                    .or_default()
+                                    .insert(ImageSpec::occurrence_key_path(node_id, &path));
+                            }
+                            Block::BlockQuote(inner) => {
+                                collect_keys(node_id, &path, inner, out);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                collect_keys(node.id, &[], &node.blocks, &mut incoming_occurrences);
+            }
+            let migrate_spec = |target_id: &AssetId, spec: &ImageSpec| -> ImageSpec {
+                let mut cloned = spec.clone();
+                if !cloned.occurrence_caption_overrides.is_empty() {
+                    if let Some(valid_keys) = incoming_occurrences.get(target_id) {
+                        cloned
+                            .occurrence_caption_overrides
+                            .retain(|k, _| valid_keys.contains(k));
+                    } else {
+                        cloned.occurrence_caption_overrides.clear();
+                    }
+                }
+                cloned
+            };
             let mut planned_image_overrides: BTreeMap<AssetId, ImageSpec> = BTreeMap::new();
             let mut images_preserved_overrides = 0usize;
             let mut images_dropped_overrides = 0usize;
             for (aid, spec) in &project.image_overrides {
                 if claimed_existing_ids.contains(aid) {
-                    planned_image_overrides.insert(aid.clone(), spec.clone());
+                    planned_image_overrides.insert(aid.clone(), migrate_spec(aid, spec));
                     images_preserved_overrides += 1;
                 } else if let Some(promoted_id) = promoted_chrome_map.get(aid) {
-                    planned_image_overrides.insert(promoted_id.clone(), spec.clone());
+                    planned_image_overrides
+                        .insert(promoted_id.clone(), migrate_spec(promoted_id, spec));
                     images_preserved_overrides += 1;
                 } else if !old_assets.contains_key(aid) && project.custom_assets.get(aid).is_some()
                 {
-                    planned_image_overrides.insert(aid.clone(), spec.clone());
+                    planned_image_overrides.insert(aid.clone(), migrate_spec(aid, spec));
                     images_preserved_overrides += 1;
                 } else {
                     images_dropped_overrides += 1;

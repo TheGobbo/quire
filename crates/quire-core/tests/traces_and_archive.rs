@@ -1208,10 +1208,26 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
         "TTC containing any restricted face must not be embedded"
     );
 
-    // L-5: TTC whose second face is unparsable by Typst (corrupt sfnt offset) must fail closed.
+    // L-5: TTC with an out-of-bounds offset is rejected outright, and a TTC whose second face
+    // has a valid in-bounds offset pointing to a corrupt SFNT payload still fails closed.
+    let mut oob_face_ttc = build_ttc(&permitted_ttf, &permitted_ttf);
+    let bad_off = (oob_face_ttc.len() as u32) + 999;
+    oob_face_ttc[16..20].copy_from_slice(&bad_off.to_be_bytes());
+    let mut reg_oob_ttc = FontRegistry::new();
+    assert_eq!(
+        reg_oob_ttc.add_system_font_bytes("OobSecondFace.ttc", oob_face_ttc),
+        0,
+        "TTC with out-of-bounds face offset must be rejected outright"
+    );
+
     let mut unparsable_face_ttc = build_ttc(&permitted_ttf, &permitted_ttf);
-    let bad_off = (unparsable_face_ttc.len() as u32) + 999;
-    unparsable_face_ttc[16..20].copy_from_slice(&bad_off.to_be_bytes());
+    let off_b = u32::from_be_bytes([
+        unparsable_face_ttc[16],
+        unparsable_face_ttc[17],
+        unparsable_face_ttc[18],
+        unparsable_face_ttc[19],
+    ]) as usize;
+    unparsable_face_ttc[off_b..off_b + 4].copy_from_slice(b"BAD!");
     let mut reg_bad_ttc = FontRegistry::new();
     assert_eq!(
         reg_bad_ttc.add_system_font_bytes("BadSecondFace.ttc", unparsable_face_ttc),
@@ -2896,4 +2912,329 @@ fn typst_bundle_version_pin_matches_workspace_cargo_lock() {
         PINNED_TYPST_VERSION, lock_version,
         "PINNED_TYPST_VERSION in typst_bundle.rs drifted from Cargo.lock typst crate version"
     );
+}
+
+#[test]
+fn ttc_font_bombs_are_rejected_without_panic_or_session_loss() {
+    use quire_core::typeset::{FontRegistry, validate_font_container_bytes};
+
+    // (a) 12-byte header-only .ttc with numFonts = 0xFFFFFFFF
+    let header_bomb = b"ttcf\x00\x01\x00\x00\xff\xff\xff\xff".to_vec();
+    assert!(validate_font_container_bytes(&header_bomb).is_err());
+    let mut reg = FontRegistry::new();
+    assert_eq!(reg.add_font_bytes(header_bomb.clone()), 0);
+    assert!(quire_core::typeset::font_family_names(&header_bomb).is_empty());
+
+    // (b) Duplicate-offset .ttc (both <= MAX_TTC_FACES and 100k entries)
+    let Some(base_ttf) = common::load_test_font_bytes() else {
+        return;
+    };
+    let make_dup_ttc = |n: u32| -> Vec<u8> {
+        let base = ((12 + 4 * n as usize) + 3) & !3;
+        let mut t = base_ttf.clone();
+        let num_tables = u16::from_be_bytes([t[4], t[5]]) as usize;
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            let old = u32::from_be_bytes([t[o + 8], t[o + 9], t[o + 10], t[o + 11]]);
+            t[o + 8..o + 12].copy_from_slice(&(old + base as u32).to_be_bytes());
+        }
+        let mut out = Vec::with_capacity(base + t.len());
+        out.extend_from_slice(b"ttcf\x00\x01\x00\x00");
+        out.extend_from_slice(&n.to_be_bytes());
+        for _ in 0..n {
+            out.extend_from_slice(&(base as u32).to_be_bytes());
+        }
+        out.resize(base, 0);
+        out.extend_from_slice(&t);
+        out
+    };
+    let dup2 = make_dup_ttc(2);
+    assert!(
+        validate_font_container_bytes(&dup2)
+            .unwrap_err()
+            .contains("duplicate"),
+        "duplicate face offsets must be rejected even when numFonts <= MAX_TTC_FACES"
+    );
+    let dup100k = make_dup_ttc(100_000);
+    assert!(
+        validate_font_container_bytes(&dup100k)
+            .unwrap_err()
+            .contains("exceeding the limit")
+    );
+    assert_eq!(reg.add_font_bytes(dup100k), 0);
+
+    // (c) Corrupted .quire archive whose custom_fonts entry is the 12-byte .ttc bomb must
+    // fail cleanly in load_project_archive without clearing the already-open project.
+    use quire_core::importer::MarkdownImporter;
+    let mut s = QuireSession::new();
+    s.add_user_font_bytes("Good.ttf", base_ttf.clone());
+    s.import_source(&MarkdownImporter, b"# One\n\nHello.\n")
+        .unwrap();
+    let fams = s.font_families();
+    let target_fam = fams
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "Liberation Serif".into());
+    s.set_typography(
+        1,
+        TypographyPatch {
+            font_family: Some(target_fam),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let good = s.export_project_archive().unwrap();
+    let mut zi = zip::ZipArchive::new(std::io::Cursor::new(&good)).unwrap();
+    let mut evil_buf = Vec::new();
+    {
+        let mut zo = zip::ZipWriter::new(std::io::Cursor::new(&mut evil_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..zi.len() {
+            let mut f = zi.by_index(i).unwrap();
+            let name = f.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut data).unwrap();
+            zo.start_file(&name, opts).unwrap();
+            if name.starts_with("custom_fonts/") {
+                std::io::Write::write_all(&mut zo, &header_bomb).unwrap();
+            } else {
+                std::io::Write::write_all(&mut zo, &data).unwrap();
+            }
+        }
+        zo.finish().unwrap();
+    }
+
+    let mut receiver = QuireSession::new();
+    receiver
+        .import_source(&MarkdownImporter, b"# Unsaved work\n\nText.\n")
+        .unwrap();
+    let err = receiver
+        .load_project_archive(&evil_buf)
+        .expect_err("corrupt .ttc in archive custom_fonts must fail cleanly");
+    assert_eq!(err.code(), ErrorCode::ArchiveFailed);
+    let intact = receiver.inspect_structure(0, 10).unwrap();
+    assert_eq!(intact.tree[0].title, "Unsaved work");
+}
+
+#[test]
+fn remove_custom_asset_keeps_referenced_ornament_pinned_and_archive_valid() {
+    use quire_core::importer::MarkdownImporter;
+    let mut session = QuireSession::new();
+    if let Some(fb) = common::load_test_font_bytes() {
+        session.add_font_bytes(fb);
+    }
+    session
+        .import_source(&MarkdownImporter, b"# One\n\nHello.\n\n# Two\n\nWorld.\n")
+        .unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 8"><rect width="24" height="8"/></svg>"#;
+    session
+        .add_custom_asset("fleuron", "image/svg+xml", svg.to_vec())
+        .unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_heading_ornament_asset: Some(Some(AssetId("fleuron".into()))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Removing a still-referenced custom asset must keep its bytes pinned in the open project.
+    assert!(
+        !session.remove_custom_asset(&AssetId("fleuron".into())),
+        "referenced ornament must stay pinned in project.custom_assets"
+    );
+    let saved = session.export_project_archive().unwrap();
+    let mut reopened = QuireSession::new();
+    reopened
+        .load_project_archive(&saved)
+        .expect("saved archive with pinned ornament must reopen cleanly");
+
+    // After unlinking from layout, the undo snapshot still references `fleuron`, so removal keeps
+    // its bytes pinned (`R2A-04`) and undoing the unlink still exports a valid reloadable archive.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_heading_ornament_asset: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        !session.remove_custom_asset(&AssetId("fleuron".into())),
+        "ornament referenced in undo history must remain pinned until history no longer references it"
+    );
+    session.undo().unwrap();
+    let saved_after_undo = session.export_project_archive().unwrap();
+    reopened
+        .load_project_archive(&saved_after_undo)
+        .expect("saved archive after undo must reopen cleanly");
+
+    // An asset never referenced by live state or undo/redo history is evicted normally.
+    session
+        .add_custom_asset("unused-fleuron", "image/svg+xml", svg.to_vec())
+        .unwrap();
+    assert!(session.remove_custom_asset(&AssetId("unused-fleuron".into())));
+}
+
+#[test]
+fn part_intro_prose_emits_divider_once_before_intro_and_mislabeled_png_compiles() {
+    use quire_core::importer::MarkdownImporter;
+    use quire_core::typeset::generate_typst_source;
+
+    let src = "---\ntitle: Parts Book\nquire_structure: parts\n---\n\n# Part One\n\nINTROPROSE for part one.\n\n## Chapter 1\n\nBody 1.\n\n# Part Two\n\n## Chapter 2\n\nBody 2.\n";
+    let mut sess = QuireSession::new();
+    if let Some(fb) = common::load_test_font_bytes() {
+        sess.add_font_bytes(fb);
+    }
+    sess.import_source(&MarkdownImporter, src.as_bytes())
+        .unwrap();
+    let proj = sess.project().unwrap();
+    let work = proj.work().unwrap();
+    let book = &proj.volumes[0];
+    let node_map = work.node_map();
+    let expanded = Work::expand_node_ids_with_map(&book.node_ids, &node_map).unwrap();
+    let nodes: Vec<&LiteraryNode> = expanded
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect();
+    let typ = generate_typst_source(
+        work,
+        book,
+        &nodes,
+        &std::collections::HashMap::new(),
+        &proj.image_overrides,
+    );
+
+    // R2-08: `Part One` divider must appear ONCE, strictly BEFORE `INTROPROSE`, and never
+    // be repeated as a chapter heading or second divider before `Chapter 1`.
+    let part_divider_tag = "#heading(level: 1)[#\"Part One\";] <quire-part-heading>";
+    let part_divider_positions: Vec<_> = typ.match_indices(part_divider_tag).collect();
+    assert_eq!(
+        part_divider_positions.len(),
+        1,
+        "Part One divider must appear exactly once:\n{typ}"
+    );
+    let intro_pos = typ.find("INTROPROSE for part one.").expect("intro prose");
+    assert!(
+        part_divider_positions[0].0 < intro_pos,
+        "Part One divider must precede its intro prose:\n{typ}"
+    );
+    assert!(
+        !typ.contains("[#\"Part One\";] <quire-chapter-heading"),
+        "Part One intro prose must not print a duplicate chapter heading:\n{typ}"
+    );
+
+    // R2-09: PNG bytes labeled as image/jpeg canonicalize to image/png and compile cleanly.
+    const PNG_1X1: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, b'I', b'D', b'A', b'T', 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let mut assets = quire_core::model::AssetStore::default();
+    let aid = assets.insert_with_dims(
+        "img-1",
+        "image/jpeg",
+        PNG_1X1.to_vec(),
+        Ok(quire_core::images::ImageIntrinsicDims::Raster {
+            width_px: 1,
+            height_px: 1,
+        }),
+    );
+    assert_eq!(assets.get(&aid).unwrap().mime, "image/png");
+    let work_img = Work {
+        metadata: WorkMetadata {
+            title: "Mislabeled Image".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chap".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Before.".into())]),
+                Block::Image {
+                    asset_id: aid,
+                    alt: "x".into(),
+                    caption: None,
+                },
+                Block::paragraph(vec![Inline::Text("After.".into())]),
+            ],
+            children: Vec::new(),
+        }],
+        assets,
+        ..Default::default()
+    };
+    if let Some(mut img_sess) = common::make_session(work_img, true) {
+        let diag = img_sess
+            .compile_and_inspect(1)
+            .expect("mislabeled PNG-as-JPEG must compile cleanly");
+        assert!(diag.total_pages >= 1);
+    }
+}
+
+#[test]
+fn typst_bundle_includes_fallback_script_fonts_and_matching_licenses() {
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::importer::MarkdownImporter;
+    use std::io::Read as _;
+
+    let Some(base_ttf) = common::load_test_font_bytes() else {
+        return;
+    };
+    let mut sess = QuireSession::new();
+    sess.add_font_bytes(base_ttf);
+    let dejavu_path = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf";
+    if let Ok(bytes) = std::fs::read(dejavu_path) {
+        sess.add_system_font_bytes("DejaVuSerif.ttf", bytes);
+    }
+    let arabic_path = "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf";
+    let has_arabic_sys = if let Ok(bytes) = std::fs::read(arabic_path) {
+        sess.add_system_font_bytes("NotoNaskhArabic-Regular.ttf", bytes) > 0
+    } else {
+        false
+    };
+    let md = "---\ntitle: Mixed\nlang: en\n---\n\n# One\n\nEnglish prose.\n\n# Two\n\nهذا نص عربي للاختبار.\n";
+    sess.import_source(&MarkdownImporter, md.as_bytes())
+        .unwrap();
+    let exported = sess
+        .export_manuscript(&ExportManuscriptArgs::new(
+            ExportManuscriptFormat::TypstBundle,
+        ))
+        .expect("export typst bundle");
+    let mut za = zip::ZipArchive::new(std::io::Cursor::new(&exported.bytes)).unwrap();
+    let names: Vec<String> = (0..za.len())
+        .map(|i| za.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    let mut readme = String::new();
+    za.by_name("README.txt")
+        .unwrap()
+        .read_to_string(&mut readme)
+        .unwrap();
+    assert!(
+        names.iter().any(|n| n == "fonts/LICENSE-Liberation.txt"),
+        "expected LICENSE-Liberation.txt: {names:?}"
+    );
+    if std::path::Path::new(dejavu_path).exists() {
+        assert!(
+            names.iter().any(|n| n == "fonts/LICENSE-DejaVu.txt"),
+            "expected LICENSE-DejaVu.txt when DejaVu bundled: {names:?}"
+        );
+        assert!(readme.contains("LICENSE-DejaVu.txt"), "{readme}");
+    }
+    if has_arabic_sys {
+        assert!(
+            names.iter().any(|n| n.contains("NotoNaskhArabic")),
+            "expected NotoNaskhArabic fallback font bundled for Arabic chapter in en book: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "fonts/LICENSE-Noto.txt"),
+            "expected LICENSE-Noto.txt when Noto bundled: {names:?}"
+        );
+        assert!(readme.contains("LICENSE-Noto.txt"), "{readme}");
+    }
 }

@@ -74,8 +74,15 @@ export interface ResolvedStep {
  * un-imposed Sheets view. The rest of the manuscript may sit under the card. When no floating
  * spot clears them all, the card becomes the top banner (see `computeLayout`).
  */
+const DOCKED_TOOL_PANELS: readonly string[] = [
+  '[data-testid="craft-inspector"]:not([data-q-slot="dialog"])',
+  '[data-testid="smart-typography-dialog"]:not([data-q-slot="dialog"])',
+  '[data-testid="find-replace-dialog"]:not([data-q-slot="dialog"])',
+];
+
 export const TOUR_KEEP_CLEAR: readonly string[] = [
   '[data-testid="left-pane"]',
+  ...DOCKED_TOOL_PANELS,
   '[data-testid^="block-card-"]:has([data-testid^="block-editor-"])',
   '[data-q-canvas-pill]',
   '[data-q-empty-card]',
@@ -93,14 +100,17 @@ const STEP2_PARAGRAPH = '[data-testid^="block-card-"][data-testid$="-0"]';
 
 /**
  * Regions guarded on a step: `strict` ones are never covered, `yielding` ones only near the
- * target (see `computeLayout`). Step 1 (Spread intro) only guards the left pane so exploring the
- * Edit tab never shifts the ribbon down; Step 2 also guards its paragraph after focus leaves it.
+ * target (see `computeLayout`). Step 1 (Spread intro) only guards the left pane and docked panels
+ * so exploring the Edit tab never shifts the ribbon down; Step 2 also guards its paragraph after
+ * focus leaves it.
  */
 export function keepClearForStep(stepIndex: number): {
   strict: readonly string[];
   yielding: readonly string[];
 } {
-  if (stepIndex === STEP.turnPage) return { strict: ['[data-testid="left-pane"]'], yielding: [] };
+  if (stepIndex === STEP.turnPage) {
+    return { strict: ['[data-testid="left-pane"]', ...DOCKED_TOOL_PANELS], yielding: [] };
+  }
   if (stepIndex === STEP.editText) {
     return { strict: TOUR_KEEP_CLEAR, yielding: [...TOUR_KEEP_CLEAR_NEAR, STEP2_PARAGRAPH] };
   }

@@ -212,10 +212,33 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
             .contains("URI prefix")
     );
 
-    // Slug helper produces clean lowercase ASCII download filenames.
+    // Slug helper preserves Unicode letters/digits matching Browser WASM `slugFile` (`R2-21`).
     assert_eq!(
         slug_download_name("Lord of the Mysteries: Vol. 1!", "imposed-a4.pdf"),
         "lord-of-the-mysteries-vol-1-imposed-a4.pdf"
+    );
+    assert_eq!(
+        slug_download_name("كتاب التجليد", "manuscript.epub"),
+        "كتاب-التجليد-manuscript.epub"
+    );
+    assert_eq!(
+        slug_download_name("製本の物語", "manuscript.epub"),
+        "製本の物語-manuscript.epub"
+    );
+    assert_eq!(
+        slug_download_name("Café Résumé", "manuscript.md"),
+        "café-résumé-manuscript.md"
+    );
+    assert_eq!(
+        slug_download_name("CON", "manuscript.epub"),
+        "file-con-manuscript.epub"
+    );
+    assert_eq!(
+        slug_download_name(
+            "Book\u{202E}fdp\u{2066}\u{2028}\u{200F}\u{061C}",
+            "manuscript\u{202E}.epub"
+        ),
+        "bookfdp-manuscript.epub"
     );
 
     // A1c-2-01: Missing or non-object `params` on `tools/call` returns JSON-RPC -32602.

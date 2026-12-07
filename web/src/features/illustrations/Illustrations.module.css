@@ -692,6 +692,36 @@
   min-width: 0;
 }
 
+.captionOccurrencesList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.captionOccurrenceRow {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.captionOccurrenceMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.captionOccurrenceLabel {
+  font-size: var(--q-text-xs);
+  font-weight: 500;
+  color: var(--q-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .inlineActionRow {
   display: flex;
   align-items: center;

@@ -13,8 +13,8 @@ use crate::model::{
 };
 use crate::typeset::{
     FontRegistry, collect_book_needed_assets, collect_cjk_ext_b_chars,
-    generate_typst_source_with_options, prepare_virtual_assets_with_prefix,
-    resolve_font_list_families, volume_zero_heading_tracking,
+    collect_volume_fallback_families, font_family_names, generate_typst_source_with_options,
+    prepare_virtual_assets_with_prefix, resolve_font_list_families, volume_zero_heading_tracking,
 };
 
 use super::{
@@ -24,6 +24,154 @@ use super::{
 
 /// Bundled SIL OFL 1.1 license text for Liberation Serif (`web/public/fonts/LICENSE.txt`).
 const LIBERATION_LICENSE_TXT: &str = include_str!("../../../../web/public/fonts/LICENSE.txt");
+
+/// Bitstream Vera / DejaVu Fonts license text bundled whenever DejaVu fonts are packaged (`R2-29`).
+const DEJAVU_LICENSE_TXT: &str = "\
+DejaVu Fonts License (Bitstream Vera Fonts License + Public Domain additions)
+Source: https://dejavu-fonts.github.io/
+
+Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+Bitstream Vera is a trademark of Bitstream, Inc.
+DejaVu changes are in public domain.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of the fonts accompanying this license (\"Fonts\") and associated
+documentation files (the \"Font Software\"), to reproduce and distribute the
+Font Software, including without limitation the rights to use, copy, merge,
+publish, distribute, and/or sell copies of the Font Software, and to permit
+persons to whom the Font Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright and trademark notices and this permission notice shall
+be included in all copies of one or more of the Font Software typefaces.
+
+The Font Software may be modified, altered, or added to, and in particular
+the designs of glyphs or characters in the Fonts may be modified and
+additional glyphs or characters may be added to the Fonts, only if the fonts
+are renamed to names not containing either the words \"Bitstream\" or the word
+\"Vera\".
+
+This License becomes null and void to the extent applicable to Fonts or Font
+Software that has been modified and is distributed under the \"Bitstream
+Vera\" names.
+
+The Font Software may be sold as part of a larger software package but no
+copy of one or more of the Font Software typefaces may be sold by itself.
+
+THE FONT SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT,
+TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL BITSTREAM OR THE GNOME
+FOUNDATION BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING
+ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
+THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE
+FONT SOFTWARE.
+
+Except as contained in this notice, the names of Gnome, the Gnome
+Foundation, and Bitstream Inc., shall not be used in advertising or
+otherwise to promote the sale, use or other dealings in this Font Software
+without prior written authorization from the Gnome Foundation or Bitstream
+Inc., respectively. For further information, contact: fonts at gnome dot org.
+";
+
+/// SIL Open Font License 1.1 text bundled whenever Google Noto fonts are packaged (`R2-29`).
+const NOTO_LICENSE_TXT: &str = "\
+Google Noto Fonts License
+Copyright (c) 2010-2024 Google LLC. All Rights Reserved.
+Source: https://github.com/notofonts
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+https://openfontlicense.org/
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+\"Font Software\" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+\"Reserved Font Name\" refers to any names specified as such after the
+copyright statement(s).
+
+\"Original Version\" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+\"Modified Version\" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+\"Author\" refers to any designer, engineer, programmer, technical writer
+or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the Copyright
+Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+";
 
 /// Exact Typst engine version pinned in workspace `Cargo.toml`.
 pub const PINNED_TYPST_VERSION: &str = "0.15.1";
@@ -275,12 +423,18 @@ pub(crate) fn prepare_typst_volume(
             ref_families_display.push(fam);
         }
     };
-    for fam in resolve_font_list_families(
+    let body_base_families = resolve_font_list_families(
         &[book.layout.font_family.as_str()],
         eff_lang,
         Some(fonts),
         &ext_b_chars,
-    ) {
+    );
+    let extra_script_fallbacks =
+        collect_volume_fallback_families(work, book, &nodes, fonts, &body_base_families);
+    for fam in body_base_families {
+        record_family(fam);
+    }
+    for fam in extra_script_fallbacks {
         record_family(fam);
     }
     if let Some(ref hf) = book.layout.chapter_heading_font
@@ -328,6 +482,8 @@ pub(crate) fn prepare_typst_volume(
         .len()
         .saturating_add(assets_bytes)
         .saturating_add(LIBERATION_LICENSE_TXT.len())
+        .saturating_add(DEJAVU_LICENSE_TXT.len())
+        .saturating_add(NOTO_LICENSE_TXT.len())
         .saturating_add(4096);
 
     Ok(PreparedTypstVolume {
@@ -346,7 +502,7 @@ pub(crate) fn prepare_typst_volume(
 fn build_readme_txt(
     prepared: &PreparedTypstVolume,
     font_filenames: &[String],
-    bundled_liberation: bool,
+    license_entries: &[(&str, &str)],
     skipped_families: &[(String, &'static str)],
 ) -> String {
     let mut out = String::with_capacity(1024);
@@ -370,8 +526,11 @@ fn build_readme_txt(
             let _ = writeln!(out, "  - fonts/{fname}");
         }
     }
-    if bundled_liberation {
-        out.push_str("  - fonts/LICENSE-Liberation.txt (SIL Open Font License 1.1)\n");
+    if !license_entries.is_empty() {
+        out.push_str("\nBundled font licenses:\n");
+        for (fname, label) in license_entries {
+            let _ = writeln!(out, "  - fonts/{fname} ({label})");
+        }
     }
     if !skipped_families.is_empty() {
         out.push_str("\nFonts not bundled (supply locally via --font-path):\n");
@@ -398,11 +557,56 @@ pub(crate) fn pack_typst_bundle(
     }
     font_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let mut has_liberation = selected_fonts.bundled_liberation_serif;
+    let mut has_dejavu = false;
+    let mut has_noto = false;
+    for (fname, data) in &font_entries {
+        let low_name = fname.to_ascii_lowercase();
+        let fams = font_family_names(data);
+        let matches_token = |tok: &str| {
+            low_name.contains(tok) || fams.iter().any(|f| f.to_ascii_lowercase().contains(tok))
+        };
+        if matches_token("liberation") {
+            has_liberation = true;
+        }
+        if matches_token("dejavu") {
+            has_dejavu = true;
+        }
+        if matches_token("noto") {
+            has_noto = true;
+        }
+    }
+
+    let mut license_files: Vec<(&str, &str, &str)> = Vec::new();
+    if has_liberation {
+        license_files.push((
+            "LICENSE-Liberation.txt",
+            "SIL Open Font License 1.1",
+            LIBERATION_LICENSE_TXT,
+        ));
+    }
+    if has_dejavu {
+        license_files.push((
+            "LICENSE-DejaVu.txt",
+            "Bitstream Vera / DejaVu Fonts License",
+            DEJAVU_LICENSE_TXT,
+        ));
+    }
+    if has_noto {
+        license_files.push((
+            "LICENSE-Noto.txt",
+            "SIL Open Font License 1.1 (Noto Fonts)",
+            NOTO_LICENSE_TXT,
+        ));
+    }
+    let license_summary: Vec<(&str, &str)> =
+        license_files.iter().map(|&(n, l, _)| (n, l)).collect();
+
     let font_names: Vec<String> = font_entries.iter().map(|(n, _)| n.clone()).collect();
     let readme = build_readme_txt(
         &prepared,
         &font_names,
-        selected_fonts.bundled_liberation_serif,
+        &license_summary,
         &selected_fonts.skipped_families,
     );
 
@@ -424,11 +628,9 @@ pub(crate) fn pack_typst_bundle(
         let path = format!("fonts/{fname}");
         zip.write_deflated(&path, data)?;
     }
-    if selected_fonts.bundled_liberation_serif {
-        zip.write_deflated(
-            "fonts/LICENSE-Liberation.txt",
-            LIBERATION_LICENSE_TXT.as_bytes(),
-        )?;
+    for (fname, _, body) in &license_files {
+        let path = format!("fonts/{fname}");
+        zip.write_deflated(&path, body.as_bytes())?;
     }
 
     let bytes = zip.finish()?;

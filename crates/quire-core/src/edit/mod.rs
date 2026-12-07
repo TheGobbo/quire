@@ -215,7 +215,15 @@ pub fn read_chapter_with(
         .enumerate()
         .map(|(i, b)| {
             let index = offset + i;
-            build_readable_block(b, index, &node.blocks, image_overrides, options)
+            build_readable_block(
+                node.id,
+                &[],
+                b,
+                index,
+                &node.blocks,
+                image_overrides,
+                options,
+            )
         })
         .collect();
 
@@ -230,6 +238,8 @@ pub fn read_chapter_with(
 }
 
 fn build_readable_block(
+    node_id: NodeId,
+    path_prefix: &[usize],
     b: &Block,
     index: usize,
     siblings: &[Block],
@@ -281,12 +291,23 @@ fn build_readable_block(
             inlines = options.include_inlines.then(|| content.clone());
         }
         Block::BlockQuote(inner) => {
+            let mut next_path = Vec::with_capacity(path_prefix.len() + 1);
+            next_path.extend_from_slice(path_prefix);
+            next_path.push(index);
             children = (options.include_inlines || want_markup).then(|| {
                 inner
                     .iter()
                     .enumerate()
                     .map(|(ci, child)| {
-                        build_readable_block(child, ci, inner, image_overrides, options)
+                        build_readable_block(
+                            node_id,
+                            &next_path,
+                            child,
+                            ci,
+                            inner,
+                            image_overrides,
+                            options,
+                        )
                     })
                     .collect()
             });
@@ -312,9 +333,15 @@ fn build_readable_block(
 
     let (asset_id, caption, alt, text, plain_spans) = match b {
         Block::Image { asset_id, alt, .. } => {
-            let spec = image_overrides.get(asset_id).cloned().unwrap_or_default();
+            let spec = image_overrides
+                .get(asset_id)
+                .unwrap_or(ImageSpec::default_ref());
+            let mut path = Vec::with_capacity(path_prefix.len() + 1);
+            path.extend_from_slice(path_prefix);
+            path.push(index);
+            let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
             let caption = spec
-                .resolve_caption(image_source_caption(siblings, index))
+                .resolve_caption_for_key(&occ_key, image_source_caption(siblings, index))
                 .and_then(|c| match c {
                     Caption::Text(text) => Some(text.trim().to_string()),
                     Caption::Paired(_) => None,
@@ -414,6 +441,7 @@ pub(super) enum CaptionMaskReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ImageCaptionState<'a> {
     Hidden,
+    OccurrenceOverride(&'a str),
     Override(&'a str),
     Source,
 }
@@ -422,6 +450,7 @@ pub(super) enum ImageCaptionState<'a> {
 /// validation and diff-segment preview).
 pub(super) enum ActiveImageCaption<'a> {
     Hidden,
+    OccurrenceOverride(&'a str),
     Override(&'a str),
     Source(&'a str),
     None,
@@ -438,27 +467,41 @@ pub(super) enum EditableImageCaption<'a> {
 pub(super) fn image_caption_state<'a>(
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     asset_id: &AssetId,
+    occ_key: &str,
 ) -> ImageCaptionState<'a> {
     match image_overrides.get(asset_id) {
         Some(spec) if spec.placement == ImagePlacement::Hidden => ImageCaptionState::Hidden,
-        Some(spec) => match spec.caption_override.as_deref() {
-            Some(ov) => ImageCaptionState::Override(ov),
-            None => ImageCaptionState::Source,
-        },
+        Some(spec) => {
+            if let Some(ov) = spec.occurrence_caption_overrides.get(occ_key) {
+                ImageCaptionState::OccurrenceOverride(ov.as_str())
+            } else if let Some(ov) = spec.caption_override.as_deref() {
+                ImageCaptionState::Override(ov)
+            } else {
+                ImageCaptionState::Source
+            }
+        }
         None => ImageCaptionState::Source,
     }
 }
 
 /// Resolves the active readable caption for a `Block::Image`, applying the shared `Hidden` skip,
-/// blank-override skip, and single-visit `handled_overrides` deduplication.
+/// blank-override skip, and single-visit `handled_overrides` deduplication for shared overrides.
 pub(super) fn active_image_caption<'a>(
     asset_id: &AssetId,
+    occ_key: &str,
     caption: Option<&'a str>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &HashSet<AssetId>,
 ) -> ActiveImageCaption<'a> {
-    match image_caption_state(image_overrides, asset_id) {
+    match image_caption_state(image_overrides, asset_id, occ_key) {
         ImageCaptionState::Hidden => ActiveImageCaption::Hidden,
+        ImageCaptionState::OccurrenceOverride(ov) => {
+            if !ov.trim().is_empty() {
+                ActiveImageCaption::OccurrenceOverride(ov)
+            } else {
+                ActiveImageCaption::None
+            }
+        }
         ImageCaptionState::Override(ov) => {
             if !ov.trim().is_empty() && !handled_overrides.contains(asset_id) {
                 ActiveImageCaption::Override(ov)
@@ -474,15 +517,26 @@ pub(super) fn active_image_caption<'a>(
 }
 
 /// Resolves the mutable caption string for a `Block::Image` during bulk edit passes, marking
-/// visited `caption_override` entries in `handled_overrides` so shared overrides run once.
+/// visited asset-level `caption_override` entries in `handled_overrides` so shared overrides run once.
 pub(super) fn resolve_editable_image_caption<'a>(
     asset_id: &AssetId,
+    occ_key: &str,
     caption: &'a mut Option<String>,
     image_overrides: &'a mut BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
 ) -> EditableImageCaption<'a> {
-    match image_caption_state(image_overrides, asset_id) {
+    match image_caption_state(image_overrides, asset_id, occ_key) {
         ImageCaptionState::Hidden => EditableImageCaption::Skip,
+        ImageCaptionState::OccurrenceOverride(ov) => {
+            if ov.trim().is_empty() {
+                return EditableImageCaption::Skip;
+            }
+            let ov_mut = image_overrides
+                .get_mut(asset_id)
+                .and_then(|s| s.occurrence_caption_overrides.get_mut(occ_key))
+                .expect("occurrence override present");
+            EditableImageCaption::Override(ov_mut)
+        }
         ImageCaptionState::Override(ov) => {
             if !handled_overrides.insert(asset_id.clone()) || ov.trim().is_empty() {
                 return EditableImageCaption::Skip;
@@ -503,18 +557,23 @@ pub(super) fn resolve_editable_image_caption<'a>(
 pub(super) fn image_caption_mask(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     asset_id: &AssetId,
+    occ_key: &str,
 ) -> Option<CaptionMaskReason> {
-    match image_caption_state(image_overrides, asset_id) {
+    match image_caption_state(image_overrides, asset_id, occ_key) {
         ImageCaptionState::Hidden => Some(CaptionMaskReason::Hidden),
-        ImageCaptionState::Override(_) => Some(CaptionMaskReason::Override),
+        ImageCaptionState::OccurrenceOverride(_) | ImageCaptionState::Override(_) => {
+            Some(CaptionMaskReason::Override)
+        }
         ImageCaptionState::Source => None,
     }
 }
 
 /// Returns the preceding image's `AssetId` and mask reason when `blocks[idx]` is a paired
-/// `"Fig. N"` caption paragraph suppressed by an active `caption_override` on a visible image.
+/// `"Fig. N"` caption paragraph suppressed by an active caption override on a visible image.
 /// Hiding an image leaves a heuristically paired prose paragraph untouched.
 pub(super) fn masked_paired_image_at<'a>(
+    node_id: NodeId,
+    path_prefix: &[usize],
     blocks: &'a [Block],
     idx: usize,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -527,15 +586,19 @@ pub(super) fn masked_paired_image_at<'a>(
             image_source_caption(blocks, idx - 1),
             Some(Caption::Paired(_))
         )
-        && matches!(
-            image_caption_mask(image_overrides, asset_id),
-            Some(CaptionMaskReason::Override)
-        )
     {
-        Some((asset_id, CaptionMaskReason::Override))
-    } else {
-        None
+        let mut path = Vec::with_capacity(path_prefix.len() + 1);
+        path.extend_from_slice(path_prefix);
+        path.push(idx - 1);
+        let occ_key = ImageSpec::occurrence_key_path(node_id, &path);
+        if matches!(
+            image_caption_mask(image_overrides, asset_id, &occ_key),
+            Some(CaptionMaskReason::Override)
+        ) {
+            return Some((asset_id, CaptionMaskReason::Override));
+        }
     }
+    None
 }
 
 fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> String {
@@ -642,7 +705,7 @@ pub(crate) fn edit_block_text_with_detail(
             // warning and editing a paragraph into a masked "Fig. N" caption warns accurately.
             if text_changed
                 && let Some((asset_id, reason)) =
-                    masked_paired_image_at(&node.blocks, block_index, image_overrides)
+                    masked_paired_image_at(node_id, &[], &node.blocks, block_index, image_overrides)
             {
                 warnings.push(masked_caption_warning(asset_id, reason));
             }
@@ -695,7 +758,8 @@ pub(crate) fn edit_block_text_with_detail(
                 ));
             }
             *caption = next;
-            let warnings = image_caption_mask(image_overrides, asset_id)
+            let occ_key = ImageSpec::occurrence_key(node_id, block_index);
+            let warnings = image_caption_mask(image_overrides, asset_id, &occ_key)
                 .map(|reason| masked_caption_warning(asset_id, reason))
                 .into_iter()
                 .collect();

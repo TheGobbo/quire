@@ -59,7 +59,9 @@ export function CraftInspectorDock() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (modalDialogOpen(e)) return;
-      if (document.querySelector('[data-testid="left-pane-drawer"]')) return;
+      if (document.querySelector('[data-testid="left-pane-drawer"], [data-testid="quick-find-bar"]')) {
+        return;
+      }
       const target = e.target instanceof Element ? e.target : document.activeElement;
       if (target?.closest('[data-q-active-block-editor="true"]')) return;
       e.preventDefault();
