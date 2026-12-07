@@ -785,6 +785,14 @@ async function handleCall(
       const bytes = s.export_project_archive();
       return { value: bytes, transfer: [bytes.buffer] };
     }
+    case 'exportManuscript': {
+      const [options] = args as [Record<string, unknown>];
+      const result = s.export_manuscript(JSON.stringify(options ?? {})) as {
+        bytes: Uint8Array;
+        [key: string]: unknown;
+      };
+      return { value: result, transfer: [result.bytes.buffer] };
+    }
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];
       const report = JSON.parse(s.load_project_archive(bytes));

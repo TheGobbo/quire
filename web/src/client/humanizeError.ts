@@ -1017,6 +1017,28 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return tp('warn.docxStrikethroughFlattened', detail.count, { count: fi(detail.count) });
     case 'docx_macros_ignored':
       return t('warn.docxMacrosIgnored');
+    case 'docx_export_svg_compatibility':
+      return tp('warn.docxExportSvgCompatibility', detail.count, { count: fi(detail.count) });
+    case 'export_hidden_images_omitted':
+      return tp('warn.exportHiddenImagesOmitted', detail.count, { count: fi(detail.count) });
+    case 'export_image_omitted':
+      return t('warn.exportImageOmitted', { asset: detail.asset_id });
+    case 'export_webp_transcoded_to_png':
+      return tp('warn.exportWebpTranscodedToPng', detail.count, { count: fi(detail.count) });
+    case 'export_markdown_containers_flattened':
+      return tp('warn.exportMarkdownContainersFlattened', detail.count, {
+        count: fi(detail.count),
+      });
+    case 'export_markdown_images_omitted':
+      return tp('warn.exportMarkdownImagesOmitted', detail.count, { count: fi(detail.count) });
+    case 'typst_bundle_font_skipped':
+      if (detail.reason === 'license_not_editable') {
+        return t('warn.typstBundleFontSkippedLicense', { font: detail.family });
+      }
+      if (detail.reason === 'system_fonts_excluded') {
+        return t('warn.typstBundleFontSkippedSystem', { font: detail.family });
+      }
+      return t('warn.typstBundleFontSkippedTooLarge', { font: detail.family });
     case 'combine_language_mismatch':
       return t('warn.combineLanguageMismatch', {
         primary: detail.primary_lang,

@@ -275,8 +275,13 @@ pub fn group_literary_nodes(
     let unique: HashSet<NodeId> = member_ids.iter().copied().collect();
     let mut title_opt = Some(title);
 
+    fn subtree_depth(node: &LiteraryNode) -> usize {
+        1 + node.children.iter().map(subtree_depth).max().unwrap_or(0)
+    }
+
     fn try_group_in(
         siblings: &mut Vec<LiteraryNode>,
+        parent_depth: usize,
         kind: NodeKind,
         title_opt: &mut Option<String>,
         new_id: NodeId,
@@ -303,6 +308,21 @@ pub fn group_literary_nodes(
                         .into(),
                 );
             }
+            let max_member_depth = siblings[min_pos..=max_pos]
+                .iter()
+                .map(subtree_depth)
+                .max()
+                .unwrap_or(0);
+            if parent_depth
+                .saturating_add(1)
+                .saturating_add(max_member_depth)
+                > crate::model::MAX_TREE_DEPTH
+            {
+                return Err(format!(
+                    "grouping would exceed maximum tree depth of {}",
+                    crate::model::MAX_TREE_DEPTH
+                ));
+            }
 
             let children: Vec<LiteraryNode> = siblings.drain(min_pos..=max_pos).collect();
             let container = LiteraryNode {
@@ -317,14 +337,21 @@ pub fn group_literary_nodes(
         }
 
         for node in siblings.iter_mut() {
-            if try_group_in(&mut node.children, kind, title_opt, new_id, target)? {
+            if try_group_in(
+                &mut node.children,
+                parent_depth.saturating_add(1),
+                kind,
+                title_opt,
+                new_id,
+                target,
+            )? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    let grouped = try_group_in(&mut work.tree, kind, &mut title_opt, new_id, &unique)?;
+    let grouped = try_group_in(&mut work.tree, 0, kind, &mut title_opt, new_id, &unique)?;
     if !grouped {
         return Err("member_ids must all share the same parent container".into());
     }

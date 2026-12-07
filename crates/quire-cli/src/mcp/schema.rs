@@ -10,9 +10,9 @@ use quire_core::command::{
 
 use super::args::{
     AppendManuscriptMcpArgs, BookshelfMcpArgs, CompileBookMcpArgs, ExportBookAssetsZipMcpArgs,
-    ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs,
-    LocalAssetsMcpArgs, PreviewChapterMcpArgs, ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs,
-    SetImpositionMcpArgs, SetTypographyMcpArgs,
+    ExportManuscriptMcpArgs, ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs,
+    ImportSourceMcpArgs, ImposePdfMcpArgs, LocalAssetsMcpArgs, PreviewChapterMcpArgs,
+    ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
 
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
@@ -285,7 +285,7 @@ pub(super) fn tool_definitions() -> Value {
         ),
         tool_def::<ToggleNodeExcludedArgs>(
             "toggle_node_excluded",
-            "Exclude a leaf literary node (chapter, front matter, or back matter) from physical print volumes, or restore an excluded leaf node back into reading order. Container nodes are rejected.",
+            "Exclude a content-bearing literary node (chapter, front matter, back matter, or container intro prose) from physical print volumes, or restore an excluded node back into reading order. Empty container nodes are rejected.",
         ),
         tool_def::<ReadChapterArgs>(
             "read_chapter",
@@ -343,6 +343,10 @@ pub(super) fn tool_definitions() -> Value {
         tool_def::<ExportTestPrintMcpArgs>(
             "export_test_print",
             "Generate a fast 1-page trim-size reading PDF or 1-sheet physically imposed test print PDF to check paper grain, font size, margins, and registration before printing a full book.",
+        ),
+        tool_def::<ExportManuscriptMcpArgs>(
+            "export_manuscript",
+            "Export the active literary manuscript as a clean EPUB 3.3 (`epub`), styled Word/Affinity `.docx` (`docx`), clean Markdown (`.md` or `.zip` with `images/*`, `markdown`), or a self-contained Typst source bundle `.zip` (`typst_bundle`, always targeting one physical volume). Honors image caption overrides and omits hidden illustrations by default (`include_hidden_images: false`). Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`. Unsupported on pre-typeset PDF projects.",
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             "generate_calibration_sheet",

@@ -3,9 +3,15 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::warning_classify::{ImportSplitRule, StructuredWarning, WarningCode, WarningDetail};
+use crate::warning_classify::{
+    ImportSplitRule, StructuredWarning, TypstFontSkipReason, WarningCode, WarningDetail,
+};
 
 use super::layout::{PageDirection, SourceWritingMode};
+
+/// Maximum literary tree nesting depth permitted across all importers and `.quire` archives
+/// (`W4E-05`, keeping JSON depth well below `serde_json`'s 128 recursion limit).
+pub const MAX_TREE_DEPTH: usize = 16;
 
 /// Stable identifier for a node in the literary hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -821,6 +827,9 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
             PartCount,
             ChapterCount,
             RightBound,
+            Family,
+            Reason,
+            AssetId,
             Other,
         }
 
@@ -859,6 +868,9 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             "part_count" => Field::PartCount,
                             "chapter_count" => Field::ChapterCount,
                             "right_bound" => Field::RightBound,
+                            "family" => Field::Family,
+                            "reason" => Field::Reason,
+                            "asset_id" => Field::AssetId,
                             _ => Field::Other,
                         })
                     }
@@ -902,6 +914,9 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                 let mut part_count: Option<usize> = None;
                 let mut chapter_count: Option<usize> = None;
                 let mut right_bound: Option<bool> = None;
+                let mut family: Option<String> = None;
+                let mut reason: Option<TypstFontSkipReason> = None;
+                let mut asset_id: Option<String> = None;
 
                 while let Some(field) = map.next_key::<Field>()? {
                     match field {
@@ -954,6 +969,18 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             chapter_count = map.next_value::<LenientOptUsize>()?.0;
                         }
                         Field::RightBound => right_bound = map.next_value::<LenientOptBool>()?.0,
+                        Field::Family => family = map.next_value::<LenientOptString>()?.0,
+                        Field::Reason => {
+                            reason = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                                TypstFontSkipReason::deserialize(serde::de::value::StrDeserializer::<
+                                    serde::de::value::Error,
+                                >::new(
+                                    &s
+                                ))
+                                .ok()
+                            });
+                        }
+                        Field::AssetId => asset_id = map.next_value::<LenientOptString>()?.0,
                         Field::Other => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -1102,6 +1129,28 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                         count.map(|count| WarningDetail::DocxStrikethroughFlattened { count })
                     }
                     Some("docx_macros_ignored") => Some(WarningDetail::DocxMacrosIgnored),
+                    Some("docx_export_svg_compatibility") => {
+                        count.map(|count| WarningDetail::DocxExportSvgCompatibility { count })
+                    }
+                    Some("export_hidden_images_omitted") => {
+                        count.map(|count| WarningDetail::ExportHiddenImagesOmitted { count })
+                    }
+                    Some("export_webp_transcoded_to_png") => {
+                        count.map(|count| WarningDetail::ExportWebpTranscodedToPng { count })
+                    }
+                    Some("export_markdown_containers_flattened") => count
+                        .map(|count| WarningDetail::ExportMarkdownContainersFlattened { count }),
+                    Some("export_markdown_images_omitted") => {
+                        count.map(|count| WarningDetail::ExportMarkdownImagesOmitted { count })
+                    }
+                    Some("export_image_omitted") => {
+                        asset_id.map(|asset_id| WarningDetail::ExportImageOmitted { asset_id })
+                    }
+                    Some("typst_bundle_font_skipped") => {
+                        family.zip(reason).map(|(family, reason)| {
+                            WarningDetail::TypstBundleFontSkipped { family, reason }
+                        })
+                    }
                     Some("combine_language_mismatch") => {
                         primary_lang
                             .zip(other_lang)
@@ -1480,6 +1529,12 @@ impl Work {
     }
 
     /// Expands a list of `NodeId`s using a prebuilt `node_map` in `O(|expanded|)` time.
+    ///
+    /// Only pure empty containers (`blocks.is_empty() && !children.is_empty()`) expand into their
+    /// constituent content-bearing descendants. Content-bearing nodes (`!blocks.is_empty() ||
+    /// children.is_empty()`, including containers with direct intro prose) always resolve to
+    /// themselves only so stored `PhysicalBook.node_ids` is never ambiguous or re-expanded when
+    /// children are excluded or split into another volume.
     pub fn expand_node_ids_with_map(
         ids: &[NodeId],
         node_map: &HashMap<NodeId, &LiteraryNode>,
@@ -1498,13 +1553,18 @@ impl Work {
                 .get(&id)
                 .copied()
                 .ok_or_else(|| format!("unknown node_id {}", id.0))?;
-            collect_leaves(node, &mut expanded);
+            if node.blocks.is_empty() && !node.children.is_empty() {
+                collect_leaves(node, &mut expanded);
+            } else {
+                expanded.push(node.id);
+            }
         }
         Ok(expanded)
     }
 
-    /// Expands a list of `NodeId`s (which may include `Volume`/`Part`/`Book` containers)
-    /// into their constituent leaf reading-order nodes, rejecting unknown IDs.
+    /// Expands a list of `NodeId`s (where pure empty `Volume`/`Part`/`Book` containers expand into
+    /// their constituent content-bearing reading-order nodes and content-bearing nodes always
+    /// resolve to themselves only), rejecting unknown IDs.
     pub fn expand_node_ids(&self, ids: &[NodeId]) -> Result<Vec<NodeId>, String> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -1522,7 +1582,11 @@ impl Work {
                 .find_node(ids[0])
                 .ok_or_else(|| format!("unknown node_id {}", ids[0].0))?;
             let mut expanded = Vec::new();
-            collect_leaves(node, &mut expanded);
+            if node.blocks.is_empty() && !node.children.is_empty() {
+                collect_leaves(node, &mut expanded);
+            } else {
+                expanded.push(node.id);
+            }
             return Ok(expanded);
         }
         let node_map = self.node_map();
@@ -1633,6 +1697,59 @@ impl Work {
             nodes.iter().map(|n| 1 + count(&n.children)).sum()
         }
         count(&self.tree)
+    }
+
+    /// Validates that `self.tree` does not exceed [`MAX_TREE_DEPTH`] nesting levels.
+    pub fn validate_tree_depth(&self) -> Result<(), String> {
+        fn check(nodes: &[LiteraryNode], depth: usize) -> Result<(), String> {
+            for node in nodes {
+                if depth > MAX_TREE_DEPTH {
+                    return Err(format!(
+                        "literary tree nesting exceeds maximum depth of {MAX_TREE_DEPTH}"
+                    ));
+                }
+                if !node.children.is_empty() {
+                    check(&node.children, depth + 1)?;
+                }
+            }
+            Ok(())
+        }
+        check(&self.tree, 1)
+    }
+
+    /// Validates structural invariants of a literary work (`next_node_id` bounds, unique node IDs,
+    /// and maximum tree nesting depth [`MAX_TREE_DEPTH`]).
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(next_id) = self.next_node_id
+            && (next_id == 0 || next_id > u32::MAX - 1024)
+        {
+            return Err(format!(
+                "work.next_node_id ({next_id}) must be between 1 and {}",
+                u32::MAX - 1024
+            ));
+        }
+        fn check_nodes(
+            nodes: &[LiteraryNode],
+            depth: usize,
+            seen: &mut std::collections::HashSet<NodeId>,
+        ) -> Result<(), String> {
+            for node in nodes {
+                if depth > MAX_TREE_DEPTH {
+                    return Err(format!(
+                        "literary tree nesting exceeds maximum depth of {MAX_TREE_DEPTH}"
+                    ));
+                }
+                if !seen.insert(node.id) {
+                    return Err(format!("duplicate node_id {} in work tree", node.id.0));
+                }
+                if !node.children.is_empty() {
+                    check_nodes(&node.children, depth + 1, seen)?;
+                }
+            }
+            Ok(())
+        }
+        let mut seen = std::collections::HashSet::new();
+        check_nodes(&self.tree, 1, &mut seen)
     }
 }
 

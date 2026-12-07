@@ -28,6 +28,8 @@ const MAX_CONTENT_TYPES: usize = 4_096;
 const MAX_CREATORS: usize = 64;
 /// Maximum UTF-8 bytes retained per `dc:creator` entry (`L8`).
 const MAX_CREATOR_BYTES: usize = 256;
+/// Maximum raw UTF-8 bytes buffered from one `dc:creator` element before splitting on `"; "` (`W4E-01`).
+const MAX_CREATOR_RAW_BYTES: usize = MAX_CREATORS * (MAX_CREATOR_BYTES + 2);
 /// Maximum UTF-8 bytes retained for `docProps/core.xml` `dc:title` (`L8`).
 const MAX_CORE_TITLE_BYTES: usize = 512;
 /// Maximum UTF-8 bytes retained for `docProps/core.xml` `dc:language` (`L8`).
@@ -626,7 +628,7 @@ pub(crate) fn parse_core_properties_xml(
             Ok(Event::Text(e)) if active_tag.is_some() => {
                 let cap = match active_tag {
                     Some("title") => MAX_CORE_TITLE_BYTES,
-                    Some("creator") => MAX_CREATOR_BYTES,
+                    Some("creator") => MAX_CREATOR_RAW_BYTES,
                     Some("language") => MAX_CORE_LANG_BYTES,
                     _ => 0,
                 };
@@ -636,7 +638,7 @@ pub(crate) fn parse_core_properties_xml(
                 if let Some(ch) = decode_xml_ref(&e) {
                     let cap = match active_tag {
                         Some("title") => MAX_CORE_TITLE_BYTES,
-                        Some("creator") => MAX_CREATOR_BYTES,
+                        Some("creator") => MAX_CREATOR_RAW_BYTES,
                         Some("language") => MAX_CORE_LANG_BYTES,
                         _ => 0,
                     };
@@ -646,7 +648,7 @@ pub(crate) fn parse_core_properties_xml(
             Ok(Event::CData(e)) if active_tag.is_some() => {
                 let cap = match active_tag {
                     Some("title") => MAX_CORE_TITLE_BYTES,
-                    Some("creator") => MAX_CREATOR_BYTES,
+                    Some("creator") => MAX_CREATOR_RAW_BYTES,
                     Some("language") => MAX_CORE_LANG_BYTES,
                     _ => 0,
                 };
@@ -664,9 +666,18 @@ pub(crate) fn parse_core_properties_xml(
                                 );
                             }
                             "creator" if props.creators.len() < MAX_CREATORS => {
-                                props.creators.push(
-                                    truncate_str_bytes(trimmed, MAX_CREATOR_BYTES).to_string(),
-                                );
+                                for part in trimmed.split("; ") {
+                                    if props.creators.len() >= MAX_CREATORS {
+                                        break;
+                                    }
+                                    let clean = part.trim();
+                                    if !clean.is_empty() {
+                                        props.creators.push(
+                                            truncate_str_bytes(clean, MAX_CREATOR_BYTES)
+                                                .to_string(),
+                                        );
+                                    }
+                                }
                             }
                             "language" if props.language.is_none() => {
                                 props.language = Some(

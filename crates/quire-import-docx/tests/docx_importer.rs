@@ -1859,3 +1859,860 @@ fn low_hardening_unresolved_notes_unterminated_drop_field_image_tables_and_bad_i
         work_img.structured_import_warnings
     );
 }
+
+#[test]
+fn wave4e_docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
+    use quire_core::command::{CoreCommand, CoreOutput};
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
+    use quire_core::model::{
+        AssetStore, Block, ImagePlacement, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
+        Project, TextAlign, Work, WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+
+    let make_png = |w: u32, h: u32, rgb: [u8; 3]| -> Vec<u8> {
+        let mut img = image::RgbImage::new(w, h);
+        for p in img.pixels_mut() {
+            *p = image::Rgb(rgb);
+        }
+        let mut out = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    let make_webp = |w: u32, h: u32, rgb: [u8; 3]| -> Vec<u8> {
+        let mut img = image::RgbImage::new(w, h);
+        for p in img.pixels_mut() {
+            *p = image::Rgb(rgb);
+        }
+        let mut out = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, image::ImageFormat::WebP)
+            .unwrap();
+        out.into_inner()
+    };
+    let svg_bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" viewBox="0 0 120 80"><circle cx="60" cy="40" r="30" fill="#115588"/></svg>"##.to_vec();
+    let png_bytes = make_png(24, 16, [30, 60, 90]);
+    let webp_bytes = make_webp(20, 14, [15, 100, 180]);
+    let hidden_bytes = make_png(10, 10, [200, 30, 30]);
+
+    let mut assets = AssetStore::default();
+    let png_id = assets.insert("plate.png", "image/png", png_bytes.clone());
+    let webp_id = assets.insert("sketch.webp", "image/webp", webp_bytes.clone());
+    let svg_id = assets.insert("emblem.svg", "image/svg+xml", svg_bytes.clone());
+    let hidden_id = assets.insert("hidden.png", "image/png", hidden_bytes);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Wave 4E DOCX Proof Book".into(),
+            authors: vec!["Mary Shelley".into()],
+            language: Some("en-US".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::FrontMatter,
+                title: "Preface".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Front matter opening.".into())]),
+                    // Depth-0 chapter subheadings level 2..=6
+                    Block::Heading {
+                        level: 2,
+                        content: vec![Inline::Text("Sub Two".into())],
+                        align: Some(TextAlign::Center),
+                    },
+                    Block::Heading {
+                        level: 6,
+                        content: vec![Inline::Text("Sub Six".into())],
+                        align: None,
+                    },
+                ],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Book,
+                title: "Book One".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(3),
+                    kind: NodeKind::Volume,
+                    title: "Volume I".into(),
+                    blocks: Vec::new(),
+                    children: vec![LiteraryNode {
+                        id: NodeId(4),
+                        kind: NodeKind::Part,
+                        title: "Part I".into(),
+                        blocks: Vec::new(),
+                        children: vec![
+                            LiteraryNode {
+                                id: NodeId(5),
+                                kind: NodeKind::Chapter,
+                                title: "Deep Chapter".into(),
+                                blocks: vec![
+                                    // Depth-3 subheadings level 2..=6 (tests Heading5/6 + QuireHeading4..6)
+                                    Block::Heading {
+                                        level: 2,
+                                        content: vec![Inline::Text("Deep H2".into())],
+                                        align: None,
+                                    },
+                                    Block::Heading {
+                                        level: 3,
+                                        content: vec![Inline::Text("Deep H3".into())],
+                                        align: Some(TextAlign::Right),
+                                    },
+                                    Block::Heading {
+                                        level: 4,
+                                        content: vec![Inline::Text("Deep H4".into())],
+                                        align: None,
+                                    },
+                                    Block::Heading {
+                                        level: 5,
+                                        content: vec![Inline::Text("Deep H5".into())],
+                                        align: None,
+                                    },
+                                    Block::Heading {
+                                        level: 6,
+                                        content: vec![Inline::Text("Deep H6".into())],
+                                        align: Some(TextAlign::Center),
+                                    },
+                                    // All 8 inlines including ruby inside footnote
+                                    Block::paragraph(vec![
+                                        Inline::Text("Run ".into()),
+                                        Inline::Emphasis(vec![Inline::Text("em".into())]),
+                                        Inline::Text(" ".into()),
+                                        Inline::Strong(vec![Inline::Text("strong".into())]),
+                                        Inline::Text(" X".into()),
+                                        Inline::Subscript("1".into()),
+                                        Inline::Superscript("2".into()),
+                                        Inline::LineBreak,
+                                        Inline::Ruby {
+                                            base: "東京".into(),
+                                            annotation: "とうきょう".into(),
+                                        },
+                                        Inline::Footnote(vec![
+                                            Inline::Text("Note with ".into()),
+                                            Inline::Ruby {
+                                                base: "京都".into(),
+                                                annotation: "きょうと".into(),
+                                            },
+                                        ]),
+                                    ]),
+                                    // Literal "***" paragraph + real SceneBreak
+                                    Block::paragraph(vec![Inline::Text("***".into())]),
+                                    Block::SceneBreak,
+                                    // Literal "• item" list item + ordered list
+                                    Block::List {
+                                        ordered: false,
+                                        items: vec![
+                                            vec![Inline::Text("• item literal".into())],
+                                            vec![Inline::Text("Plain item".into())],
+                                        ],
+                                    },
+                                    Block::List {
+                                        ordered: true,
+                                        items: vec![
+                                            vec![Inline::Text("Alpha".into())],
+                                            vec![Inline::Text("Beta".into())],
+                                        ],
+                                    },
+                                    Block::BlockQuote(vec![Block::aligned_paragraph(
+                                        vec![Inline::Text("Block quote line.".into())],
+                                        Some(TextAlign::Right),
+                                    )]),
+                                    Block::Table {
+                                        headers: Vec::new(),
+                                        rows: vec![vec![
+                                            vec![Inline::Text("NoHdr1".into())],
+                                            vec![Inline::Text("NoHdr2".into())],
+                                        ]],
+                                    },
+                                    Block::Table {
+                                        headers: vec![
+                                            vec![Inline::Text("Key".into())],
+                                            vec![Inline::Text("Val".into())],
+                                        ],
+                                        rows: vec![vec![
+                                            vec![Inline::Text("K1".into())],
+                                            vec![Inline::Text("V1".into())],
+                                        ]],
+                                    },
+                                ],
+                                children: Vec::new(),
+                            },
+                            LiteraryNode {
+                                id: NodeId(6),
+                                kind: NodeKind::Chapter,
+                                title: "Poetry & Media".into(),
+                                blocks: vec![
+                                    // >50% left-aligned poetry chapter must survive dominant-align suppression
+                                    Block::aligned_paragraph(
+                                        vec![Inline::Text("Stanza line 1".into())],
+                                        Some(TextAlign::Left),
+                                    ),
+                                    Block::aligned_paragraph(
+                                        vec![Inline::Text("Stanza line 2".into())],
+                                        Some(TextAlign::Left),
+                                    ),
+                                    Block::aligned_paragraph(
+                                        vec![Inline::Text("Stanza line 3".into())],
+                                        Some(TextAlign::Left),
+                                    ),
+                                    Block::aligned_paragraph(
+                                        vec![Inline::Text("Stanza line 4".into())],
+                                        Some(TextAlign::Left),
+                                    ),
+                                    Block::aligned_paragraph(
+                                        vec![Inline::Text("Stanza line 5".into())],
+                                        Some(TextAlign::Left),
+                                    ),
+                                    Block::Image {
+                                        asset_id: png_id.clone(),
+                                        alt: "PNG Plate".into(),
+                                        caption: Some("Initial".into()),
+                                    },
+                                    Block::Image {
+                                        asset_id: webp_id.clone(),
+                                        alt: "WebP Sketch".into(),
+                                        caption: Some("Transcoded WebP".into()),
+                                    },
+                                    Block::Image {
+                                        asset_id: svg_id.clone(),
+                                        alt: "Vector Emblem".into(),
+                                        caption: Some("SVG caption".into()),
+                                    },
+                                    Block::Image {
+                                        asset_id: hidden_id.clone(),
+                                        alt: "Hidden Image".into(),
+                                        caption: None,
+                                    },
+                                ],
+                                children: Vec::new(),
+                            },
+                        ],
+                    }],
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(7),
+                kind: NodeKind::Part,
+                title: "Part II".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(8),
+                    kind: NodeKind::Chapter,
+                    title: "Depth One Chapter".into(),
+                    blocks: vec![
+                        Block::Heading {
+                            level: 2,
+                            content: vec![Inline::Text("Part-depth H2".into())],
+                            align: None,
+                        },
+                        Block::Heading {
+                            level: 6,
+                            content: vec![Inline::Text("Part-depth H6".into())],
+                            align: None,
+                        },
+                        Block::paragraph(vec![Inline::Text("Part II prose.".into())]),
+                    ],
+                    children: Vec::new(),
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(9),
+                kind: NodeKind::BackMatter,
+                title: "Appendix A".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Trailing root appendix.".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        assets,
+        source_format: None,
+        source_page_direction: None,
+        source_writing_mode: None,
+        detected_language: None,
+        import_warnings: Vec::new(),
+        structured_import_warnings: Vec::new(),
+        next_node_id: None,
+    };
+
+    let mut project = Project::from_work(work.clone());
+    project.image_overrides.insert(
+        png_id.clone(),
+        ImageSpec {
+            caption_override: Some("Overridden DOCX caption".into()),
+            ..ImageSpec::default()
+        },
+    );
+    project.image_overrides.insert(
+        hidden_id.clone(),
+        ImageSpec {
+            placement: ImagePlacement::Hidden,
+            ..ImageSpec::default()
+        },
+    );
+
+    let mut session = QuireSession::new();
+    let seed = quire_core::archive::export_project_archive(&project).expect("seed archive");
+    session.load_project_archive(&seed).expect("load archive");
+    let out = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::Docx,
+        )))
+        .expect("export docx");
+    let CoreOutput::ManuscriptExported {
+        format,
+        bytes,
+        filename_ext,
+        mime_type,
+        hidden_images_omitted,
+        structured_warnings,
+        ..
+    } = out
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert_eq!(format, ExportManuscriptFormat::Docx);
+    assert_eq!(filename_ext, "docx");
+    assert_eq!(
+        mime_type,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    assert_eq!(hidden_images_omitted, 1);
+    assert!(structured_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ExportHiddenImagesOmitted { count: 1 })
+    )));
+    assert!(structured_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ExportWebpTranscodedToPng { count: 1 })
+    )));
+    assert!(structured_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxExportSvgCompatibility { count: 1 })
+    )));
+
+    let reimported = DocxImporter.import(&bytes).expect("reimport docx");
+    assert_eq!(reimported.metadata.title, work.metadata.title);
+    assert_eq!(reimported.metadata.authors, work.metadata.authors);
+
+    fn cmp_blocks(
+        exp_blocks: &[Block],
+        act_blocks: &[Block],
+        exp_w: &Work,
+        act_w: &Work,
+        ctx: &str,
+    ) {
+        assert_eq!(
+            act_blocks.len(),
+            exp_blocks.len(),
+            "{ctx}: block count mismatch\nactual: {act_blocks:#?}\nexpected: {exp_blocks:#?}"
+        );
+        for (i, (eb, ab)) in exp_blocks.iter().zip(act_blocks.iter()).enumerate() {
+            match (eb, ab) {
+                (
+                    Block::Image {
+                        asset_id: ea,
+                        alt: ealt,
+                        caption: ecap,
+                    },
+                    Block::Image {
+                        asset_id: aa,
+                        alt: aalt,
+                        caption: acap,
+                    },
+                ) => {
+                    assert_eq!(aalt, ealt, "{ctx} block[{i}] alt");
+                    assert_eq!(acap, ecap, "{ctx} block[{i}] caption");
+                    let e_asset = exp_w.assets.get(ea).unwrap();
+                    let a_asset = act_w.assets.get(aa).unwrap();
+                    if e_asset.mime == "image/webp" {
+                        // Documented DOCX exception: WebP transcoded to lossless PNG.
+                        assert_eq!(a_asset.mime, "image/png", "{ctx} block[{i}] webp->png mime");
+                        let exp_img = image::load_from_memory(&e_asset.bytes).unwrap().to_rgba8();
+                        let act_img = image::load_from_memory(&a_asset.bytes).unwrap().to_rgba8();
+                        assert_eq!(act_img, exp_img, "{ctx} block[{i}] lossless pixels");
+                    } else {
+                        assert_eq!(a_asset.mime, e_asset.mime, "{ctx} block[{i}] mime");
+                        assert_eq!(a_asset.bytes, e_asset.bytes, "{ctx} block[{i}] bytes");
+                    }
+                }
+                (Block::BlockQuote(ei), Block::BlockQuote(ai)) => {
+                    cmp_blocks(ei, ai, exp_w, act_w, &format!("{ctx} block[{i}]/quote"));
+                }
+                _ => assert_eq!(ab, eb, "{ctx} block[{i}]"),
+            }
+        }
+    }
+
+    fn cmp_nodes(
+        exp_nodes: &[LiteraryNode],
+        act_nodes: &[LiteraryNode],
+        exp_w: &Work,
+        act_w: &Work,
+        path: &str,
+    ) {
+        assert_eq!(act_nodes.len(), exp_nodes.len(), "{path} node count");
+        for (i, (en, an)) in exp_nodes.iter().zip(act_nodes.iter()).enumerate() {
+            let here = format!("{path}/{i}:{}", en.title);
+            assert_eq!(an.kind, en.kind, "{here} kind");
+            assert_eq!(an.title, en.title, "{here} title");
+            cmp_blocks(&en.blocks, &an.blocks, exp_w, act_w, &here);
+            cmp_nodes(&en.children, &an.children, exp_w, act_w, &here);
+        }
+    }
+
+    let mut expected = work.clone();
+    let media_blocks = &mut expected.tree[1].children[0].children[0].children[1].blocks;
+    if let Block::Image { caption, .. } = &mut media_blocks[5] {
+        *caption = Some("Overridden DOCX caption".into());
+    }
+    media_blocks.remove(8); // hidden image omitted
+
+    cmp_nodes(
+        &expected.tree,
+        &reimported.tree,
+        &expected,
+        &reimported,
+        "root",
+    );
+
+    // Verify ExportScope::Volume filters DOCX export to only the selected volume.
+    session
+        .set_physical_splits(vec![
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1), NodeId(5)],
+                include_toc: None,
+                toc: None,
+            },
+            quire_core::structure::PhysicalSplitSpec {
+                title: "Vol 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(6), NodeId(8), NodeId(9)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .expect("split into 2 volumes");
+    let mut vol_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+    vol_args.scope = ExportScope::Volume;
+    vol_args.volume_id = Some(2);
+    let CoreOutput::ManuscriptExported {
+        bytes: vol2_bytes, ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(vol_args))
+        .expect("export vol 2 docx")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    let vol2_work = DocxImporter
+        .import(&vol2_bytes)
+        .expect("reimport vol 2 docx");
+    assert_eq!(vol2_work.reading_order_nodes().len(), 3);
+}
+
+#[test]
+fn docx_multi_author_emits_single_dc_creator_and_roundtrips() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, Project, Work};
+    use std::io::Read;
+
+    let mut work = Work::default();
+    work.metadata.title = "Shared Chronicle".into();
+    work.metadata.authors = vec!["Ada Lovelace".into(), "   ".into(), "Grace Hopper".into()];
+    let ch = LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Chapter One".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Joint opening paragraph.".into(),
+        )])],
+        children: Vec::new(),
+    };
+    work.tree.push(ch);
+    work.next_node_id = Some(2);
+
+    let project = Project::from_work(work);
+    let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+    let exported = export_docx(&project, &args).expect("export docx");
+
+    let mut zr = zip::ZipArchive::new(Cursor::new(&exported.bytes)).expect("open docx zip");
+    let mut core_xml = String::new();
+    zr.by_name("docProps/core.xml")
+        .expect("docProps/core.xml")
+        .read_to_string(&mut core_xml)
+        .expect("read core.xml");
+    assert_eq!(
+        core_xml.matches("<dc:creator>").count(),
+        1,
+        "OPC coreProperties must emit at most one <dc:creator>: {core_xml}"
+    );
+    assert!(
+        core_xml.contains("<dc:creator>Ada Lovelace; Grace Hopper</dc:creator>"),
+        "expected joined creators in core.xml: {core_xml}"
+    );
+
+    let reimported = DocxImporter
+        .import(&exported.bytes)
+        .expect("reimport multi-author docx");
+    assert_eq!(
+        reimported.metadata.authors,
+        vec!["Ada Lovelace".to_string(), "Grace Hopper".to_string()]
+    );
+}
+
+#[test]
+fn docx_export_preserves_container_own_prose_and_roundtrips() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, Project, Work};
+
+    let mut work = Work::default();
+    work.metadata.title = "Part Epigraph Book".into();
+    let ch = LiteraryNode {
+        id: NodeId(2),
+        kind: NodeKind::Chapter,
+        title: "Chapter One".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Chapter one prose.".into(),
+        )])],
+        children: Vec::new(),
+    };
+    let part = LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Part,
+        title: "Part I".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "An opening epigraph for Part I.".into(),
+        )])],
+        children: vec![ch],
+    };
+    work.tree.push(part);
+    work.next_node_id = Some(3);
+
+    let project = Project::from_work(work);
+    let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+    let exported = export_docx(&project, &args).expect("export docx");
+
+    // Verify `word/document.xml` emits container prose right after `QuirePart` and before `Chapter One`.
+    let mut zr = zip::ZipArchive::new(Cursor::new(&exported.bytes)).expect("open docx");
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zr.by_name("word/document.xml").expect("word/document.xml"),
+        &mut doc_xml,
+    )
+    .expect("read document.xml");
+    let part_pos = doc_xml.find("Part I").expect("Part I heading");
+    let epigraph_pos = doc_xml
+        .find("An opening epigraph for Part I.")
+        .expect("Part I epigraph");
+    let ch_pos = doc_xml.find("Chapter One").expect("Chapter One heading");
+    assert!(
+        part_pos < epigraph_pos && epigraph_pos < ch_pos,
+        "container prose must appear between container heading and child chapter in document.xml"
+    );
+
+    let reimported = DocxImporter
+        .import(&exported.bytes)
+        .expect("reimport docx with container epigraph");
+    assert_eq!(reimported.tree.len(), 1);
+    assert_eq!(reimported.tree[0].kind, NodeKind::Part);
+    assert_eq!(reimported.tree[0].title, "Part I");
+    // DocxImporter keeps Part intro prose inside Part I as a leading FrontMatter child (W4D-03).
+    assert_eq!(reimported.tree[0].children.len(), 2);
+    assert_eq!(reimported.tree[0].children[0].kind, NodeKind::FrontMatter);
+    assert_eq!(
+        reimported.tree[0].children[0].blocks[0],
+        Block::paragraph(vec![Inline::Text("An opening epigraph for Part I.".into())])
+    );
+    assert_eq!(reimported.tree[0].children[1].title, "Chapter One");
+}
+
+#[test]
+fn docx_import_falls_back_to_raster_blip_when_svg_blip_broken_or_missing() {
+    let png = tiny_png();
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(standard_styles_xml());
+    builder.add_entry("word/media/fallback.png", png.clone());
+    builder.add_entry("word/media/broken.svg", b"<svg><unclosed".to_vec());
+    builder.add_doc_rel("rPng", TRANS_IMAGE_REL, "media/fallback.png", false);
+    builder.add_doc_rel("rBrokenSvg", TRANS_IMAGE_REL, "media/broken.svg", false);
+    builder.add_doc_rel(
+        "rExtSvg",
+        TRANS_IMAGE_REL,
+        "https://example.com/external.svg",
+        true,
+    );
+
+    let body = r#"
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Gallery</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="1" name="BrokenSvg" descr="Fallback A"/>
+            <a:graphic>
+              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic>
+                  <pic:blipFill>
+                    <a:blip r:embed="rPng">
+                      <a:extLst>
+                        <a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">
+                          <asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rBrokenSvg"/>
+                        </a:ext>
+                      </a:extLst>
+                    </a:blip>
+                  </pic:blipFill>
+                </pic:pic>
+              </a:graphicData>
+            </a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="2" name="MissingSvg" descr="Fallback B"/>
+            <a:graphic>
+              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic>
+                  <pic:blipFill>
+                    <a:blip r:embed="rPng">
+                      <a:extLst>
+                        <a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">
+                          <asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rMissingSvg"/>
+                        </a:ext>
+                      </a:extLst>
+                    </a:blip>
+                  </pic:blipFill>
+                </pic:pic>
+              </a:graphicData>
+            </a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:docPr id="3" name="ExternalSvg" descr="Fallback C"/>
+            <a:graphic>
+              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic>
+                  <pic:blipFill>
+                    <a:blip r:embed="rPng">
+                      <a:extLst>
+                        <a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">
+                          <asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rExtSvg"/>
+                        </a:ext>
+                      </a:extLst>
+                    </a:blip>
+                  </pic:blipFill>
+                </pic:pic>
+              </a:graphicData>
+            </a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    "#;
+
+    let bytes = builder.build_with_body(body);
+    let work = DocxImporter
+        .import(&bytes)
+        .expect("import docx with svgBlip fallback");
+    assert_eq!(work.tree.len(), 1);
+    let images: Vec<_> = work.tree[0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Image { asset_id, alt, .. } => Some((asset_id, alt.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        images.len(),
+        3,
+        "all three drawings must fall back to the valid PNG raster"
+    );
+    assert_eq!(images[0].1, "Fallback A");
+    assert_eq!(images[1].1, "Fallback B");
+    assert_eq!(images[2].1, "Fallback C");
+    for (asset_id, _) in images {
+        let asset = work.assets.get(asset_id).expect("asset present");
+        assert_eq!(asset.mime, "image/png");
+        assert_eq!(asset.bytes, png);
+    }
+}
+
+#[test]
+fn docx_import_direct_jc_overrides_quire_align_style() {
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(&format!(
+        "{}\n{}",
+        standard_styles_xml(),
+        r#"
+        <w:style w:type="paragraph" w:styleId="QuireAlignCenter">
+          <w:name w:val="Quire Align Center"/>
+          <w:basedOn w:val="Normal"/>
+          <w:pPr><w:jc w:val="center"/></w:pPr>
+        </w:style>
+        "#
+    ));
+    let body = r#"
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Alignments</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="QuireAlignCenter"/></w:pPr>
+      <w:r><w:t>Still centered</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="QuireAlignCenter"/><w:jc w:val="right"/></w:pPr>
+      <w:r><w:t>Overridden right</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="QuireAlignCenter"/><w:jc w:val="both"/></w:pPr>
+      <w:r><w:t>Overridden justified</w:t></w:r>
+    </w:p>
+    "#;
+    let bytes = builder.build_with_body(body);
+    let work = DocxImporter.import(&bytes).expect("import docx");
+    assert_eq!(work.tree.len(), 1);
+    assert_eq!(work.tree[0].blocks.len(), 3);
+    assert_eq!(
+        work.tree[0].blocks[0],
+        Block::Paragraph {
+            content: vec![Inline::Text("Still centered".into())],
+            align: Some(TextAlign::Center),
+        }
+    );
+    assert_eq!(
+        work.tree[0].blocks[1],
+        Block::Paragraph {
+            content: vec![Inline::Text("Overridden right".into())],
+            align: Some(TextAlign::Right),
+        }
+    );
+    assert_eq!(
+        work.tree[0].blocks[2],
+        Block::Paragraph {
+            content: vec![Inline::Text("Overridden justified".into())],
+            align: None,
+        }
+    );
+}
+
+#[test]
+fn docx_deep_tree_quire_heading2_and_3_roundtrip_cleanly() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata};
+
+    // 5 nested containers + leaf chapter forces level 2..=6 headings onto QuireHeading2..6.
+    let leaf = LiteraryNode {
+        id: NodeId(6),
+        kind: NodeKind::Chapter,
+        title: "Deep Chapter".into(),
+        blocks: vec![
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("Deep H2".into())],
+                align: None,
+            },
+            Block::Heading {
+                level: 3,
+                content: vec![Inline::Text("Deep H3".into())],
+                align: None,
+            },
+            Block::Heading {
+                level: 4,
+                content: vec![Inline::Text("Deep H4".into())],
+                align: None,
+            },
+            Block::paragraph(vec![Inline::Text("Deep body text.".into())]),
+        ],
+        children: Vec::new(),
+    };
+    let mut node = leaf;
+    for id in (1u32..=5).rev() {
+        node = LiteraryNode {
+            id: NodeId(id),
+            kind: match id {
+                1 => NodeKind::Book,
+                2 => NodeKind::Volume,
+                _ => NodeKind::Part,
+            },
+            title: format!("Tier {id}"),
+            blocks: Vec::new(),
+            children: vec![node],
+        };
+    }
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Deep Headings Roundtrip".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![node],
+        ..Default::default()
+    };
+
+    let exported = export_docx(
+        &Project::from_work(work),
+        &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+    )
+    .expect("export deep docx");
+    let reimported = DocxImporter
+        .import(&exported.bytes)
+        .expect("reimport deep docx");
+
+    let mut cur = &reimported.tree[0];
+    for _ in 0..5 {
+        assert_eq!(cur.children.len(), 1);
+        cur = &cur.children[0];
+    }
+    assert_eq!(cur.kind, NodeKind::Chapter);
+    assert_eq!(cur.title, "Deep Chapter");
+    assert_eq!(
+        cur.blocks[0],
+        Block::Heading {
+            level: 2,
+            content: vec![Inline::Text("Deep H2".into())],
+            align: None,
+        }
+    );
+    assert_eq!(
+        cur.blocks[1],
+        Block::Heading {
+            level: 3,
+            content: vec![Inline::Text("Deep H3".into())],
+            align: None,
+        }
+    );
+    assert_eq!(
+        cur.blocks[2],
+        Block::Heading {
+            level: 4,
+            content: vec![Inline::Text("Deep H4".into())],
+            align: None,
+        }
+    );
+}

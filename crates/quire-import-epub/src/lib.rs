@@ -18,14 +18,17 @@ use quire_core::importer::zip_io::{
 };
 use quire_core::importer::{ImportContext, ImportError, Importer};
 use quire_core::model::{
-    AssetId, Block, NodeKind, PageDirection, SourceFormat, SourceWritingMode, TextDirection, Work,
-    is_rtl_language, primary_lang_subtag,
+    AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
+    TextDirection, Work, is_rtl_language, primary_lang_subtag,
 };
 
 pub use standalone_html::HtmlImporter;
 
 use css::{OriginAllocator, scan_css_styles};
-use opf::{TocEntry, check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
+use opf::{
+    MAX_CONTAINER_DEPTH, TocContainerNode, TocEntry, check_drm_encryption, fill_container_chain,
+    load_toc, parse_container_opf_path, parse_opf,
+};
 use xhtml::{
     ComplexCssRuleCache, ImageSource, PendingNode, finalize_pending_nodes_with_alignment,
     parse_xhtml_sections, strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
@@ -109,7 +112,7 @@ impl Importer for EpubImporter {
             Err(err) => return Err(err),
         };
 
-        let toc_entries = load_toc(
+        let toc = load_toc(
             &mut archive,
             &zip_index,
             &opf,
@@ -117,8 +120,9 @@ impl Importer for EpubImporter {
             content_budget,
             import_warnings,
         )?;
+        let toc_containers = toc.containers;
         let mut toc_by_file: HashMap<String, Vec<TocEntry>> = HashMap::new();
-        for entry in toc_entries {
+        for entry in toc.entries {
             toc_by_file
                 .entry(entry.file_path.clone())
                 .or_default()
@@ -126,28 +130,44 @@ impl Importer for EpubImporter {
         }
         struct FileTocIndex<'a> {
             frag_splits: HashMap<&'a str, &'a str>,
+            frag_containers: HashMap<&'a str, (Option<usize>, Option<usize>)>,
             has_unfragmented_toc: bool,
             default_title: &'a str,
+            default_container_id: Option<usize>,
+            default_self_container_id: Option<usize>,
         }
         let toc_index_by_file: HashMap<&str, FileTocIndex<'_>> = toc_by_file
             .iter()
             .map(|(path, entries)| {
                 let mut frag_splits: HashMap<&str, &str> = HashMap::new();
+                let mut frag_containers: HashMap<&str, (Option<usize>, Option<usize>)> =
+                    HashMap::new();
                 let mut has_unfragmented_toc = false;
+                let mut unfragmented_entry: Option<&TocEntry> = None;
                 for e in entries {
                     if let Some(f) = e.fragment.as_deref().filter(|f| !f.is_empty()) {
                         frag_splits.insert(f, e.label.as_str());
+                        frag_containers.insert(f, (e.container_id, e.self_container_id));
                     } else {
                         has_unfragmented_toc = true;
+                        if unfragmented_entry.is_none() {
+                            unfragmented_entry = Some(e);
+                        }
                     }
                 }
-                let default_title = entries.first().map_or("", |e| e.label.as_str());
+                let primary = unfragmented_entry.or_else(|| entries.first());
+                let default_title = primary.map_or("", |e| e.label.as_str());
+                let default_container_id = primary.and_then(|e| e.container_id);
+                let default_self_container_id = primary.and_then(|e| e.self_container_id);
                 (
                     path.as_str(),
                     FileTocIndex {
                         frag_splits,
+                        frag_containers,
                         has_unfragmented_toc,
                         default_title,
+                        default_container_id,
+                        default_self_container_id,
                     },
                 )
             })
@@ -190,6 +210,8 @@ impl Importer for EpubImporter {
         let mut total_lang_files = 0usize;
 
         let mut pending_nodes: Vec<PendingNode> = Vec::new();
+        let mut any_quire_chapter_title = false;
+        let mut active_container_id: Option<usize> = None;
 
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
         let mut failed_assets: HashSet<String> = HashSet::new();
@@ -295,6 +317,7 @@ impl Importer for EpubImporter {
                 } else {
                     None
                 },
+                has_unfragmented_toc,
                 allow_leading_continuation,
                 false,
                 &css_styles.align_rules,
@@ -350,6 +373,7 @@ impl Importer for EpubImporter {
                 }
             }
 
+            let sections_len = sections.len();
             for (sec_idx, sec) in sections.into_iter().enumerate() {
                 if sec.blocks.is_empty() && sec.title.is_empty() {
                     continue;
@@ -392,12 +416,56 @@ impl Importer for EpubImporter {
                     content_budget.add_text_bytes(stem.len())?;
                     stem
                 };
-                let kind = if sec.is_lightbox_wrapper {
+                if sec.has_quire_chapter_title {
+                    any_quire_chapter_title = true;
+                }
+                let kind = if sec.has_quire_chapter_title
+                    && let Some(explicit_kind) = sec.explicit_node_kind
+                {
+                    explicit_kind
+                } else if sec.is_lightbox_wrapper {
                     NodeKind::BackMatter
                 } else {
                     classify_node(&item.path, &title, sec_idx == 0 && pending_nodes.is_empty())
                 };
                 seen_titles.insert(title.clone());
+
+                let (container_id, self_container_id) = if use_fragment_splits {
+                    if let Some(&(frag_c, frag_sc)) = sec
+                        .matched_fragment
+                        .as_deref()
+                        .and_then(|frag| file_toc.and_then(|idx| idx.frag_containers.get(frag)))
+                    {
+                        active_container_id = frag_sc.or(frag_c);
+                        (frag_c, frag_sc)
+                    } else if sec_idx == 0
+                        && let Some(idx) = file_toc
+                    {
+                        if idx.has_unfragmented_toc || sections_len == 1 {
+                            let c = idx.default_container_id;
+                            let sc = idx.default_self_container_id;
+                            active_container_id = sc.or(c);
+                            (c, sc)
+                        } else if idx.default_container_id.is_some() {
+                            let c = idx.default_container_id;
+                            active_container_id = c;
+                            (c, None)
+                        } else {
+                            (active_container_id, None)
+                        }
+                    } else {
+                        (active_container_id, None)
+                    }
+                } else if let Some(idx) = file_toc
+                    && sec_idx == 0
+                {
+                    let c = idx.default_container_id;
+                    let sc = idx.default_self_container_id;
+                    active_container_id = sc.or(c);
+                    (c, sc)
+                } else {
+                    (active_container_id, None)
+                };
 
                 content_budget.add_nodes(1)?;
                 pending_nodes.push(PendingNode {
@@ -405,6 +473,9 @@ impl Importer for EpubImporter {
                     title,
                     blocks: sec.blocks,
                     align_origins: sec.align_origins,
+                    has_quire_chapter_title: sec.has_quire_chapter_title,
+                    container_id,
+                    self_container_id,
                 });
             }
         }
@@ -464,6 +535,14 @@ impl Importer for EpubImporter {
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
             || opf_is_rtl
             || is_rtl_language(&eff_lang);
+        let node_containers: Vec<(Option<usize>, Option<usize>)> = pending_nodes
+            .iter()
+            .map(|pn| (pn.container_id, pn.self_container_id))
+            .collect();
+        let has_nav_containers = node_containers
+            .iter()
+            .any(|(c, sc)| c.is_some() || sc.is_some());
+
         let heading_lead_images = finalize_pending_nodes_with_alignment(
             pending_nodes,
             origin_alloc.len(),
@@ -472,14 +551,28 @@ impl Importer for EpubImporter {
         );
 
         // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
-        // (no TOC fragment splits) with multiple `<h2>` (or `<h1>`) chapter headings, split it
-        // cleanly into separate LiteraryNodes so chapters, TOC, Recto starts, and Auto-Split work.
-        split_single_file_heading_chapters(&mut work, &heading_lead_images);
+        // (no TOC fragment splits and no Quire chapter title / nav containers) with multiple
+        // `<h2>` (or `<h1>`) chapter headings, split it cleanly into separate LiteraryNodes.
+        if !any_quire_chapter_title && !has_nav_containers {
+            split_single_file_heading_chapters(&mut work, &heading_lead_images);
+        }
         ImportContentBudget::check_node_total(work.tree.len())?;
 
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
         // to their higher-resolution counterpart inside the lightbox wrapper page.
         upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
+
+        // OD-10 Option A: reconstruct nested container nodes (`Book`/`Volume`/`Part`) declared via
+        // EPUB 3 `<nav>` `<li><span [epub:type="..."]>...</span><ol>` when present.
+        if has_nav_containers {
+            let flat = std::mem::take(&mut work.tree);
+            work.tree = reconstruct_nav_container_tree(
+                flat,
+                node_containers,
+                &toc_containers,
+                content_budget,
+            )?;
+        }
 
         if any_vertical_css {
             work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
@@ -533,6 +626,111 @@ impl Importer for EpubImporter {
 
         Ok(work)
     }
+}
+
+/// Reconstructs nested container nodes (`Book`/`Volume`/`Part`/etc.) from EPUB 3 `<nav>`
+/// `<li><span [epub:type="..."]>Title</span><ol>...</ol></li>` and linked container intros
+/// `<li><a href="..." epub:type="...">Title</a><ol>...</ol></li>` hierarchies (`OD-10` Option A),
+/// billing container nodes against `content_budget` and reassigning sequential pre-order `NodeId`s.
+fn reconstruct_nav_container_tree(
+    flat_nodes: Vec<LiteraryNode>,
+    node_containers: Vec<(Option<usize>, Option<usize>)>,
+    toc_containers: &[TocContainerNode],
+    content_budget: &mut ImportContentBudget,
+) -> Result<Vec<LiteraryNode>, ImportError> {
+    fn close_to_depth(
+        open_stack: &mut Vec<(usize, LiteraryNode)>,
+        root: &mut Vec<LiteraryNode>,
+        target_depth: usize,
+    ) {
+        while open_stack.len() > target_depth {
+            if let Some((_, finished)) = open_stack.pop() {
+                if let Some((_, parent)) = open_stack.last_mut() {
+                    parent.children.push(finished);
+                } else {
+                    root.push(finished);
+                }
+            }
+        }
+    }
+
+    fn assign_preorder_ids(nodes: &mut [LiteraryNode], next_id: &mut u32) {
+        for node in nodes {
+            node.id = NodeId(*next_id);
+            *next_id = next_id.saturating_add(1);
+            assign_preorder_ids(&mut node.children, next_id);
+        }
+    }
+
+    let mut root: Vec<LiteraryNode> = Vec::new();
+    let mut open_stack: Vec<(usize, LiteraryNode)> = Vec::new();
+    let mut chain_buf: Vec<usize> = Vec::with_capacity(MAX_CONTAINER_DEPTH);
+    let mut total_nodes = 0usize;
+
+    for (leaf, (container_id, self_container_id)) in flat_nodes.into_iter().zip(node_containers) {
+        fill_container_chain(toc_containers, container_id, &mut chain_buf);
+        let common_prefix = open_stack
+            .iter()
+            .zip(chain_buf.iter())
+            .take_while(|((open_id, _), cid)| open_id == *cid)
+            .count();
+        close_to_depth(&mut open_stack, &mut root, common_prefix);
+
+        for &cid in &chain_buf[common_prefix..] {
+            if open_stack.len() >= MAX_CONTAINER_DEPTH {
+                break;
+            }
+            let Some(c) = toc_containers.get(cid) else {
+                break;
+            };
+            content_budget.add_nodes(1)?;
+            content_budget.add_text_bytes(c.title.len())?;
+            total_nodes = total_nodes.saturating_add(1);
+            open_stack.push((
+                cid,
+                LiteraryNode {
+                    id: NodeId(0),
+                    kind: c.kind,
+                    title: c.title.clone(),
+                    blocks: Vec::new(),
+                    children: Vec::new(),
+                },
+            ));
+        }
+
+        total_nodes = total_nodes.saturating_add(1);
+        if let Some(scid) = self_container_id
+            && let Some(sc) = toc_containers.get(scid)
+            && open_stack.len() < MAX_CONTAINER_DEPTH
+        {
+            let title = if leaf.title.is_empty() {
+                content_budget.add_text_bytes(sc.title.len())?;
+                sc.title.clone()
+            } else {
+                leaf.title
+            };
+            open_stack.push((
+                scid,
+                LiteraryNode {
+                    id: NodeId(0),
+                    kind: sc.kind,
+                    title,
+                    blocks: leaf.blocks,
+                    children: Vec::new(),
+                },
+            ));
+        } else if let Some((_, parent)) = open_stack.last_mut() {
+            parent.children.push(leaf);
+        } else {
+            root.push(leaf);
+        }
+    }
+    close_to_depth(&mut open_stack, &mut root, 0);
+
+    ImportContentBudget::check_node_total(total_nodes)?;
+    let mut next_id = 1u32;
+    assign_preorder_ids(&mut root, &mut next_id);
+    Ok(root)
 }
 
 #[cfg(test)]

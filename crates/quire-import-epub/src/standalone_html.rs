@@ -87,6 +87,7 @@ impl Importer for HtmlImporter {
             "",
             None,
             false,
+            false,
             true,
             &manifest_css_rules,
             &mut origin_alloc,
@@ -149,6 +150,9 @@ impl Importer for HtmlImporter {
                 title: sec_title,
                 blocks: sec.blocks,
                 align_origins: sec.align_origins,
+                has_quire_chapter_title: sec.has_quire_chapter_title,
+                container_id: None,
+                self_container_id: None,
             });
         }
 

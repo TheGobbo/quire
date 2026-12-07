@@ -8,8 +8,17 @@ use crate::archive::{
     ArchiveError, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
     export_project_archive_with_stores, import_project_archive,
 };
-use crate::diagnostics::{StructuredWarning, SystemFontSkipReason, classify_warning};
+use crate::diagnostics::{
+    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, classify_warning,
+};
 use crate::error::SessionError;
+use crate::export::typst_bundle::{
+    TypstBundleFonts, pack_typst_bundle, prepare_typst_volume, resolve_typst_volume,
+};
+use crate::export::{
+    ExportManuscriptArgs, ExportManuscriptFormat, ManuscriptExportResult, docx::export_docx,
+    epub::export_epub, markdown::export_markdown,
+};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{
@@ -26,7 +35,9 @@ use crate::model::{AssetId, AssetStore, NodeId, Project, ProjectSource};
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
 use crate::typeset::PreviewFormat;
-use crate::typeset::fonts::FontShadowState;
+use crate::typeset::fonts::{
+    FontShadowState, Os2EmbedPolicy, font_file_embed_policy, font_mime_for_name,
+};
 
 use super::{QuireSession, StructureReport, ascii_slug, engine_imposition};
 
@@ -112,6 +123,100 @@ fn unique_archive_font_name(base: &str, existing: &AssetStore) -> String {
         }
     }
     base.to_string()
+}
+
+fn bundled_font_filename(font: &typst::text::Font) -> String {
+    let info = font.info();
+    let fam_slug: String = info
+        .family
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let fam = if fam_slug.is_empty() {
+        "Font".to_string()
+    } else {
+        fam_slug
+    };
+    let weight = info.variant.weight.to_number();
+    let is_italic = matches!(
+        info.variant.style,
+        typst::text::FontStyle::Italic | typst::text::FontStyle::Oblique
+    );
+    let style_suffix = match (weight >= 600, is_italic) {
+        (true, true) => "BoldItalic",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (false, false) => "Regular",
+    };
+    let data = font.data().as_slice();
+    let ext = if data.starts_with(b"ttcf") {
+        "ttc"
+    } else if data.starts_with(b"OTTO") {
+        "otf"
+    } else {
+        "ttf"
+    };
+    format!("{fam}-{style_suffix}.{ext}")
+}
+
+struct ExportFontOptions {
+    embed_system_fonts: bool,
+    system_max_policy: Os2EmbedPolicy,
+    check_user_and_archive_policy: bool,
+    include_bundled_fonts: bool,
+    skip_bundled_default_in_system: bool,
+    initial_projected_bytes: usize,
+    max_total_bytes: usize,
+    for_typst_bundle: bool,
+}
+
+struct SelectedExportFonts {
+    fonts: AssetStore,
+    warnings: Vec<StructuredWarning>,
+    bundled_liberation_serif: bool,
+    skipped_families: Vec<(String, &'static str)>,
+}
+
+fn push_font_skip_warning(
+    for_typst_bundle: bool,
+    family_display: &str,
+    family_lower: &str,
+    kind: u8,
+    warned_skips: &mut HashSet<(String, u8)>,
+    structured_warnings: &mut Vec<StructuredWarning>,
+    skipped_families: &mut Vec<(String, &'static str)>,
+) {
+    if !warned_skips.insert((family_lower.to_string(), kind)) {
+        return;
+    }
+    if for_typst_bundle {
+        let (reason, label) = match kind {
+            0 => (
+                TypstFontSkipReason::LicenseNotEditable,
+                "license does not permit editable embedding",
+            ),
+            1 => (TypstFontSkipReason::TooLarge, "exceeds archive size limit"),
+            _ => (
+                TypstFontSkipReason::SystemFontsExcluded,
+                "system fonts excluded",
+            ),
+        };
+        structured_warnings.push(StructuredWarning::typst_bundle_font_skipped(
+            family_display.to_string(),
+            reason,
+        ));
+        skipped_families.push((family_display.to_string(), label));
+    } else {
+        let reason = if kind == 0 {
+            SystemFontSkipReason::RestrictedLicense
+        } else {
+            SystemFontSkipReason::TooLarge
+        };
+        structured_warnings.push(StructuredWarning::system_font_not_embedded(
+            family_display.to_string(),
+            reason,
+        ));
+    }
 }
 
 impl QuireSession {
@@ -466,6 +571,493 @@ impl QuireSession {
         self.export_project_archive_with_options(true)
     }
 
+    /// Shared tier-shadowing and face-selection engine (`user_fonts > archive_fonts > system_fonts
+    /// > bundled`) used by BOTH `.quire` archive export (`PreviewAndPrint`, user/archive unchecked)
+    /// and Typst source `.zip` export (`Editable`, checking all tiers per `OD-8`).
+    fn select_export_fonts(
+        &self,
+        ref_families: &HashSet<String>,
+        opts: &ExportFontOptions,
+    ) -> SelectedExportFonts {
+        let mut embedded_fonts = AssetStore::default();
+        let mut committed = FontShadowState::default();
+        let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
+        let mut skipped_families: Vec<(String, &'static str)> = Vec::new();
+        let mut warned_skips: HashSet<(String, u8)> = HashSet::new();
+        let mut projected_total = opts.initial_projected_bytes;
+        let mut bundled_liberation_serif = false;
+
+        if ref_families.is_empty() {
+            return SelectedExportFonts {
+                fonts: embedded_fonts,
+                warnings: structured_warnings,
+                bundled_liberation_serif,
+                skipped_families,
+            };
+        }
+
+        // Helper collecting unique matching `(family_lower, family_display)` for an unshadowed UserFontEntry.
+        let entry_uncovered_families =
+            |entry: &super::UserFontEntry, committed: &FontShadowState| -> Vec<(String, String)> {
+                let mut fams = Vec::new();
+                for font in entry.parsed.fonts() {
+                    let info = font.info();
+                    let low = info.family.to_lowercase();
+                    let is_var = info.flags.contains(typst::text::FontFlags::VARIABLE);
+                    if ref_families.contains(&low)
+                        && !committed.is_shadowed(&low, info.variant, is_var)
+                        && !fams.iter().any(|(l, _)| l == &low)
+                    {
+                        fams.push((low, info.family.clone()));
+                    }
+                }
+                fams
+            };
+
+        // Tier 1: user_fonts (single-face before collections inside ONE committed tier,
+        // matching `rebuild_fonts` so same-tier static + variable faces never shadow each
+        // other across the single-face/collection boundary).
+        let mut user_stage = FontShadowState::default();
+        for single_face_pass in [true, false] {
+            for (fname, entry) in &self.user_fonts {
+                if (entry.face_count == 1) != single_face_pass {
+                    continue;
+                }
+                let variants = entry.parsed.face_variants();
+                let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
+                    ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+                });
+                if !has_active_ref
+                    || embedded_fonts
+                        .items
+                        .values()
+                        .any(|existing| existing.bytes == entry.bytes)
+                {
+                    continue;
+                }
+                if opts.check_user_and_archive_policy {
+                    let policy = font_file_embed_policy(&entry.bytes);
+                    if policy > opts.system_max_policy {
+                        for (low, disp) in entry_uncovered_families(entry, &committed) {
+                            push_font_skip_warning(
+                                opts.for_typst_bundle,
+                                &disp,
+                                &low,
+                                0,
+                                &mut warned_skips,
+                                &mut structured_warnings,
+                                &mut skipped_families,
+                            );
+                        }
+                        for (fam_lower, variant, is_var) in variants {
+                            if ref_families.contains(&fam_lower)
+                                && !committed.is_shadowed(&fam_lower, variant, is_var)
+                            {
+                                user_stage.record(fam_lower, variant, is_var);
+                            }
+                        }
+                        continue;
+                    }
+                    let entry_len = entry.bytes.len();
+                    if entry_len > MAX_ARCHIVE_ENTRY_BYTES
+                        || projected_total.saturating_add(entry_len) > opts.max_total_bytes
+                    {
+                        for (low, disp) in entry_uncovered_families(entry, &committed) {
+                            push_font_skip_warning(
+                                opts.for_typst_bundle,
+                                &disp,
+                                &low,
+                                1,
+                                &mut warned_skips,
+                                &mut structured_warnings,
+                                &mut skipped_families,
+                            );
+                        }
+                        for (fam_lower, variant, is_var) in variants {
+                            if ref_families.contains(&fam_lower)
+                                && !committed.is_shadowed(&fam_lower, variant, is_var)
+                            {
+                                user_stage.record(fam_lower, variant, is_var);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                for (fam_lower, variant, is_var) in variants {
+                    if ref_families.contains(&fam_lower)
+                        && !committed.is_shadowed(&fam_lower, variant, is_var)
+                    {
+                        user_stage.record(fam_lower, variant, is_var);
+                    }
+                }
+                projected_total = projected_total.saturating_add(entry.bytes.len());
+                // Escape any literal `~sys*` user filename (`~sys*` -> `~sys~*`) so it stays
+                // in rank 0 on reopen while strictly preserving UTF-8 filename ordering.
+                let base_name = if opts.for_typst_bundle {
+                    fname.clone()
+                } else {
+                    escape_rank_zero_font_name(fname)
+                };
+                let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
+                embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+            }
+        }
+        committed.merge(user_stage);
+
+        // Tier 2: archive_fonts grouped by ascending supplemental rank (skipping entries
+        // completely shadowed by higher tiers). Each surviving rank moves atomically so
+        // same-rank single-face static + collection variable faces stay together, and
+        // stacked supplemental tiers (`~sys-`, `~sys2-`, ...) preserve exact sender order.
+        let mut next_supp_rank: u32 = 1;
+        let archive_ranks: BTreeSet<u32> = self
+            .archive_fonts
+            .keys()
+            .map(|name| supplemental_font_rank(name))
+            .collect();
+        for rank in archive_ranks {
+            let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
+            let mut rank_stage = FontShadowState::default();
+            let mut rank_overlaps_higher = false;
+            for single_face_pass in [true, false] {
+                for (fname, entry) in &self.archive_fonts {
+                    if supplemental_font_rank(fname) != rank
+                        || (entry.face_count == 1) != single_face_pass
+                    {
+                        continue;
+                    }
+                    let variants = entry.parsed.face_variants();
+                    let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
+                        ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+                    });
+                    if !has_active_ref
+                        || embedded_fonts
+                            .items
+                            .values()
+                            .any(|existing| existing.bytes == entry.bytes)
+                        || rank_entries
+                            .iter()
+                            .any(|(_, pending)| pending.bytes == entry.bytes)
+                    {
+                        continue;
+                    }
+                    if opts.check_user_and_archive_policy {
+                        let policy = font_file_embed_policy(&entry.bytes);
+                        if policy > opts.system_max_policy {
+                            for (low, disp) in entry_uncovered_families(entry, &committed) {
+                                push_font_skip_warning(
+                                    opts.for_typst_bundle,
+                                    &disp,
+                                    &low,
+                                    0,
+                                    &mut warned_skips,
+                                    &mut structured_warnings,
+                                    &mut skipped_families,
+                                );
+                            }
+                            for (fam_lower, variant, is_var) in variants {
+                                if ref_families.contains(&fam_lower)
+                                    && !committed.is_shadowed(&fam_lower, variant, is_var)
+                                {
+                                    rank_stage.record(fam_lower, variant, is_var);
+                                }
+                            }
+                            continue;
+                        }
+                        let entry_len = entry.bytes.len();
+                        if entry_len > MAX_ARCHIVE_ENTRY_BYTES
+                            || projected_total.saturating_add(entry_len) > opts.max_total_bytes
+                        {
+                            for (low, disp) in entry_uncovered_families(entry, &committed) {
+                                push_font_skip_warning(
+                                    opts.for_typst_bundle,
+                                    &disp,
+                                    &low,
+                                    1,
+                                    &mut warned_skips,
+                                    &mut structured_warnings,
+                                    &mut skipped_families,
+                                );
+                            }
+                            for (fam_lower, variant, is_var) in variants {
+                                if ref_families.contains(&fam_lower)
+                                    && !committed.is_shadowed(&fam_lower, variant, is_var)
+                                {
+                                    rank_stage.record(fam_lower, variant, is_var);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if variants.iter().any(|(fam, variant, is_var)| {
+                        ref_families.contains(fam) && committed.is_shadowed(fam, *variant, *is_var)
+                    }) {
+                        rank_overlaps_higher = true;
+                    }
+                    for (fam_lower, variant, is_var) in variants {
+                        if ref_families.contains(&fam_lower)
+                            && !committed.is_shadowed(&fam_lower, variant, is_var)
+                        {
+                            rank_stage.record(fam_lower, variant, is_var);
+                        }
+                    }
+                    projected_total = projected_total.saturating_add(entry.bytes.len());
+                    rank_entries.push((fname.as_str(), entry));
+                }
+            }
+            if !rank_entries.is_empty() {
+                let target_rank = if !opts.for_typst_bundle && (rank > 0 || rank_overlaps_higher) {
+                    let assigned = next_supp_rank;
+                    next_supp_rank = next_supp_rank.saturating_add(1);
+                    assigned
+                } else {
+                    0
+                };
+                for (fname, entry) in rank_entries {
+                    let base_name = if target_rank > 0 {
+                        with_supplemental_rank(fname, target_rank)
+                    } else {
+                        fname.to_string()
+                    };
+                    let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
+                    embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
+                }
+            }
+            committed.merge(rank_stage);
+        }
+
+        // Tier 3: OS system fonts (`self.system_fonts.system_fonts()`).
+        let mut system_exact_handled: HashSet<(String, typst::text::FontVariant)> = HashSet::new();
+        let mut system_stage = FontShadowState::default();
+        if opts.embed_system_fonts || opts.for_typst_bundle {
+            let mut selected_system_entries = Vec::new();
+            let mut system_overlaps_higher = false;
+            for entry in self.system_fonts.system_fonts() {
+                let uncovered_matching: Vec<(&str, &str)> = entry
+                    .families_lower
+                    .iter()
+                    .zip(entry.families_display.iter())
+                    .filter(|(low, _)| {
+                        (!opts.skip_bundled_default_in_system
+                            || low.as_str() != BUNDLED_DEFAULT_FONT_LOWER)
+                            && ref_families.contains(*low)
+                            && entry.face_variants.iter().any(|(fam, variant, is_var)| {
+                                fam == *low
+                                    && !committed.is_shadowed(fam, *variant, *is_var)
+                                    && !system_exact_handled.contains(&(fam.clone(), *variant))
+                            })
+                    })
+                    .map(|(low, disp)| (low.as_str(), disp.as_str()))
+                    .collect();
+                if uncovered_matching.is_empty() {
+                    continue;
+                }
+                if !opts.embed_system_fonts {
+                    for (low, disp) in &uncovered_matching {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            disp,
+                            low,
+                            2,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam, variant, is_var) in &entry.face_variants {
+                        if ref_families.contains(fam)
+                            && !committed.is_shadowed(fam, *variant, *is_var)
+                        {
+                            system_exact_handled.insert((fam.clone(), *variant));
+                            system_stage.record(fam.clone(), *variant, *is_var);
+                        }
+                    }
+                    continue;
+                }
+                if embedded_fonts
+                    .items
+                    .values()
+                    .any(|existing| existing.bytes == entry.bytes.as_slice())
+                    || selected_system_entries.iter().any(
+                        |pending: &&crate::typeset::fonts::SystemFontEntry| {
+                            pending.bytes == entry.bytes
+                        },
+                    )
+                {
+                    continue;
+                }
+                if entry.embed_policy > opts.system_max_policy {
+                    for (low, disp) in &uncovered_matching {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            disp,
+                            low,
+                            0,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam, variant, is_var) in &entry.face_variants {
+                        if ref_families.contains(fam)
+                            && !committed.is_shadowed(fam, *variant, *is_var)
+                        {
+                            system_exact_handled.insert((fam.clone(), *variant));
+                            system_stage.record(fam.clone(), *variant, *is_var);
+                        }
+                    }
+                    continue;
+                }
+                let entry_len = entry.bytes.len();
+                if entry_len > MAX_ARCHIVE_ENTRY_BYTES
+                    || projected_total.saturating_add(entry_len) > opts.max_total_bytes
+                {
+                    for (low, disp) in &uncovered_matching {
+                        push_font_skip_warning(
+                            opts.for_typst_bundle,
+                            disp,
+                            low,
+                            1,
+                            &mut warned_skips,
+                            &mut structured_warnings,
+                            &mut skipped_families,
+                        );
+                    }
+                    for (fam, variant, is_var) in &entry.face_variants {
+                        if ref_families.contains(fam)
+                            && !committed.is_shadowed(fam, *variant, *is_var)
+                        {
+                            system_exact_handled.insert((fam.clone(), *variant));
+                            system_stage.record(fam.clone(), *variant, *is_var);
+                        }
+                    }
+                    continue;
+                }
+                if entry
+                    .face_variants
+                    .iter()
+                    .any(|(fam, variant, is_var)| committed.is_shadowed(fam, *variant, *is_var))
+                {
+                    system_overlaps_higher = true;
+                }
+                if uncovered_matching
+                    .iter()
+                    .any(|(low, _)| *low == BUNDLED_DEFAULT_FONT_LOWER)
+                {
+                    bundled_liberation_serif = true;
+                }
+                selected_system_entries.push(entry);
+                projected_total = projected_total.saturating_add(entry_len);
+                for (fam, variant, is_var) in &entry.face_variants {
+                    if ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
+                    {
+                        system_exact_handled.insert((fam.clone(), *variant));
+                        system_stage.record(fam.clone(), *variant, *is_var);
+                    }
+                }
+            }
+
+            // Assign all embedded OS fonts from this export to one atomic tier rank so
+            // same-tier static + variable faces stay together on reopen while still ranking
+            // strictly below any higher tier (`user_fonts` / `archive_fonts`) they overlap.
+            let sys_target_rank = if !opts.for_typst_bundle && system_overlaps_higher {
+                next_supp_rank
+            } else {
+                0
+            };
+            for entry in selected_system_entries {
+                let base_name = if sys_target_rank > 0 {
+                    with_supplemental_rank(&entry.name, sys_target_rank)
+                } else if opts.for_typst_bundle {
+                    entry.name.clone()
+                } else {
+                    escape_rank_zero_font_name(&entry.name)
+                };
+                let fname = unique_archive_font_name(&base_name, &embedded_fonts);
+                embedded_fonts.insert(fname, entry.mime.to_string(), entry.bytes.to_vec());
+            }
+        }
+        committed.merge(system_stage);
+
+        // Tier 4: Bundled runtime fonts loaded via `add_font_bytes` (e.g. `Liberation Serif`)
+        // packaged ONLY for standalone Typst source `.zip` exports (never `.quire` archives).
+        if opts.include_bundled_fonts {
+            let mut handled_bundled_buffers: Vec<&[u8]> = Vec::new();
+            for font in self.system_fonts.fonts() {
+                let info = font.info();
+                let fam_lower = info.family.to_lowercase();
+                let is_var = info.flags.contains(typst::text::FontFlags::VARIABLE);
+                if !ref_families.contains(&fam_lower)
+                    || committed.is_shadowed(&fam_lower, info.variant, is_var)
+                    || system_exact_handled.contains(&(fam_lower.clone(), info.variant))
+                {
+                    continue;
+                }
+                let raw = font.data().as_slice();
+                // Never bypass Tier 3 for OS system fonts already tracked in `system_fonts`.
+                if self
+                    .system_fonts
+                    .system_fonts()
+                    .iter()
+                    .any(|se| se.bytes.as_slice() == raw)
+                {
+                    continue;
+                }
+                if handled_bundled_buffers.contains(&raw)
+                    || embedded_fonts
+                        .items
+                        .values()
+                        .any(|existing| existing.bytes.as_slice() == raw)
+                {
+                    continue;
+                }
+                handled_bundled_buffers.push(raw);
+
+                let policy = font_file_embed_policy(raw);
+                if policy > opts.system_max_policy {
+                    push_font_skip_warning(
+                        opts.for_typst_bundle,
+                        &info.family,
+                        &fam_lower,
+                        0,
+                        &mut warned_skips,
+                        &mut structured_warnings,
+                        &mut skipped_families,
+                    );
+                    continue;
+                }
+                if raw.len() > MAX_ARCHIVE_ENTRY_BYTES
+                    || projected_total.saturating_add(raw.len()) > opts.max_total_bytes
+                {
+                    push_font_skip_warning(
+                        opts.for_typst_bundle,
+                        &info.family,
+                        &fam_lower,
+                        1,
+                        &mut warned_skips,
+                        &mut structured_warnings,
+                        &mut skipped_families,
+                    );
+                    continue;
+                }
+                if fam_lower == BUNDLED_DEFAULT_FONT_LOWER {
+                    bundled_liberation_serif = true;
+                }
+                let base_name = bundled_font_filename(font);
+                let fname = unique_archive_font_name(&base_name, &embedded_fonts);
+                let mime = font_mime_for_name(&fname).to_string();
+                projected_total = projected_total.saturating_add(raw.len());
+                embedded_fonts.insert(fname, mime, raw.to_vec());
+            }
+        }
+
+        SelectedExportFonts {
+            fonts: embedded_fonts,
+            warnings: structured_warnings,
+            bundled_liberation_serif,
+            skipped_families,
+        }
+    }
+
     /// Exports a `.quire` archive with explicit control over whether referenced non-bundled OS
     /// system fonts are embedded (`true` for portable Save/Download, `false` for same-machine
     /// local drafts and checkpoints).
@@ -488,287 +1080,135 @@ impl QuireSession {
                 }
             }
 
+            let manifest_reserve = match &project.source {
+                ProjectSource::Literary(work) => {
+                    ARCHIVE_MANIFEST_RESERVE_BYTES.max(work.total_words().saturating_mul(24))
+                }
+                ProjectSource::PreTypesetPdf(_) => ARCHIVE_MANIFEST_RESERVE_BYTES,
+            };
+            let mut initial_projected_bytes = manifest_reserve;
+            if let Some(pdf_bytes) = project.source_pdf_bytes() {
+                initial_projected_bytes = initial_projected_bytes.saturating_add(pdf_bytes.len());
+            }
+            if let ProjectSource::Literary(work) = &project.source {
+                for asset in work.assets.items.values() {
+                    initial_projected_bytes =
+                        initial_projected_bytes.saturating_add(asset.bytes.len());
+                }
+            }
+            for asset in filtered_custom_assets.items.values() {
+                initial_projected_bytes = initial_projected_bytes.saturating_add(asset.bytes.len());
+            }
+
             let ref_families = project.referenced_font_families();
-            let mut embedded_fonts = AssetStore::default();
-            let mut committed = FontShadowState::default();
-
-            // Tier 1: user_fonts (single-face before collections inside ONE committed tier,
-            // matching `rebuild_fonts` so same-tier static + variable faces never shadow each
-            // other across the single-face/collection boundary).
-            let mut user_stage = FontShadowState::default();
-            for single_face_pass in [true, false] {
-                for (fname, entry) in &self.user_fonts {
-                    if (entry.face_count == 1) != single_face_pass {
-                        continue;
-                    }
-                    let variants = entry.parsed.face_variants();
-                    let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
-                        ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
-                    });
-                    if !has_active_ref
-                        || embedded_fonts
-                            .items
-                            .values()
-                            .any(|existing| existing.bytes == entry.bytes)
-                    {
-                        continue;
-                    }
-                    for (fam_lower, variant, is_var) in variants {
-                        if ref_families.contains(&fam_lower)
-                            && !committed.is_shadowed(&fam_lower, variant, is_var)
-                        {
-                            user_stage.record(fam_lower, variant, is_var);
-                        }
-                    }
-                    // Escape any literal `~sys*` user filename (`~sys*` -> `~sys~*`) so it stays
-                    // in rank 0 on reopen while strictly preserving UTF-8 filename ordering.
-                    let base_name = escape_rank_zero_font_name(fname);
-                    let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                    embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
-                }
-            }
-            committed.merge(user_stage);
-
-            // Tier 2: archive_fonts grouped by ascending supplemental rank (skipping entries
-            // completely shadowed by higher tiers). Each surviving rank moves atomically so
-            // same-rank single-face static + collection variable faces stay together, and
-            // stacked supplemental tiers (`~sys-`, `~sys2-`, ...) preserve exact sender order.
-            let mut next_supp_rank: u32 = 1;
-            let archive_ranks: BTreeSet<u32> = self
-                .archive_fonts
-                .keys()
-                .map(|name| supplemental_font_rank(name))
-                .collect();
-            for rank in archive_ranks {
-                let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
-                let mut rank_stage = FontShadowState::default();
-                let mut rank_overlaps_higher = false;
-                for single_face_pass in [true, false] {
-                    for (fname, entry) in &self.archive_fonts {
-                        if supplemental_font_rank(fname) != rank
-                            || (entry.face_count == 1) != single_face_pass
-                        {
-                            continue;
-                        }
-                        let variants = entry.parsed.face_variants();
-                        let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
-                            ref_families.contains(fam)
-                                && !committed.is_shadowed(fam, *variant, *is_var)
-                        });
-                        if !has_active_ref
-                            || embedded_fonts
-                                .items
-                                .values()
-                                .any(|existing| existing.bytes == entry.bytes)
-                            || rank_entries
-                                .iter()
-                                .any(|(_, pending)| pending.bytes == entry.bytes)
-                        {
-                            continue;
-                        }
-                        if variants.iter().any(|(fam, variant, is_var)| {
-                            ref_families.contains(fam)
-                                && committed.is_shadowed(fam, *variant, *is_var)
-                        }) {
-                            rank_overlaps_higher = true;
-                        }
-                        for (fam_lower, variant, is_var) in variants {
-                            if ref_families.contains(&fam_lower)
-                                && !committed.is_shadowed(&fam_lower, variant, is_var)
-                            {
-                                rank_stage.record(fam_lower, variant, is_var);
-                            }
-                        }
-                        rank_entries.push((fname.as_str(), entry));
-                    }
-                }
-                if !rank_entries.is_empty() {
-                    let target_rank = if rank > 0 || rank_overlaps_higher {
-                        let assigned = next_supp_rank;
-                        next_supp_rank = next_supp_rank.saturating_add(1);
-                        assigned
-                    } else {
-                        0
-                    };
-                    for (fname, entry) in rank_entries {
-                        let base_name = if target_rank > 0 {
-                            with_supplemental_rank(fname, target_rank)
-                        } else {
-                            fname.to_string()
-                        };
-                        let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
-                        embedded_fonts.insert(stored_name, entry.mime.clone(), entry.bytes.clone());
-                    }
-                }
-                committed.merge(rank_stage);
-            }
-
-            let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
-            if embed_system_fonts && !ref_families.is_empty() {
-                // Compute current archive byte footprint so embedding optional native system fonts
-                // never overflows `MAX_ARCHIVE_TOTAL_BYTES` and instead emits a clean warning.
-                let manifest_reserve = match &project.source {
-                    ProjectSource::Literary(work) => {
-                        ARCHIVE_MANIFEST_RESERVE_BYTES.max(work.total_words().saturating_mul(24))
-                    }
-                    ProjectSource::PreTypesetPdf(_) => ARCHIVE_MANIFEST_RESERVE_BYTES,
-                };
-                let mut projected_total = manifest_reserve;
-                if let Some(pdf_bytes) = project.source_pdf_bytes() {
-                    projected_total = projected_total.saturating_add(pdf_bytes.len());
-                }
-                if let ProjectSource::Literary(work) = &project.source {
-                    for asset in work.assets.items.values() {
-                        projected_total = projected_total.saturating_add(asset.bytes.len());
-                    }
-                }
-                for asset in filtered_custom_assets.items.values() {
-                    projected_total = projected_total.saturating_add(asset.bytes.len());
-                }
-                for font in embedded_fonts.items.values() {
-                    projected_total = projected_total.saturating_add(font.bytes.len());
-                }
-
-                // Track exact `(family_lower, FontVariant)` faces already handled (embedded OR
-                // skipped as restricted/too-large) within the system tier so:
-                // - same-tier static Bold + variable Regular do not shadow each other (F-1), and
-                // - a skipped restricted/oversize OS face prevents a lower-priority duplicate OS
-                //   file for that exact face from being embedded silently in its place (F-4).
-                let mut system_exact_handled: HashSet<(String, typst::text::FontVariant)> =
-                    HashSet::new();
-                let mut warned_skips: HashSet<(String, u8)> = HashSet::new();
-                let mut selected_system_entries = Vec::new();
-                let mut system_overlaps_higher = false;
-                for entry in self.system_fonts.system_fonts() {
-                    let uncovered_matching: Vec<(&str, &str)> = entry
-                        .families_lower
-                        .iter()
-                        .zip(entry.families_display.iter())
-                        .filter(|(low, _)| {
-                            low.as_str() != BUNDLED_DEFAULT_FONT_LOWER
-                                && ref_families.contains(*low)
-                                && entry.face_variants.iter().any(|(fam, variant, is_var)| {
-                                    fam == *low
-                                        && !committed.is_shadowed(fam, *variant, *is_var)
-                                        && !system_exact_handled.contains(&(fam.clone(), *variant))
-                                })
-                        })
-                        .map(|(low, disp)| (low.as_str(), disp.as_str()))
-                        .collect();
-                    if uncovered_matching.is_empty() {
-                        continue;
-                    }
-                    if embedded_fonts
-                        .items
-                        .values()
-                        .any(|existing| existing.bytes == entry.bytes.as_slice())
-                        || selected_system_entries.iter().any(
-                            |pending: &&crate::typeset::fonts::SystemFontEntry| {
-                                pending.bytes == entry.bytes
-                            },
-                        )
-                    {
-                        continue;
-                    }
-                    if !entry.embed_permitted {
-                        for (low, disp) in &uncovered_matching {
-                            if warned_skips.insert(((*low).to_string(), 0)) {
-                                structured_warnings.push(
-                                    StructuredWarning::system_font_not_embedded(
-                                        (*disp).to_string(),
-                                        SystemFontSkipReason::RestrictedLicense,
-                                    ),
-                                );
-                            }
-                        }
-                        for (fam, variant, is_var) in &entry.face_variants {
-                            if ref_families.contains(fam)
-                                && !committed.is_shadowed(fam, *variant, *is_var)
-                            {
-                                system_exact_handled.insert((fam.clone(), *variant));
-                            }
-                        }
-                        continue;
-                    }
-                    let entry_len = entry.bytes.len();
-                    if entry_len > MAX_ARCHIVE_ENTRY_BYTES
-                        || projected_total.saturating_add(entry_len) > MAX_ARCHIVE_TOTAL_BYTES
-                    {
-                        for (low, disp) in &uncovered_matching {
-                            if warned_skips.insert(((*low).to_string(), 1)) {
-                                structured_warnings.push(
-                                    StructuredWarning::system_font_not_embedded(
-                                        (*disp).to_string(),
-                                        SystemFontSkipReason::TooLarge,
-                                    ),
-                                );
-                            }
-                        }
-                        for (fam, variant, is_var) in &entry.face_variants {
-                            if ref_families.contains(fam)
-                                && !committed.is_shadowed(fam, *variant, *is_var)
-                            {
-                                system_exact_handled.insert((fam.clone(), *variant));
-                            }
-                        }
-                        continue;
-                    }
-                    if entry
-                        .face_variants
-                        .iter()
-                        .any(|(fam, variant, is_var)| committed.is_shadowed(fam, *variant, *is_var))
-                    {
-                        system_overlaps_higher = true;
-                    }
-                    selected_system_entries.push(entry);
-                    projected_total = projected_total.saturating_add(entry_len);
-                    for (fam, variant, is_var) in &entry.face_variants {
-                        if ref_families.contains(fam)
-                            && !committed.is_shadowed(fam, *variant, *is_var)
-                        {
-                            system_exact_handled.insert((fam.clone(), *variant));
-                        }
-                    }
-                }
-
-                // Assign all embedded OS fonts from this export to one atomic tier rank so
-                // same-tier static + variable faces stay together on reopen while still ranking
-                // strictly below any higher tier (`user_fonts` / `archive_fonts`) they overlap.
-                let sys_target_rank = if system_overlaps_higher {
-                    next_supp_rank
-                } else {
-                    0
-                };
-                for entry in selected_system_entries {
-                    let base_name = if sys_target_rank > 0 {
-                        with_supplemental_rank(&entry.name, sys_target_rank)
-                    } else {
-                        escape_rank_zero_font_name(&entry.name)
-                    };
-                    let fname = unique_archive_font_name(&base_name, &embedded_fonts);
-                    embedded_fonts.insert(fname, entry.mime.to_string(), entry.bytes.to_vec());
-                }
-            }
+            let selected = self.select_export_fonts(
+                &ref_families,
+                &ExportFontOptions {
+                    embed_system_fonts,
+                    system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
+                    check_user_and_archive_policy: false,
+                    include_bundled_fonts: false,
+                    skip_bundled_default_in_system: true,
+                    initial_projected_bytes,
+                    max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+                    for_typst_bundle: false,
+                },
+            );
 
             let bytes = export_project_archive_with_stores(
                 project,
                 &filtered_custom_assets,
-                &embedded_fonts,
+                &selected.fonts,
             )?;
-            let warnings = structured_warnings
+            let warnings = selected
+                .warnings
                 .iter()
                 .map(|w| w.message.clone())
                 .collect();
             Ok(ArchiveExportResult {
                 bytes,
                 warnings,
-                structured_warnings,
+                structured_warnings: selected.warnings,
             })
         })();
         self.record_result("export_project_archive", &sw, res, |r| {
             format!(
                 "exported {} bytes warnings={}",
                 r.bytes.len(),
+                r.warnings.len()
+            )
+        })
+    }
+
+    /// Exports the active literary manuscript as Clean EPUB 3.3, Styled `.docx`, Clean Markdown
+    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip` (`Wave 4E`).
+    /// Rejects pre-typeset PDF projects with [`SessionError::UnsupportedForPdf`].
+    pub fn export_manuscript(
+        &mut self,
+        args: &ExportManuscriptArgs,
+    ) -> Result<ManuscriptExportResult, SessionError> {
+        let sw = Stopwatch::start();
+        let fmt_tag = match args.format {
+            ExportManuscriptFormat::Epub => "epub",
+            ExportManuscriptFormat::Docx => "docx",
+            ExportManuscriptFormat::Markdown => "markdown",
+            ExportManuscriptFormat::TypstBundle => "typst_bundle",
+        };
+        let res = (|| {
+            let project = self.project()?;
+            if project.is_pdf() {
+                return Err(SessionError::UnsupportedForPdf("export_manuscript"));
+            }
+            match args.format {
+                ExportManuscriptFormat::Epub => export_epub(project, args),
+                ExportManuscriptFormat::Docx => export_docx(project, args),
+                ExportManuscriptFormat::Markdown => export_markdown(project, args),
+                ExportManuscriptFormat::TypstBundle => {
+                    let (work, book) = resolve_typst_volume(project, args)?;
+                    let prepared = prepare_typst_volume(project, work, book, &self.fonts)?;
+                    let mut selected = self.select_export_fonts(
+                        &prepared.ref_families,
+                        &ExportFontOptions {
+                            embed_system_fonts: args.include_system_fonts,
+                            system_max_policy: Os2EmbedPolicy::Editable,
+                            check_user_and_archive_policy: true,
+                            include_bundled_fonts: true,
+                            skip_bundled_default_in_system: false,
+                            initial_projected_bytes: prepared.initial_bytes,
+                            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+                            for_typst_bundle: true,
+                        },
+                    );
+                    for family_display in &prepared.ref_families_display {
+                        if !self.fonts.has_family(family_display)
+                            && !selected
+                                .skipped_families
+                                .iter()
+                                .any(|(f, _)| f.eq_ignore_ascii_case(family_display))
+                        {
+                            selected
+                                .skipped_families
+                                .push((family_display.clone(), "not loaded in session"));
+                        }
+                    }
+                    pack_typst_bundle(
+                        prepared,
+                        TypstBundleFonts {
+                            fonts: selected.fonts,
+                            warnings: selected.warnings,
+                            bundled_liberation_serif: selected.bundled_liberation_serif,
+                            skipped_families: selected.skipped_families,
+                        },
+                    )
+                }
+            }
+        })();
+        self.record_result("export_manuscript", &sw, res, |r| {
+            format!(
+                "format={fmt_tag} ext={} bytes={} hidden_omitted={} warnings={}",
+                r.filename_ext,
+                r.bytes.len(),
+                r.hidden_images_omitted,
                 r.warnings.len()
             )
         })

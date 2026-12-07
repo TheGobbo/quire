@@ -147,6 +147,30 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       warnings: [],
       structured_warnings: [],
     })),
+    exportManuscript: vi.fn(async (args) => ({
+      format: args.format,
+      filename_ext:
+        args.format === 'epub'
+          ? 'epub'
+          : args.format === 'docx'
+            ? 'docx'
+            : args.format === 'markdown'
+              ? 'md'
+              : 'zip',
+      mime_type:
+        args.format === 'epub'
+          ? 'application/epub+zip'
+          : args.format === 'docx'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : args.format === 'markdown'
+              ? 'text/markdown; charset=utf-8'
+              : 'application/zip',
+      byte_length: 4,
+      hidden_images_omitted: 0,
+      warnings: [],
+      structured_warnings: [],
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+    })),
     inspectStructure: vi.fn(async () => currentReport),
     readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
     editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),

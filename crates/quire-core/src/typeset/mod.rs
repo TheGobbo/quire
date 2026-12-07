@@ -23,21 +23,25 @@ use crate::model::{
 };
 
 pub use fonts::{
-    ExtractedFontFile, FontRegistry, FontZipExtraction, SystemFontEntry, extract_fonts_from_zip,
-    font_face_embedding_permitted, font_family_names, has_sfnt_fvar_table, is_zip_bytes,
+    ExtractedFontFile, FontRegistry, FontZipExtraction, Os2EmbedPolicy, SystemFontEntry,
+    extract_fonts_from_zip, font_face_embed_policy, font_face_embedding_permitted,
+    font_family_names, font_file_embed_policy, has_sfnt_fvar_table, is_zip_bytes,
 };
 use fonts::{
     QuireWorld, collect_content_warnings, collect_divider_warnings, is_cursive_joining_char,
 };
+pub(crate) use fonts::{collect_cjk_ext_b_chars, resolve_font_list_families};
 pub use markup::{
     EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
     effective_chapter_break_space_mm, generate_typst_source, resolve_end_page_lines_for_work,
     resolve_title_page_lines,
 };
+pub(crate) use markup::{
+    collect_book_needed_assets, generate_typst_source_with_options, prepare_virtual_assets,
+    prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
+};
 use markup::{
-    collect_book_needed_assets, collect_needed_assets, emit_added_page, emit_divider_page,
-    emit_end_page, emit_title_page, generate_typst_source_with_options, prepare_virtual_assets,
-    volume_zero_heading_tracking,
+    collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
 };
 
 /// Named special-page selector accepted by `preview_chapter` (`BP-1`, `BP-5` / Book Pages).
@@ -1078,6 +1082,36 @@ pub fn compile_book_with_options(
         warnings,
         typst_compile_pages,
     })
+}
+
+/// Compiles a standalone Typst source document and its virtual files against an explicit
+/// [`FontRegistry`] (used to verify exported Typst source bundles in complete isolation from host
+/// OS fonts and bundled session fonts).
+pub fn compile_typst_source_with_files(
+    markup: String,
+    fonts: &FontRegistry,
+    virtual_files: HashMap<String, Vec<u8>>,
+) -> Result<(PagedDocument, Vec<String>), TypesetError> {
+    if fonts.face_count() == 0 {
+        return Err(TypesetError::NoFonts);
+    }
+    let library = new_library();
+    let world = QuireWorld::new(&library, markup, fonts, virtual_files);
+    let warned = typst::compile::<PagedDocument>(&world);
+    let warnings = warned
+        .warnings
+        .into_iter()
+        .map(|w| w.message.to_string())
+        .collect();
+    let doc = warned.output.map_err(|errs| {
+        let joined = errs
+            .into_iter()
+            .map(|e| e.message.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        TypesetError::Compile(joined)
+    })?;
+    Ok((doc, warnings))
 }
 
 /// Compiles to a Typst `PagedDocument` and runs frame diagnostics (also usable by tests to inspect

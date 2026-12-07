@@ -8,12 +8,15 @@ import type {
   ChangeOccurrence,
   CombineOptions,
   ErrorCode,
+  ExportManuscriptArgs,
+  ExportManuscriptFormat,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
   ImpositionSpec,
   ImageDiagnostic,
   ImageSpecPatch,
+  ManuscriptExportReport,
   MemoryProfile,
   NodeKind,
   NudgeReport,
@@ -81,6 +84,9 @@ export type {
   EditBounds,
   EndPageLines,
   ErrorCode,
+  ExportManuscriptArgs,
+  ExportManuscriptFormat,
+  ExportScope,
   FlipEdge,
   PageArtworkBounds,
   PageArtworkFit,
@@ -118,6 +124,7 @@ export type {
   MarkLine,
   MarkLineStyle,
   MarkTone,
+  ManuscriptExportReport,
   MemoryProfile,
   NodeId,
   NodeKind,
@@ -184,6 +191,7 @@ export type {
   TypographyDiffSample,
   TypographyPatch,
   TypographyPreviewReport,
+  TypstFontSkipReason,
   UndoReport,
   VolumeEstimate,
   VolumeSettingsView,
@@ -258,6 +266,15 @@ export interface ExportedArchive {
   bytes: Uint8Array;
   warnings: string[];
   structured_warnings: StructuredWarning[];
+}
+
+export type ExportManuscriptInput = Partial<Omit<ExportManuscriptArgs, 'format'>> & {
+  format: ExportManuscriptFormat;
+};
+
+export interface ExportedManuscript extends ManuscriptExportReport {
+  bytes: Uint8Array;
+  filename?: string;
 }
 
 export interface BookshelfEntry {
@@ -523,6 +540,7 @@ export interface QuireClient {
 
   exportProjectArchive(): Promise<Uint8Array>;
   exportProjectArchiveWithReport(): Promise<ExportedArchive>;
+  exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
   registerUserFont(

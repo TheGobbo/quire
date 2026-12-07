@@ -12,6 +12,10 @@ use crate::edit::{
     TypographyCleanReport,
 };
 use crate::error::SessionError;
+pub use crate::export::{
+    ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, ManuscriptExportReport,
+    ManuscriptExportResult,
+};
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
 };
@@ -903,6 +907,7 @@ pub enum CoreCommand {
     ApplyBookAssetBatch(ApplyBookAssetBatchCommand),
     DiscardBookAssetBatch(DiscardBookAssetBatchCommand),
     ExportBookAssetsZip,
+    ExportManuscript(ExportManuscriptArgs),
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
@@ -959,6 +964,15 @@ pub enum CoreOutput {
     BookAssetsZip {
         zip_bytes: Vec<u8>,
         asset_count: usize,
+    },
+    ManuscriptExported {
+        format: ExportManuscriptFormat,
+        bytes: Vec<u8>,
+        filename_ext: String,
+        mime_type: String,
+        hidden_images_omitted: usize,
+        warnings: Vec<String>,
+        structured_warnings: Vec<StructuredWarning>,
     },
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
@@ -1205,6 +1219,18 @@ impl QuireSession {
                 Ok(CoreOutput::BookAssetsZip {
                     zip_bytes,
                     asset_count,
+                })
+            }
+            CoreCommand::ExportManuscript(args) => {
+                let res = self.export_manuscript(&args)?;
+                Ok(CoreOutput::ManuscriptExported {
+                    format: res.format,
+                    bytes: res.bytes,
+                    filename_ext: res.filename_ext,
+                    mime_type: res.mime_type,
+                    hidden_images_omitted: res.hidden_images_omitted,
+                    warnings: res.warnings,
+                    structured_warnings: res.structured_warnings,
                 })
             }
             CoreCommand::SetTypography(args) => {

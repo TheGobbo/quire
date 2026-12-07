@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use quire_core::diagnostics::ImportSplitRule;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
@@ -37,14 +39,16 @@ pub(crate) fn build_tree_from_items(
         )
     });
 
+    let mut explicit_align = ExplicitAlignRegistry::default();
     let mut built = if has_quire_structural {
-        build_quire_style_tree(items, fallback_title)
+        build_quire_style_tree(items, fallback_title, &mut explicit_align)
     } else {
-        build_standard_heading_tree(items, core_title, fallback_title)
+        build_standard_heading_tree(items, core_title, fallback_title, &mut explicit_align)
     };
 
-    // Suppress dominant (> 50%) start-edge paragraph alignment so Quire's justify governs body text.
-    suppress_dominant_start_edge_alignment(&mut built.tree, is_rtl);
+    // Suppress dominant (> 50%) non-explicit start-edge paragraph alignment so Quire's justify
+    // governs body text while preserving explicit `QuireAlign*` author overrides (`OD-5`).
+    suppress_dominant_start_edge_alignment(&mut built.tree, &explicit_align, is_rtl);
 
     // Assign sequential NodeId(1..=N).
     let mut next_id = 1u32;
@@ -55,10 +59,37 @@ pub(crate) fn build_tree_from_items(
     Ok(built)
 }
 
+#[derive(Default)]
+struct ExplicitAlignRegistry {
+    next_temp_id: u32,
+    by_node: HashMap<u32, HashSet<usize>>,
+}
+
+impl ExplicitAlignRegistry {
+    fn register(&mut self, indices: Vec<usize>) -> NodeId {
+        if indices.is_empty() {
+            return NodeId(0);
+        }
+        self.next_temp_id = self.next_temp_id.saturating_add(1);
+        let id = self.next_temp_id;
+        self.by_node.insert(id, indices.into_iter().collect());
+        NodeId(id)
+    }
+
+    fn is_explicit(&self, node_id: NodeId, block_idx: usize) -> bool {
+        node_id.0 != 0
+            && self
+                .by_node
+                .get(&node_id.0)
+                .is_some_and(|set| set.contains(&block_idx))
+    }
+}
+
 /// Groups consecutive `Block::List` items and consecutive `Block::BlockQuote` paragraphs cleanly
 /// while emitting body blocks into `dst`.
 struct BlockAccumulator {
     blocks: Vec<Block>,
+    explicit_align_indices: Vec<usize>,
     active_list: Option<(String, bool, Vec<Vec<quire_core::model::Inline>>)>,
     active_quote: Vec<Block>,
 }
@@ -67,6 +98,7 @@ impl BlockAccumulator {
     fn new() -> Self {
         Self {
             blocks: Vec::new(),
+            explicit_align_indices: Vec::new(),
             active_list: None,
             active_quote: Vec::new(),
         }
@@ -129,6 +161,9 @@ impl BlockAccumulator {
         } else {
             p.align
         };
+        if p.align_explicit {
+            self.explicit_align_indices.push(self.blocks.len());
+        }
         self.blocks.push(Block::Paragraph {
             content: p.inlines,
             align,
@@ -141,15 +176,20 @@ impl BlockAccumulator {
         self.blocks.push(block);
     }
 
-    fn finish(mut self) -> Vec<Block> {
+    fn finish(mut self, reg: &mut ExplicitAlignRegistry) -> (NodeId, Vec<Block>) {
         self.flush_list();
         self.flush_quote();
-        self.blocks
+        let temp_id = reg.register(self.explicit_align_indices);
+        (temp_id, self.blocks)
     }
 }
 
 /// Depth-based stack nesting for `Quire*` local-evidence styles (`RFC §1.1 #2`).
-fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> BuiltTree {
+fn build_quire_style_tree(
+    items: Vec<ParsedItem>,
+    fallback_title: &str,
+    reg: &mut ExplicitAlignRegistry,
+) -> BuiltTree {
     struct OpenContainer {
         depth: u8,
         node: LiteraryNode,
@@ -157,6 +197,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
     struct ActiveLeaf {
         kind: NodeKind,
         title: String,
+        chapter_heading_level: u8,
         acc: BlockAccumulator,
     }
 
@@ -178,14 +219,16 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
 
     let flush_leaf = |active_leaf: &mut Option<ActiveLeaf>,
                       stack: &mut Vec<OpenContainer>,
-                      root_nodes: &mut Vec<LiteraryNode>| {
+                      root_nodes: &mut Vec<LiteraryNode>,
+                      reg: &mut ExplicitAlignRegistry| {
         if let Some(leaf) = active_leaf.take() {
+            let (temp_id, blocks) = leaf.acc.finish(reg);
             attach_node(
                 LiteraryNode {
-                    id: NodeId(0),
+                    id: temp_id,
                     kind: leaf.kind,
                     title: leaf.title,
-                    blocks: leaf.acc.finish(),
+                    blocks,
                     children: Vec::new(),
                 },
                 stack,
@@ -201,14 +244,16 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                                fallback_title: &str,
                                stack: &mut Vec<OpenContainer>,
                                root_nodes: &mut Vec<LiteraryNode>,
-                               chapter_count: &mut usize| {
+                               chapter_count: &mut usize,
+                               reg: &mut ExplicitAlignRegistry| {
         if let Some(parent) = stack.last_mut() {
-            let blocks = std::mem::replace(preamble_acc, BlockAccumulator::new()).finish();
+            let (temp_id, blocks) =
+                std::mem::replace(preamble_acc, BlockAccumulator::new()).finish(reg);
             if !blocks.is_empty() {
                 *chapter_count = chapter_count.saturating_add(1);
                 let intro_title = parent.node.title.clone();
                 parent.node.children.push(LiteraryNode {
-                    id: NodeId(0),
+                    id: temp_id,
                     kind: NodeKind::FrontMatter,
                     title: intro_title,
                     blocks,
@@ -216,7 +261,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                 });
             }
         } else {
-            flush_preamble(preamble_acc, fallback_title, root_nodes, chapter_count);
+            flush_preamble(preamble_acc, fallback_title, root_nodes, chapter_count, reg);
         }
     };
 
@@ -234,13 +279,14 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
             ParsedItem::Paragraph(p) => {
                 match p.quire_style {
                     Some(QuireStyle::Container(kind)) => {
-                        flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes);
+                        flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes, reg);
                         flush_pending_prose(
                             &mut preamble_acc,
                             fallback_title,
                             &mut stack,
                             &mut root_nodes,
                             &mut chapter_count,
+                            reg,
                         );
                         let depth = p.direct_outline_lvl.unwrap_or_else(|| rank_depth(kind));
                         pop_to_depth(depth, &mut stack, &mut root_nodes);
@@ -268,16 +314,19 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                         }
                     }
                     Some(QuireStyle::Leaf(kind)) => {
-                        flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes);
+                        flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes, reg);
                         flush_pending_prose(
                             &mut preamble_acc,
                             fallback_title,
                             &mut stack,
                             &mut root_nodes,
                             &mut chapter_count,
+                            reg,
                         );
                         let depth = p.direct_outline_lvl.unwrap_or_else(|| rank_depth(kind));
                         pop_to_depth(depth, &mut stack, &mut root_nodes);
+                        let chapter_heading_level =
+                            p.direct_outline_lvl.map_or(1, |ol| ol.saturating_add(1));
                         let heading_notes = extract_footnotes(&p.inlines);
                         chapter_count = chapter_count.saturating_add(1);
                         let mut acc = BlockAccumulator::new();
@@ -294,6 +343,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                             } else {
                                 p.plain
                             },
+                            chapter_heading_level,
                             acc,
                         });
                     }
@@ -304,7 +354,13 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                             preamble_acc.push_paragraph(p, Some(lvl));
                         }
                     }
-                    None => {
+                    None
+                    | Some(
+                        QuireStyle::SceneBreak
+                        | QuireStyle::LiteralParagraph
+                        | QuireStyle::LiteralListItem
+                        | QuireStyle::Align(_),
+                    ) => {
                         // Author-added standard Heading1/Heading2 inside an edited Quire DOCX.
                         if let Some(hlvl) = p.heading_level
                             && hlvl <= 2
@@ -317,7 +373,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                             let cur_leaf_depth =
                                 stack.last().map_or(0, |c| c.depth.saturating_add(1));
                             if d <= cur_leaf_depth {
-                                flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes);
+                                flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes, reg);
                                 pop_to_depth(d, &mut stack, &mut root_nodes);
                                 let heading_notes = extract_footnotes(&p.inlines);
                                 let kind = classify_node("", &p.plain, false);
@@ -332,12 +388,16 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
                                 active_leaf = Some(ActiveLeaf {
                                     kind,
                                     title: p.plain,
+                                    chapter_heading_level: hlvl,
                                     acc,
                                 });
                                 continue;
                             }
                         }
-                        let sub = p.heading_level.map(|lvl| lvl.clamp(2, 6));
+                        let sub = p.heading_level.map(|lvl| {
+                            let base = active_leaf.as_ref().map_or(1, |l| l.chapter_heading_level);
+                            (lvl.saturating_sub(base) + 1).clamp(2, 6)
+                        });
                         if let Some(ref mut leaf) = active_leaf {
                             leaf.acc.push_paragraph(p, sub);
                         } else {
@@ -363,13 +423,14 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Built
         }
     }
 
-    flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes);
+    flush_leaf(&mut active_leaf, &mut stack, &mut root_nodes, reg);
     flush_pending_prose(
         &mut preamble_acc,
         fallback_title,
         &mut stack,
         &mut root_nodes,
         &mut chapter_count,
+        reg,
     );
     while let Some(popped) = stack.pop() {
         attach_node(popped.node, &mut stack, &mut root_nodes);
@@ -399,8 +460,9 @@ fn flush_preamble(
     fallback_title: &str,
     root_nodes: &mut Vec<LiteraryNode>,
     chapter_count: &mut usize,
+    reg: &mut ExplicitAlignRegistry,
 ) {
-    let blocks = std::mem::replace(preamble_acc, BlockAccumulator::new()).finish();
+    let (temp_id, blocks) = std::mem::replace(preamble_acc, BlockAccumulator::new()).finish(reg);
     if blocks.is_empty() {
         return;
     }
@@ -412,7 +474,7 @@ fn flush_preamble(
     };
     *chapter_count = chapter_count.saturating_add(1);
     root_nodes.push(LiteraryNode {
-        id: NodeId(0),
+        id: temp_id,
         kind,
         title: fallback_title.to_string(),
         blocks,
@@ -425,6 +487,7 @@ fn build_standard_heading_tree(
     mut items: Vec<ParsedItem>,
     core_title: Option<&str>,
     fallback_title: &str,
+    reg: &mut ExplicitAlignRegistry,
 ) -> BuiltTree {
     // Only consume a leading `Title`-styled paragraph when it populates a missing title or matches
     // `core_title` case-insensitively (never silently discard differing `Title` text, `W4D-12`).
@@ -450,6 +513,7 @@ fn build_standard_heading_tree(
                     inlines: title_notes,
                     plain: String::new(),
                     align: None,
+                    align_explicit: false,
                     quire_style: None,
                     direct_outline_lvl: None,
                     heading_level: None,
@@ -546,7 +610,8 @@ fn build_standard_heading_tree(
 
     // Case A: Two-tier H1 Parts + H2 Chapters (strict prose guard: `h1_with_h2_and_prose == 0`).
     if h1_count >= 2 && h2_count >= 2 && h1_with_h2 >= 2 && h1_with_h2_and_prose == 0 {
-        let (tree, part_count, chapter_count) = split_parts_and_chapters(items, effective_title);
+        let (tree, part_count, chapter_count) =
+            split_parts_and_chapters(items, effective_title, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxPartsAndChapters,
@@ -593,6 +658,7 @@ fn build_standard_heading_tree(
                         inlines: h1_notes,
                         plain: String::new(),
                         align: None,
+                        align_explicit: false,
                         quire_style: None,
                         direct_outline_lvl: None,
                         heading_level: None,
@@ -605,7 +671,7 @@ fn build_standard_heading_tree(
             }
         }
         let title_now = inferred_title.as_deref().unwrap_or(fallback_title);
-        let (tree, chapter_count) = split_flat_level(items, 2, title_now);
+        let (tree, chapter_count) = split_flat_level(items, 2, title_now, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxH2Chapters,
@@ -618,7 +684,7 @@ fn build_standard_heading_tree(
 
     // Case B1: Split on H1 when >= 1 substantive H1 section exists.
     if h1_with_body >= 1 || (h1_count >= 1 && h2_with_body < 2) {
-        let (tree, chapter_count) = split_flat_level(items, 1, effective_title);
+        let (tree, chapter_count) = split_flat_level(items, 1, effective_title, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxH1Chapters,
@@ -631,7 +697,7 @@ fn build_standard_heading_tree(
 
     // Case B2: Split on H2 when >= 2 substantive H2 sections exist.
     if h2_with_body >= 2 {
-        let (tree, chapter_count) = split_flat_level(items, 2, effective_title);
+        let (tree, chapter_count) = split_flat_level(items, 2, effective_title, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxH2Chapters,
@@ -654,9 +720,9 @@ fn build_standard_heading_tree(
             ParsedItem::SceneBreak => acc.push_non_paragraph(Block::SceneBreak),
         }
     }
-    let blocks = acc.finish();
+    let (temp_id, blocks) = acc.finish(reg);
     let tree = vec![LiteraryNode {
-        id: NodeId(0),
+        id: temp_id,
         kind: NodeKind::Chapter,
         title: effective_title.to_string(),
         blocks,
@@ -675,6 +741,7 @@ fn build_standard_heading_tree(
 fn split_parts_and_chapters(
     items: Vec<ParsedItem>,
     fallback_title: &str,
+    reg: &mut ExplicitAlignRegistry,
 ) -> (Vec<LiteraryNode>, usize, usize) {
     let mut root: Vec<LiteraryNode> = Vec::new();
     let mut cur_part: Option<LiteraryNode> = None;
@@ -686,13 +753,15 @@ fn split_parts_and_chapters(
 
     let flush_chapter = |cur_chapter: &mut Option<(NodeKind, String, BlockAccumulator)>,
                          cur_part: &mut Option<LiteraryNode>,
-                         root: &mut Vec<LiteraryNode>| {
+                         root: &mut Vec<LiteraryNode>,
+                         reg: &mut ExplicitAlignRegistry| {
         if let Some((kind, title, acc)) = cur_chapter.take() {
+            let (temp_id, blocks) = acc.finish(reg);
             let node = LiteraryNode {
-                id: NodeId(0),
+                id: temp_id,
                 kind,
                 title,
-                blocks: acc.finish(),
+                blocks,
                 children: Vec::new(),
             };
             if let Some(part) = cur_part.as_mut() {
@@ -707,11 +776,14 @@ fn split_parts_and_chapters(
                       part_direct_acc: &mut BlockAccumulator,
                       root: &mut Vec<LiteraryNode>,
                       part_count: &mut usize,
-                      chapter_count: &mut usize| {
+                      chapter_count: &mut usize,
+                      reg: &mut ExplicitAlignRegistry| {
         if let Some(mut part) = cur_part.take() {
-            let direct = std::mem::replace(part_direct_acc, BlockAccumulator::new()).finish();
+            let (temp_id, direct) =
+                std::mem::replace(part_direct_acc, BlockAccumulator::new()).finish(reg);
             if part.children.is_empty() {
                 // H1 with no H2 children (e.g. trailing Epilogue/Appendix) stays a root leaf.
+                part.id = temp_id;
                 part.kind = classify_node("", &part.title, false);
                 part.blocks = direct;
                 *chapter_count = chapter_count.saturating_add(1);
@@ -722,7 +794,7 @@ fn split_parts_and_chapters(
                     part.children.insert(
                         0,
                         LiteraryNode {
-                            id: NodeId(0),
+                            id: temp_id,
                             kind: NodeKind::FrontMatter,
                             title: intro_title,
                             blocks: direct,
@@ -740,19 +812,21 @@ fn split_parts_and_chapters(
     for item in items {
         match item {
             ParsedItem::Paragraph(p) if p.heading_level == Some(1) && !p.plain.is_empty() => {
-                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root);
+                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
                 flush_part(
                     &mut cur_part,
                     &mut part_direct_acc,
                     &mut root,
                     &mut part_count,
                     &mut chapter_count,
+                    reg,
                 );
                 flush_preamble(
                     &mut preamble_acc,
                     fallback_title,
                     &mut root,
                     &mut chapter_count,
+                    reg,
                 );
                 let heading_notes = extract_footnotes(&p.inlines);
                 cur_part = Some(LiteraryNode {
@@ -770,12 +844,13 @@ fn split_parts_and_chapters(
                 }
             }
             ParsedItem::Paragraph(p) if p.heading_level == Some(2) && !p.plain.is_empty() => {
-                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root);
+                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
                 flush_preamble(
                     &mut preamble_acc,
                     fallback_title,
                     &mut root,
                     &mut chapter_count,
+                    reg,
                 );
                 let heading_notes = extract_footnotes(&p.inlines);
                 chapter_count = chapter_count.saturating_add(1);
@@ -822,19 +897,21 @@ fn split_parts_and_chapters(
         }
     }
 
-    flush_chapter(&mut cur_chapter, &mut cur_part, &mut root);
+    flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
     flush_part(
         &mut cur_part,
         &mut part_direct_acc,
         &mut root,
         &mut part_count,
         &mut chapter_count,
+        reg,
     );
     flush_preamble(
         &mut preamble_acc,
         fallback_title,
         &mut root,
         &mut chapter_count,
+        reg,
     );
 
     (root, part_count, chapter_count)
@@ -844,6 +921,7 @@ fn split_flat_level(
     items: Vec<ParsedItem>,
     chapter_level: u8,
     fallback_title: &str,
+    reg: &mut ExplicitAlignRegistry,
 ) -> (Vec<LiteraryNode>, usize) {
     let mut nodes: Vec<LiteraryNode> = Vec::new();
     let mut cur: Option<(NodeKind, String, BlockAccumulator)> = None;
@@ -851,13 +929,15 @@ fn split_flat_level(
     let mut chapter_count = 0usize;
 
     let flush_cur = |cur: &mut Option<(NodeKind, String, BlockAccumulator)>,
-                     nodes: &mut Vec<LiteraryNode>| {
+                     nodes: &mut Vec<LiteraryNode>,
+                     reg: &mut ExplicitAlignRegistry| {
         if let Some((kind, title, acc)) = cur.take() {
+            let (temp_id, blocks) = acc.finish(reg);
             nodes.push(LiteraryNode {
-                id: NodeId(0),
+                id: temp_id,
                 kind,
                 title,
-                blocks: acc.finish(),
+                blocks,
                 children: Vec::new(),
             });
         }
@@ -868,12 +948,13 @@ fn split_flat_level(
             ParsedItem::Paragraph(p)
                 if p.heading_level == Some(chapter_level) && !p.plain.is_empty() =>
             {
-                flush_cur(&mut cur, &mut nodes);
+                flush_cur(&mut cur, &mut nodes, reg);
                 flush_preamble(
                     &mut preamble_acc,
                     fallback_title,
                     &mut nodes,
                     &mut chapter_count,
+                    reg,
                 );
                 let is_first = nodes.is_empty();
                 let heading_notes = extract_footnotes(&p.inlines);
@@ -914,18 +995,23 @@ fn split_flat_level(
         }
     }
 
-    flush_cur(&mut cur, &mut nodes);
+    flush_cur(&mut cur, &mut nodes, reg);
     flush_preamble(
         &mut preamble_acc,
         fallback_title,
         &mut nodes,
         &mut chapter_count,
+        reg,
     );
 
     (nodes, chapter_count)
 }
 
-fn suppress_dominant_start_edge_alignment(nodes: &mut [LiteraryNode], is_rtl: bool) {
+fn suppress_dominant_start_edge_alignment(
+    nodes: &mut [LiteraryNode],
+    explicit_align: &ExplicitAlignRegistry,
+    is_rtl: bool,
+) {
     let start_edge = if is_rtl {
         TextAlign::Right
     } else {
@@ -935,39 +1021,51 @@ fn suppress_dominant_start_edge_alignment(nodes: &mut [LiteraryNode], is_rtl: bo
     let mut start_para = 0usize;
     fn count_walk(
         nodes: &[LiteraryNode],
+        explicit_align: &ExplicitAlignRegistry,
         start_edge: TextAlign,
         total: &mut usize,
         start: &mut usize,
     ) {
         for n in nodes {
-            for b in &n.blocks {
+            for (idx, b) in n.blocks.iter().enumerate() {
                 if let Block::Paragraph { align, .. } = b {
                     *total = total.saturating_add(1);
-                    if *align == Some(start_edge) {
+                    if *align == Some(start_edge) && !explicit_align.is_explicit(n.id, idx) {
                         *start = start.saturating_add(1);
                     }
                 }
             }
-            count_walk(&n.children, start_edge, total, start);
+            count_walk(&n.children, explicit_align, start_edge, total, start);
         }
     }
-    count_walk(nodes, start_edge, &mut total_para, &mut start_para);
+    count_walk(
+        nodes,
+        explicit_align,
+        start_edge,
+        &mut total_para,
+        &mut start_para,
+    );
     if total_para == 0 || start_para * 2 <= total_para {
         return;
     }
-    fn clear_walk(nodes: &mut [LiteraryNode], start_edge: TextAlign) {
+    fn clear_walk(
+        nodes: &mut [LiteraryNode],
+        explicit_align: &ExplicitAlignRegistry,
+        start_edge: TextAlign,
+    ) {
         for n in nodes {
-            for b in &mut n.blocks {
+            for (idx, b) in n.blocks.iter_mut().enumerate() {
                 if let Block::Paragraph { align, .. } = b
                     && *align == Some(start_edge)
+                    && !explicit_align.is_explicit(n.id, idx)
                 {
                     *align = None;
                 }
             }
-            clear_walk(&mut n.children, start_edge);
+            clear_walk(&mut n.children, explicit_align, start_edge);
         }
     }
-    clear_walk(nodes, start_edge);
+    clear_walk(nodes, explicit_align, start_edge);
 }
 
 fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) -> Result<(), ImportError> {

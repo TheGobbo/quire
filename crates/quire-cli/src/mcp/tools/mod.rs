@@ -42,6 +42,7 @@ impl McpServer {
             "compile_book" => self.tool_compile_book(args, http_ctx),
             "impose_pdf" => self.tool_impose_pdf(args, http_ctx),
             "export_test_print" => self.tool_export_test_print(args, http_ctx),
+            "export_manuscript" => self.tool_export_manuscript(args, http_ctx),
             "generate_calibration_sheet" => self.tool_generate_calibration_sheet(args, http_ctx),
             "set_memory_profile" => self.tool_set_memory_profile(args),
             "set_compile_limit" => self.tool_set_compile_limit(args),

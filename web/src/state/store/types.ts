@@ -13,12 +13,14 @@ import type {
   CombineOptions,
   EditBlockOptions,
   EditBlockResult,
+  ExportManuscriptInput,
   FontRegisterResult,
   ImageDiagnostic,
   ImageSpecPatch,
   ImposedOutput,
   ImpositionPatch,
   LocalAssetListing,
+  ManuscriptExportReport,
   MemoryProfile,
   NodeKind,
   NudgeReport,
@@ -263,6 +265,7 @@ export interface StudioState {
   typographyPending: boolean;
   settingsOpen: boolean;
   bookshelfOpen: boolean;
+  exportManuscriptOpen: boolean;
   assetsOpen: boolean;
   /** Reopens Book Options when the Assets dialog closes. */
   assetsReturnToBookOptions: boolean;
@@ -434,6 +437,7 @@ export interface StudioActions {
   clearInspectorOverrideDrafts: () => void;
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
+  setExportManuscriptOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
@@ -496,6 +500,8 @@ export interface StudioActions {
   importDroppedFiles: (files: FileList | readonly File[]) => Promise<void>;
   loadArchive: (file: File) => Promise<void>;
   exportArchive: () => Promise<void>;
+  /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */
+  exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptExportReport | null>;
   restoreDraft: () => Promise<void>;
   discardDraft: () => Promise<void>;
 

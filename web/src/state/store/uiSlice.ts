@@ -58,6 +58,7 @@ export type UiSliceActions = Pick<
   | 'clearInspectorOverrideDrafts'
   | 'setSettingsOpen'
   | 'setBookshelfOpen'
+  | 'setExportManuscriptOpen'
   | 'setAssetsOpen'
   | 'setImagesModalOpen'
   | 'setBookOptionsOpen'
@@ -420,6 +421,14 @@ export function createUiSlice(
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setBookshelfOpen: (open: boolean) =>
       set((s) => ({ bookshelfOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
+    setExportManuscriptOpen: (open: boolean) =>
+      set((s) => {
+        if (open && (!s.structure || !s.capabilities.can_typeset)) return s;
+        return {
+          exportManuscriptOpen: open,
+          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
+        };
+      }),
     setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
       if (open) {
         set({

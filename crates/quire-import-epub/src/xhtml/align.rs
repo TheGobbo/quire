@@ -900,6 +900,28 @@ pub(super) fn resolve_element_align(
     // Find best stylesheet rule across `.class`, `tag.class`, and complex (multi-class /
     // descendant / child) selectors using standard CSS specificity `(important, classes, tags, order)`.
     let class_attr = attr_value(e, "class");
+
+    // Explicit local-evidence Quire alignment classes represent deliberate author overrides
+    // and bypass stylesheet OriginId tracking so dominant start-edge suppression never strips them.
+    if inline_decl.is_none()
+        && let Some(raw_attr) = class_attr.as_deref()
+    {
+        for tok in raw_attr.split_whitespace() {
+            let explicit = match tok {
+                "quire-align-left" => Some(TextAlign::Left),
+                "quire-align-center" => Some(TextAlign::Center),
+                "quire-align-right" => Some(TextAlign::Right),
+                _ => None,
+            };
+            if let Some(align) = explicit {
+                return AlignEntry::Set(AlignSource {
+                    align,
+                    css_class: None,
+                });
+            }
+        }
+    }
+
     let sheets_buf: [&CssAlignRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
     let sheets: &[&CssAlignRules] = if local_css.is_some() {
         &sheets_buf[..2]

@@ -3308,3 +3308,211 @@ fn custom_asset_headroom_accounts_for_replacement_and_returns_project_archive_fu
     sess.check_custom_asset_headroom(&art_id, 8192)
         .expect("small replacement must pass headroom check");
 }
+
+#[test]
+fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
+    use quire_core::archive::{export_project_archive, import_project_archive};
+
+    let make_intro_work = || {
+        let ch1 = LiteraryNode {
+            id: NodeId(2),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "First chapter prose.".into(),
+            )])],
+            children: Vec::new(),
+        };
+        let ch2 = LiteraryNode {
+            id: NodeId(3),
+            kind: NodeKind::Chapter,
+            title: "Chapter 2".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Second chapter prose.".into(),
+            )])],
+            children: Vec::new(),
+        };
+        let part = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Part,
+            title: "Part I".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Intro epigraph owned directly by Part I.".into(),
+            )])],
+            children: vec![ch1, ch2],
+        };
+        Work {
+            metadata: WorkMetadata {
+                title: "Prose Container Work".into(),
+                ..Default::default()
+            },
+            tree: vec![part],
+            next_node_id: Some(4),
+            ..Default::default()
+        }
+    };
+
+    // 1. Silent-undo regression: Volume [Part(with intro), ch1, ch2] -> exclude ch1 and ch2 ->
+    //    leaves [Part(with intro)] ONLY; ch1 and ch2 STAY excluded across expand/validate/include.
+    {
+        let mut sess = common::make_session(make_intro_work(), false).unwrap();
+        assert_eq!(
+            sess.project().unwrap().volumes[0].node_ids,
+            vec![NodeId(1), NodeId(2), NodeId(3)]
+        );
+        assert!(sess.toggle_node_excluded(NodeId(2)).unwrap());
+        assert!(sess.toggle_node_excluded(NodeId(3)).unwrap());
+
+        let proj = sess.project().unwrap();
+        assert_eq!(proj.volumes[0].node_ids, vec![NodeId(1)]);
+        assert_eq!(
+            proj.work()
+                .unwrap()
+                .expand_node_ids(&proj.volumes[0].node_ids)
+                .unwrap(),
+            vec![NodeId(1)],
+            "prose-bearing container listed alone must NOT re-expand to excluded children"
+        );
+        assert_eq!(proj.included_leaf_ids(), vec![NodeId(1)]);
+        proj.validate().expect("project remains valid");
+
+        // Re-including ch1 restores only ch1; ch2 stays excluded.
+        assert!(!sess.toggle_node_excluded(NodeId(2)).unwrap());
+        assert_eq!(
+            sess.project().unwrap().volumes[0].node_ids,
+            vec![NodeId(1), NodeId(2)]
+        );
+        sess.project().unwrap().validate().unwrap();
+    }
+
+    // 2. Cross-volume save + .quire reload after excluding last child from Vol 1:
+    //    Vol 1 [Part(with intro), ch1], Vol 2 [ch2] -> exclude ch1 -> Vol 1 [Part], Vol 2 [ch2]
+    //    with ZERO overlap, valid Project::validate(), and clean .quire round-trip.
+    {
+        let mut sess = common::make_session(make_intro_work(), false).unwrap();
+        sess.set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Vol 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1), NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Vol 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(3)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .expect("initial split");
+
+        assert!(sess.toggle_node_excluded(NodeId(2)).unwrap());
+        let proj = sess.project().unwrap();
+        assert_eq!(proj.volumes[0].node_ids, vec![NodeId(1)]);
+        assert_eq!(proj.volumes[1].node_ids, vec![NodeId(3)]);
+        proj.validate()
+            .expect("Vol 1 [Part(intro)] and Vol 2 [ch2] must have zero overlap");
+
+        let archive = export_project_archive(proj).expect("export .quire archive");
+        let reloaded = import_project_archive(&archive).expect("reload .quire archive");
+        assert_eq!(reloaded.volumes[0].node_ids, vec![NodeId(1)]);
+        assert_eq!(reloaded.volumes[1].node_ids, vec![NodeId(3)]);
+        reloaded.validate().expect("reloaded project valid");
+    }
+
+    // 3. Explicit split right after Part intro: Vol 1 [Part(with intro)], Vol 2 [ch1, ch2].
+    {
+        let mut sess = common::make_session(make_intro_work(), false).unwrap();
+        let est = sess
+            .set_physical_splits(vec![
+                PhysicalSplitSpec {
+                    title: "Intro Vol".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(1)],
+                    include_toc: None,
+                    toc: None,
+                },
+                PhysicalSplitSpec {
+                    title: "Chapters Vol".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(2), NodeId(3)],
+                    include_toc: None,
+                    toc: None,
+                },
+            ])
+            .expect("splitting immediately after prose-bearing container must succeed");
+        assert_eq!(est.len(), 2);
+        assert_eq!(est[0].node_ids, vec![NodeId(1)]);
+        assert_eq!(est[1].node_ids, vec![NodeId(2), NodeId(3)]);
+        sess.project().unwrap().validate().unwrap();
+    }
+
+    // 4. Pure empty container still expands to all descendant content nodes, while toggling
+    //    exclude on an empty container is rejected and toggling on a prose-bearing container
+    //    excludes/re-includes only its intro prose cleanly.
+    {
+        let mut work = make_intro_work();
+        let part = work.tree.remove(0);
+        work.tree.push(LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Book,
+            title: "Outer Empty Book".into(),
+            blocks: Vec::new(),
+            children: vec![part],
+        });
+        work.next_node_id = Some(11);
+
+        assert_eq!(
+            work.expand_node_ids(&[NodeId(10)]).unwrap(),
+            vec![NodeId(1), NodeId(2), NodeId(3)],
+            "pure empty container must still expand to all descendant content nodes"
+        );
+        assert_eq!(
+            work.expand_node_ids(&[NodeId(1)]).unwrap(),
+            vec![NodeId(1)],
+            "prose-bearing container alone must expand to itself only"
+        );
+
+        let mut sess = common::make_session(work, false).unwrap();
+        sess.set_physical_splits(vec![PhysicalSplitSpec {
+            title: "All".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: vec![NodeId(10)],
+            include_toc: None,
+            toc: None,
+        }])
+        .expect("empty container split expands cleanly");
+        assert_eq!(
+            sess.project().unwrap().volumes[0].node_ids,
+            vec![NodeId(1), NodeId(2), NodeId(3)]
+        );
+
+        let empty_err = sess
+            .toggle_node_excluded(NodeId(10))
+            .expect_err("empty container toggle must be rejected");
+        assert!(empty_err.to_string().contains("empty container"));
+        sess.project().unwrap().validate().unwrap();
+
+        // Toggling exclude on prose-bearing container excludes only its intro prose cleanly.
+        assert!(sess.toggle_node_excluded(NodeId(1)).unwrap());
+        assert_eq!(
+            sess.project().unwrap().volumes[0].node_ids,
+            vec![NodeId(2), NodeId(3)]
+        );
+        sess.project().unwrap().validate().unwrap();
+
+        assert!(!sess.toggle_node_excluded(NodeId(1)).unwrap());
+        assert_eq!(
+            sess.project().unwrap().volumes[0].node_ids,
+            vec![NodeId(1), NodeId(2), NodeId(3)]
+        );
+        sess.project().unwrap().validate().unwrap();
+    }
+}

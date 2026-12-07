@@ -1210,3 +1210,199 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
     files_store.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
+    use super::encode_base64;
+
+    let (tmp, host) = temp_mcp_host("wave4e-export");
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-w4e".into(),
+        files: files.clone(),
+    };
+
+    // Load a clean Markdown manuscript.
+    let md = "# Chapter One\n\nOpening paragraph for exit door verification.\n";
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(md.as_bytes()),
+            "filename": "book.md"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import markdown");
+
+    // 1. Over HTTP, `output_path` is rejected with structured error.
+    let blocked = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":701,"method":"tools/call","params":{"name":"export_manuscript","arguments":{"format":"epub","output_path":"/tmp/out.epub"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(blocked["result"]["isError"], true);
+    assert_eq!(
+        blocked["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+    assert!(
+        blocked["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("disabled over HTTP")
+    );
+
+    // 2. Over HTTP, all 4 formats return `download_url`, `filename`, `mime_type`, and valid bytes.
+    for (fmt, exp_ext, magic) in [
+        ("epub", "epub", b"PK\x03\x04".as_slice()),
+        ("docx", "docx", b"PK\x03\x04".as_slice()),
+        ("markdown", "md", b"---\n".as_slice()),
+        ("typst_bundle", "zip", b"PK\x03\x04".as_slice()),
+    ] {
+        let res = srv
+            .dispatch_tool(
+                "export_manuscript",
+                &json!({ "format": fmt }),
+                Some(&http_ctx),
+            )
+            .unwrap_or_else(|e| panic!("export {fmt} over HTTP failed: {}", e.structured.message));
+        assert_eq!(res["format"], fmt);
+        assert_eq!(res["filename_ext"], exp_ext);
+        let url = res["download_url"].as_str().expect("download_url");
+        let tok = url.rsplit('/').next().unwrap();
+        let entry = files
+            .get_for_session(tok, "quire-w4e")
+            .expect("stored file");
+        let bytes = fs::read(&entry.path).expect("read stored file");
+        assert!(
+            bytes.starts_with(magic),
+            "{fmt} bytes did not start with expected magic"
+        );
+        assert_eq!(res["byte_length"].as_u64().unwrap() as usize, bytes.len());
+    }
+
+    // 3. Over stdio, `output_path` is required and writes bytes directly to disk.
+    let stdio_err = srv
+        .dispatch_tool("export_manuscript", &json!({ "format": "markdown" }), None)
+        .expect_err("stdio without output_path must fail");
+    assert!(
+        stdio_err
+            .structured
+            .message
+            .contains("output_path is required")
+    );
+    let out_md = tmp.join("exported.md");
+    let stdio_ok = srv
+        .dispatch_tool(
+            "export_manuscript",
+            &json!({ "format": "markdown", "output_path": out_md.to_string_lossy() }),
+            None,
+        )
+        .expect("stdio export markdown");
+    assert_eq!(stdio_ok["filename_ext"], "md");
+    assert!(fs::read_to_string(&out_md).unwrap().contains("Chapter One"));
+
+    // 3b. Over stdio, writing a Markdown `.zip` image bundle to a `.md` path fails cleanly with InvalidInput.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let mut img_work = quire_core::model::Work::default();
+    img_work.metadata.title = "Illustrated MD".into();
+    img_work
+        .assets
+        .insert("fig1", "image/png", TINY_PNG.to_vec());
+    let img_ch = quire_core::model::LiteraryNode {
+        id: quire_core::model::NodeId(1),
+        kind: quire_core::model::NodeKind::Chapter,
+        title: "Gallery".into(),
+        blocks: vec![quire_core::model::Block::Image {
+            asset_id: quire_core::model::AssetId("fig1".into()),
+            alt: "Figure 1".into(),
+            caption: None,
+        }],
+        children: Vec::new(),
+    };
+    img_work.tree.push(img_ch);
+    img_work.next_node_id = Some(2);
+    let img_archive = quire_core::archive::export_project_archive(
+        &quire_core::model::Project::from_work(img_work),
+    )
+    .expect("archive with image");
+    srv.session
+        .load_project_archive(&img_archive)
+        .expect("load illustrated project");
+
+    let wrong_md = tmp.join("should_not_exist.md");
+    let ext_err = srv
+        .dispatch_tool(
+            "export_manuscript",
+            &json!({
+                "format": "markdown",
+                "bundle_images": true,
+                "output_path": wrong_md.to_string_lossy()
+            }),
+            None,
+        )
+        .expect_err("writing .zip Markdown bundle to .md output_path must fail");
+    assert_eq!(ext_err.structured.code, "invalid_input");
+    assert!(
+        ext_err.structured.message.contains(".zip")
+            && ext_err.structured.message.contains("bundle_images: false"),
+        "error should explain .zip or bundle_images: false: {}",
+        ext_err.structured.message
+    );
+    assert!(
+        !wrong_md.exists(),
+        "mismatched output_path must not be created on disk"
+    );
+    let right_zip = tmp.join("illustrated.zip");
+    let zip_ok = srv
+        .dispatch_tool(
+            "export_manuscript",
+            &json!({
+                "format": "markdown",
+                "bundle_images": true,
+                "output_path": right_zip.to_string_lossy()
+            }),
+            None,
+        )
+        .expect("writing .zip Markdown bundle to .zip output_path succeeds");
+    assert_eq!(zip_ok["filename_ext"], "zip");
+    assert!(fs::read(&right_zip).unwrap().starts_with(b"PK\x03\x04"));
+
+    // 4. On a PDF project, `export_manuscript` returns `_meta.quire_error.code == "unsupported_for_pdf"`.
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(&pdf_bytes),
+            "filename": "book.pdf"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import pdf");
+    let pdf_err = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":702,"method":"tools/call","params":{"name":"export_manuscript","arguments":{"format":"epub"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(pdf_err["result"]["isError"], true);
+    assert_eq!(
+        pdf_err["result"]["_meta"]["quire_error"]["code"],
+        "unsupported_for_pdf"
+    );
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

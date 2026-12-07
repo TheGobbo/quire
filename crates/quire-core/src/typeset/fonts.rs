@@ -69,9 +69,20 @@ impl FontShadowState {
     }
 }
 
+/// OpenType `OS/2.fsType` embedding permission tier, ordered from most permissive to most
+/// restrictive so `.max()` selects the most restrictive face across `.ttc` collections and
+/// `policy <= max_allowed` checks eligibility cleanly (`OD-8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Os2EmbedPolicy {
+    Installable,
+    Editable,
+    PreviewAndPrint,
+    Restricted,
+}
+
 /// Metadata and shared `Arc`-backed byte buffer for a discovered non-bundled native system font
-/// file, allowing `.quire` project exports to embed referenced system fonts without duplicating
-/// font buffers in RAM while honoring OpenType `OS/2.fsType` embedding permissions.
+/// file, allowing `.quire` archives and Typst source bundles to embed referenced system fonts
+/// without duplicating font buffers in RAM while honoring OpenType `OS/2.fsType` permissions.
 #[derive(Clone)]
 pub struct SystemFontEntry {
     pub name: String,
@@ -80,35 +91,56 @@ pub struct SystemFontEntry {
     pub families_lower: Vec<String>,
     pub families_display: Vec<String>,
     pub(crate) face_variants: Vec<FaceVariantKey>,
-    pub embed_permitted: bool,
+    pub embed_policy: Os2EmbedPolicy,
 }
 
-fn raw_os2_fs_type_permitted(raw_os2: &[u8]) -> bool {
+impl SystemFontEntry {
+    /// Returns `true` when this system font permits embedding in a portable `.quire` archive
+    /// (`Os2EmbedPolicy <= PreviewAndPrint`).
+    pub fn embed_permitted(&self) -> bool {
+        self.embed_policy <= Os2EmbedPolicy::PreviewAndPrint
+    }
+}
+
+pub(crate) fn raw_os2_fs_type_policy(raw_os2: &[u8]) -> Os2EmbedPolicy {
     // OpenType OS/2 starts with `version: u16` (offset 0) and `fsType: u16` (offset 8).
     // Fail closed if the table exists but is too short to read both fields.
     if raw_os2.len() < 10 {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     }
     let version = u16::from_be_bytes([raw_os2[0], raw_os2[1]]);
     let fs_type = u16::from_be_bytes([raw_os2[8], raw_os2[9]]);
     // Bit 9 (0x0200): bitmap-only embedding (no outline embedding allowed).
     if fs_type & 0x0200 != 0 {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     }
     let low = fs_type & 0x000F;
     if version <= 2 {
         // OS/2 v0..v2: most permissive bit wins (Installable=0, Editable=8, Preview&Print=4).
-        low == 0 || (low & 0x000C) != 0
+        if low == 0 {
+            Os2EmbedPolicy::Installable
+        } else if (low & 0x0008) != 0 {
+            Os2EmbedPolicy::Editable
+        } else if (low & 0x0004) != 0 {
+            Os2EmbedPolicy::PreviewAndPrint
+        } else {
+            Os2EmbedPolicy::Restricted
+        }
     } else {
         // OS/2 v3+: bits 0..3 must be mutually exclusive; reject Restricted (2) and invalid combos.
-        matches!(low, 0 | 4 | 8)
+        match low {
+            0x0000 => Os2EmbedPolicy::Installable,
+            0x0008 => Os2EmbedPolicy::Editable,
+            0x0004 => Os2EmbedPolicy::PreviewAndPrint,
+            _ => Os2EmbedPolicy::Restricted,
+        }
     }
 }
 
-fn raw_sfnt_face_embedding_permitted(data: &[u8], face_index: u32) -> bool {
+fn raw_sfnt_face_embed_policy(data: &[u8], face_index: u32) -> Os2EmbedPolicy {
     let dir_offset: usize = if data.starts_with(b"ttcf") {
         let Some(count_bytes) = data.get(8..12) else {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         };
         let num_fonts = u32::from_be_bytes([
             count_bytes[0],
@@ -117,67 +149,69 @@ fn raw_sfnt_face_embedding_permitted(data: &[u8], face_index: u32) -> bool {
             count_bytes[3],
         ]);
         if face_index >= num_fonts {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         }
         let Some(entry_pos) = (face_index as usize)
             .checked_mul(4)
             .and_then(|o| o.checked_add(12))
         else {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         };
         let Some(off_bytes) = entry_pos
             .checked_add(4)
             .and_then(|end| data.get(entry_pos..end))
         else {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         };
         u32::from_be_bytes([off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3]]) as usize
     } else if face_index == 0 {
         0
     } else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
 
     let Some(header) = dir_offset
         .checked_add(12)
         .and_then(|end| data.get(dir_offset..end))
     else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
     let num_tables = u16::from_be_bytes([header[4], header[5]]) as usize;
     let Some(records_start) = dir_offset.checked_add(12) else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
     let Some(records_end) = num_tables
         .checked_mul(16)
         .and_then(|n| records_start.checked_add(n))
     else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
     let Some(records) = data.get(records_start..records_end) else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
     // Linear-scan all records so unsorted directories, out-of-bounds offsets, and overflowing
     // `offset + length` records still fail closed when an `OS/2` tag is listed.
+    let mut worst = Os2EmbedPolicy::Installable;
     for rec in records.as_chunks::<16>().0 {
         if &rec[0..4] == b"OS/2" {
             let off = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
             let len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]) as usize;
             let Some(raw_os2) = off.checked_add(len).and_then(|end| data.get(off..end)) else {
-                return false;
+                return Os2EmbedPolicy::Restricted;
             };
-            if !raw_os2_fs_type_permitted(raw_os2) {
-                return false;
-            }
+            worst = worst.max(raw_os2_fs_type_policy(raw_os2));
         }
     }
-    true
+    worst
 }
 
-fn all_font_file_faces_embedding_permitted(data: &[u8]) -> bool {
+/// Evaluates the most restrictive OpenType `OS/2.fsType` embedding policy across EVERY face in a
+/// font file (`.ttf`, `.otf`, or `.ttc`). Fails closed to [`Os2EmbedPolicy::Restricted`] on
+/// truncated headers, unreadable `OS/2` tables, bit `0x0200` (bitmap-only), or unparsable faces.
+pub fn font_file_embed_policy(data: &[u8]) -> Os2EmbedPolicy {
     if data.starts_with(b"ttcf") {
         let Some(count_bytes) = data.get(8..12) else {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         };
         let num_fonts = u32::from_be_bytes([
             count_bytes[0],
@@ -189,39 +223,74 @@ fn all_font_file_faces_embedding_permitted(data: &[u8]) -> bool {
             .checked_mul(4)
             .and_then(|n| n.checked_add(12))
         else {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         };
         if num_fonts == 0 || table_end > data.len() {
-            return false;
+            return Os2EmbedPolicy::Restricted;
         }
-        (0..num_fonts).all(|idx| raw_sfnt_face_embedding_permitted(data, idx))
+        let mut worst = Os2EmbedPolicy::Installable;
+        for idx in 0..num_fonts {
+            let raw = raw_sfnt_face_embed_policy(data, idx);
+            let parsed = match ttf_parser::Face::parse(data, idx) {
+                Ok(face) => {
+                    if face
+                        .tables()
+                        .os2
+                        .is_some_and(|os2| !os2.is_outline_embedding_allowed())
+                    {
+                        Os2EmbedPolicy::Restricted
+                    } else {
+                        Os2EmbedPolicy::Installable
+                    }
+                }
+                Err(_) => Os2EmbedPolicy::Restricted,
+            };
+            worst = worst.max(raw).max(parsed);
+        }
+        worst
     } else {
-        raw_sfnt_face_embedding_permitted(data, 0)
+        let raw = raw_sfnt_face_embed_policy(data, 0);
+        let parsed = match ttf_parser::Face::parse(data, 0) {
+            Ok(face) => {
+                if face
+                    .tables()
+                    .os2
+                    .is_some_and(|os2| !os2.is_outline_embedding_allowed())
+                {
+                    Os2EmbedPolicy::Restricted
+                } else {
+                    Os2EmbedPolicy::Installable
+                }
+            }
+            Err(_) => Os2EmbedPolicy::Restricted,
+        };
+        raw.max(parsed)
     }
 }
 
-/// Returns `true` when an OpenType face permits embedding in a portable `.quire` archive per
-/// `OS/2.fsType` (Installable, Preview & Print, or Editable, with outline embedding allowed;
-/// fonts without an `OS/2` table declare no restriction, while any listed `OS/2` record that is
-/// truncated, out of bounds, unsorted, or unreadable fails closed).
-pub fn font_face_embedding_permitted(font: &Font) -> bool {
+/// Evaluates the OpenType `OS/2.fsType` embedding policy for a single loaded [`Font`] face.
+pub fn font_face_embed_policy(font: &Font) -> Os2EmbedPolicy {
     let data = font.data().as_slice();
     let index = font.index();
     let Ok(face) = ttf_parser::Face::parse(data, index) else {
-        return false;
+        return Os2EmbedPolicy::Restricted;
     };
-    if let Some(os2) = face.tables().os2 {
-        let perm_ok = matches!(
-            os2.permissions(),
-            Some(
-                ttf_parser::Permissions::Installable
-                    | ttf_parser::Permissions::PreviewAndPrint
-                    | ttf_parser::Permissions::Editable
-            )
-        );
-        return perm_ok && os2.is_outline_embedding_allowed();
+    if face
+        .tables()
+        .os2
+        .is_some_and(|os2| !os2.is_outline_embedding_allowed())
+    {
+        return Os2EmbedPolicy::Restricted;
     }
-    raw_sfnt_face_embedding_permitted(data, index)
+    raw_sfnt_face_embed_policy(data, index)
+}
+
+/// Returns `true` when an OpenType face permits embedding in a portable `.quire` archive per
+/// `OS/2.fsType` (`<= PreviewAndPrint`, with outline embedding allowed; fonts without an `OS/2`
+/// table declare no restriction, while any listed `OS/2` record that is truncated, out of bounds,
+/// unsorted, or unreadable fails closed).
+pub fn font_face_embedding_permitted(font: &Font) -> bool {
+    font_face_embed_policy(font) <= Os2EmbedPolicy::PreviewAndPrint
 }
 
 pub(crate) fn font_mime_for_name(name: &str) -> &'static str {
@@ -277,7 +346,7 @@ impl FontRegistry {
         let mut face_variants = Vec::new();
         // Check EVERY face in the file (including collection entries Typst could not parse) so
         // an unparsable or restricted face in a `.ttc` can never be embedded as part of the file.
-        let mut embed_permitted = all_font_file_faces_embedding_permitted(data.as_slice());
+        let mut embed_policy = font_file_embed_policy(data.as_slice());
         for font in Font::iter(data.clone()) {
             let info = font.info().clone();
             let fam_lower = info.family.to_lowercase();
@@ -290,9 +359,7 @@ impl FontRegistry {
                 families_lower.push(fam_lower);
                 families_display.push(info.family.clone());
             }
-            if embed_permitted && !font_face_embedding_permitted(&font) {
-                embed_permitted = false;
-            }
+            embed_policy = embed_policy.max(font_face_embed_policy(&font));
             self.book.push(info);
             self.fonts.push(font);
             added += 1;
@@ -306,7 +373,7 @@ impl FontRegistry {
                 families_lower,
                 families_display,
                 face_variants,
-                embed_permitted,
+                embed_policy,
             });
         }
         added
@@ -314,6 +381,10 @@ impl FontRegistry {
 
     pub fn system_fonts(&self) -> &[SystemFontEntry] {
         &self.system_fonts
+    }
+
+    pub(crate) fn fonts(&self) -> &[Font] {
+        &self.fonts
     }
 
     pub(crate) fn face_variants(&self) -> Vec<FaceVariantKey> {
@@ -563,7 +634,7 @@ fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
     }
 }
 
-pub(super) fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
+pub(crate) fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
     let mut out = Vec::new();
     for n in nodes {
         collect_cjk_ext_b_from_str(&n.title, &mut out);
@@ -595,7 +666,12 @@ impl<'a> QuireWorld<'a> {
         let source = Source::new(main, markup);
         let mut files = HashMap::with_capacity(virtual_files.len());
         for (path, bytes) in virtual_files {
-            files.insert(project_file_id(&path), Bytes::new(bytes));
+            let normalized = if path.starts_with('/') {
+                path
+            } else {
+                format!("/{path}")
+            };
+            files.insert(project_file_id(&normalized), Bytes::new(bytes));
         }
         Self {
             library,
@@ -1367,12 +1443,12 @@ pub(super) fn build_heading_font_list_expr(
     )
 }
 
-fn build_font_list_expr_with_primaries(
+pub(crate) fn resolve_font_list_families(
     primaries: &[&str],
     effective_lang: Option<&str>,
     fonts: Option<&FontRegistry>,
     ext_b_chars: &[char],
-) -> String {
+) -> Vec<String> {
     let mut families: Vec<String> = Vec::new();
     for raw in primaries {
         let trimmed = raw.trim();
@@ -1550,6 +1626,17 @@ fn build_font_list_expr_with_primaries(
 
         push_if_loaded(&mut families, "DejaVu Serif");
     }
+
+    families
+}
+
+fn build_font_list_expr_with_primaries(
+    primaries: &[&str],
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+) -> String {
+    let families = resolve_font_list_families(primaries, effective_lang, fonts, ext_b_chars);
 
     if families.len() <= 1 {
         let sole = families

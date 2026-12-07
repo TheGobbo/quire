@@ -116,6 +116,7 @@ pub(crate) struct ParsedParagraph {
     pub(crate) inlines: Vec<Inline>,
     pub(crate) plain: String,
     pub(crate) align: Option<TextAlign>,
+    pub(crate) align_explicit: bool,
     pub(crate) quire_style: Option<QuireStyle>,
     pub(crate) direct_outline_lvl: Option<u8>,
     pub(crate) heading_level: Option<u8>,
@@ -313,38 +314,52 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         alt: String,
         is_floating: bool,
     ) -> Result<Option<Block>, ImportError> {
+        self.resolve_image_rel_with_warnings(rel_id, alt, is_floating, true)
+    }
+
+    fn resolve_image_rel_with_warnings(
+        &mut self,
+        rel_id: &str,
+        alt: String,
+        is_floating: bool,
+        emit_warnings: bool,
+    ) -> Result<Option<Block>, ImportError> {
         let Some(rel) = self.rels.by_id.get(rel_id) else {
             return Ok(None);
         };
         let target_path = match &rel.target {
             RelTarget::External(url) => {
-                let path_s = short_path(self.part_path).into_owned();
-                let url_s = short_path(url).into_owned();
-                self.warnings.push_structured_with(|| {
-                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
-                });
+                if emit_warnings {
+                    let path_s = short_path(self.part_path).into_owned();
+                    let url_s = short_path(url).into_owned();
+                    self.warnings.push_structured_with(|| {
+                        StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                    });
+                }
                 return Ok(None);
             }
             RelTarget::Internal(raw) => match self.rels.resolve_internal_target(raw) {
                 Ok(path) => path,
                 Err(_) => {
-                    let path_s = short_path(self.part_path).into_owned();
-                    let clean_raw: String =
-                        raw.chars().filter(|c| !c.is_control()).take(160).collect();
-                    let raw_s = if clean_raw.is_empty() {
-                        rel_id.to_string()
-                    } else {
-                        short_path(&clean_raw).into_owned()
-                    };
-                    let low = raw_s.to_ascii_lowercase();
-                    if low.starts_with("http://") || low.starts_with("https://") {
-                        self.warnings.push_structured_with(|| {
-                            StructuredWarning::import_remote_image_omitted(path_s, raw_s)
-                        });
-                    } else {
-                        self.warnings.push_structured_with(|| {
-                            StructuredWarning::import_missing_image(path_s, raw_s, false)
-                        });
+                    if emit_warnings {
+                        let path_s = short_path(self.part_path).into_owned();
+                        let clean_raw: String =
+                            raw.chars().filter(|c| !c.is_control()).take(160).collect();
+                        let raw_s = if clean_raw.is_empty() {
+                            rel_id.to_string()
+                        } else {
+                            short_path(&clean_raw).into_owned()
+                        };
+                        let low = raw_s.to_ascii_lowercase();
+                        if low.starts_with("http://") || low.starts_with("https://") {
+                            self.warnings.push_structured_with(|| {
+                                StructuredWarning::import_remote_image_omitted(path_s, raw_s)
+                            });
+                        } else {
+                            self.warnings.push_structured_with(|| {
+                                StructuredWarning::import_missing_image(path_s, raw_s, false)
+                            });
+                        }
                     }
                     return Ok(None);
                 }
@@ -365,9 +380,11 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
                     }))
                 }
                 CachedMedia::Unsupported(fmt) => {
-                    self.stats.unsupported_media_formats.insert(fmt.clone());
-                    self.stats.unsupported_media_count =
-                        self.stats.unsupported_media_count.saturating_add(1);
+                    if emit_warnings {
+                        self.stats.unsupported_media_formats.insert(fmt.clone());
+                        self.stats.unsupported_media_count =
+                            self.stats.unsupported_media_count.saturating_add(1);
+                    }
                     Ok(None)
                 }
                 CachedMedia::Missing => Ok(None),
@@ -377,11 +394,13 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         if self.zip_index.resolve(&target_path).is_none() {
             self.media_cache
                 .insert(target_path.clone(), CachedMedia::Missing);
-            let path_s = short_path(self.part_path).into_owned();
-            let img_s = short_path(&target_path).into_owned();
-            self.warnings.push_structured_with(|| {
-                StructuredWarning::import_missing_image(path_s, img_s, false)
-            });
+            if emit_warnings {
+                let path_s = short_path(self.part_path).into_owned();
+                let img_s = short_path(&target_path).into_owned();
+                self.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(path_s, img_s, false)
+                });
+            }
             return Ok(None);
         }
 
@@ -396,9 +415,11 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         if raw.len() > MAX_IMAGE_ASSET_BYTES {
             let fmt =
                 unsupported_format_label(&target_path, self.content_types.mime_for(&target_path));
-            self.stats.unsupported_media_formats.insert(fmt.clone());
-            self.stats.unsupported_media_count =
-                self.stats.unsupported_media_count.saturating_add(1);
+            if emit_warnings {
+                self.stats.unsupported_media_formats.insert(fmt.clone());
+                self.stats.unsupported_media_count =
+                    self.stats.unsupported_media_count.saturating_add(1);
+            }
             self.media_cache
                 .insert(target_path, CachedMedia::Unsupported(fmt));
             return Ok(None);
@@ -431,8 +452,11 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         }
 
         let fmt = unsupported_format_label(&target_path, Some(hint));
-        self.stats.unsupported_media_formats.insert(fmt.clone());
-        self.stats.unsupported_media_count = self.stats.unsupported_media_count.saturating_add(1);
+        if emit_warnings {
+            self.stats.unsupported_media_formats.insert(fmt.clone());
+            self.stats.unsupported_media_count =
+                self.stats.unsupported_media_count.saturating_add(1);
+        }
         self.media_cache
             .insert(target_path, CachedMedia::Unsupported(fmt));
         Ok(None)
@@ -609,6 +633,7 @@ fn flush_pending_drop_cap<R: Read + std::io::Seek>(
                 inlines: cleaned,
                 plain,
                 align: None,
+                align_explicit: false,
                 quire_style: None,
                 direct_outline_lvl: None,
                 heading_level: None,
@@ -728,8 +753,13 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     }
 
     let is_bidi = eff_p_pr.bidi.unwrap_or(false);
-    let align = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
     let quire_style = resolved.quire_style;
+    if matches!(quire_style, Some(QuireStyle::SceneBreak)) && raw.images.is_empty() {
+        flush_pending_drop_cap(ctx, items);
+        ctx.content_budget.add_blocks(1)?;
+        items.push(ParsedItem::SceneBreak);
+        return Ok(());
+    }
     let direct_outline_lvl = raw.direct_p_pr.outline_lvl.filter(|&v| v <= 8);
 
     // Non-Quire heading level (`1..=9`): effective `outlineLvl` (`0..=8`) takes precedence;
@@ -741,6 +771,46 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     } else {
         resolved.heading_name_level
     };
+    let is_structural_heading = heading_level.is_some()
+        || matches!(
+            quire_style,
+            Some(QuireStyle::Container(_) | QuireStyle::Leaf(_) | QuireStyle::Subheading(_))
+        );
+
+    let start_edge = if is_bidi {
+        TextAlign::Right
+    } else {
+        TextAlign::Left
+    };
+    let (align, align_explicit) = match quire_style {
+        Some(QuireStyle::Align(a)) => {
+            // Direct `<w:jc>` overrides `QuireAlign*` style alignment so user edits in Word stick (`W4E-21`).
+            if let Some(direct_jc) = raw.direct_p_pr.jc {
+                let over = direct_jc.to_text_align(is_bidi);
+                (over, over.is_some())
+            } else {
+                (Some(a), true)
+            }
+        }
+        Some(QuireStyle::LiteralParagraph) => {
+            let a = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
+            (a, a.is_some())
+        }
+        _ => {
+            let a = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
+            // Style-level start-edge resets on headings/quotes (e.g. `Heading1` / `Quote` overriding
+            // justified `Normal`) are default alignment, not explicit author overrides (`W4E-07`).
+            let cleaned = if raw.direct_p_pr.jc.is_none()
+                && (is_structural_heading || resolved.is_quote)
+                && a == Some(start_edge)
+            {
+                None
+            } else {
+                a
+            };
+            (cleaned, false)
+        }
+    };
 
     let mut inlines = trim_inlines(merge_inlines(raw.inlines));
     let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
@@ -751,11 +821,6 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         .as_deref()
         .filter(|id| !id.is_empty() && *id != "0");
     let ilvl = eff_p_pr.ilvl.unwrap_or(0);
-    let is_structural_heading = heading_level.is_some()
-        || matches!(
-            quire_style,
-            Some(QuireStyle::Container(_) | QuireStyle::Leaf(_) | QuireStyle::Subheading(_))
-        );
 
     if is_structural_heading
         && let Some(num_id) = active_num_id
@@ -852,6 +917,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         && !resolved.is_title
         && !resolved.is_subtitle
         && !resolved.is_caption
+        && !matches!(quire_style, Some(QuireStyle::LiteralParagraph))
         && raw.images.is_empty()
         && !inlines_have_footnotes(&inlines)
         && is_text_scene_break(&plain)
@@ -875,7 +941,9 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         if ilvl > 0 {
             ctx.stats.nested_lists_flattened = ctx.stats.nested_lists_flattened.saturating_add(1);
         }
-        strip_leading_list_bullet(&mut inlines);
+        if !matches!(quire_style, Some(QuireStyle::LiteralListItem)) {
+            strip_leading_list_bullet(&mut inlines);
+        }
         plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
         let ordered = ctx.numbering.is_ordered(&num_id, ilvl);
         Some((num_id, ilvl, ordered))
@@ -896,6 +964,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         inlines,
         plain,
         align,
+        align_explicit,
         quire_style,
         direct_outline_lvl,
         heading_level,
@@ -971,9 +1040,37 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                     }
                     b"r" => {
                         let base_r_pr = cached_para_r_pr.get_or_insert_with(|| {
-                            match styles.resolve_paragraph(out.style_id.as_deref()) {
-                                Cow::Borrowed(r) => Cow::Borrowed(&r.p_pr.r_pr),
-                                Cow::Owned(r) => Cow::Owned(r.p_pr.r_pr),
+                            let r = styles.resolve_paragraph(out.style_id.as_deref());
+                            let is_heading_style = r.heading_name_level.is_some()
+                                || r.p_pr.outline_lvl.is_some_and(|v| v <= 8)
+                                || matches!(
+                                    r.quire_style,
+                                    Some(
+                                        QuireStyle::Container(_)
+                                            | QuireStyle::Leaf(_)
+                                            | QuireStyle::Subheading(_)
+                                    )
+                                );
+                            if is_heading_style
+                                && (r.p_pr.r_pr.bold.is_some()
+                                    || r.p_pr.r_pr.bold_cs.is_some()
+                                    || r.p_pr.r_pr.italic.is_some()
+                                    || r.p_pr.r_pr.italic_cs.is_some())
+                            {
+                                // Heading paragraph styles visually style the whole heading (e.g. bold
+                                // Heading 2 or italic Heading 6); only run/character-level formatting
+                                // inside the heading is semantic inline Strong/Emphasis.
+                                let mut stripped = r.p_pr.r_pr.clone();
+                                stripped.bold = None;
+                                stripped.bold_cs = None;
+                                stripped.italic = None;
+                                stripped.italic_cs = None;
+                                Cow::Owned(stripped)
+                            } else {
+                                match r {
+                                    Cow::Borrowed(r) => Cow::Borrowed(&r.p_pr.r_pr),
+                                    Cow::Owned(r) => Cow::Owned(r.p_pr.r_pr),
+                                }
                             }
                         });
                         parse_run(
@@ -1633,6 +1730,7 @@ fn parse_drawing<R: Read + std::io::Seek>(
     let mut has_textbox = false;
     let mut has_shape_or_chart = false;
     let mut found_blip_rel: Option<(String, bool)> = None; // (rId, is_link)
+    let mut found_svg_blip_rel: Option<(String, bool)> = None; // (rId, is_link)
 
     loop {
         match reader.read_event() {
@@ -1652,6 +1750,7 @@ fn parse_drawing<R: Read + std::io::Seek>(
                     &mut has_textbox,
                     &mut has_shape_or_chart,
                     &mut found_blip_rel,
+                    &mut found_svg_blip_rel,
                 )?;
                 if local_name(e.name().into_inner()) == b"txbxContent" {
                     // Drop text box contents cleanly per OD-3.
@@ -1673,6 +1772,7 @@ fn parse_drawing<R: Read + std::io::Seek>(
                     &mut has_textbox,
                     &mut has_shape_or_chart,
                     &mut found_blip_rel,
+                    &mut found_svg_blip_rel,
                 )?;
             }
             Ok(Event::End(_)) => {
@@ -1696,27 +1796,61 @@ fn parse_drawing<R: Read + std::io::Seek>(
         ctx.stats.text_boxes_dropped = ctx.stats.text_boxes_dropped.saturating_add(1);
         return Ok(());
     }
-    if let Some((rel_id, is_link)) = found_blip_rel {
-        if is_link {
-            let url = ctx
-                .rels
-                .by_id
-                .get(&rel_id)
-                .map(|r| match &r.target {
-                    RelTarget::External(u) => u.clone(),
-                    RelTarget::Internal(p) => p.clone(),
-                })
-                .unwrap_or_else(|| rel_id.clone());
-            let path_s = short_path(ctx.part_path).into_owned();
-            let url_s = short_path(&url).into_owned();
-            ctx.warnings.push_structured_with(|| {
-                StructuredWarning::import_remote_image_omitted(path_s, url_s)
-            });
-        } else if let Some(img) = ctx.resolve_image_rel(&rel_id, alt_text, is_floating)? {
+    // Prefer vector `<asvg:svgBlip>` over raster `<a:blip>` fallback when both are present,
+    // automatically falling back to `<a:blip>` if the SVG is linked, missing, or invalid (`W4E-09`).
+    let mut imported_image = false;
+    let has_raster_fallback = found_blip_rel.is_some();
+    if let Some((svg_rel_id, svg_is_link)) = found_svg_blip_rel {
+        if svg_is_link {
+            if !has_raster_fallback {
+                let url = ctx
+                    .rels
+                    .by_id
+                    .get(&svg_rel_id)
+                    .map(|r| match &r.target {
+                        RelTarget::External(u) => u.clone(),
+                        RelTarget::Internal(p) => p.clone(),
+                    })
+                    .unwrap_or_else(|| svg_rel_id.clone());
+                let path_s = short_path(ctx.part_path).into_owned();
+                let url_s = short_path(&url).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                });
+            }
+        } else if let Some(img) = ctx.resolve_image_rel_with_warnings(
+            &svg_rel_id,
+            alt_text.clone(),
+            is_floating,
+            !has_raster_fallback,
+        )? {
             out_images.push(img);
+            imported_image = true;
         }
-    } else if has_shape_or_chart {
-        ctx.stats.shapes_omitted = ctx.stats.shapes_omitted.saturating_add(1);
+    }
+    if !imported_image {
+        if let Some((rel_id, is_link)) = found_blip_rel {
+            if is_link {
+                let url = ctx
+                    .rels
+                    .by_id
+                    .get(&rel_id)
+                    .map(|r| match &r.target {
+                        RelTarget::External(u) => u.clone(),
+                        RelTarget::Internal(p) => p.clone(),
+                    })
+                    .unwrap_or_else(|| rel_id.clone());
+                let path_s = short_path(ctx.part_path).into_owned();
+                let url_s = short_path(&url).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                });
+            } else if let Some(img) = ctx.resolve_image_rel(&rel_id, alt_text, is_floating)? {
+                out_images.push(img);
+            }
+        } else if has_shape_or_chart {
+            ctx.stats.shapes_omitted = ctx.stats.shapes_omitted.saturating_add(1);
+        }
     }
     Ok(())
 }
@@ -1728,6 +1862,7 @@ fn inspect_drawing_tag(
     has_textbox: &mut bool,
     has_shape_or_chart: &mut bool,
     found_blip_rel: &mut Option<(String, bool)>,
+    found_svg_blip_rel: &mut Option<(String, bool)>,
 ) -> Result<(), ImportError> {
     let loc = local_name(e.name().into_inner());
     match loc {
@@ -1760,6 +1895,13 @@ fn inspect_drawing_tag(
                 *found_blip_rel = Some((embed, false));
             } else if let Some(link) = attr_value(e, b"link")?.filter(|s| !s.is_empty()) {
                 *found_blip_rel = Some((link, true));
+            }
+        }
+        b"svgBlip" if found_svg_blip_rel.is_none() => {
+            if let Some(embed) = attr_value(e, b"embed")?.filter(|s| !s.is_empty()) {
+                *found_svg_blip_rel = Some((embed, false));
+            } else if let Some(link) = attr_value(e, b"link")?.filter(|s| !s.is_empty()) {
+                *found_svg_blip_rel = Some((link, true));
             }
         }
         _ => {}
@@ -2457,6 +2599,24 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     }
                     b"fldChar" if in_r => {
                         handle_fld_char(&e, &mut field_stack, stats)?;
+                    }
+                    b"ruby" if in_r && !field_suppresses_output(&field_stack) => {
+                        flush_note_run(
+                            &mut run_text,
+                            style_id.as_deref(),
+                            &char_style_id,
+                            &direct_r_pr,
+                            run_is_note_ref,
+                            &mut out,
+                            stats,
+                        );
+                        let (base, annotation) =
+                            parse_ruby(reader, depth, part_path, content_budget)?;
+                        if !base.is_empty() && !annotation.is_empty() {
+                            out.push(Inline::Ruby { base, annotation });
+                        } else if !base.is_empty() {
+                            out.push(Inline::Text(base));
+                        }
                     }
                     _ => {}
                 }

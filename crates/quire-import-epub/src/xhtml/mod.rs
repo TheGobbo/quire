@@ -56,7 +56,10 @@ pub(crate) struct ParsedSection {
     pub(crate) is_continuation: bool,
     pub(crate) is_lightbox_wrapper: bool,
     pub(crate) is_explicit_frontmatter: bool,
+    pub(crate) explicit_node_kind: Option<NodeKind>,
+    pub(crate) has_quire_chapter_title: bool,
     pub(crate) used_html_title_fallback: bool,
+    pub(crate) matched_fragment: Option<String>,
 }
 
 pub(crate) struct PendingNode {
@@ -64,6 +67,9 @@ pub(crate) struct PendingNode {
     pub(crate) title: String,
     pub(crate) blocks: Vec<Block>,
     pub(crate) align_origins: Vec<BlockAlignOrigin>,
+    pub(crate) has_quire_chapter_title: bool,
+    pub(crate) container_id: Option<usize>,
+    pub(crate) self_container_id: Option<usize>,
 }
 
 /// Strips duplicate leading heading blocks from each pending node while keeping parallel
@@ -71,6 +77,9 @@ pub(crate) struct PendingNode {
 /// removed heading.
 pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]) {
     for pn in pending_nodes {
+        if pn.has_quire_chapter_title {
+            continue;
+        }
         if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
             let mut prev = range.start.min(pn.align_origins.len());
             while prev > 0
@@ -218,6 +227,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     file_dir: &'b str,
     default_title: &'b str,
     fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
+    has_unfragmented_toc: bool,
     allow_leading_continuation: bool,
     isolate_preface_container: bool,
     manifest_css_rules: &'b CssAlignRules,
@@ -240,6 +250,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
             file_dir,
             default_title,
             fragment_splits,
+            has_unfragmented_toc,
             allow_leading_continuation,
             isolate_preface_container,
             manifest_css_rules,
@@ -374,6 +385,7 @@ mod tests {
             "OEBPS",
             "Chapter 1",
             None,
+            false,
             false,
             false,
             &css_rules,

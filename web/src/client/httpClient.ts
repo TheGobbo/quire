@@ -12,6 +12,9 @@ import {
   type CombineOptions,
   type EditBlockResult,
   type ExportedArchive,
+  type ExportedManuscript,
+  type ExportManuscriptFormat,
+  type ExportManuscriptInput,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -1380,6 +1383,49 @@ export class LocalHttpQuireClient implements QuireClient {
       throw new Error('Server did not return archive download_url');
     }
     return this.fetchBinary(res.download_url);
+  }
+
+  async exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript> {
+    const payload: Record<string, unknown> = { format: args.format };
+    if (args.scope !== undefined) payload.scope = args.scope;
+    if (args.volume_id !== undefined && args.volume_id !== null) payload.volume_id = args.volume_id;
+    if (args.include_excluded !== undefined) payload.include_excluded = args.include_excluded;
+    if (args.bundle_images !== undefined) payload.bundle_images = args.bundle_images;
+    if (args.include_system_fonts !== undefined) {
+      payload.include_system_fonts = args.include_system_fonts;
+    }
+    if (args.include_hidden_images !== undefined) {
+      payload.include_hidden_images = args.include_hidden_images;
+    }
+    if (args.modified_utc !== undefined && args.modified_utc !== null) {
+      payload.modified_utc = args.modified_utc;
+    }
+    const res = await this.callTool<{
+      format: ExportManuscriptFormat;
+      filename?: string;
+      filename_ext: string;
+      mime_type: string;
+      byte_length?: number;
+      hidden_images_omitted?: number;
+      download_url?: string;
+      warnings?: string[];
+      structured_warnings?: StructuredWarning[];
+    }>('export_manuscript', payload);
+    if (!res.download_url) {
+      throw new Error('Server did not return manuscript export download_url');
+    }
+    const bytes = await this.fetchBinary(res.download_url);
+    return {
+      format: res.format ?? args.format,
+      filename: res.filename,
+      filename_ext: res.filename_ext,
+      mime_type: res.mime_type,
+      byte_length: res.byte_length ?? bytes.byteLength,
+      hidden_images_omitted: res.hidden_images_omitted ?? 0,
+      warnings: res.warnings ?? [],
+      structured_warnings: res.structured_warnings ?? [],
+      bytes,
+    };
   }
 
   async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {

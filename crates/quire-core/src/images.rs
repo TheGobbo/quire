@@ -35,6 +35,8 @@ fn default_diag_zoom() -> f64 {
 
 /// Maximum allowed single image asset size (matches `.quire` archive per-entry cap: 64 MiB).
 pub const MAX_IMAGE_ASSET_BYTES: usize = crate::archive::MAX_ARCHIVE_ENTRY_BYTES;
+/// Maximum decoded raster pixel count (`8000 x 8000` = 64 MP, ~256 MiB RGBA8 ceiling).
+pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
 /// Recommended print resolution threshold (DPI); below this classifies as `Low`.
 pub const DPI_OK_THRESHOLD: f64 = 200.0;
@@ -847,7 +849,7 @@ fn looks_like_svg_bytes(bytes: &[u8]) -> bool {
     false
 }
 
-fn sniff_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if let Ok(fmt) = image::guess_format(bytes) {
         return match fmt {
             ImageFormat::Png => Some("image/png"),

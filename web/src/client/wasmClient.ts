@@ -18,6 +18,8 @@ import {
   type CombineOptions,
   type EditBlockResult,
   type ExportedArchive,
+  type ExportedManuscript,
+  type ExportManuscriptInput,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -691,6 +693,17 @@ export class WasmWorkerQuireClient implements QuireClient {
   async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
     const bytes = await this.exportProjectArchive();
     return { bytes, warnings: [], structured_warnings: [] };
+  }
+
+  exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript> {
+    const modifiedUtc =
+      args.modified_utc ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    return this.call('exportManuscript', [
+      {
+        ...args,
+        modified_utc: modifiedUtc,
+      },
+    ]);
   }
 
   loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {

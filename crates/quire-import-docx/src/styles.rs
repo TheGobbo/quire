@@ -91,6 +91,10 @@ pub(crate) enum QuireStyle {
     Container(NodeKind),
     Leaf(NodeKind),
     Subheading(u8),
+    SceneBreak,
+    LiteralParagraph,
+    LiteralListItem,
+    Align(TextAlign),
 }
 
 pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
@@ -108,6 +112,12 @@ pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
         "quireheading4" => Some(QuireStyle::Subheading(4)),
         "quireheading5" => Some(QuireStyle::Subheading(5)),
         "quireheading6" => Some(QuireStyle::Subheading(6)),
+        "quirescenebreak" => Some(QuireStyle::SceneBreak),
+        "quireliteralparagraph" => Some(QuireStyle::LiteralParagraph),
+        "quireliterallistitem" => Some(QuireStyle::LiteralListItem),
+        "quirealignleft" => Some(QuireStyle::Align(TextAlign::Left)),
+        "quirealigncenter" => Some(QuireStyle::Align(TextAlign::Center)),
+        "quirealignright" => Some(QuireStyle::Align(TextAlign::Right)),
         _ => None,
     }
 }

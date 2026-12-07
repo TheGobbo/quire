@@ -764,9 +764,9 @@ impl QuireSession {
             let Some(&target) = node_map.get(&node_id) else {
                 return Err(SessionError::NodeNotFound(node_id.0));
             };
-            if !target.children.is_empty() {
+            if target.blocks.is_empty() && !target.children.is_empty() {
                 return Err(SessionError::InvalidInput(format!(
-                    "node {} is a container; toggle exclusion on individual leaf chapters",
+                    "node {} is an empty container; toggle exclusion on individual content nodes",
                     node_id.0
                 )));
             }

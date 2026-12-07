@@ -17,7 +17,7 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, normalize_path, parent_dir, percent_decode, read_zip_into,
     read_zip_string, resolve_href,
 };
-use quire_core::model::{PageDirection, SourceWritingMode, WorkMetadata};
+use quire_core::model::{NodeKind, PageDirection, SourceWritingMode, WorkMetadata};
 
 use crate::xhtml::push_entity_ref;
 
@@ -86,11 +86,83 @@ pub(crate) struct OpfData {
     pub(crate) nav_path: Option<String>,
 }
 
+/// Maximum nested container depth reconstructed from EPUB 3 `<nav>` hierarchies (`W4E-05`).
+pub(crate) const MAX_CONTAINER_DEPTH: usize = 8;
+/// Maximum UTF-8 bytes retained for an EPUB 3 `<nav>` container title (`H-1`).
+pub(crate) const MAX_CONTAINER_TITLE_BYTES: usize = 512;
+/// Maximum container nodes retained in the EPUB 3 `<nav>` container arena (`H-1`).
+pub(crate) const MAX_TOC_CONTAINERS: usize = 4_096;
+
+/// Indexed ancestor container stored once in [`OpfToc::containers`] (`OD-10`, `H-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TocContainerNode {
+    pub(crate) parent: Option<usize>,
+    pub(crate) kind: NodeKind,
+    pub(crate) title: String,
+}
+
+/// Parsed OPF TOC entries paired with the indexed EPUB 3 `<nav>` container arena (`H-1`).
+#[derive(Debug, Default)]
+pub(crate) struct OpfToc {
+    pub(crate) entries: Vec<TocEntry>,
+    pub(crate) containers: Vec<TocContainerNode>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TocEntry {
     pub(crate) label: String,
     pub(crate) file_path: String,
     pub(crate) fragment: Option<String>,
+    pub(crate) container_id: Option<usize>,
+    pub(crate) self_container_id: Option<usize>,
+}
+
+/// Truncates `s` to at most `max_bytes` on a UTF-8 char boundary, trimming trailing whitespace.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s.trim_end();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].trim_end()
+}
+
+/// Computes the nesting depth of `container_id` in `containers`, capped at [`MAX_CONTAINER_DEPTH`].
+fn container_depth(containers: &[TocContainerNode], container_id: Option<usize>) -> usize {
+    let mut depth = 0usize;
+    let mut cur = container_id;
+    while let Some(id) = cur {
+        depth += 1;
+        if depth >= MAX_CONTAINER_DEPTH {
+            break;
+        }
+        cur = containers.get(id).and_then(|n| n.parent);
+    }
+    depth
+}
+
+/// Fills `out` with the root-to-leaf ancestor container IDs for `container_id`, strictly bounded
+/// by [`MAX_CONTAINER_DEPTH`].
+pub(crate) fn fill_container_chain(
+    containers: &[TocContainerNode],
+    container_id: Option<usize>,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let mut cur = container_id;
+    while let Some(id) = cur {
+        if out.len() >= MAX_CONTAINER_DEPTH {
+            break;
+        }
+        let Some(node) = containers.get(id) else {
+            break;
+        };
+        out.push(id);
+        cur = node.parent;
+    }
+    out.reverse();
 }
 
 pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
@@ -503,7 +575,7 @@ pub(crate) fn load_toc<R: Read + std::io::Seek>(
     budget: &mut ZipBudget,
     content_budget: &mut ImportContentBudget,
     warnings: &mut ImportWarningLog,
-) -> Result<Vec<TocEntry>, ImportError> {
+) -> Result<OpfToc, ImportError> {
     let ncx_path = opf
         .toc_id
         .as_deref()
@@ -521,7 +593,10 @@ pub(crate) fn load_toc<R: Read + std::io::Seek>(
     {
         let entries = parse_ncx(&xml, &parent_dir(&path), content_budget)?;
         if !entries.is_empty() {
-            return Ok(entries);
+            return Ok(OpfToc {
+                entries,
+                containers: Vec::new(),
+            });
         }
     }
 
@@ -531,7 +606,7 @@ pub(crate) fn load_toc<R: Read + std::io::Seek>(
         return parse_epub3_nav(&xml, &parent_dir(path), content_budget);
     }
 
-    Ok(Vec::new())
+    Ok(OpfToc::default())
 }
 
 pub(crate) fn parse_ncx(
@@ -618,14 +693,27 @@ pub(crate) fn parse_epub3_nav(
     xml: &str,
     nav_dir: &str,
     content_budget: &mut ImportContentBudget,
-) -> Result<Vec<TocEntry>, ImportError> {
+) -> Result<OpfToc, ImportError> {
+    const MAX_NAV_DEPTH: usize = 64;
+    struct NavLiFrame {
+        container_id: Option<usize>,
+        has_anchor: bool,
+    }
+
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
     let mut entries = Vec::new();
+    let mut containers: Vec<TocContainerNode> = Vec::new();
 
     let mut in_toc_nav = false;
     let mut cur_href: Option<String> = None;
+    let mut cur_anchor_kind: Option<NodeKind> = None;
     let mut cur_label = String::new();
+    let mut li_stack: Vec<NavLiFrame> = Vec::new();
+    let mut li_overflow = 0usize;
+    let mut span_depth = 0usize;
+    let mut span_kind: Option<NodeKind> = None;
+    let mut span_label = String::new();
 
     loop {
         match reader.read_event() {
@@ -641,9 +729,47 @@ pub(crate) fn parse_epub3_nav(
                     if is_toc {
                         in_toc_nav = true;
                     }
-                } else if in_toc_nav && tag == "a" {
-                    cur_href = attr_value(&e, "href");
-                    cur_label.clear();
+                } else if in_toc_nav {
+                    match tag {
+                        "li" => {
+                            if li_stack.len() >= MAX_NAV_DEPTH {
+                                li_overflow += 1;
+                            } else {
+                                li_stack.push(NavLiFrame {
+                                    container_id: None,
+                                    has_anchor: false,
+                                });
+                            }
+                        }
+                        "span" if cur_href.is_none() && li_overflow == 0 => {
+                            if span_depth > 0 {
+                                span_depth += 1;
+                            } else if let Some(top) = li_stack.last()
+                                && !top.has_anchor
+                                && top.container_id.is_none()
+                                && let Some(kind) = parse_nav_container_kind(&e)
+                            {
+                                span_depth = 1;
+                                span_kind = Some(kind);
+                                span_label.clear();
+                            }
+                        }
+                        "a" if cur_href.is_none() && span_depth == 0 => {
+                            cur_href = attr_value(&e, "href");
+                            cur_anchor_kind = if li_overflow == 0 {
+                                parse_nav_container_kind(&e)
+                            } else {
+                                None
+                            };
+                            cur_label.clear();
+                            if li_overflow == 0
+                                && let Some(top) = li_stack.last_mut()
+                            {
+                                top.has_anchor = true;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             Ok(Event::Empty(_)) => {
@@ -662,6 +788,19 @@ pub(crate) fn parse_epub3_nav(
                     push_bounded_collapsed_ws(&mut cur_label, &decoded, MAX_META_TEXT_BYTES);
                 }
             }
+            Ok(Event::Text(e)) if span_depth > 0 => {
+                push_bounded_collapsed_ws(&mut span_label, e.as_ref(), MAX_CONTAINER_TITLE_BYTES);
+            }
+            Ok(Event::CData(e)) if span_depth > 0 => {
+                push_bounded_collapsed_ws(&mut span_label, e.as_ref(), MAX_CONTAINER_TITLE_BYTES);
+            }
+            Ok(Event::GeneralRef(e)) if span_depth > 0 => {
+                if span_label.len() < MAX_CONTAINER_TITLE_BYTES {
+                    let mut decoded = String::new();
+                    push_entity_ref(e.as_ref(), &mut decoded);
+                    push_bounded_collapsed_ws(&mut span_label, &decoded, MAX_CONTAINER_TITLE_BYTES);
+                }
+            }
             Ok(Event::End(e)) => {
                 let name = e.name();
                 let tag = local_name(name.as_ref());
@@ -670,20 +809,130 @@ pub(crate) fn parse_epub3_nav(
                 } else if tag == "a"
                     && let Some(href) = cur_href.take()
                 {
-                    push_toc_href(
+                    let ancestor_end = if li_overflow == 0 {
+                        li_stack.len().saturating_sub(1)
+                    } else {
+                        li_stack.len()
+                    };
+                    let parent_container_id = li_stack[..ancestor_end]
+                        .iter()
+                        .rev()
+                        .find_map(|frame| frame.container_id);
+                    let parent_depth = container_depth(&containers, parent_container_id);
+                    let label = cur_label.trim_end();
+                    let mut self_container_id = None;
+                    if let Some(kind) = cur_anchor_kind.take()
+                        && !label.is_empty()
+                        && li_overflow == 0
+                        && parent_depth < MAX_CONTAINER_DEPTH
+                        && containers.len() < MAX_TOC_CONTAINERS
+                        && let Some(top) = li_stack.last_mut()
+                        && top.container_id.is_none()
+                    {
+                        let title = truncate_utf8_bytes(label, MAX_CONTAINER_TITLE_BYTES);
+                        if !title.is_empty() {
+                            content_budget.add_toc_entry(title.len().max(1))?;
+                            let id = containers.len();
+                            containers.push(TocContainerNode {
+                                parent: parent_container_id,
+                                kind,
+                                title: title.to_string(),
+                            });
+                            top.container_id = Some(id);
+                            self_container_id = Some(id);
+                        }
+                    }
+                    push_toc_href_with_containers(
                         &mut entries,
                         nav_dir,
-                        cur_label.trim_end(),
+                        label,
                         &href,
+                        parent_container_id,
+                        self_container_id,
                         content_budget,
                     )?;
+                } else if tag == "span" && span_depth > 0 {
+                    span_depth -= 1;
+                    if span_depth == 0 {
+                        let title = truncate_utf8_bytes(&span_label, MAX_CONTAINER_TITLE_BYTES);
+                        let ancestor_end = li_stack.len().saturating_sub(1);
+                        let parent_container_id = li_stack[..ancestor_end]
+                            .iter()
+                            .rev()
+                            .find_map(|frame| frame.container_id);
+                        let parent_depth = container_depth(&containers, parent_container_id);
+                        if !title.is_empty()
+                            && li_overflow == 0
+                            && parent_depth < MAX_CONTAINER_DEPTH
+                            && containers.len() < MAX_TOC_CONTAINERS
+                            && let Some(kind) = span_kind.take()
+                            && let Some(top) = li_stack.last_mut()
+                            && !top.has_anchor
+                            && top.container_id.is_none()
+                        {
+                            content_budget.add_toc_entry(title.len().max(1))?;
+                            let id = containers.len();
+                            containers.push(TocContainerNode {
+                                parent: parent_container_id,
+                                kind,
+                                title: title.to_string(),
+                            });
+                            top.container_id = Some(id);
+                        }
+                    }
+                } else if tag == "li" && in_toc_nav {
+                    if li_overflow > 0 {
+                        li_overflow -= 1;
+                    } else {
+                        li_stack.pop();
+                    }
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
-    Ok(entries)
+    let mut referenced = vec![false; containers.len()];
+    for entry in &entries {
+        let mut cur = entry.container_id;
+        let mut hops = 0usize;
+        while let Some(id) = cur {
+            if hops >= MAX_CONTAINER_DEPTH || id >= referenced.len() || referenced[id] {
+                break;
+            }
+            referenced[id] = true;
+            cur = containers[id].parent;
+            hops += 1;
+        }
+    }
+    for entry in &mut entries {
+        if entry
+            .self_container_id
+            .is_some_and(|id| !referenced.get(id).copied().unwrap_or(false))
+        {
+            entry.self_container_id = None;
+        }
+    }
+    Ok(OpfToc {
+        entries,
+        containers,
+    })
+}
+
+fn parse_nav_container_kind(e: &BytesStart<'_>) -> Option<NodeKind> {
+    let raw = epub_type_value(e)?;
+    for tok in raw.split_whitespace() {
+        match tok.to_ascii_lowercase().as_str() {
+            "book" => return Some(NodeKind::Book),
+            "volume" => return Some(NodeKind::Volume),
+            "part" => return Some(NodeKind::Part),
+            "frontmatter" => return Some(NodeKind::FrontMatter),
+            "backmatter" => return Some(NodeKind::BackMatter),
+            "chapter" => return Some(NodeKind::Chapter),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn push_toc_href(
@@ -691,6 +940,26 @@ fn push_toc_href(
     base_dir: &str,
     collapsed_label: &str,
     raw_href: &str,
+    content_budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
+    push_toc_href_with_containers(
+        entries,
+        base_dir,
+        collapsed_label,
+        raw_href,
+        None,
+        None,
+        content_budget,
+    )
+}
+
+fn push_toc_href_with_containers(
+    entries: &mut Vec<TocEntry>,
+    base_dir: &str,
+    collapsed_label: &str,
+    raw_href: &str,
+    container_id: Option<usize>,
+    self_container_id: Option<usize>,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
     // Charge every TOC target unconditionally (including `base_dir` and fragment-only `#` at
@@ -717,9 +986,27 @@ fn push_toc_href(
             label: collapsed_label.to_string(),
             file_path,
             fragment: frag.map(str::to_string),
+            container_id,
+            self_container_id,
         });
     }
     Ok(())
+}
+
+/// Returns the value of a namespaced `epub:type` (or `*:type`) attribute without matching bare HTML `type`.
+pub(crate) fn epub_type_value(e: &BytesStart<'_>) -> Option<String> {
+    for attr in e.attributes().with_checks(false).flatten() {
+        let k = attr.key.as_ref();
+        if k == "epub:type" || k.ends_with(":type") {
+            let raw = attr.value.as_ref();
+            return Some(
+                unescape(raw)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| raw.to_string()),
+            );
+        }
+    }
+    None
 }
 
 pub(crate) fn attr_value(e: &BytesStart<'_>, target: &str) -> Option<String> {

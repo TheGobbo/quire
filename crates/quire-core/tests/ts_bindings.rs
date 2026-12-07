@@ -8,7 +8,7 @@ use ts_rs::{Config, TS};
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
     PageRangeErrorKind, ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning,
-    SystemFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
+    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
@@ -17,6 +17,9 @@ use quire_core::edit::{
     TypographyDiffSample,
 };
 use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
+use quire_core::export::{
+    ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, ManuscriptExportReport,
+};
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
     ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageRole,
@@ -224,9 +227,14 @@ fn render_core_ts() -> String {
     export_decl::<OverflowSide>(&cfg, &mut out);
     export_decl::<PageRangeErrorKind>(&cfg, &mut out);
     export_decl::<SystemFontSkipReason>(&cfg, &mut out);
+    export_decl::<TypstFontSkipReason>(&cfg, &mut out);
     export_decl::<ImportSplitRule>(&cfg, &mut out);
     export_decl::<WarningDetail>(&cfg, &mut out);
     export_decl::<StructuredWarning>(&cfg, &mut out);
+    export_decl::<ExportManuscriptFormat>(&cfg, &mut out);
+    export_decl::<ExportScope>(&cfg, &mut out);
+    export_decl::<ExportManuscriptArgs>(&cfg, &mut out);
+    export_decl::<ManuscriptExportReport>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);

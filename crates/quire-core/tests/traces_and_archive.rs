@@ -1112,7 +1112,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_m2 = FontRegistry::new();
     assert!(reg_m2.add_system_font_bytes("TruncRestricted.ttf", trunc_restricted.clone()) > 0);
     assert!(
-        !reg_m2.system_fonts()[0].embed_permitted,
+        !reg_m2.system_fonts()[0].embed_permitted(),
         "truncated 60-byte OS/2 table with fsType=0x0002 must fail closed"
     );
 
@@ -1131,7 +1131,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_unsorted = FontRegistry::new();
     if reg_unsorted.add_system_font_bytes("UnsortedTrunc.ttf", unsorted_trunc) > 0 {
         assert!(
-            !reg_unsorted.system_fonts()[0].embed_permitted,
+            !reg_unsorted.system_fonts()[0].embed_permitted(),
             "unsorted directory with truncated restricted OS/2 must fail closed"
         );
     }
@@ -1141,7 +1141,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_oob = FontRegistry::new();
     assert!(reg_oob.add_system_font_bytes("OobOs2.ttf", oob_os2) > 0);
     assert!(
-        !reg_oob.system_fonts()[0].embed_permitted,
+        !reg_oob.system_fonts()[0].embed_permitted(),
         "OS/2 record pointing past EOF must fail closed"
     );
 
@@ -1149,7 +1149,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_ovf = FontRegistry::new();
     assert!(reg_ovf.add_system_font_bytes("OverflowOs2.ttf", overflow_os2) > 0);
     assert!(
-        !reg_ovf.system_fonts()[0].embed_permitted,
+        !reg_ovf.system_fonts()[0].embed_permitted(),
         "OS/2 record with overflowing offset+len must fail closed"
     );
 
@@ -1157,7 +1157,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_short = FontRegistry::new();
     assert!(reg_short.add_system_font_bytes("ShortOs2.ttf", unreadable_os2) > 0);
     assert!(
-        !reg_short.system_fonts()[0].embed_permitted,
+        !reg_short.system_fonts()[0].embed_permitted(),
         "unreadable <10-byte OS/2 table must fail closed"
     );
 
@@ -1165,7 +1165,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     let mut reg_bmp = FontRegistry::new();
     assert!(reg_bmp.add_system_font_bytes("BitmapOnly.ttf", bitmap_only) > 0);
     assert!(
-        !reg_bmp.system_fonts()[0].embed_permitted,
+        !reg_bmp.system_fonts()[0].embed_permitted(),
         "bitmap-only 0x0200 fsType must deny outline embedding"
     );
 
@@ -1204,7 +1204,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
     assert_eq!(reg_ttc.add_system_font_bytes("MixedColl.ttc", mixed_ttc), 2);
     assert_eq!(reg_ttc.system_fonts()[0].mime, "font/collection");
     assert!(
-        !reg_ttc.system_fonts()[0].embed_permitted,
+        !reg_ttc.system_fonts()[0].embed_permitted(),
         "TTC containing any restricted face must not be embedded"
     );
 
@@ -1218,7 +1218,7 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
         1
     );
     assert!(
-        !reg_bad_ttc.system_fonts()[0].embed_permitted,
+        !reg_bad_ttc.system_fonts()[0].embed_permitted(),
         "TTC with an unparsable second face must fail closed"
     );
 
@@ -1969,4 +1969,931 @@ fn lenient_quire_archive_tolerates_future_source_format_and_warning_variants() {
     let bad_work = loaded_bad.work().expect("literary work");
     assert_eq!(bad_work.source_format, None);
     assert!(bad_work.structured_import_warnings.is_empty());
+}
+
+#[test]
+fn wave4e_markdown_export_roundtrip_zip_volume_and_pdf_rejection() {
+    use std::io::Read;
+
+    use lopdf::dictionary;
+    use quire_core::command::{CoreCommand, CoreOutput};
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::error::SessionError;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
+    use quire_core::importer::{Importer, MarkdownImporter};
+    use quire_core::model::{ImagePlacement, ImageSpec};
+    use quire_core::structure::PhysicalSplitSpec;
+
+    let make_png = || -> Vec<u8> {
+        let mut img = image::RgbImage::new(12, 8);
+        for p in img.pixels_mut() {
+            *p = image::Rgb([20, 60, 120]);
+        }
+        let mut out = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+
+    let png_bytes = make_png();
+    let mut assets = AssetStore::default();
+    let img_id = assets.insert("fig1.png", "image/png", png_bytes.clone());
+    let hidden_id = assets.insert("hidden.png", "image/png", make_png());
+
+    // 3-tier hierarchy triggers ExportMarkdownContainersFlattened; illustrated work triggers .zip.
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Markdown Proof: Volume & Craft".into(),
+            authors: vec!["Jane Austen".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Book,
+            title: "Book One".into(),
+            blocks: Vec::new(),
+            children: vec![LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Volume,
+                title: "Volume I".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(3),
+                    kind: NodeKind::Part,
+                    title: "Part I".into(),
+                    blocks: Vec::new(),
+                    children: vec![
+                        LiteraryNode {
+                            id: NodeId(4),
+                            kind: NodeKind::Chapter,
+                            title: "Chapter One".into(),
+                            blocks: vec![
+                                Block::paragraph(vec![
+                                    Inline::Text("Opening with ".into()),
+                                    Inline::Emphasis(vec![Inline::Text("italics".into())]),
+                                    Inline::Text(" and ".into()),
+                                    Inline::Strong(vec![Inline::Text("bold".into())]),
+                                    Inline::Text(" and note".into()),
+                                    Inline::Footnote(vec![Inline::Text("Footnote body.".into())]),
+                                ]),
+                                Block::SceneBreak,
+                                Block::Heading {
+                                    level: 2,
+                                    content: vec![Inline::Text("Subheading".into())],
+                                    align: None,
+                                },
+                                Block::BlockQuote(vec![Block::paragraph(vec![Inline::Text(
+                                    "Quoted remark.".into(),
+                                )])]),
+                                Block::List {
+                                    ordered: false,
+                                    items: vec![
+                                        vec![Inline::Text("First item".into())],
+                                        vec![Inline::Text("Second item".into())],
+                                    ],
+                                },
+                                Block::Table {
+                                    headers: vec![
+                                        vec![Inline::Text("A".into())],
+                                        vec![Inline::Text("B".into())],
+                                    ],
+                                    rows: vec![vec![
+                                        vec![Inline::Text("1".into())],
+                                        vec![Inline::Text("2".into())],
+                                    ]],
+                                },
+                                Block::Image {
+                                    asset_id: img_id.clone(),
+                                    alt: "Harbor".into(),
+                                    caption: Some("Harbor plate".into()),
+                                },
+                                Block::Image {
+                                    asset_id: hidden_id.clone(),
+                                    alt: "Hidden".into(),
+                                    caption: None,
+                                },
+                            ],
+                            children: Vec::new(),
+                        },
+                        LiteraryNode {
+                            id: NodeId(5),
+                            kind: NodeKind::Chapter,
+                            title: "Chapter Two".into(),
+                            blocks: vec![Block::paragraph(vec![Inline::Text(
+                                "Second chapter prose.".into(),
+                            )])],
+                            children: Vec::new(),
+                        },
+                    ],
+                }],
+            }],
+        }],
+        assets,
+        ..Default::default()
+    };
+
+    let mut project = Project::from_work(work);
+    project.image_overrides.insert(
+        hidden_id,
+        ImageSpec {
+            placement: ImagePlacement::Hidden,
+            ..ImageSpec::default()
+        },
+    );
+
+    let mut session = QuireSession::new();
+    let seed = export_project_archive(&project).unwrap();
+    session.load_project_archive(&seed).unwrap();
+
+    // 1. Default Markdown export on illustrated book -> `.zip` with `manuscript.md` + `images/*`.
+    let out = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::Markdown,
+        )))
+        .expect("export md zip");
+    let CoreOutput::ManuscriptExported {
+        bytes: zip_bytes,
+        filename_ext,
+        mime_type,
+        hidden_images_omitted,
+        structured_warnings,
+        ..
+    } = out
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert_eq!(filename_ext, "zip");
+    assert_eq!(mime_type, "application/zip");
+    assert_eq!(hidden_images_omitted, 1);
+    assert!(structured_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ExportMarkdownContainersFlattened { .. })
+    )));
+    assert!(structured_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ExportHiddenImagesOmitted { count: 1 })
+    )));
+
+    let mut za = zip::ZipArchive::new(Cursor::new(&zip_bytes)).expect("open md zip");
+    let mut md_text = String::new();
+    za.by_name("manuscript.md")
+        .expect("manuscript.md")
+        .read_to_string(&mut md_text)
+        .unwrap();
+    assert!(md_text.starts_with("---\n"));
+    assert!(md_text.contains("title: \"Markdown Proof: Volume & Craft\""));
+    assert!(md_text.contains("authors:\n  - \"Jane Austen\""));
+    assert!(md_text.contains("![Harbor](images/img-0001.png \"Harbor plate\")"));
+    assert!(md_text.contains("[^1]"));
+    let mut img_entry = Vec::new();
+    za.by_name("images/img-0001.png")
+        .expect("bundled image")
+        .read_to_end(&mut img_entry)
+        .unwrap();
+    assert_eq!(img_entry, png_bytes);
+
+    // Re-import manuscript.md via MarkdownImporter and confirm title, authors, chapters, and blocks survive.
+    let reimported = MarkdownImporter
+        .import(md_text.as_bytes())
+        .expect("reimport markdown");
+    assert_eq!(reimported.metadata.title, "Markdown Proof: Volume & Craft");
+    assert_eq!(reimported.metadata.authors, vec!["Jane Austen".to_string()]);
+    let leaves = reimported.reading_order_nodes();
+    assert_eq!(leaves.len(), 2);
+    assert_eq!(leaves[0].title, "Chapter One");
+    assert_eq!(leaves[1].title, "Chapter Two");
+    assert!(
+        leaves[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::SceneBreak))
+    );
+    assert!(
+        leaves[0]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table { .. }))
+    );
+
+    // 2. `bundle_images: false` -> plain `.md` + ExportMarkdownImagesOmitted warning.
+    let mut md_only_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown);
+    md_only_args.bundle_images = false;
+    let CoreOutput::ManuscriptExported {
+        bytes: md_only_bytes,
+        filename_ext: md_ext,
+        mime_type: md_mime,
+        structured_warnings: md_warns,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(md_only_args))
+        .expect("export md only")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert_eq!(md_ext, "md");
+    assert_eq!(md_mime, "text/markdown; charset=utf-8");
+    assert!(md_only_bytes.starts_with(b"---\n"));
+    assert!(md_warns.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::ExportMarkdownImagesOmitted { count: 1 })
+    )));
+
+    // 3. `ExportScope::Volume` on Volume 2 (no images) -> plain `.md` containing only Chapter Two.
+    session
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Vol 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(4)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Vol 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(5)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    let mut vol2_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown);
+    vol2_args.scope = ExportScope::Volume;
+    vol2_args.volume_id = Some(2);
+    let CoreOutput::ManuscriptExported {
+        bytes: vol2_md,
+        filename_ext: vol2_ext,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(vol2_args))
+        .expect("export vol2 md")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert_eq!(vol2_ext, "md");
+    let vol2_str = String::from_utf8(vol2_md).unwrap();
+    assert!(vol2_str.contains("Chapter Two"));
+    assert!(!vol2_str.contains("Chapter One"));
+
+    // 4. Invalid RFC 3339 `modified_utc` is rejected cleanly.
+    let mut bad_ts = ExportManuscriptArgs::new(ExportManuscriptFormat::Epub);
+    bad_ts.modified_utc = Some("not-a-timestamp".into());
+    assert!(matches!(
+        session.execute(CoreCommand::ExportManuscript(bad_ts)),
+        Err(SessionError::InvalidInput(_))
+    ));
+
+    // 5. PDF projects are rejected with `UnsupportedForPdf` for every ExportManuscriptFormat.
+    let mut pdf_doc = lopdf::Document::with_version("1.4");
+    let pages_id = pdf_doc.new_object_id();
+    let page_id = pdf_doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 396.into(), 612.into()],
+    });
+    pdf_doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = pdf_doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    pdf_doc.trailer.set("Root", catalog_id);
+    let mut pdf_bytes = Vec::new();
+    pdf_doc.save_to(&mut pdf_bytes).unwrap();
+
+    let mut pdf_session = QuireSession::new();
+    pdf_session
+        .import_pdf(Some("sample.pdf"), pdf_bytes)
+        .expect("import pdf");
+    for fmt in [
+        ExportManuscriptFormat::Epub,
+        ExportManuscriptFormat::Docx,
+        ExportManuscriptFormat::Markdown,
+        ExportManuscriptFormat::TypstBundle,
+    ] {
+        let res = pdf_session.execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            fmt,
+        )));
+        assert!(
+            matches!(res, Err(SessionError::UnsupportedForPdf(_))),
+            "expected UnsupportedForPdf for {fmt:?}"
+        );
+    }
+}
+
+/// Clones a real TrueType font and patches its `OS/2` table `version` and `fsType` (and optionally
+/// shrinks the recorded `OS/2` table length to simulate a truncated `OS/2` table).
+fn patch_real_ttf_os2(
+    base_ttf: &[u8],
+    version: u16,
+    fs_type: u16,
+    override_len: Option<u32>,
+) -> Vec<u8> {
+    let mut out = base_ttf.to_vec();
+    let num_tables = u16::from_be_bytes([out[4], out[5]]) as usize;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &out[rec..rec + 4] == b"OS/2" {
+            let off = u32::from_be_bytes([out[rec + 8], out[rec + 9], out[rec + 10], out[rec + 11]])
+                as usize;
+            out[off..off + 2].copy_from_slice(&version.to_be_bytes());
+            out[off + 8..off + 10].copy_from_slice(&fs_type.to_be_bytes());
+            if let Some(new_len) = override_len {
+                out[rec + 12..rec + 16].copy_from_slice(&new_len.to_be_bytes());
+            }
+            return out;
+        }
+    }
+    panic!("base TTF missing OS/2 table");
+}
+
+/// Wraps two standalone TrueType fonts into a valid OpenType `.ttc` collection by rebasing every
+/// table offset in each face's table directory.
+fn build_two_face_ttc(face_a: &[u8], face_b: &[u8]) -> Vec<u8> {
+    let rebase_dir = |face: &[u8], base_off: u32| -> Vec<u8> {
+        let mut out = face.to_vec();
+        let num_tables = u16::from_be_bytes([out[4], out[5]]) as usize;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let off =
+                u32::from_be_bytes([out[rec + 8], out[rec + 9], out[rec + 10], out[rec + 11]]);
+            let rebased = off + base_off;
+            out[rec + 8..rec + 12].copy_from_slice(&rebased.to_be_bytes());
+        }
+        out
+    };
+    let face_a_off = 20u32;
+    let face_b_off = face_a_off + face_a.len() as u32;
+    let mut out = Vec::with_capacity(20 + face_a.len() + face_b.len());
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&face_a_off.to_be_bytes());
+    out.extend_from_slice(&face_b_off.to_be_bytes());
+    out.extend_from_slice(&rebase_dir(face_a, face_a_off));
+    out.extend_from_slice(&rebase_dir(face_b, face_b_off));
+    out
+}
+
+#[test]
+fn wave4e_os2_embed_policy_matrix_and_ttc_most_restrictive() {
+    use quire_core::typeset::{Os2EmbedPolicy, font_file_embed_policy};
+
+    let Some(base_ttf) = common::load_test_font_bytes() else {
+        return;
+    };
+
+    // Total ordering invariant (`OD-8`).
+    assert!(Os2EmbedPolicy::Installable < Os2EmbedPolicy::Editable);
+    assert!(Os2EmbedPolicy::Editable < Os2EmbedPolicy::PreviewAndPrint);
+    assert!(Os2EmbedPolicy::PreviewAndPrint < Os2EmbedPolicy::Restricted);
+
+    // Individual flags (OS/2 v4).
+    let installable = patch_real_ttf_os2(&base_ttf, 4, 0x0000, None);
+    let editable = patch_real_ttf_os2(&base_ttf, 4, 0x0008, None);
+    let preview = patch_real_ttf_os2(&base_ttf, 4, 0x0004, None);
+    let restricted = patch_real_ttf_os2(&base_ttf, 4, 0x0002, None);
+
+    assert_eq!(
+        font_file_embed_policy(&installable),
+        Os2EmbedPolicy::Installable
+    );
+    assert_eq!(font_file_embed_policy(&editable), Os2EmbedPolicy::Editable);
+    assert_eq!(
+        font_file_embed_policy(&preview),
+        Os2EmbedPolicy::PreviewAndPrint
+    );
+    assert_eq!(
+        font_file_embed_policy(&restricted),
+        Os2EmbedPolicy::Restricted
+    );
+
+    // Bit 9 (`0x0200` bitmap-only) -> Restricted even if low bits are 0.
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 4, 0x0200, None)),
+        Os2EmbedPolicy::Restricted
+    );
+    // Bit 8 (`0x0100` no subsetting) does NOT restrict embeddability.
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 4, 0x0100, None)),
+        Os2EmbedPolicy::Installable
+    );
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 4, 0x0108, None)),
+        Os2EmbedPolicy::Editable
+    );
+    // OS/2 v2 vs v3+ with combined bits `0x000C` (PreviewAndPrint + Editable).
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 2, 0x000C, None)),
+        Os2EmbedPolicy::Editable
+    );
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 3, 0x000C, None)),
+        Os2EmbedPolicy::Restricted
+    );
+    // Truncated OS/2 table fails closed to Restricted.
+    assert_eq!(
+        font_file_embed_policy(&patch_real_ttf_os2(&base_ttf, 4, 0x0000, Some(6))),
+        Os2EmbedPolicy::Restricted
+    );
+    // Multi-face `.ttc` collection: most restrictive face wins!
+    let ttc_mixed = build_two_face_ttc(&installable, &preview);
+    assert_eq!(
+        font_file_embed_policy(&ttc_mixed),
+        Os2EmbedPolicy::PreviewAndPrint
+    );
+    let ttc_locked = build_two_face_ttc(&editable, &restricted);
+    assert_eq!(
+        font_file_embed_policy(&ttc_locked),
+        Os2EmbedPolicy::Restricted
+    );
+}
+
+#[test]
+fn wave4e_typst_bundle_policy_separation_and_isolated_compile_parity() {
+    use std::collections::HashMap;
+    use std::io::Read;
+
+    use quire_core::command::{CoreCommand, CoreOutput};
+    use quire_core::diagnostics::{TypstFontSkipReason, WarningDetail};
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::session::TypographyPatch;
+    use quire_core::typeset::{FontRegistry, compile_typst_source_with_files};
+
+    let Some(base_ttf) = common::load_test_font_bytes() else {
+        return;
+    };
+    let editable_sys_ttf = synthesize_test_system_font(&base_ttf, "EditSystem Serif", Some(0x0008));
+    let preview_sys_ttf = synthesize_test_system_font(&base_ttf, "PrevSystem Serif", Some(0x0004));
+    let preview_user_ttf = synthesize_test_system_font(&base_ttf, "PrevCustom Serif", Some(0x0004));
+
+    let mut img = image::RgbImage::new(64, 48);
+    for p in img.pixels_mut() {
+        *p = image::Rgb([40, 90, 140]);
+    }
+    let mut png_cur = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut png_cur, image::ImageFormat::Png)
+        .unwrap();
+    let png_bytes = png_cur.into_inner();
+
+    let mut assets = AssetStore::default();
+    let img_id = assets.insert("plate.png", "image/png", png_bytes);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Typst Source Bundle Proof".into(),
+            authors: vec!["Gutenberg Press".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "Part I: Typography".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks: vec![
+                        Block::paragraph(vec![Inline::Text(
+                            "Opening prose to test exact page parity between session compile and isolated Typst source bundle.".repeat(12),
+                        )]),
+                        Block::Image {
+                            asset_id: img_id,
+                            alt: "Test Plate".into(),
+                            caption: Some("Plate I: Specimen".into()),
+                        },
+                        Block::paragraph(vec![Inline::Text(
+                            "Closing paragraph after illustration.".into(),
+                        )]),
+                    ],
+                    children: Vec::new(),
+                }],
+            },
+        ],
+        assets,
+        ..Default::default()
+    };
+
+    let seed_archive = export_project_archive(&Project::from_work(work)).unwrap();
+
+    let mut shared = FontRegistry::new();
+    assert!(shared.add_font_bytes(base_ttf.clone()) > 0);
+    assert!(shared.add_system_font_bytes("EditSystem-Regular.ttf", editable_sys_ttf.clone()) > 0);
+    assert!(shared.add_system_font_bytes("PrevSystem-Regular.ttf", preview_sys_ttf.clone()) > 0);
+
+    let mut session = QuireSession::new();
+    session.add_shared_fonts(&shared);
+    session.add_user_font_bytes("PrevCustom-Regular.ttf", preview_user_ttf.clone());
+    session.load_project_archive(&seed_archive).unwrap();
+
+    // 1. Policy separation (`OD-8`):
+    //    - PreviewAndPrint user font: `.quire` embeds unconditionally, Typst `.zip` skips (`LicenseNotEditable`).
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PrevCustom Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let quire_user = session.export_project_archive_with_report().unwrap();
+    assert_eq!(
+        import_project_archive(&quire_user.bytes)
+            .unwrap()
+            .custom_fonts
+            .items
+            .len(),
+        1,
+        ".quire must embed user_fonts unconditionally"
+    );
+    let CoreOutput::ManuscriptExported {
+        bytes: typst_user_zip,
+        structured_warnings: typst_user_warns,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::TypstBundle,
+        )))
+        .expect("export typst bundle")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert!(
+        typst_user_warns.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::TypstBundleFontSkipped {
+                family,
+                reason: TypstFontSkipReason::LicenseNotEditable,
+            }) if family == "PrevCustom Serif"
+        )),
+        "Typst bundle must enforce <= Editable on user fonts: {typst_user_warns:?}"
+    );
+    {
+        let za = zip::ZipArchive::new(Cursor::new(&typst_user_zip)).unwrap();
+        assert!(
+            !(0..za.len()).any(|i| {
+                za.name_for_index(i)
+                    .is_some_and(|n| n.as_deref().is_ok_and(|s| s.contains("PrevCustom")))
+            }),
+            "PreviewAndPrint user font must NOT be packaged into Typst bundle"
+        );
+    }
+
+    //    - PreviewAndPrint OS system font: `.quire` embeds (`<= PreviewAndPrint`), Typst `.zip` skips (`<= Editable`).
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("PrevSystem Serif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let quire_prev_sys = session.export_project_archive_with_report().unwrap();
+    assert_eq!(
+        import_project_archive(&quire_prev_sys.bytes)
+            .unwrap()
+            .custom_fonts
+            .items
+            .len(),
+        1,
+        ".quire must embed PreviewAndPrint OS system font"
+    );
+    let CoreOutput::ManuscriptExported {
+        structured_warnings: typst_prev_warns,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::TypstBundle,
+        )))
+        .unwrap()
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert!(typst_prev_warns.iter().any(|w| matches!(
+        &w.detail,
+        Some(WarningDetail::TypstBundleFontSkipped {
+            family,
+            reason: TypstFontSkipReason::LicenseNotEditable,
+        }) if family == "PrevSystem Serif"
+    )));
+
+    //    - Editable OS system font (`0x0008`):
+    //      * With `include_system_fonts: false`, Typst `.zip` skips with `SystemFontsExcluded`.
+    //      * With `include_system_fonts: true`, Typst `.zip` bundles it + Liberation Serif + LICENSE,
+    //        AND compiles in a completely fresh isolated `FontRegistry` with 0 unknown-font warnings
+    //        AND exact page-count parity with `session.compile_and_inspect(1)`!
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("EditSystem Serif".into()),
+                chapter_heading_font: Some(Some("Liberation Serif".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mut no_sys_args = ExportManuscriptArgs::new(ExportManuscriptFormat::TypstBundle);
+    no_sys_args.include_system_fonts = false;
+    let CoreOutput::ManuscriptExported {
+        structured_warnings: no_sys_warns,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(no_sys_args))
+        .unwrap()
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert!(no_sys_warns.iter().any(|w| matches!(
+        &w.detail,
+        Some(WarningDetail::TypstBundleFontSkipped {
+            family,
+            reason: TypstFontSkipReason::SystemFontsExcluded,
+        }) if family == "EditSystem Serif"
+    )));
+
+    // Baseline compiled page count from live session.
+    let live_compiled = session.compile_and_inspect(1).expect("compile session");
+    let expected_pages = live_compiled.total_pages;
+    assert!(expected_pages > 0);
+
+    // Export full self-contained Typst `.zip`.
+    let CoreOutput::ManuscriptExported {
+        bytes: bundle_zip,
+        filename_ext,
+        mime_type,
+        structured_warnings: bundle_warns,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::TypstBundle,
+        )))
+        .expect("export full typst bundle")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+    assert_eq!(filename_ext, "zip");
+    assert_eq!(mime_type, "application/zip");
+    assert!(
+        bundle_warns.is_empty(),
+        "expected clean Typst bundle export warnings, got: {bundle_warns:?}"
+    );
+
+    // Unzip everything in memory and construct a brand-new EMPTY FontRegistry from `fonts/*` ONLY.
+    let mut za = zip::ZipArchive::new(Cursor::new(&bundle_zip)).expect("open typst zip");
+    let mut main_typ = String::new();
+    let mut readme_txt = String::new();
+    let mut has_liberation_license = false;
+    let mut extracted_files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut isolated_fonts = FontRegistry::new();
+
+    for i in 0..za.len() {
+        let mut entry = za.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "main.typ" {
+            main_typ = String::from_utf8(data).unwrap();
+        } else if name == "README.txt" {
+            readme_txt = String::from_utf8(data).unwrap();
+        } else if name == "fonts/LICENSE-Liberation.txt" {
+            let lic = String::from_utf8(data).unwrap();
+            assert!(lic.contains("SIL OPEN FONT LICENSE"));
+            has_liberation_license = true;
+        } else if name.starts_with("fonts/") {
+            assert!(
+                isolated_fonts.add_font_bytes(data) > 0,
+                "failed to load bundled font {name}"
+            );
+        } else if name.starts_with("assets/") {
+            extracted_files.insert(name, data);
+        }
+    }
+
+    assert!(!main_typ.is_empty(), "main.typ missing");
+    assert!(
+        !main_typ.contains("\"/assets/"),
+        "main.typ must use relative assets/ paths, not absolute /assets/"
+    );
+    assert!(
+        readme_txt.contains("Typst version: 0.15.1"),
+        "README.txt must pin Typst 0.15.1: {readme_txt}"
+    );
+    assert!(
+        has_liberation_license,
+        "fonts/LICENSE-Liberation.txt must be bundled when Liberation Serif is included"
+    );
+    assert!(
+        !extracted_files.is_empty(),
+        "prepared print assets must be bundled under assets/"
+    );
+
+    // Compile `main.typ` strictly against `isolated_fonts` + `extracted_files`!
+    let (bundle_doc, compile_warns) =
+        compile_typst_source_with_files(main_typ, &isolated_fonts, extracted_files)
+            .expect("isolated Typst bundle must compile cleanly");
+    assert!(
+        !compile_warns
+            .iter()
+            .any(|w| w.to_ascii_lowercase().contains("unknown font family")),
+        "isolated Typst bundle must have 0 unknown-font-family warnings: {compile_warns:?}"
+    );
+    assert_eq!(
+        bundle_doc.pages().len(),
+        expected_pages,
+        "isolated Typst bundle page count must match session Reading PDF exactly"
+    );
+}
+
+#[test]
+fn work_validate_and_archive_reject_tree_exceeding_max_depth() {
+    use quire_core::model::{LiteraryNode, MAX_TREE_DEPTH, NodeId, NodeKind, Project, Work};
+
+    let mut node = LiteraryNode {
+        id: NodeId(17),
+        kind: NodeKind::Chapter,
+        title: "Too Deep".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text("Prose".into())])],
+        children: Vec::new(),
+    };
+    for id in (1..=16u32).rev() {
+        node = LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: format!("Level {id}"),
+            blocks: Vec::new(),
+            children: vec![node],
+        };
+    }
+    let mut work = Work::default();
+    work.tree.push(node);
+    work.next_node_id = Some(18);
+
+    assert!(
+        work.validate().is_err(),
+        "tree of depth {} (> MAX_TREE_DEPTH={}) must fail Work::validate()",
+        17,
+        MAX_TREE_DEPTH
+    );
+    let project = Project::from_work(work);
+    assert!(
+        project.validate().is_err(),
+        "Project::validate must reject tree deeper than MAX_TREE_DEPTH"
+    );
+    assert!(
+        export_project_archive(&project).is_err(),
+        "export_project_archive must reject tree deeper than MAX_TREE_DEPTH"
+    );
+}
+
+#[test]
+fn typst_bundle_preserves_literal_assets_prose_surfaces_bad_assets_and_lists_missing_fonts() {
+    use quire_core::command::{CoreCommand, CoreOutput};
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{
+        AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+    };
+    use std::io::Read;
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([10, 20, 30])))
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("encode png");
+
+    let mut work = Work::default();
+    work.metadata.title = "Typst Edge Bundle".into();
+    work.assets.insert("good-img", "image/png", png);
+    work.assets
+        .insert("corrupt-img", "image/png", b"not valid png bytes".to_vec());
+
+    let ch = LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Chapter One".into(),
+        blocks: vec![
+            Block::paragraph(vec![Inline::Text(
+                "Literal path \"/assets/a0001.png\" must never be rewritten in prose.".into(),
+            )]),
+            Block::Image {
+                asset_id: AssetId("good-img".into()),
+                alt: "Good".into(),
+                caption: None,
+            },
+            Block::Image {
+                asset_id: AssetId("corrupt-img".into()),
+                alt: "Corrupt".into(),
+                caption: None,
+            },
+        ],
+        children: Vec::new(),
+    };
+    work.tree.push(ch);
+    work.next_node_id = Some(2);
+
+    let mut session = QuireSession::new();
+    let seed = export_project_archive(&Project::from_work(work)).expect("seed archive");
+    session.load_project_archive(&seed).expect("load archive");
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                font_family: Some("Unloaded Missing Serif".into()),
+                ..Default::default()
+            },
+        )
+        .expect("set typography");
+
+    let CoreOutput::ManuscriptExported {
+        bytes,
+        structured_warnings,
+        ..
+    } = session
+        .execute(CoreCommand::ExportManuscript(ExportManuscriptArgs::new(
+            ExportManuscriptFormat::TypstBundle,
+        )))
+        .expect("export typst bundle")
+    else {
+        panic!("expected ManuscriptExported");
+    };
+
+    // W4E-15: corrupt image must surface UnreadableImage instead of silently discarding bad_assets.
+    assert!(
+        structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::UnreadableImage { asset_id, .. }) if asset_id == "corrupt-img"
+        )),
+        "expected UnreadableImage warning for corrupt-img: {structured_warnings:?}"
+    );
+
+    let mut za = zip::ZipArchive::new(Cursor::new(&bytes)).expect("open zip");
+    let mut main_typ = String::new();
+    za.by_name("main.typ")
+        .expect("main.typ")
+        .read_to_string(&mut main_typ)
+        .unwrap();
+    let mut readme = String::new();
+    za.by_name("README.txt")
+        .expect("README.txt")
+        .read_to_string(&mut readme)
+        .unwrap();
+
+    // W4E-10: literal prose containing `"/assets/a0001.png"` must stay intact while real image uses `assets/a0001.png`.
+    assert!(
+        main_typ
+            .contains(r#"Literal path \"/assets/a0001.png\" must never be rewritten in prose."#),
+        "literal prose path must not be corrupted by global replace:\n{main_typ}"
+    );
+    assert!(
+        main_typ.contains("#image(\"assets/a0001.png\""),
+        "prepared image must be emitted directly with relative assets/ prefix:\n{main_typ}"
+    );
+
+    // W4E-19: referenced-but-not-loaded font family must be listed explicitly in README.txt.
+    assert!(
+        readme.contains("Unloaded Missing Serif (not loaded in session)"),
+        "README.txt must list referenced-but-not-loaded font families:\n{readme}"
+    );
+}
+
+#[test]
+fn typst_bundle_version_pin_matches_workspace_cargo_lock() {
+    use quire_core::export::typst_bundle::PINNED_TYPST_VERSION;
+
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+        .expect("read workspace Cargo.lock");
+    let mut lines = lock.lines();
+    let mut lock_version: Option<String> = None;
+    while let Some(line) = lines.next() {
+        if line.trim() == "name = \"typst\""
+            && let Some(ver_line) = lines.next()
+            && let Some(rest) = ver_line.trim().strip_prefix("version = \"")
+            && let Some(ver) = rest.strip_suffix('"')
+        {
+            lock_version = Some(ver.to_string());
+            break;
+        }
+    }
+    let lock_version = lock_version.expect("locate typst package version in Cargo.lock");
+    assert_eq!(
+        PINNED_TYPST_VERSION, lock_version,
+        "PINNED_TYPST_VERSION in typst_bundle.rs drifted from Cargo.lock typst crate version"
+    );
 }

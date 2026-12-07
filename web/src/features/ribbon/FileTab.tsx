@@ -4,6 +4,7 @@ import {
   FileText,
   FolderOpen,
   GraduationCap,
+  Package,
   Palette,
   Save,
   Upload,
@@ -114,6 +115,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
     canTypeset,
     textDraftCount,
     exportArchive,
+    setExportManuscriptOpen,
     setBookshelfOpen,
     setAssetsOpen,
     requestExportPdf,
@@ -125,6 +127,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
     canTypeset: s.capabilities.can_typeset,
     textDraftCount: Object.keys(s.textDrafts).length,
     exportArchive: s.exportArchive,
+    setExportManuscriptOpen: s.setExportManuscriptOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     setAssetsOpen: s.setAssetsOpen,
     requestExportPdf: s.requestExportPdf,
@@ -206,6 +209,20 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           onClick={() => requestExportPdf('reading')}
         >
           {t('file.exportReadingPdf')}
+        </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<Package />}
+          title={
+            !canTypeset && hasProject
+              ? t('tip.exportManuscriptDisabledPdf')
+              : t('tip.exportManuscript')
+          }
+          disabled={!hasProject || !canTypeset}
+          testId="ribbon-export-manuscript"
+          onClick={() => setExportManuscriptOpen(true)}
+        >
+          {t('file.exportManuscript')}
         </QButton>
         <QButton
           variant="ribbon"

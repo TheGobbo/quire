@@ -6,6 +6,7 @@ use quire_core::edit::{
     ChangeOccurrence, ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat,
 };
 use quire_core::error::{SessionError, format_error_chain};
+use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
     AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
 };
@@ -54,12 +55,17 @@ export function create_font_zip_result(skipped_variable_count) {
 export function push_font_zip_entry(result, filename, bytes) {
   result.fonts.push({ filename, bytes: bytes.slice() });
 }
+export function create_manuscript_export_result(report_json, bytes) {
+  const report = JSON.parse(report_json);
+  return { ...report, bytes: bytes.slice() };
+}
 ")]
 extern "C" {
     fn record_last_panic(msg: &str);
     fn create_quire_error(code: &str, message: &str, oversize_json: &str) -> JsValue;
     fn create_font_zip_result(skipped_variable_count: f64) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
+    fn create_manuscript_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
 }
 
 static PANIC_HOOK_INIT: Once = Once::new();
@@ -1039,6 +1045,16 @@ impl WasmQuireSession {
 
     pub fn export_project_archive(&mut self) -> Result<Vec<u8>, JsValue> {
         self.inner.export_project_archive().map_err(session_err)
+    }
+
+    /// Exports the active literary manuscript as Clean EPUB 3.3, Styled `.docx`, Clean Markdown
+    /// (`.md` or `.zip` with images), or a self-contained Typst source bundle `.zip` (`Wave 4E`).
+    pub fn export_manuscript(&mut self, options_json: &str) -> Result<JsValue, JsValue> {
+        let args: ExportManuscriptArgs = parse_json_with_path(options_json)?;
+        let res = self.inner.export_manuscript(&args).map_err(session_err)?;
+        let report_json =
+            serde_json::to_string(&res.report()).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        Ok(create_manuscript_export_result(&report_json, &res.bytes))
     }
 
     pub fn load_project_archive(&mut self, archive_bytes: &[u8]) -> Result<String, JsValue> {

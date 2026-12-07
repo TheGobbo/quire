@@ -4,6 +4,7 @@ pub mod command;
 pub mod diagnostics;
 pub mod edit;
 pub mod error;
+pub mod export;
 pub mod images;
 pub mod importer;
 pub mod impose;

@@ -23,6 +23,36 @@ pub(super) struct FootnoteDef {
     pub(super) inline_count: usize,
     pub(super) word_count: usize,
     pub(super) text_bytes: usize,
+    pub(super) stripped_leading_backlink: bool,
+}
+
+fn has_non_ws_inline(inlines: &[Inline]) -> bool {
+    for inl in inlines {
+        match inl {
+            Inline::Text(s) => {
+                if !s.trim().is_empty() {
+                    return true;
+                }
+            }
+            Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+                if has_non_ws_inline(children) {
+                    return true;
+                }
+            }
+            Inline::Superscript(s) | Inline::Subscript(s) => {
+                if !s.trim().is_empty() {
+                    return true;
+                }
+            }
+            Inline::Ruby { base, annotation } => {
+                if !base.trim().is_empty() || !annotation.trim().is_empty() {
+                    return true;
+                }
+            }
+            Inline::LineBreak => {}
+        }
+    }
+    false
 }
 
 /// Information collected during the single-pass pre-scan of an XHTML spine document.
@@ -64,6 +94,7 @@ pub(super) fn prescan_xhtml(
     let mut sup_depth = 0usize;
     let mut sub_depth = 0usize;
     let mut skip_backlink_depth = 0usize;
+    let mut stripped_leading_backlink = false;
     let mut svg_depth = 0usize;
     let mut skip_svg_meta_depth = 0usize;
     let mut ruby = RubyState::default();
@@ -132,6 +163,7 @@ pub(super) fn prescan_xhtml(
                         sup_depth = 0;
                         sub_depth = 0;
                         skip_backlink_depth = 0;
+                        stripped_leading_backlink = false;
                         svg_depth = 0;
                         skip_svg_meta_depth = 0;
                         ruby.reset();
@@ -164,6 +196,9 @@ pub(super) fn prescan_xhtml(
                             .is_some_and(|r| r.contains("doc-backlink"))
                     {
                         skip_backlink_depth = 1;
+                        if !ruby.active && !has_non_ws_inline(&buf) {
+                            stripped_leading_backlink = true;
+                        }
                     } else {
                         match tag.as_str() {
                             "ruby" => ruby.start(),
@@ -320,6 +355,7 @@ pub(super) fn prescan_xhtml(
                                 inline_count,
                                 word_count,
                                 text_bytes,
+                                stripped_leading_backlink,
                             },
                         );
                     }

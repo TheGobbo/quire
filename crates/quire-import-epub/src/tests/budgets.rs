@@ -1,5 +1,8 @@
 use super::*;
-use crate::opf::{MAX_EPUB_MANIFEST_ITEMS, MAX_EPUB_SPINE_ITEMS, parse_epub3_nav, parse_ncx};
+use crate::opf::{
+    MAX_CONTAINER_TITLE_BYTES, MAX_EPUB_MANIFEST_ITEMS, MAX_EPUB_SPINE_ITEMS, MAX_TOC_CONTAINERS,
+    parse_epub3_nav, parse_ncx,
+};
 use quire_core::importer::{budget, zip_io};
 
 #[test]
@@ -1352,4 +1355,34 @@ fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
         assert_eq!(by_text("Still inside").align(), Some(TextAlign::Left));
         assert_eq!(by_text("Outside").align(), Some(TextAlign::Right));
     }
+}
+
+#[test]
+fn epub3_nav_container_arena_caps_count_and_title_bytes() {
+    let mut nav = String::from(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
+    );
+    let long_title = format!("{}Z", "é".repeat(300));
+    for i in 0..(MAX_TOC_CONTAINERS + 200) {
+        nav.push_str(&format!(
+            "<li><span epub:type=\"part\">P{i} {long_title}</span><ol><li><a href=\"c{i}.xhtml\">C{i}</a></li></ol></li>"
+        ));
+    }
+    nav.push_str("</ol></nav></body></html>");
+
+    let mut content_budget = budget::ImportContentBudget::new();
+    let toc = parse_epub3_nav(&nav, "OEBPS", &mut content_budget).expect("capped nav must parse");
+    assert_eq!(toc.containers.len(), MAX_TOC_CONTAINERS);
+    assert_eq!(toc.entries.len(), MAX_TOC_CONTAINERS + 200);
+    assert!(
+        toc.containers
+            .iter()
+            .all(|c| c.title.len() <= MAX_CONTAINER_TITLE_BYTES)
+    );
+    assert_eq!(toc.entries[0].container_id, Some(0));
+    assert_eq!(
+        toc.entries[MAX_TOC_CONTAINERS - 1].container_id,
+        Some(MAX_TOC_CONTAINERS - 1)
+    );
+    assert_eq!(toc.entries[MAX_TOC_CONTAINERS].container_id, None);
 }

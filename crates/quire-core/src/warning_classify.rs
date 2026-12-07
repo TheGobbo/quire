@@ -59,6 +59,16 @@ pub enum SystemFontSkipReason {
     TooLarge,
 }
 
+/// Why a referenced font family was skipped instead of bundled into a Typst source `.zip` archive (`OD-8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TypstFontSkipReason {
+    LicenseNotEditable,
+    SystemFontsExcluded,
+    TooLarge,
+}
+
 /// Structural chapter-splitting rule selected during manuscript import (`Wave 4C` / `Wave 4D`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -347,6 +357,28 @@ pub enum WarningDetail {
         count: usize,
     },
     DocxMacrosIgnored,
+    DocxExportSvgCompatibility {
+        count: usize,
+    },
+    ExportHiddenImagesOmitted {
+        count: usize,
+    },
+    ExportWebpTranscodedToPng {
+        count: usize,
+    },
+    ExportMarkdownContainersFlattened {
+        count: usize,
+    },
+    ExportMarkdownImagesOmitted {
+        count: usize,
+    },
+    ExportImageOmitted {
+        asset_id: String,
+    },
+    TypstBundleFontSkipped {
+        family: String,
+        reason: TypstFontSkipReason,
+    },
     CombineLanguageMismatch {
         primary_lang: String,
         other_lang: String,
@@ -1602,6 +1634,90 @@ impl StructuredWarning {
             code: WarningCode::General,
             message,
             detail: Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn docx_export_svg_compatibility(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "embedded {count} SVG illustration(s) with raster PNG fallback placeholders for .docx compatibility; Word 2019+, LibreOffice, and Quire use the crisp SVG, while viewers without OOXML SVG support (such as older Word builds, Google Docs, Apple Pages, or Affinity) display the placeholder"
+            ),
+            detail: Some(WarningDetail::DocxExportSvgCompatibility { count }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn export_hidden_images_omitted(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "omitted {count} illustration(s) marked hidden in image settings; enable include_hidden_images to include them"
+            ),
+            detail: Some(WarningDetail::ExportHiddenImagesOmitted { count }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn export_webp_transcoded_to_png(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "transcoded {count} WebP illustration(s) to lossless PNG for .docx compatibility across Word, LibreOffice, and Affinity Publisher"
+            ),
+            detail: Some(WarningDetail::ExportWebpTranscodedToPng { count }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn export_markdown_containers_flattened(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "flattened {count} nested container heading(s) into top-level '#' sections because Markdown ATX headings support a single container tier"
+            ),
+            detail: Some(WarningDetail::ExportMarkdownContainersFlattened { count }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn export_markdown_images_omitted(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "omitted {count} illustration(s) from single-file Markdown export because image bundling is disabled"
+            ),
+            detail: Some(WarningDetail::ExportMarkdownImagesOmitted { count }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn export_image_omitted(asset_id: String, reason: &str) -> Self {
+        Self {
+            code: WarningCode::DroppedContent,
+            message: format!("skipped illustration '{asset_id}' during export ({reason})"),
+            detail: Some(WarningDetail::ExportImageOmitted { asset_id }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn typst_bundle_font_skipped(family: String, reason: TypstFontSkipReason) -> Self {
+        let message = match reason {
+            TypstFontSkipReason::LicenseNotEditable => format!(
+                "font '{family}' was not bundled in this Typst source archive because its OpenType OS/2 embedding policy does not allow editable redistribution; supply it locally via --font-path"
+            ),
+            TypstFontSkipReason::SystemFontsExcluded => format!(
+                "system font '{family}' was not bundled because include_system_fonts is false; supply it locally via --font-path"
+            ),
+            TypstFontSkipReason::TooLarge => format!(
+                "font '{family}' could not be bundled in this Typst source archive without exceeding the archive size limit; supply it locally via --font-path"
+            ),
+        };
+        Self {
+            code: WarningCode::General,
+            message,
+            detail: Some(WarningDetail::TypstBundleFontSkipped { family, reason }),
             source_file: None,
         }
     }
@@ -3110,6 +3226,18 @@ mod tests {
             WarningDetail::DocxNestedListsFlattened { count: 4 },
             WarningDetail::DocxStrikethroughFlattened { count: 2 },
             WarningDetail::DocxMacrosIgnored,
+            WarningDetail::DocxExportSvgCompatibility { count: 2 },
+            WarningDetail::ExportHiddenImagesOmitted { count: 3 },
+            WarningDetail::ExportWebpTranscodedToPng { count: 1 },
+            WarningDetail::ExportMarkdownContainersFlattened { count: 2 },
+            WarningDetail::ExportMarkdownImagesOmitted { count: 4 },
+            WarningDetail::ExportImageOmitted {
+                asset_id: "missing.png".into(),
+            },
+            WarningDetail::TypstBundleFontSkipped {
+                family: "Sample Display".into(),
+                reason: TypstFontSkipReason::LicenseNotEditable,
+            },
             WarningDetail::CombineLanguageMismatch {
                 primary_lang: "en".into(),
                 other_lang: "fr".into(),

@@ -30,8 +30,8 @@ pub use layout::{
     SourceWritingMode, TextDirection, TocConfig, TocStyle, format_f64_compact, validate_text_field,
 };
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, NodeId, NodeKind,
-    PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata,
+    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, MAX_TREE_DEPTH, NodeId,
+    NodeKind, PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata,
     collect_plain_inline_spans, count_script_words, has_visible_text, image_source_caption,
     is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
     is_short_figure_caption, primary_lang_subtag,
@@ -525,29 +525,8 @@ impl Project {
                 None
             }
             ProjectSource::Literary(work) => {
-                if let Some(next_id) = work.next_node_id
-                    && (next_id == 0 || next_id > u32::MAX - 1024)
-                {
-                    return Err(format!(
-                        "work.next_node_id ({next_id}) must be between 1 and {}",
-                        u32::MAX - 1024
-                    ));
-                }
-                fn index_unique_nodes<'a>(
-                    nodes: &'a [LiteraryNode],
-                    map: &mut HashMap<NodeId, &'a LiteraryNode>,
-                ) -> Result<(), String> {
-                    for node in nodes {
-                        if map.insert(node.id, node).is_some() {
-                            return Err(format!("duplicate node_id {} in work tree", node.id.0));
-                        }
-                        index_unique_nodes(&node.children, map)?;
-                    }
-                    Ok(())
-                }
-                let mut map = HashMap::new();
-                index_unique_nodes(&work.tree, &mut map)?;
-                Some(map)
+                work.validate()?;
+                Some(work.node_map())
             }
         };
 

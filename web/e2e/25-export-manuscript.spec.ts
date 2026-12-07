@@ -1,0 +1,291 @@
+import { expect, type Page, test } from './test';
+import { buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
+import {
+  importEpubFromWelcome,
+  importPdfFromWelcome,
+  openStudio,
+  readDownloadBuffer,
+} from './helpers';
+
+interface AuditReport {
+  clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
+  horizontalOverflows: Array<{ testId: string | null; scrollWidth: number; clientWidth: number }>;
+  contrastIssues: Array<{ testId: string | null; ratio: number }>;
+  overlappingControls: Array<{ a: string | null; b: string | null }>;
+  occludedControls: Array<{ testId: string | null; coveredBy: string | null }>;
+  runtimeErrors: string[];
+}
+
+async function auditLayout(page: Page): Promise<AuditReport> {
+  return page.evaluate(() => {
+    const bridge = (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } })
+      .__quireAgent;
+    return bridge.auditLayout();
+  });
+}
+
+function expectCleanAudit(report: AuditReport, label: string) {
+  expect(report.clippedControls, `${label} clipped`).toEqual([]);
+  expect(report.horizontalOverflows, `${label} overflow`).toEqual([]);
+  expect(report.contrastIssues, `${label} contrast`).toEqual([]);
+  expect(report.overlappingControls, `${label} overlaps`).toEqual([]);
+  expect(report.occludedControls, `${label} occluded`).toEqual([]);
+  expect(report.runtimeErrors, `${label} errors`).toEqual([]);
+}
+
+test.describe('Wave 4E: Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () => {
+  test('exports all 4 formats from ribbon and Command Palette, verifies archives, and surfaces Export Report + Copy', async ({
+    page,
+    context,
+  }) => {
+    try {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    } catch {
+      // Non-Chromium engines ignore clipboard permission grants.
+    }
+
+    await openStudio(page, { width: 1366, height: 768 });
+    const sample = buildSampleEpub({
+      title: 'Exit Doors Proof',
+      chapters: 3,
+      paragraphsPerChapter: 4,
+    });
+    await importEpubFromWelcome(page, 'exit-doors-proof.epub', sample, 'Exit Doors Proof');
+
+    // 1. Open from File ribbon and export Clean EPUB 3.3.
+    await page.getByTestId('ribbon-tab-file').click();
+    const ribbonBtn = page.getByTestId('ribbon-export-manuscript');
+    await expect(ribbonBtn).toBeEnabled();
+    await ribbonBtn.click();
+
+    const dialog = page.getByTestId('export-manuscript-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('export-format-epub')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('export-scope-control')).toBeVisible();
+    await expect(page.getByTestId('export-opt-include-excluded')).toBeVisible();
+    await expect(page.getByTestId('export-opt-include-hidden')).toBeVisible();
+
+    const [epubDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(epubDownload.suggestedFilename()).toMatch(/\.epub$/i);
+    const epubBytes = await readDownloadBuffer(epubDownload);
+    // OCF strict mimetype check: stored first at offset 30 with zero extra field bytes.
+    expect(epubBytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    expect(epubBytes[28]).toBe(0);
+    expect(epubBytes[29]).toBe(0);
+    expect(epubBytes.subarray(30, 38).toString('ascii')).toBe('mimetype');
+    const epubEntries = extractZipEntries(epubBytes);
+    const epubNames = epubEntries.map((e) => e.name);
+    expect(epubNames[0]).toBe('mimetype');
+    expect(epubEntries[0]!.data.toString('ascii')).toBe('application/epub+zip');
+    expect(epubNames).toContain('META-INF/container.xml');
+    expect(epubNames).toContain('OEBPS/content.opf');
+    expect(epubNames).toContain('OEBPS/nav.xhtml');
+    expect(epubNames.some((n) => n.startsWith('OEBPS/images/'))).toBe(true);
+    // Zero-warning export closes the dialog cleanly.
+    await expect(dialog).toHaveCount(0);
+
+    // 2. Open via Command Palette and export Styled .docx.
+    await page.keyboard.press('Control+k');
+    await expect(page.getByTestId('command-palette')).toBeVisible();
+    await page.getByTestId('command-palette-input').fill('Export Manuscript');
+    await page.getByTestId('palette-item-export-manuscript').click();
+    await expect(dialog).toBeVisible();
+
+    await page.getByTestId('export-format-docx').click();
+    await expect(page.getByTestId('export-format-docx')).toHaveAttribute('aria-checked', 'true');
+    const [docxDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(docxDownload.suggestedFilename()).toMatch(/\.docx$/i);
+    const docxBytes = await readDownloadBuffer(docxDownload);
+    expect(docxBytes.subarray(0, 4)).toEqual(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const docxNames = extractZipEntries(docxBytes).map((e) => e.name);
+    expect(docxNames).toContain('[Content_Types].xml');
+    expect(docxNames).toContain('_rels/.rels');
+    expect(docxNames).toContain('word/document.xml');
+    expect(docxNames).toContain('word/styles.xml');
+    expect(docxNames.some((n) => n.startsWith('word/media/'))).toBe(true);
+    await expect(dialog).toHaveCount(0);
+
+    // 3a. Export Clean Markdown with bundled images (.zip containing manuscript.md + images/*).
+    await ribbonBtn.click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('export-format-markdown').click();
+    await expect(page.getByTestId('export-opt-bundle-images')).toBeVisible();
+    const [mdZipDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(mdZipDownload.suggestedFilename()).toMatch(/\.zip$/i);
+    const mdZipEntries = extractZipEntries(await readDownloadBuffer(mdZipDownload));
+    const mdEntry = mdZipEntries.find((e) => e.name === 'manuscript.md');
+    expect(mdEntry).toBeDefined();
+    expect(mdEntry!.data.toString('utf8')).toMatch(/^---\n/);
+    expect(mdZipEntries.some((e) => e.name.startsWith('images/'))).toBe(true);
+    await expect(dialog).toHaveCount(0);
+
+    // 3b. Export single-file Markdown (bundleImages = off) -> triggers Export Report + Copy button.
+    await ribbonBtn.click();
+    await expect(dialog).toBeVisible();
+    await page.getByTestId('export-format-markdown').click();
+    await page.getByTestId('export-opt-bundle-images').click();
+    const [mdSingleDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(mdSingleDownload.suggestedFilename()).toMatch(/\.md$/i);
+    const mdText = (await readDownloadBuffer(mdSingleDownload)).toString('utf8');
+    expect(mdText).toMatch(/^---\n/);
+    expect(mdText).toContain('Exit Doors Proof');
+
+    // Dialog stays open when structured export notes are returned.
+    const reportCard = page.getByTestId('export-manuscript-report');
+    await expect(reportCard).toBeVisible();
+    await expect(reportCard).toContainText(/image/i);
+
+    const copyBtn = page.getByTestId('export-manuscript-copy-report');
+    await expect(copyBtn).toBeVisible();
+    await copyBtn.click();
+    await expect(copyBtn).toContainText(/copied/i);
+    const clipText = await page.evaluate(async () => {
+      try {
+        return await navigator.clipboard.readText();
+      } catch {
+        return null;
+      }
+    });
+    if (clipText !== null) {
+      expect(clipText).toContain('Exit Doors Proof');
+    }
+
+    // 4. Switch to Self-Contained Typst Source (.zip): scope locks to single physical volume.
+    await page.getByTestId('export-format-typst_bundle').click();
+    await expect(page.getByTestId('export-scope-typst-note')).toBeVisible();
+    await expect(page.getByTestId('export-scope-control')).toHaveCount(0);
+    const runtime = await page.evaluate(() => window.__quireAgent.getCraftTelemetry().runtime);
+    if (runtime === 'local_native') {
+      await expect(page.getByTestId('export-opt-system-fonts')).toBeVisible();
+    } else {
+      await expect(page.getByTestId('export-opt-system-fonts')).toHaveCount(0);
+    }
+    await expect(page.getByTestId('export-opt-include-hidden')).toHaveCount(0);
+    await expect(reportCard).toHaveCount(0);
+
+    const [typstDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(typstDownload.suggestedFilename()).toMatch(/\.zip$/i);
+    const typstEntries = extractZipEntries(await readDownloadBuffer(typstDownload));
+    const typstNames = typstEntries.map((e) => e.name);
+    expect(typstNames).toContain('main.typ');
+    expect(typstNames).toContain('README.txt');
+    expect(typstNames).toContain('fonts/LICENSE-Liberation.txt');
+    expect(typstNames.some((n) => n.startsWith('assets/'))).toBe(true);
+    const readme = typstEntries.find((e) => e.name === 'README.txt')!.data.toString('utf8');
+    expect(readme).toContain('0.15.1');
+  });
+
+  test('gates manuscript export on PDF-source projects in ribbon and Command Palette', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    const pdf = buildSamplePdf({ title: 'Fixed Plate Proof', pages: 8 });
+    await importPdfFromWelcome(page, 'fixed-plate.pdf', pdf, 'Fixed Plate Proof');
+
+    await page.getByTestId('ribbon-tab-file').click();
+    const ribbonBtn = page.getByTestId('ribbon-export-manuscript');
+    await expect(ribbonBtn).toBeDisabled();
+    const tooltip = await ribbonBtn.getAttribute('data-q-tip');
+    expect(tooltip).toBeTruthy();
+    expect(tooltip!.toLowerCase()).toContain('pdf');
+
+    await page.keyboard.press('Control+k');
+    await expect(page.getByTestId('command-palette')).toBeVisible();
+    await page.getByTestId('command-palette-input').fill('Export Manuscript');
+    await expect(page.getByTestId('palette-item-export-manuscript')).toHaveCount(0);
+  });
+
+  test('passes auditLayout across Light, Dark, and German at 1366x768, 1024x768, and 390x844', async ({
+    page,
+  }) => {
+    const shotsDir = process.env.QUIRE_SHOTS_DIR;
+    await openStudio(page, { width: 1366, height: 768 });
+    const sample = buildSampleEpub({
+      title: 'Audit Codex',
+      chapters: 2,
+      paragraphsPerChapter: 3,
+    });
+    await importEpubFromWelcome(page, 'audit-codex.epub', sample, 'Audit Codex');
+
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-export-manuscript').click();
+    const dialog = page.getByTestId('export-manuscript-dialog');
+    await expect(dialog).toBeVisible();
+
+    // Trigger single-file Markdown export once so the Export Report card is also audited.
+    await page.getByTestId('export-format-markdown').click();
+    await page.getByTestId('export-opt-bundle-images').click();
+    await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('export-manuscript-submit').click(),
+    ]);
+    await expect(page.getByTestId('export-manuscript-report')).toBeVisible();
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+      for (const vp of [
+        { width: 1366, height: 768 },
+        { width: 1024, height: 768 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(vp);
+        await expect(dialog).toBeVisible();
+        if (shotsDir && (vp.width === 1366 || vp.width === 390)) {
+          const kind = vp.width <= 640 ? 'phone' : 'desktop';
+          await page.screenshot({ path: `${shotsDir}/export-manuscript-en-${kind}-${theme}.png` });
+        }
+        expectCleanAudit(await auditLayout(page), `en ${theme} @ ${vp.width}x${vp.height}`);
+      }
+    }
+
+    // German (`de`) audit across desktop, compact, and phone viewports.
+    await page.evaluate(() => {
+      window.localStorage.setItem('quire.locale', 'de');
+      document.documentElement.dataset.theme = 'light';
+    });
+    await page.reload();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await importEpubFromWelcome(page, 'audit-codex-de.epub', sample, 'Audit Codex');
+    await page.getByTestId('ribbon-tab-file').click();
+    await page.getByTestId('ribbon-export-manuscript').click();
+    await expect(dialog).toBeVisible();
+
+    for (const vp of [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(vp);
+      await expect(dialog).toBeVisible();
+      if (shotsDir && (vp.width === 1366 || vp.width === 390)) {
+        const kind = vp.width <= 640 ? 'phone' : 'desktop';
+        await page.screenshot({ path: `${shotsDir}/export-manuscript-de-${kind}-light.png` });
+      }
+      expectCleanAudit(await auditLayout(page), `de light @ ${vp.width}x${vp.height}`);
+    }
+
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  });
+});

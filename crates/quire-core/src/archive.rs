@@ -136,6 +136,12 @@ pub(crate) fn export_project_archive_with_stores(
         }
     };
 
+    // Enforce tree depth before serializing so no archive can exceed `serde_json`'s recursion limit.
+    if let ProjectSource::Literary(work) = &project.source {
+        work.validate_tree_depth()
+            .map_err(ArchiveError::InvalidProject)?;
+    }
+
     let manifest_view = ExportManifest {
         version: &project.version,
         source_kind: project.source_kind(),
@@ -226,6 +232,10 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     };
 
     let mut manifest: ImportManifest = serde_json::from_slice(&manifest_bytes)?;
+    manifest
+        .work
+        .validate_tree_depth()
+        .map_err(ArchiveError::InvalidProject)?;
 
     for (id, asset) in &mut manifest.work.assets.items {
         let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;

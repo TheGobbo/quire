@@ -110,12 +110,30 @@ type PreparedAssetsBundle = (
     HashMap<AssetId, String>,
 );
 
-pub(in crate::typeset) fn prepare_virtual_assets(
+pub(crate) fn prepare_virtual_assets(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     layout: &LayoutSpec,
     filter: Option<&HashSet<AssetId>>,
+) -> PreparedAssetsBundle {
+    prepare_virtual_assets_with_prefix(
+        work_assets,
+        extra_assets,
+        image_overrides,
+        layout,
+        filter,
+        "/assets/",
+    )
+}
+
+pub(crate) fn prepare_virtual_assets_with_prefix(
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    layout: &LayoutSpec,
+    filter: Option<&HashSet<AssetId>>,
+    asset_prefix: &str,
 ) -> PreparedAssetsBundle {
     let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -148,7 +166,7 @@ pub(in crate::typeset) fn prepare_virtual_assets(
             let (mime, bytes) = prepare_image_for_print(asset, &spec);
             let ext = image_mime_to_ext(&mime);
             seq += 1;
-            let vpath = format!("/assets/a{seq:04}.{ext}");
+            let vpath = format!("{asset_prefix}a{seq:04}.{ext}");
             let raster_px = dims.raster_px();
             prepared.insert(
                 id.clone(),
@@ -165,7 +183,7 @@ pub(in crate::typeset) fn prepare_virtual_assets(
     (virtual_files, prepared, bad_assets)
 }
 
-pub(in crate::typeset) fn collect_book_needed_assets(
+pub(crate) fn collect_book_needed_assets(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
 ) -> HashSet<AssetId> {

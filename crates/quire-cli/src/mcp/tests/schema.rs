@@ -54,7 +54,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
         .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
         .expect("tools/list response");
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 29, "expected 29 unified MCP tools");
+    assert_eq!(tools.len(), 30, "expected 30 unified MCP tools");
 
     let files = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
@@ -116,6 +116,9 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             }
             "import_source" => {
                 null_args.insert("base64_data".into(), json!("QUFB"));
+            }
+            "export_manuscript" => {
+                null_args.insert("format".into(), json!("epub"));
             }
             _ => {}
         }

@@ -217,6 +217,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       typographyPending: false,
       settingsOpen: false,
       bookshelfOpen: false,
+      exportManuscriptOpen: false,
       assetsOpen: false,
       assetsReturnToBookOptions: false,
       imagesModalOpen: false,

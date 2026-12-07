@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use quire_core::command::{default_one_usize, default_preview_max_pages, default_volume_id};
+use quire_core::export::{ExportManuscriptFormat, ExportScope};
 use quire_core::importer::CombineMode;
 use quire_core::model::{AssetId, NodeId};
 use quire_core::session::{ImpositionPatch, TypographyPatch};
@@ -268,6 +269,42 @@ pub(super) struct ExportTestPrintMcpArgs {
     /// If `true`, impose a 1-sheet physical sample using the volume's imposition settings; if `false`, emit a 1-page trim-size reading PDF.
     #[serde(default)]
     pub(super) imposed_sheet: bool,
+    /// Local output path (required in stdio mode; disabled over HTTP).
+    #[serde(default)]
+    pub(super) output_path: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExportManuscriptMcpArgs {
+    /// Target export format (`epub`, `docx`, `markdown`, or `typst_bundle`).
+    pub(super) format: ExportManuscriptFormat,
+    /// Export scope (`work` or `volume`; `typst_bundle` always exports a single physical volume).
+    #[serde(default)]
+    pub(super) scope: ExportScope,
+    /// Optional 1-based physical volume ID (used when `scope == "volume"` or `format == "typst_bundle"`; defaults to volume 1).
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub(super) volume_id: Option<u32>,
+    /// Include chapters excluded from physical print volumes when `scope == "work"` (default: `false`).
+    #[serde(default)]
+    pub(super) include_excluded: bool,
+    /// Bundle Markdown illustrations into a `.zip` (`manuscript.md` + `images/*`) when images exist (default: `true`).
+    #[serde(default = "default_true")]
+    pub(super) bundle_images: bool,
+    /// Bundle referenced OS system fonts permitted by OpenType `OS/2.fsType` (`<= Editable`) into Typst `.zip` exports (default: `true`).
+    #[serde(default = "default_true")]
+    pub(super) include_system_fonts: bool,
+    /// Include illustrations marked `ImagePlacement::Hidden` in manuscript exports (default: `false`).
+    #[serde(default)]
+    pub(super) include_hidden_images: bool,
+    /// Optional RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for package metadata; defaults to current UTC time.
+    #[serde(default)]
+    pub(super) modified_utc: Option<String>,
     /// Local output path (required in stdio mode; disabled over HTTP).
     #[serde(default)]
     pub(super) output_path: Option<String>,

@@ -26,13 +26,15 @@ use quire_core::importer::postprocess::{
     path_has_cover_token, strip_leading_list_bullet,
 };
 use quire_core::importer::zip_io::{file_stem, resolve_href};
-use quire_core::model::{Block, Inline, SourceWritingMode, TextDirection};
+use quire_core::model::{Block, Inline, NodeKind, SourceWritingMode, TextDirection};
 
 use crate::css::{
     CssAlignRules, OriginAllocator, OriginId, css_declares_vertical_rl, css_rule_limit_warning,
     parse_css_align_rules, parse_inline_style_direction,
 };
-use crate::opf::{attr_value, format_xml_error, inspect_writing_mode_meta, local_name};
+use crate::opf::{
+    attr_value, epub_type_value, format_xml_error, inspect_writing_mode_meta, local_name,
+};
 
 use super::align::{
     AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack, MAX_ANCESTOR_DEPTH,
@@ -48,9 +50,9 @@ use super::footnotes::{
 };
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
-    has_cover_token, is_applicable_style_media, is_block_container_tag, is_body_content_tag,
-    is_explicit_frontmatter_container, is_hidden_element, is_html_void_tag, is_skipped_tag,
-    is_svg_metadata_tag, pg_boilerplate_section_title,
+    has_class_token, has_cover_token, is_applicable_style_media, is_block_container_tag,
+    is_body_content_tag, is_explicit_frontmatter_container, is_hidden_element, is_html_void_tag,
+    is_skipped_tag, is_svg_metadata_tag, pg_boilerplate_section_title,
 };
 use super::{BlockAlignOrigin, ParsedSection, XhtmlDocMeta, push_entity_ref, push_styled_text};
 
@@ -66,6 +68,7 @@ pub(super) struct SectionInput<'b> {
     pub(super) file_dir: &'b str,
     pub(super) default_title: &'b str,
     pub(super) fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
+    pub(super) has_unfragmented_toc: bool,
     pub(super) allow_leading_continuation: bool,
     pub(super) isolate_preface_container: bool,
     pub(super) manifest_css_rules: &'b CssAlignRules,
@@ -110,6 +113,7 @@ pub(super) struct SectionParser<'b, 'a> {
     footnote_aside_depth: usize,
     noteref_depth: usize,
     noteref_label: String,
+    cur_noteref_stripped_leading_backlink: bool,
     pg_boilerplate_tags: Vec<String>,
     pg_boilerplate_overflow: usize,
     pg_boilerplate_is_header: bool,
@@ -119,6 +123,11 @@ pub(super) struct SectionParser<'b, 'a> {
     preface_overflow: usize,
     saw_preface: bool,
     cur_is_explicit_frontmatter: bool,
+    cur_explicit_node_kind: Option<NodeKind>,
+    cur_has_quire_chapter_title: bool,
+    cur_matched_fragment: Option<String>,
+    in_quire_chapter_title: bool,
+    quire_chapter_title_buf: String,
     active_link_href: Option<String>,
     link_depth: usize,
     in_blockquote: bool,
@@ -132,6 +141,7 @@ pub(super) struct SectionParser<'b, 'a> {
     in_list: Option<bool>,
     list_items: Vec<Vec<Inline>>,
     in_list_item: bool,
+    active_list_item_literal: bool,
     list_item_inlines: Vec<Inline>,
     list_has_visible: bool,
     list_item_has_visible: bool,
@@ -166,6 +176,7 @@ pub(super) struct SectionParser<'b, 'a> {
 
     active_heading: Option<u8>,
     active_para: bool,
+    active_para_literal: bool,
     open_block_stack_tag: Option<&'static str>,
     active_block_align: Option<AlignSource>,
     inlines: Vec<Inline>,
@@ -238,6 +249,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             footnote_aside_depth: 0,
             noteref_depth: 0,
             noteref_label: String::new(),
+            cur_noteref_stripped_leading_backlink: false,
             pg_boilerplate_tags: Vec::new(),
             pg_boilerplate_overflow: 0,
             pg_boilerplate_is_header: false,
@@ -247,6 +259,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             preface_overflow: 0,
             saw_preface: false,
             cur_is_explicit_frontmatter: false,
+            cur_explicit_node_kind: None,
+            cur_has_quire_chapter_title: false,
+            cur_matched_fragment: None,
+            in_quire_chapter_title: false,
+            quire_chapter_title_buf: String::new(),
             active_link_href: None,
             link_depth: 0,
             in_blockquote: false,
@@ -260,6 +277,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             in_list: None,
             list_items: Vec::new(),
             in_list_item: false,
+            active_list_item_literal: false,
             list_item_inlines: Vec::new(),
             list_has_visible: false,
             list_item_has_visible: false,
@@ -291,6 +309,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
 
             active_heading: None,
             active_para: false,
+            active_para_literal: false,
             open_block_stack_tag: None,
             active_block_align: None,
             inlines: Vec::new(),
@@ -434,6 +453,9 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         if tag == "body" {
             self.seen_body = true;
             capture_doc_meta(e, &mut self.doc_meta);
+            if let Some(kind) = parse_explicit_section_epub_type(e) {
+                self.cur_explicit_node_kind = Some(kind);
+            }
             if attr_value(e, "class")
                 .as_deref()
                 .is_some_and(has_cover_token)
@@ -444,6 +466,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             {
                 self.is_cover_page = true;
             }
+        } else if tag == "section"
+            && self.cur_blocks.is_empty()
+            && !self.in_blockquote
+            && self.table_depth == 0
+            && let Some(kind) = parse_explicit_section_epub_type(e)
+        {
+            self.cur_explicit_node_kind = Some(kind);
         }
 
         // Skip footnote definition containers from body flow (they are emitted inline at their noteref).
@@ -653,6 +682,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 if self.in_list.is_some() {
                     self.close_list_item()?;
                     self.in_list_item = true;
+                    self.active_list_item_literal = has_class_token(e, |t| t == "quire-literal-li");
                     self.list_item_inlines.clear();
                 } else {
                     self.flush_text_block()?;
@@ -669,6 +699,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                         self.align_stack.current()
                     };
                     self.begin_para();
+                    self.active_para_literal = has_class_token(e, |t| t == "quire-literal-p");
                     self.open_block_stack_tag = Some("p");
                     self.active_block_align = eff_align;
                     return Ok(());
@@ -682,16 +713,27 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
                 self.flush_text_block()?;
                 self.flush_list()?;
-                let eff_align = if let Some(entry) = align_entry {
-                    self.align_stack.push(&tag, entry)
+                if tag == "h1"
+                    && !self.in_blockquote
+                    && self.cur_blocks.is_empty()
+                    && !self.cur_has_quire_chapter_title
+                    && has_class_token(e, |t| t == "quire-chapter-title")
+                {
+                    self.in_quire_chapter_title = true;
+                    self.cur_has_quire_chapter_title = true;
+                    self.quire_chapter_title_buf.clear();
                 } else {
-                    self.align_stack.current()
-                };
-                let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
-                self.active_heading = Some(lvl);
-                self.open_block_stack_tag = Some(heading_tag_name(lvl));
-                self.active_block_align = eff_align;
-                return Ok(());
+                    let eff_align = if let Some(entry) = align_entry {
+                        self.align_stack.push(&tag, entry)
+                    } else {
+                        self.align_stack.current()
+                    };
+                    let lvl = tag.as_bytes()[1].saturating_sub(b'0').clamp(1, 6);
+                    self.active_heading = Some(lvl);
+                    self.open_block_stack_tag = Some(heading_tag_name(lvl));
+                    self.active_block_align = eff_align;
+                    return Ok(());
+                }
             }
             "blockquote" if self.table_depth == 0 => {
                 self.flush_text_block()?;
@@ -801,7 +843,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 self.content_budget.add_text_bytes(added)?;
             }
         } else if !self.in_head && self.skip_depth == 0 && self.footnote_aside_depth == 0 {
-            if self.noteref_depth == 0 {
+            if self.in_quire_chapter_title {
+                let added =
+                    push_bounded_utf8(&mut self.quire_chapter_title_buf, txt, MAX_HTML_TITLE_BYTES);
+                if added > 0 {
+                    self.content_budget.add_text_bytes(added)?;
+                }
+            } else if self.noteref_depth == 0 {
                 self.push_body_text(txt)?;
             } else if self.noteref_label.len() <= MAX_NOTEREF_LABEL_BYTES {
                 // The reference text is not body text. It is kept to find its copy in the note.
@@ -932,7 +980,17 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 }
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if self.table_depth == 0 => {
-                self.flush_text_block()?;
+                if tag == "h1" && self.in_quire_chapter_title {
+                    self.in_quire_chapter_title = false;
+                    if self.cur_title.is_empty() {
+                        let cleaned = collapse_ws(&self.quire_chapter_title_buf);
+                        if !cleaned.is_empty() {
+                            self.cur_title = cleaned;
+                        }
+                    }
+                } else {
+                    self.flush_text_block()?;
+                }
             }
             container
                 if is_block_container_tag(container)
@@ -1013,6 +1071,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
 
         if !self.cur_blocks.is_empty() || (!self.cur_title.is_empty() && !self.after_pg_header) {
             sync_origins(&self.cur_blocks, &mut self.cur_origins);
+            let has_quire_chapter_title = self.cur_has_quire_chapter_title;
+            let explicit_node_kind = self
+                .cur_explicit_node_kind
+                .take()
+                .filter(|_| has_quire_chapter_title);
             let section = ParsedSection {
                 title: std::mem::take(&mut self.cur_title),
                 blocks: std::mem::take(&mut self.cur_blocks),
@@ -1020,7 +1083,10 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 is_continuation: self.cur_is_continuation,
                 is_lightbox_wrapper: self.is_lightbox_wrapper,
                 is_explicit_frontmatter: self.cur_is_explicit_frontmatter,
+                explicit_node_kind,
+                has_quire_chapter_title,
                 used_html_title_fallback,
+                matched_fragment: self.cur_matched_fragment.take(),
             };
             self.push_section(section)?;
         }
@@ -1133,6 +1199,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     /// Emits the blocks collected so far as a section that is not the file's last one.
     fn close_section(&mut self, title: String, is_continuation: bool) -> Result<(), ImportError> {
         sync_origins(&self.cur_blocks, &mut self.cur_origins);
+        let has_quire_chapter_title = std::mem::take(&mut self.cur_has_quire_chapter_title);
+        let explicit_node_kind = self
+            .cur_explicit_node_kind
+            .take()
+            .filter(|_| has_quire_chapter_title);
         let section = ParsedSection {
             title,
             blocks: std::mem::take(&mut self.cur_blocks),
@@ -1140,7 +1211,10 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             is_continuation,
             is_lightbox_wrapper: false,
             is_explicit_frontmatter: std::mem::take(&mut self.cur_is_explicit_frontmatter),
+            explicit_node_kind,
+            has_quire_chapter_title,
             used_html_title_fallback: false,
+            matched_fragment: self.cur_matched_fragment.take(),
         };
         self.push_section(section)
     }
@@ -1318,6 +1392,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
         if !self.cur_blocks.is_empty() {
             let is_leading_opener = !self.matched_any_fragment
+                && !self.input.has_unfragmented_toc
                 && (!self.input.allow_leading_continuation
                     || self.cur_blocks.iter().all(|b| {
                         matches!(
@@ -1335,6 +1410,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
         self.content_budget.add_text_bytes(new_title.len())?;
         self.cur_title = new_title.to_string();
+        self.cur_matched_fragment = Some(id_val);
         self.cur_is_continuation = false;
         self.matched_any_fragment = true;
         self.open_block_stack_tag = stack_tag;
@@ -1558,6 +1634,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 self.content_budget.add_text_bytes(fn_def.text_bytes)?;
             }
             let note = Inline::Footnote(fn_def.inlines.clone());
+            let stripped_leading_backlink = fn_def.stripped_leading_backlink;
             if !self.in_cell
                 && !self.in_table_caption
                 && !self.in_list_item
@@ -1570,6 +1647,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             self.mark_inline_target_visible();
             self.noteref_depth = 1;
             self.noteref_label.clear();
+            self.cur_noteref_stripped_leading_backlink = stripped_leading_backlink;
             self.link_depth = self.link_depth.saturating_sub(1);
             // `</a>` returns early via `noteref_depth`, so pop this anchor from ancestor/dir stacks now.
             if self.has_complex_css() {
@@ -1611,7 +1689,10 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     /// its last item.
     fn close_noteref(&mut self) {
         let label = std::mem::take(&mut self.noteref_label);
-        if label.len() <= MAX_NOTEREF_LABEL_BYTES
+        let stripped_leading_backlink =
+            std::mem::take(&mut self.cur_noteref_stripped_leading_backlink);
+        if !stripped_leading_backlink
+            && label.len() <= MAX_NOTEREF_LABEL_BYTES
             && let Some(Inline::Footnote(note)) = self.inline_target().last_mut()
         {
             strip_leading_note_marker(note, &label);
@@ -1620,6 +1701,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
 
     fn begin_para(&mut self) {
         self.active_para = true;
+        self.active_para_literal = false;
         self.active_block_align = self.align_stack.current();
     }
 
@@ -2072,6 +2154,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             }
         } else if self.active_para {
             self.active_para = false;
+            let is_literal = std::mem::take(&mut self.active_para_literal);
             let cleaned = normalize_inlines(std::mem::take(&mut self.inlines));
             if has_visible_inlines(&cleaned) {
                 self.content_budget.add_blocks(1)?;
@@ -2079,7 +2162,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 for i in &cleaned {
                     i.plain_text(&mut plain);
                 }
-                let (blk, origin_cls) = if is_text_scene_break(&plain) {
+                let (blk, origin_cls) = if !is_literal && is_text_scene_break(&plain) {
                     (Block::SceneBreak, None)
                 } else {
                     (Block::aligned_paragraph(cleaned, align), css_cls)
@@ -2087,6 +2170,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 self.push_block(blk, origin_cls);
             }
         } else {
+            self.active_para_literal = false;
             self.inlines.clear();
         }
         for img in std::mem::take(&mut self.pending_post_block_images) {
@@ -2102,8 +2186,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.list_item_had_leading_image = false;
         if self.in_list_item {
             self.in_list_item = false;
+            let is_literal = std::mem::take(&mut self.active_list_item_literal);
             let mut cleaned = normalize_inlines(std::mem::take(&mut self.list_item_inlines));
-            strip_leading_list_bullet(&mut cleaned);
+            if !is_literal {
+                strip_leading_list_bullet(&mut cleaned);
+            }
             if !cleaned.is_empty() {
                 self.content_budget.add_blocks(1)?;
                 self.list_items.push(cleaned);
@@ -2152,6 +2239,9 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     /// Strip trivial "back" navigation link from Gutenberg click-to-zoom lightbox image wrappers
     /// and never let them inherit a bogus `<title>` such as "THE FULL PROJECT GUTENBERG LICENSE".
     fn strip_lightbox_back_link(&mut self) {
+        if self.cur_has_quire_chapter_title {
+            return;
+        }
         let is_back = |b: &Block| {
             matches!(b, Block::Paragraph { .. })
                 && b.plain_text().trim().eq_ignore_ascii_case("back")
@@ -2260,6 +2350,22 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
         used_html_title_fallback
     }
+}
+
+fn parse_explicit_section_epub_type(e: &BytesStart<'_>) -> Option<NodeKind> {
+    let raw = epub_type_value(e)?;
+    for tok in raw.split_whitespace() {
+        match tok.to_ascii_lowercase().as_str() {
+            "frontmatter" => return Some(NodeKind::FrontMatter),
+            "backmatter" => return Some(NodeKind::BackMatter),
+            "book" => return Some(NodeKind::Book),
+            "volume" => return Some(NodeKind::Volume),
+            "part" => return Some(NodeKind::Part),
+            "chapter" => return Some(NodeKind::Chapter),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn heading_tag_name(level: u8) -> &'static str {

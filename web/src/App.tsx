@@ -11,6 +11,7 @@ import { SpreadView } from '@/features/canvas/SpreadView';
 import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditView';
 import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
 import { EditReviewPanel } from '@/features/editReview';
+import { ExportManuscriptDialog } from '@/features/exportManuscript';
 import { IllustrationsDialog } from '@/features/illustrations';
 import { CombineImportDialog } from '@/features/importCombine';
 import { CraftInspectorDock } from '@/features/inspector';
@@ -463,6 +464,7 @@ function StudioOverlays() {
     imagesModalOpen,
     pageDesignOpen,
     bookshelfOpen,
+    exportManuscriptOpen,
     assetsOpen,
     settingsOpen,
     splitDialogOpen,
@@ -481,6 +483,7 @@ function StudioOverlays() {
     imagesModalOpen: s.imagesModalOpen,
     pageDesignOpen: s.pageDesignTarget !== null,
     bookshelfOpen: s.bookshelfOpen,
+    exportManuscriptOpen: s.exportManuscriptOpen,
     assetsOpen: s.assetsOpen,
     settingsOpen: s.settingsOpen,
     splitDialogOpen: s.splitEditorRequest !== null,
@@ -515,6 +518,7 @@ function StudioOverlays() {
       {imagesModalOpen && <IllustrationsDialog />}
       {pageDesignOpen && <BookPagesDialog />}
       {bookshelfOpen && <BookshelfDialog />}
+      {exportManuscriptOpen && <ExportManuscriptDialog />}
       {assetsOpen && <AssetsDialog />}
       {settingsOpen && <SettingsDialog />}
       {splitDialogOpen && <SplitBooksDialog />}

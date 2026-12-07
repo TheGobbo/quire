@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -8,11 +9,13 @@ use quire_core::command::{
     ImposePdfArgs, NudgeTrailingPagesArgs, PreviewChapterArgs, SetImpositionArgs,
     SetTypographyArgs, default_volume_id,
 };
+use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
 use quire_core::typeset::PreviewFormat;
 
 use crate::mcp::args::{
-    CompileBookMcpArgs, ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
-    PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
+    CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportTestPrintMcpArgs,
+    GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs, PreviewChapterMcpArgs, SetImpositionMcpArgs,
+    SetTypographyMcpArgs,
 };
 use crate::mcp::io::{ensure_parent_dir, trim_size_slug};
 use crate::mcp::validate::parse_args;
@@ -442,6 +445,129 @@ impl McpServer {
         }))
     }
 
+    pub(super) fn tool_export_manuscript(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ExportManuscriptMcpArgs = parse_args(args)?;
+        let output_path = parsed.output_path.as_deref();
+        if output_path.is_some() && http_ctx.is_some() {
+            return Err(McpToolError::invalid_input(
+                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
+            ));
+        }
+        if output_path.is_none() && http_ctx.is_none() {
+            return Err(McpToolError::invalid_input(
+                "output_path is required in stdio mode",
+            ));
+        }
+        let modified_utc = parsed.modified_utc.or_else(current_utc_rfc3339);
+        let core_args = ExportManuscriptArgs {
+            format: parsed.format,
+            scope: parsed.scope,
+            volume_id: parsed.volume_id,
+            include_excluded: parsed.include_excluded,
+            bundle_images: parsed.bundle_images,
+            include_system_fonts: parsed.include_system_fonts,
+            include_hidden_images: parsed.include_hidden_images,
+            modified_utc,
+        };
+        let (
+            format,
+            bytes,
+            filename_ext,
+            mime_type,
+            hidden_images_omitted,
+            warnings,
+            structured_warnings,
+        ) = match self
+            .session
+            .execute(CoreCommand::ExportManuscript(core_args))?
+        {
+            CoreOutput::ManuscriptExported {
+                format,
+                bytes,
+                filename_ext,
+                mime_type,
+                hidden_images_omitted,
+                warnings,
+                structured_warnings,
+            } => (
+                format,
+                bytes,
+                filename_ext,
+                mime_type,
+                hidden_images_omitted,
+                warnings,
+                structured_warnings,
+            ),
+            _ => unreachable!(),
+        };
+
+        if let Some(path) = output_path {
+            let actual_ext = Path::new(path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            let ext_matches = match actual_ext.as_deref() {
+                Some("markdown") if filename_ext == "md" => true,
+                Some(ext) => ext == filename_ext,
+                None => false,
+            };
+            if !ext_matches {
+                let msg = if format == ExportManuscriptFormat::Markdown && filename_ext == "zip" {
+                    format!(
+                        "output_path '{path}' does not match the exported Markdown image bundle extension '.zip'; pass a '.zip' output_path or set bundle_images: false to export a plain '.md' file"
+                    )
+                } else {
+                    format!(
+                        "output_path '{path}' does not match exported extension '.{filename_ext}'; pass a '.{filename_ext}' output_path"
+                    )
+                };
+                return Err(McpToolError::invalid_input(msg));
+            }
+            ensure_parent_dir(path)?;
+            fs::write(path, &bytes)
+                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        }
+
+        let suffix = match (format, filename_ext.as_str()) {
+            (ExportManuscriptFormat::TypstBundle, _) => "typst.zip".to_string(),
+            (ExportManuscriptFormat::Markdown, "zip") => "markdown.zip".to_string(),
+            _ => format!("manuscript.{filename_ext}"),
+        };
+        let filename = if parsed.scope == ExportScope::Volume
+            || format == ExportManuscriptFormat::TypstBundle
+        {
+            self.volume_download_slug(parsed.volume_id.unwrap_or_else(default_volume_id), &suffix)
+        } else {
+            self.project_download_slug(&suffix)
+        };
+        let download_url = if let Some(ctx) = http_ctx {
+            let (token, _) = ctx
+                .files
+                .put(&ctx.session_id, &filename, &mime_type, &bytes)?;
+            Some(format!("{}/api/files/{token}", ctx.base_url))
+        } else {
+            None
+        };
+
+        Ok(json!({
+            "format": format,
+            "filename": filename,
+            "filename_ext": filename_ext,
+            "mime_type": mime_type,
+            "byte_length": bytes.len(),
+            "bytes": bytes.len(),
+            "hidden_images_omitted": hidden_images_omitted,
+            "output_path": output_path,
+            "download_url": download_url,
+            "warnings": warnings,
+            "structured_warnings": structured_warnings
+        }))
+    }
+
     pub(super) fn tool_generate_calibration_sheet(
         &mut self,
         args: &Value,
@@ -492,4 +618,31 @@ impl McpServer {
             "pages": 2
         }))
     }
+}
+
+/// Formats the current system wall-clock UTC time as RFC 3339 `YYYY-MM-DDTHH:MM:SSZ`
+/// without external date crates (Howard Hinnant's civil-from-days algorithm).
+fn current_utc_rfc3339() -> Option<String> {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    if !(1970..=9999).contains(&year) {
+        return None;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+    ))
 }

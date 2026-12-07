@@ -1,0 +1,1027 @@
+//! Clean Markdown (`.md` or `.zip` with `images/*`) exporter (`RFC §2.3`).
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::diagnostics::StructuredWarning;
+use crate::error::SessionError;
+use crate::model::{AssetId, Inline, Project, Work};
+
+use super::{
+    BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
+    ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
+    is_already_compressed_mime, resolve_export_blocks, resolve_export_selection,
+};
+
+struct MdImageEntry<'a> {
+    filename: String,
+    mime: &'static str,
+    bytes: &'a [u8],
+}
+
+struct MdBuildCtx<'a> {
+    work: &'a Work,
+    project: &'a Project,
+    bundle_images: bool,
+    include_hidden_images: bool,
+    containerized: bool,
+    out: String,
+    footnotes: Vec<&'a [Inline]>,
+    images: Vec<MdImageEntry<'a>>,
+    image_map: HashMap<AssetId, usize>,
+    total_bytes_budget: usize,
+    max_total_bytes: usize,
+    omitted_assets: HashSet<AssetId>,
+    omitted_asset_warnings: Vec<StructuredWarning>,
+    hidden_images_omitted: usize,
+    images_omitted_unbundled: usize,
+    containers_flattened: usize,
+}
+
+impl<'a> MdBuildCtx<'a> {
+    fn charge_bytes(&mut self, len: usize) -> Result<(), SessionError> {
+        charge_export_bytes(&mut self.total_bytes_budget, self.max_total_bytes, len)
+    }
+
+    fn check_out_growth(&mut self, before: usize) -> Result<(), SessionError> {
+        self.charge_bytes(self.out.len().saturating_sub(before))
+    }
+
+    fn record_omitted_asset(&mut self, asset_id: &AssetId, reason: &str) {
+        if self.omitted_assets.insert(asset_id.clone()) {
+            self.omitted_asset_warnings
+                .push(StructuredWarning::export_image_omitted(
+                    asset_id.0.clone(),
+                    reason,
+                ));
+        }
+    }
+
+    fn register_image(&mut self, asset_id: &AssetId) -> Result<Option<String>, SessionError> {
+        if let Some(&idx) = self.image_map.get(asset_id) {
+            return Ok(Some(self.images[idx].filename.clone()));
+        }
+        if self.omitted_assets.contains(asset_id) {
+            return Ok(None);
+        }
+        let Some(asset) = self.work.assets.get(asset_id) else {
+            self.record_omitted_asset(asset_id, "asset missing from manuscript");
+            return Ok(None);
+        };
+        let Some((mime, ext)) = canonical_export_image_mime_ext(&asset.mime, &asset.bytes) else {
+            self.record_omitted_asset(asset_id, "unsupported or unrecognized image format");
+            return Ok(None);
+        };
+        self.charge_bytes(asset.bytes.len())?;
+        let seq = self.images.len() + 1;
+        let filename = format!("img-{seq:04}.{ext}");
+        let idx = self.images.len();
+        self.images.push(MdImageEntry {
+            filename: filename.clone(),
+            mime,
+            bytes: &asset.bytes,
+        });
+        self.image_map.insert(asset_id.clone(), idx);
+        Ok(Some(filename))
+    }
+
+    fn emit_nodes(
+        &mut self,
+        nodes: &[ExportNode<'a>],
+        ancestors: &[&'a str],
+    ) -> Result<(), SessionError> {
+        for node in nodes {
+            if !node.children.is_empty() {
+                let has_direct_leaf = node.children.iter().any(|c| c.children.is_empty());
+                let has_own_blocks = !node.blocks.is_empty();
+                let mut next_ancestors = ancestors.to_vec();
+                next_ancestors.push(node.title);
+                if has_direct_leaf || has_own_blocks {
+                    if !ancestors.is_empty() {
+                        self.containers_flattened = self.containers_flattened.saturating_add(1);
+                    }
+                    let joined: Vec<String> = next_ancestors
+                        .iter()
+                        .map(|t| escape_md_heading_text(t))
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let label = if joined.is_empty() {
+                        "Part".to_string()
+                    } else {
+                        joined.join(" / ")
+                    };
+                    let before = self.out.len();
+                    let _ = writeln!(self.out, "# {label}\n");
+                    self.check_out_growth(before)?;
+                    if has_own_blocks {
+                        let resolved = resolve_export_blocks(
+                            node.blocks,
+                            &self.project.image_overrides,
+                            self.include_hidden_images,
+                            &mut self.hidden_images_omitted,
+                        );
+                        for blk in &resolved {
+                            self.emit_block(blk, "")?;
+                        }
+                    }
+                    self.emit_nodes(&node.children, &next_ancestors)?;
+                } else {
+                    self.containers_flattened = self.containers_flattened.saturating_add(1);
+                    self.emit_nodes(&node.children, &next_ancestors)?;
+                }
+            } else {
+                let hashes = if self.containerized { "##" } else { "#" };
+                let heading = escape_md_heading_text(node.title);
+                let heading = if heading.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    heading
+                };
+                let before = self.out.len();
+                let _ = writeln!(self.out, "{hashes} {heading}\n");
+                self.check_out_growth(before)?;
+                let resolved = resolve_export_blocks(
+                    node.blocks,
+                    &self.project.image_overrides,
+                    self.include_hidden_images,
+                    &mut self.hidden_images_omitted,
+                );
+                for blk in &resolved {
+                    self.emit_block(blk, "")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_block(
+        &mut self,
+        blk: &ExportBlock<'a>,
+        quote_prefix: &str,
+    ) -> Result<(), SessionError> {
+        match blk {
+            ExportBlock::Paragraph { content, .. } => {
+                let before = self.out.len();
+                let rendered = render_inlines(content, &mut self.footnotes, false);
+                for line in rendered.split('\n') {
+                    let safe = escape_leading_block_syntax(line);
+                    let _ = writeln!(self.out, "{quote_prefix}{safe}");
+                }
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
+            ExportBlock::Heading { level, content, .. } => {
+                let before = self.out.len();
+                let raw_lvl = if self.containerized {
+                    usize::from((*level).clamp(2, 6)).saturating_add(1).min(6)
+                } else {
+                    usize::from((*level).clamp(2, 6))
+                };
+                let hashes = "#".repeat(raw_lvl);
+                let mut rendered =
+                    render_inlines(content, &mut self.footnotes, false).replace('\n', " ");
+                escape_trailing_atx_hashes(&mut rendered);
+                let _ = writeln!(self.out, "{quote_prefix}{hashes} {rendered}");
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
+            ExportBlock::SceneBreak => {
+                let before = self.out.len();
+                let _ = writeln!(self.out, "{quote_prefix}---");
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
+            ExportBlock::BlockQuote(inner) => {
+                let next_prefix = format!("{quote_prefix}> ");
+                for child in inner {
+                    self.emit_block(child, &next_prefix)?;
+                }
+                if quote_prefix.is_empty() {
+                    let before = self.out.len();
+                    self.out.push('\n');
+                    self.check_out_growth(before)?;
+                }
+            }
+            ExportBlock::List { ordered, items } => {
+                for (idx, item) in items.iter().enumerate() {
+                    let before = self.out.len();
+                    let rendered = render_inlines(item, &mut self.footnotes, false);
+                    let marker = if *ordered {
+                        format!("{}. ", idx + 1)
+                    } else {
+                        "- ".to_string()
+                    };
+                    let mut lines = rendered.split('\n');
+                    if let Some(first_line) = lines.next() {
+                        let safe = escape_leading_block_syntax(first_line);
+                        let _ = writeln!(self.out, "{quote_prefix}{marker}{safe}");
+                    }
+                    for cont in lines {
+                        let safe = escape_leading_block_syntax(cont);
+                        let _ = writeln!(self.out, "{quote_prefix}  {safe}");
+                    }
+                    self.check_out_growth(before)?;
+                }
+                let before = self.out.len();
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
+            ExportBlock::Table { headers, rows } => {
+                let cols = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+                if cols == 0 {
+                    return Ok(());
+                }
+                if !headers.is_empty() {
+                    self.emit_table_row(headers, cols, quote_prefix)?;
+                } else {
+                    let before = self.out.len();
+                    self.out.push_str(quote_prefix);
+                    self.out.push('|');
+                    for _ in 0..cols {
+                        self.out.push_str("  |");
+                    }
+                    self.out.push('\n');
+                    self.check_out_growth(before)?;
+                }
+                let sep_before = self.out.len();
+                self.out.push_str(quote_prefix);
+                self.out.push('|');
+                for _ in 0..cols {
+                    self.out.push_str(" --- |");
+                }
+                self.out.push('\n');
+                self.check_out_growth(sep_before)?;
+                for row in *rows {
+                    self.emit_table_row(row, cols, quote_prefix)?;
+                }
+                let end_before = self.out.len();
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(end_before)?;
+            }
+            ExportBlock::Image {
+                asset_id,
+                alt,
+                caption,
+            } => {
+                if !self.bundle_images {
+                    if self.work.assets.get(asset_id).is_some() {
+                        self.images_omitted_unbundled =
+                            self.images_omitted_unbundled.saturating_add(1);
+                    } else {
+                        self.record_omitted_asset(asset_id, "asset missing from manuscript");
+                    }
+                    return Ok(());
+                }
+                let Some(fname) = self.register_image(asset_id)? else {
+                    return Ok(());
+                };
+                let before = self.out.len();
+                let alt_esc = escape_md_bracket_text(alt);
+                if let Some(cap) = caption {
+                    let cap_esc = escape_md_title(cap);
+                    let _ = writeln!(
+                        self.out,
+                        "{quote_prefix}![{alt_esc}](images/{fname} \"{cap_esc}\")"
+                    );
+                } else {
+                    let _ = writeln!(self.out, "{quote_prefix}![{alt_esc}](images/{fname})");
+                }
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_table_row(
+        &mut self,
+        cells: &'a [Vec<Inline>],
+        cols: usize,
+        quote_prefix: &str,
+    ) -> Result<(), SessionError> {
+        let before = self.out.len();
+        self.out.push_str(quote_prefix);
+        self.out.push('|');
+        for col in 0..cols {
+            let cell_str = cells
+                .get(col)
+                .map(|c| render_inlines(c, &mut self.footnotes, true))
+                .unwrap_or_default();
+            let _ = write!(self.out, " {cell_str} |");
+        }
+        self.out.push('\n');
+        self.check_out_growth(before)
+    }
+}
+
+fn has_containers(nodes: &[ExportNode<'_>]) -> bool {
+    nodes.iter().any(|n| !n.children.is_empty())
+}
+
+fn sanitize_heading_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\n' | '\r') {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
+}
+
+fn quote_yaml_scalar(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn escape_trailing_atx_hashes(text: &mut String) {
+    let trimmed_end = text.trim_end();
+    let without_hashes = trimmed_end.trim_end_matches('#');
+    if without_hashes.len() < trimmed_end.len()
+        && (without_hashes.is_empty()
+            || without_hashes.ends_with(' ')
+            || without_hashes.ends_with('\t'))
+    {
+        let insert_at = without_hashes.len();
+        text.insert(insert_at, '\\');
+    }
+}
+
+fn escape_md_heading_text(raw: &str) -> String {
+    let clean = sanitize_heading_line(raw);
+    let mut escaped = escape_md_text(&clean, false);
+    escape_trailing_atx_hashes(&mut escaped);
+    escaped
+}
+
+fn starts_html_entity(after_amp: &str) -> bool {
+    let bytes = after_amp.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes[0] == b'#' {
+        if bytes.len() < 3 {
+            return false;
+        }
+        if matches!(bytes[1], b'x' | b'X') {
+            let digits = bytes[2..]
+                .iter()
+                .take_while(|b| b.is_ascii_hexdigit())
+                .count();
+            return (1..=6).contains(&digits) && bytes.get(2 + digits) == Some(&b';');
+        }
+        let digits = bytes[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        return (1..=7).contains(&digits) && bytes.get(1 + digits) == Some(&b';');
+    }
+    if !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let name_len = bytes
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    (2..=32).contains(&name_len) && bytes.get(name_len) == Some(&b';')
+}
+
+fn escape_md_text(raw: &str, in_table: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for (idx, ch) in raw.char_indices() {
+        if in_table && matches!(ch, '\n' | '\r') {
+            out.push(' ');
+            continue;
+        }
+        if ch.is_control() && ch != '\t' {
+            continue;
+        }
+        match ch {
+            '\\' | '*' | '_' | '[' | ']' | '<' | '>' | '`' | '~' | '^' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '&' if starts_html_entity(&raw[idx + 1..]) => {
+                out.push_str("\\&");
+            }
+            '|' if in_table => out.push_str("\\|"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_md_html_inline(raw: &str, in_table: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '|' if in_table => out.push_str("\\|"),
+            '\n' | '\r' if in_table => out.push(' '),
+            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn escape_leading_block_syntax(line: &str) -> String {
+    let stripped = line.trim_start_matches([' ', '\t']);
+    let digit_len = stripped.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=9).contains(&digit_len) {
+        let rest = &stripped[digit_len..];
+        if let Some(delim) = rest.as_bytes().first().copied()
+            && (delim == b'.' || delim == b')')
+            && matches!(rest.as_bytes().get(1), None | Some(b' ' | b'\t'))
+        {
+            let mut out = String::with_capacity(stripped.len() + 1);
+            out.push_str(&stripped[..digit_len]);
+            out.push('\\');
+            out.push_str(rest);
+            return out;
+        }
+    }
+    if stripped.starts_with('#')
+        || stripped.starts_with('>')
+        || stripped.starts_with("- ")
+        || stripped.starts_with("-\t")
+        || stripped == "-"
+        || stripped.starts_with("+ ")
+        || stripped.starts_with("+\t")
+        || stripped == "+"
+        || stripped.starts_with("---")
+        || stripped.starts_with("===")
+    {
+        format!("\\{stripped}")
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn escape_md_bracket_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '\\' | '[' | ']' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_md_title(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_inlines<'a>(
+    inlines: &'a [Inline],
+    footnotes: &mut Vec<&'a [Inline]>,
+    in_table: bool,
+) -> String {
+    let mut out = String::new();
+    render_inlines_into(&mut out, inlines, Some(footnotes), in_table);
+    out
+}
+
+fn emit_wrapped_emphasis<'a>(
+    out: &mut String,
+    marker: &str,
+    children: &'a [Inline],
+    footnotes: Option<&mut Vec<&'a [Inline]>>,
+    in_table: bool,
+) {
+    let mut inner = String::new();
+    render_inlines_into(&mut inner, children, footnotes, in_table);
+    let trimmed_start = inner.trim_start_matches(char::is_whitespace);
+    let lead_len = inner.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end_matches(char::is_whitespace);
+    let trail_start = lead_len + trimmed.len();
+    if trimmed.is_empty() {
+        out.push_str(&inner);
+        return;
+    }
+    out.push_str(&inner[..lead_len]);
+    out.push_str(marker);
+    out.push_str(trimmed);
+    out.push_str(marker);
+    out.push_str(&inner[trail_start..]);
+}
+
+fn render_inlines_into<'a>(
+    out: &mut String,
+    inlines: &'a [Inline],
+    mut footnotes: Option<&mut Vec<&'a [Inline]>>,
+    in_table: bool,
+) {
+    for inl in inlines {
+        match inl {
+            Inline::Text(s) => out.push_str(&escape_md_text(s, in_table)),
+            Inline::Emphasis(children) => {
+                emit_wrapped_emphasis(out, "*", children, footnotes.as_deref_mut(), in_table);
+            }
+            Inline::Strong(children) => {
+                emit_wrapped_emphasis(out, "**", children, footnotes.as_deref_mut(), in_table);
+            }
+            Inline::Superscript(s) => {
+                out.push_str("<sup>");
+                out.push_str(&escape_md_html_inline(s, in_table));
+                out.push_str("</sup>");
+            }
+            Inline::Subscript(s) => {
+                out.push_str("<sub>");
+                out.push_str(&escape_md_html_inline(s, in_table));
+                out.push_str("</sub>");
+            }
+            Inline::Ruby { base, annotation } => {
+                out.push_str("<ruby>");
+                out.push_str(&escape_md_html_inline(base, in_table));
+                out.push_str("<rt>");
+                out.push_str(&escape_md_html_inline(annotation, in_table));
+                out.push_str("</rt></ruby>");
+            }
+            Inline::LineBreak => {
+                out.push_str("<br/>");
+            }
+            Inline::Footnote(children) => {
+                if let Some(ref mut fns) = footnotes {
+                    fns.push(children);
+                    let id = fns.len();
+                    let _ = write!(out, "[^{id}]");
+                } else {
+                    render_inlines_into(out, children, None, in_table);
+                }
+            }
+        }
+    }
+}
+
+fn build_frontmatter(title: &str, authors: &[String], language: Option<&str>) -> String {
+    let mut out = String::from("---\n");
+    let _ = writeln!(out, "title: {}", quote_yaml_scalar(title));
+    let clean_authors: Vec<&str> = authors
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !clean_authors.is_empty() {
+        out.push_str("authors:\n");
+        for author in clean_authors {
+            let _ = writeln!(out, "  - {}", quote_yaml_scalar(author));
+        }
+    }
+    if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = writeln!(out, "language: {}", quote_yaml_scalar(lang));
+    }
+    out.push_str("---\n\n");
+    out
+}
+
+/// Exports a literary project as clean Markdown (`.md` when no bundled images exist, or `.zip`
+/// containing `manuscript.md` + `images/*` when images are present and `bundle_images` is `true`).
+pub fn export_markdown(
+    project: &Project,
+    args: &ExportManuscriptArgs,
+) -> Result<ManuscriptExportResult, SessionError> {
+    export_markdown_with_budget(project, args, MAX_ARCHIVE_TOTAL_BYTES)
+}
+
+fn export_markdown_with_budget(
+    project: &Project,
+    args: &ExportManuscriptArgs,
+    max_total_bytes: usize,
+) -> Result<ManuscriptExportResult, SessionError> {
+    let work = project
+        .work()
+        .ok_or(SessionError::UnsupportedForPdf("export_manuscript"))?;
+    let selection = resolve_export_selection(project, work, args)?;
+    let title = if selection.title.trim().is_empty() {
+        "Untitled".to_string()
+    } else {
+        selection.title
+    };
+    let lang = work
+        .effective_language()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let containerized = has_containers(&selection.nodes);
+
+    let mut out = String::with_capacity(16 * 1024);
+    out.push_str(&build_frontmatter(&title, &work.metadata.authors, lang));
+    let mut initial_bytes = 0usize;
+    charge_export_bytes(&mut initial_bytes, max_total_bytes, out.len())?;
+
+    let mut ctx = MdBuildCtx {
+        work,
+        project,
+        bundle_images: args.bundle_images,
+        include_hidden_images: args.include_hidden_images,
+        containerized,
+        out,
+        footnotes: Vec::new(),
+        images: Vec::new(),
+        image_map: HashMap::new(),
+        total_bytes_budget: initial_bytes,
+        max_total_bytes,
+        omitted_assets: HashSet::new(),
+        omitted_asset_warnings: Vec::new(),
+        hidden_images_omitted: 0,
+        images_omitted_unbundled: 0,
+        containers_flattened: 0,
+    };
+
+    ctx.emit_nodes(&selection.nodes, &[])?;
+
+    if !ctx.footnotes.is_empty() {
+        for idx in 0..ctx.footnotes.len() {
+            let note = ctx.footnotes[idx];
+            let n = idx + 1;
+            let mut note_str = String::new();
+            render_inlines_into(&mut note_str, note, None, false);
+            let single_line = note_str.replace('\n', " ");
+            let safe = escape_leading_block_syntax(&single_line);
+            let before = ctx.out.len();
+            let _ = writeln!(ctx.out, "[^{n}]: {safe}");
+            ctx.check_out_growth(before)?;
+        }
+    }
+
+    let mut structured_warnings = Vec::new();
+    if ctx.hidden_images_omitted > 0 {
+        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
+            ctx.hidden_images_omitted,
+        ));
+    }
+    if ctx.containers_flattened > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_containers_flattened(
+            ctx.containers_flattened,
+        ));
+    }
+    if ctx.images_omitted_unbundled > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_images_omitted(
+            ctx.images_omitted_unbundled,
+        ));
+    }
+    structured_warnings.extend(ctx.omitted_asset_warnings);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
+
+    if ctx.images.is_empty() {
+        let bytes = ctx.out.into_bytes();
+        if bytes.len() > max_total_bytes {
+            return Err(SessionError::ProjectArchiveFull {
+                max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+            });
+        }
+        Ok(ManuscriptExportResult {
+            format: ExportManuscriptFormat::Markdown,
+            bytes,
+            filename_ext: "md".to_string(),
+            mime_type: "text/markdown; charset=utf-8".to_string(),
+            hidden_images_omitted: ctx.hidden_images_omitted,
+            warnings,
+            structured_warnings,
+        })
+    } else {
+        let mut zip = BoundedZipWriter::with_limit(max_total_bytes);
+        zip.write_deflated("manuscript.md", ctx.out.as_bytes())?;
+        for img in &ctx.images {
+            let path = format!("images/{}", img.filename);
+            if is_already_compressed_mime(img.mime) {
+                zip.write_stored(&path, img.bytes)?;
+            } else {
+                zip.write_deflated(&path, img.bytes)?;
+            }
+        }
+        let bytes = zip.finish()?;
+        Ok(ManuscriptExportResult {
+            format: ExportManuscriptFormat::Markdown,
+            bytes,
+            filename_ext: "zip".to_string(),
+            mime_type: "application/zip".to_string(),
+            hidden_images_omitted: ctx.hidden_images_omitted,
+            warnings,
+            structured_warnings,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::WarningDetail;
+    use crate::importer::Importer;
+    use crate::importer::markdown::MarkdownImporter;
+    use crate::model::{Block, LiteraryNode, NodeId, NodeKind};
+
+    #[test]
+    fn markdown_preserves_container_own_prose_and_warns_missing_images() {
+        let mut work = Work::default();
+        work.metadata.title = "Epigraph Volume".into();
+        let ch = LiteraryNode {
+            id: NodeId(2),
+            kind: NodeKind::Chapter,
+            title: "Chapter One".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text("Chapter prose.".into())]),
+                Block::Image {
+                    asset_id: AssetId("missing-md-img".into()),
+                    alt: "Missing".into(),
+                    caption: None,
+                },
+            ],
+            children: Vec::new(),
+        };
+        let part = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Part,
+            title: "Part I".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Opening epigraph for Part I.".into(),
+            )])],
+            children: vec![ch],
+        };
+        work.tree.push(part);
+        work.next_node_id = Some(3);
+
+        let project = Project::from_work(work);
+        let exported = export_markdown(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+
+        let md = String::from_utf8(exported.bytes).expect("utf8 md");
+        let part_pos = md.find("# Part I").expect("part heading");
+        let epigraph_pos = md
+            .find("Opening epigraph for Part I.")
+            .expect("part epigraph");
+        let ch_pos = md.find("## Chapter One").expect("chapter heading");
+        assert!(
+            part_pos < epigraph_pos && epigraph_pos < ch_pos,
+            "container prose must appear between container heading and child chapter:\n{md}"
+        );
+        assert!(exported.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ExportImageOmitted { asset_id }) if asset_id == "missing-md-img"
+        )));
+    }
+
+    #[test]
+    fn markdown_escapes_titles_emphasis_whitespace_block_markers_entities_and_table_html() {
+        let mut work = Work::default();
+        work.metadata.title = "Escaping Edge Cases".into();
+        let ch = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "*Notes* & <img src=\"x\"> #".into(),
+            blocks: vec![
+                Block::paragraph(vec![
+                    Inline::Emphasis(vec![Inline::Text("word ".into())]),
+                    Inline::Strong(vec![Inline::Text(" bold ".into())]),
+                    Inline::Text("tail".into()),
+                ]),
+                Block::paragraph(vec![Inline::Text("1984. It was a bright cold day.".into())]),
+                Block::paragraph(vec![Inline::Text(
+                    "\t    Indented prose stays a paragraph.".into(),
+                )]),
+                Block::paragraph(vec![Inline::Text(
+                    "Entities &amp; &#38; and Tom & Jerry.".into(),
+                )]),
+                Block::Table {
+                    headers: vec![
+                        vec![Inline::Text("Formula".into())],
+                        vec![Inline::Text("Ruby".into())],
+                    ],
+                    rows: vec![vec![
+                        vec![
+                            Inline::Superscript("a|b\nc".into()),
+                            Inline::Subscript("x|y".into()),
+                        ],
+                        vec![Inline::Ruby {
+                            base: "漢|字".into(),
+                            annotation: "か|ん\nじ".into(),
+                        }],
+                    ]],
+                },
+            ],
+            children: Vec::new(),
+        };
+        work.tree.push(ch);
+        work.next_node_id = Some(2);
+
+        let project = Project::from_work(work);
+        let exported = export_markdown(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+        let md = String::from_utf8(exported.bytes.clone()).expect("utf8 md");
+
+        assert!(
+            md.contains("# \\*Notes\\* & \\<img src=\"x\"\\> \\#"),
+            "title should escape emphasis, html, and trailing hashes:\n{md}"
+        );
+        assert!(
+            md.contains("*word*  **bold** tail"),
+            "emphasis whitespace must be hoisted outside delimiters:\n{md}"
+        );
+        assert!(
+            md.contains("\n1984\\. It was a bright cold day.\n"),
+            "ordered list marker must be escaped:\n{md}"
+        );
+        assert!(
+            md.contains("\nIndented prose stays a paragraph.\n"),
+            "leading tabs/spaces must not emit an indented code block:\n{md}"
+        );
+        assert!(
+            md.contains("Entities \\&amp; \\&#38; and Tom & Jerry."),
+            "entity-like ampersands must be escaped while plain & stays clean:\n{md}"
+        );
+        assert!(
+            md.contains(
+                "| <sup>a\\|b c</sup><sub>x\\|y</sub> | <ruby>漢\\|字<rt>か\\|ん じ</rt></ruby> |"
+            ),
+            "table HTML inlines must escape pipes and newlines:\n{md}"
+        );
+
+        // Verify clean round-trip through MarkdownImporter.
+        let reimported = MarkdownImporter
+            .import(&exported.bytes)
+            .expect("reimport markdown");
+        assert_eq!(reimported.tree.len(), 1);
+        assert_eq!(reimported.tree[0].title, "*Notes* & <img src=\"x\"> #");
+        assert_eq!(
+            reimported.tree[0].blocks[1],
+            Block::paragraph(vec![Inline::Text("1984. It was a bright cold day.".into())])
+        );
+        assert_eq!(
+            reimported.tree[0].blocks[3],
+            Block::paragraph(vec![Inline::Text(
+                "Entities &amp; &#38; and Tom & Jerry.".into()
+            )])
+        );
+        assert_eq!(
+            reimported.tree[0].blocks[4],
+            Block::Table {
+                headers: vec![
+                    vec![Inline::Text("Formula".into())],
+                    vec![Inline::Text("Ruby".into())],
+                ],
+                rows: vec![vec![
+                    vec![
+                        Inline::Superscript("a|b c".into()),
+                        Inline::Subscript("x|y".into()),
+                    ],
+                    vec![Inline::Ruby {
+                        base: "漢|字".into(),
+                        annotation: "か|ん じ".into(),
+                    }],
+                ]],
+            }
+        );
+    }
+
+    #[test]
+    fn markdown_escapes_leading_block_syntax_in_list_items_and_footnotes() {
+        let mut work = Work::default();
+        work.metadata.title = "List & Footnote Escaping".into();
+        let ch = LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter One".into(),
+            blocks: vec![
+                Block::List {
+                    ordered: false,
+                    items: vec![
+                        vec![Inline::Text("# Heading-like item".into())],
+                        vec![Inline::Text("1. Ordered-like item".into())],
+                        vec![Inline::Text("- Bullet-like item".into())],
+                        vec![Inline::Text("> Quote-like item".into())],
+                    ],
+                },
+                Block::List {
+                    ordered: true,
+                    items: vec![
+                        vec![Inline::Text("# Second heading-like".into())],
+                        vec![Inline::Text("- Second bullet-like".into())],
+                    ],
+                },
+                Block::paragraph(vec![
+                    Inline::Text("Notes:".into()),
+                    Inline::Footnote(vec![Inline::Text("# Heading note".into())]),
+                    Inline::Text(" ".into()),
+                    Inline::Footnote(vec![Inline::Text("1. Numbered note".into())]),
+                    Inline::Text(" ".into()),
+                    Inline::Footnote(vec![Inline::Text("- Dashed note".into())]),
+                    Inline::Text(" ".into()),
+                    Inline::Footnote(vec![Inline::Text("> Quoted note".into())]),
+                ]),
+            ],
+            children: Vec::new(),
+        };
+        work.tree.push(ch);
+        work.next_node_id = Some(2);
+
+        let exported = export_markdown(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+        let md = String::from_utf8(exported.bytes.clone()).expect("utf8 md");
+
+        assert!(md.contains("- \\# Heading-like item"), "md:\n{md}");
+        assert!(md.contains("- 1\\. Ordered-like item"), "md:\n{md}");
+        assert!(md.contains("- \\- Bullet-like item"), "md:\n{md}");
+        assert!(md.contains("- \\> Quote-like item"), "md:\n{md}");
+        assert!(md.contains("[^1]: \\# Heading note"), "md:\n{md}");
+        assert!(md.contains("[^2]: 1\\. Numbered note"), "md:\n{md}");
+        assert!(md.contains("[^3]: \\- Dashed note"), "md:\n{md}");
+        assert!(md.contains("[^4]: \\> Quoted note"), "md:\n{md}");
+
+        // Re-import through MarkdownImporter to verify zero nested headings/lists/quotes appear.
+        let reimported = MarkdownImporter
+            .import(&exported.bytes)
+            .expect("reimport markdown");
+        assert_eq!(reimported.tree.len(), 1);
+        assert_eq!(
+            reimported.tree[0].blocks[0],
+            Block::List {
+                ordered: false,
+                items: vec![
+                    vec![Inline::Text("# Heading-like item".into())],
+                    vec![Inline::Text("1. Ordered-like item".into())],
+                    vec![Inline::Text("- Bullet-like item".into())],
+                    vec![Inline::Text("> Quote-like item".into())],
+                ],
+            }
+        );
+        assert_eq!(
+            reimported.tree[0].blocks[1],
+            Block::List {
+                ordered: true,
+                items: vec![
+                    vec![Inline::Text("# Second heading-like".into())],
+                    vec![Inline::Text("- Second bullet-like".into())],
+                ],
+            }
+        );
+        let Block::Paragraph { content, .. } = &reimported.tree[0].blocks[2] else {
+            panic!(
+                "expected footnote paragraph: {:?}",
+                reimported.tree[0].blocks
+            );
+        };
+        let notes: Vec<String> = content
+            .iter()
+            .filter_map(|inl| match inl {
+                Inline::Footnote(inner) => Some(crate::export::inlines_plain_text(inner)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notes,
+            vec![
+                "# Heading note",
+                "1. Numbered note",
+                "- Dashed note",
+                "> Quoted note",
+            ]
+        );
+    }
+}

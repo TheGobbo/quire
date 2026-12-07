@@ -25,8 +25,9 @@ use super::fonts::{
     is_cursive_joining_char,
 };
 pub use assets::PreparedAsset;
-pub(super) use assets::{
-    collect_book_needed_assets, collect_needed_assets, prepare_virtual_assets,
+pub(super) use assets::collect_needed_assets;
+pub(crate) use assets::{
+    collect_book_needed_assets, prepare_virtual_assets, prepare_virtual_assets_with_prefix,
 };
 use assets::{format_framed_image_box, format_page_art_content};
 pub use drop_cap::chapter_opening_letter;
@@ -193,7 +194,7 @@ fn volume_has_cursive_heading(work: &Work, book: &PhysicalBook) -> bool {
 
 /// Computes the volume-wide zero-heading-tracking decision once from the full volume so
 /// single-chapter and divider previews match full-book compilation identically.
-pub(super) fn volume_zero_heading_tracking(work: &Work, book: &PhysicalBook) -> bool {
+pub(crate) fn volume_zero_heading_tracking(work: &Work, book: &PhysicalBook) -> bool {
     book.layout.text_direction == TextDirection::Rtl || volume_has_cursive_heading(work, book)
 }
 
@@ -223,7 +224,7 @@ pub fn generate_typst_source(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn generate_typst_source_with_options(
+pub(crate) fn generate_typst_source_with_options(
     work: &Work,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],

@@ -1,0 +1,1981 @@
+//! Book-subset semantic OOXML `.docx` exporter (`RFC §2.2`).
+//!
+//! Produces a clean `.docx` targeting Microsoft Word, Google Docs, LibreOffice Writer, Apple Pages,
+//! Affinity Publisher, and lossless Quire round-trip via `Quire*` local-evidence styles and direct
+//! `<w:outlineLvl>` depth markers.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::io::Cursor;
+
+use image::{ImageFormat, ImageReader, Rgba, RgbaImage};
+
+use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::diagnostics::StructuredWarning;
+use crate::error::SessionError;
+use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
+use crate::importer::postprocess::is_text_scene_break;
+use crate::model::{AssetId, Inline, LayoutSpec, NodeKind, Project, TextAlign, Work};
+
+use super::{
+    BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
+    ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes, escape_xml_attr,
+    escape_xml_text, inlines_plain_text, is_already_compressed_mime, is_export_horizontal_rtl,
+    list_item_starts_with_literal_bullet, push_xml_text, resolve_export_blocks,
+    resolve_export_selection, resolve_modified_utc,
+};
+
+const MM_TO_TWIPS: f64 = 56.6929133858;
+const MM_TO_EMU: f64 = 36_000.0;
+const MAX_DOCX_PAGE_TWIPS: u32 = 31_680; // Word OOXML schema maximum (22 in)
+
+const REL_TYPE_OFFICE_DOC: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+const REL_TYPE_CORE_PROPS: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+const REL_TYPE_STYLES: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const REL_TYPE_NUMBERING: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+const REL_TYPE_FOOTNOTES: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+const REL_TYPE_IMAGE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+
+struct DocxMediaEntry<'a> {
+    rel_id: String,
+    filename: String,
+    ext: &'static str,
+    mime: &'static str,
+    bytes: Cow<'a, [u8]>,
+    width_emu: i64,
+    height_emu: i64,
+    is_svg: bool,
+}
+
+struct DocxBuildCtx<'a> {
+    work: &'a Work,
+    project: &'a Project,
+    layout: &'a LayoutSpec,
+    include_hidden_images: bool,
+    is_rtl: bool,
+    ruby_lid: String,
+    body_w_mm: f64,
+    body_h_mm: f64,
+    body_xml: String,
+    footnotes: Vec<&'a [Inline]>,
+    media: Vec<DocxMediaEntry<'a>>,
+    media_by_asset: HashMap<AssetId, usize>,
+    total_bytes_budget: usize,
+    max_total_bytes: usize,
+    svg_placeholder_rel_id: Option<String>,
+    svg_placeholder_bytes: Option<Vec<u8>>,
+    next_rel_num: usize,
+    next_docpr_id: usize,
+    hidden_images_omitted: usize,
+    webp_transcoded_count: usize,
+    svg_compat_count: usize,
+    omitted_images: Vec<StructuredWarning>,
+    warned_omitted_assets: HashSet<AssetId>,
+}
+
+impl<'a> DocxBuildCtx<'a> {
+    fn alloc_rel_id(&mut self) -> String {
+        let id = format!("rId{}", self.next_rel_num);
+        self.next_rel_num += 1;
+        id
+    }
+
+    fn alloc_docpr_id(&mut self) -> usize {
+        let id = self.next_docpr_id;
+        self.next_docpr_id += 1;
+        id
+    }
+
+    fn charge_bytes(&mut self, len: usize) -> Result<(), SessionError> {
+        charge_export_bytes(&mut self.total_bytes_budget, self.max_total_bytes, len)
+    }
+
+    fn check_xml_growth(&mut self, before: usize) -> Result<(), SessionError> {
+        self.charge_bytes(self.body_xml.len().saturating_sub(before))
+    }
+
+    fn record_omitted_image(&mut self, asset_id: &AssetId, reason: &str) {
+        if self.warned_omitted_assets.insert(asset_id.clone()) {
+            self.omitted_images
+                .push(StructuredWarning::export_image_omitted(
+                    asset_id.0.clone(),
+                    reason,
+                ));
+        }
+    }
+
+    fn ensure_svg_placeholder(&mut self) -> Result<String, SessionError> {
+        if let Some(ref rid) = self.svg_placeholder_rel_id {
+            return Ok(rid.clone());
+        }
+        let png_bytes = build_minimal_png_placeholder()?;
+        self.charge_bytes(png_bytes.len())?;
+        let rid = self.alloc_rel_id();
+        self.svg_placeholder_rel_id = Some(rid.clone());
+        self.svg_placeholder_bytes = Some(png_bytes);
+        Ok(rid)
+    }
+
+    fn register_image(&mut self, asset_id: &AssetId) -> Result<Option<usize>, SessionError> {
+        if let Some(&idx) = self.media_by_asset.get(asset_id) {
+            return Ok(Some(idx));
+        }
+        if self.warned_omitted_assets.contains(asset_id) {
+            return Ok(None);
+        }
+        let Some(asset) = self.work.assets.get(asset_id) else {
+            self.record_omitted_image(asset_id, "missing from project assets");
+            return Ok(None);
+        };
+        let Some((canon_mime, canon_ext)) =
+            canonical_export_image_mime_ext(&asset.mime, &asset.bytes)
+        else {
+            self.record_omitted_image(asset_id, "unsupported or unrecognized image format");
+            return Ok(None);
+        };
+        let (final_mime, final_ext, final_bytes, is_svg, intrinsic_dims): (
+            &'static str,
+            &'static str,
+            Cow<'a, [u8]>,
+            bool,
+            Option<ImageIntrinsicDims>,
+        ) = if canon_mime == "image/webp" {
+            if self.total_bytes_budget >= self.max_total_bytes {
+                return Err(SessionError::ProjectArchiveFull {
+                    max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                });
+            }
+            // Check WebP dimensions without full pixel decode first so pixel bombs abort safely.
+            let pre_dims = ImageReader::new(Cursor::new(&asset.bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok());
+            match pre_dims {
+                Some((w, h))
+                    if w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_IMAGE_PIXELS => {}
+                Some((w, h)) => {
+                    self.record_omitted_image(
+                        asset_id,
+                        &format!("WebP dimensions {w}x{h} exceed pixel limit"),
+                    );
+                    return Ok(None);
+                }
+                None => {
+                    self.record_omitted_image(asset_id, "unreadable WebP header");
+                    return Ok(None);
+                }
+            }
+            let decoded = match image::load_from_memory_with_format(&asset.bytes, ImageFormat::WebP)
+            {
+                Ok(img) => img,
+                Err(e) => {
+                    self.record_omitted_image(asset_id, &format!("failed to decode WebP: {e}"));
+                    return Ok(None);
+                }
+            };
+            let (width_px, height_px) = (decoded.width(), decoded.height());
+            if width_px == 0
+                || height_px == 0
+                || u64::from(width_px) * u64::from(height_px) > MAX_IMAGE_PIXELS
+            {
+                self.record_omitted_image(asset_id, "invalid WebP dimensions");
+                return Ok(None);
+            }
+            let mut png_out = Vec::new();
+            if let Err(e) = decoded.write_to(&mut Cursor::new(&mut png_out), ImageFormat::Png) {
+                self.record_omitted_image(asset_id, &format!("failed to encode PNG fallback: {e}"));
+                return Ok(None);
+            }
+            // Enforce cumulative budget BEFORE retaining transcoded PNG bytes in RAM (`W4E-02`).
+            self.charge_bytes(png_out.len())?;
+            self.webp_transcoded_count = self.webp_transcoded_count.saturating_add(1);
+            (
+                "image/png",
+                "png",
+                Cow::Owned(png_out),
+                false,
+                Some(ImageIntrinsicDims::Raster {
+                    width_px,
+                    height_px,
+                }),
+            )
+        } else if canon_mime == "image/svg+xml" {
+            self.charge_bytes(asset.bytes.len())?;
+            let _ = self.ensure_svg_placeholder()?;
+            self.svg_compat_count = self.svg_compat_count.saturating_add(1);
+            let dims = asset.cached_intrinsic_dims().ok();
+            (
+                "image/svg+xml",
+                "svg",
+                Cow::Borrowed(asset.bytes.as_slice()),
+                true,
+                dims,
+            )
+        } else {
+            self.charge_bytes(asset.bytes.len())?;
+            // Read intrinsic dims without full pixel decode when not already cached (`W4E-02`).
+            let dims = if asset.has_cached_intrinsic_dims() {
+                asset.cached_intrinsic_dims().ok()
+            } else {
+                ImageReader::new(Cursor::new(&asset.bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|r| r.into_dimensions().ok())
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .map(|(width_px, height_px)| ImageIntrinsicDims::Raster {
+                        width_px,
+                        height_px,
+                    })
+            };
+            (
+                canon_mime,
+                canon_ext,
+                Cow::Borrowed(asset.bytes.as_slice()),
+                false,
+                dims,
+            )
+        };
+
+        let (draw_w_mm, draw_h_mm) = match intrinsic_dims {
+            Some(dims) => {
+                let (aw, ah) = dims.aspect_dims();
+                // Default natural display width ~75% of body width (or 96 DPI physical size if smaller).
+                let nat_w_mm = dims
+                    .raster_px()
+                    .map_or(self.body_w_mm, |(w, _)| (f64::from(w) * 25.4) / 96.0);
+                let target_w = nat_w_mm.min(self.body_w_mm).max(20.0);
+                let target_h = (self.body_h_mm * 0.8).max(20.0);
+                fit_contain_f64(aw, ah, target_w, target_h)
+            }
+            None => (self.body_w_mm * 0.75, self.body_w_mm * 0.5),
+        };
+
+        let width_emu = (draw_w_mm * MM_TO_EMU).round().max(9144.0) as i64;
+        let height_emu = (draw_h_mm * MM_TO_EMU).round().max(9144.0) as i64;
+        let seq = self.media.len() + 1;
+        let filename = format!("img-{seq:04}.{final_ext}");
+        let rel_id = self.alloc_rel_id();
+        let idx = self.media.len();
+        self.media.push(DocxMediaEntry {
+            rel_id,
+            filename,
+            ext: final_ext,
+            mime: final_mime,
+            bytes: final_bytes,
+            width_emu,
+            height_emu,
+            is_svg,
+        });
+        self.media_by_asset.insert(asset_id.clone(), idx);
+        Ok(Some(idx))
+    }
+
+    fn emit_nodes(&mut self, nodes: &[ExportNode<'a>], depth: usize) -> Result<(), SessionError> {
+        for node in nodes {
+            let outline_lvl = depth.min(8);
+            if !node.children.is_empty() {
+                let style_id = match node.kind {
+                    NodeKind::Book => "QuireBook",
+                    NodeKind::Volume => "QuireVolume",
+                    _ => "QuirePart",
+                };
+                self.emit_structural_heading(style_id, outline_lvl, node.title)?;
+                if !node.blocks.is_empty() {
+                    let resolved = resolve_export_blocks(
+                        node.blocks,
+                        &self.project.image_overrides,
+                        self.include_hidden_images,
+                        &mut self.hidden_images_omitted,
+                    );
+                    let container_heading_level = depth + 1;
+                    for blk in &resolved {
+                        self.emit_block(blk, container_heading_level, false)?;
+                    }
+                }
+                self.emit_nodes(&node.children, depth + 1)?;
+            } else {
+                let style_id = match node.kind {
+                    NodeKind::FrontMatter => "QuireFrontMatter",
+                    NodeKind::BackMatter => "QuireBackMatter",
+                    _ => "QuireChapter",
+                };
+                self.emit_structural_heading(style_id, outline_lvl, node.title)?;
+                let resolved = resolve_export_blocks(
+                    node.blocks,
+                    &self.project.image_overrides,
+                    self.include_hidden_images,
+                    &mut self.hidden_images_omitted,
+                );
+                let chapter_heading_level = depth + 1;
+                for blk in &resolved {
+                    self.emit_block(blk, chapter_heading_level, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_structural_heading(
+        &mut self,
+        style_id: &str,
+        outline_lvl: usize,
+        title: &str,
+    ) -> Result<(), SessionError> {
+        if self.total_bytes_budget.saturating_add(title.len()) > self.max_total_bytes {
+            return Err(SessionError::ProjectArchiveFull {
+                max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+            });
+        }
+        let before = self.body_xml.len();
+        let _ = write!(
+            self.body_xml,
+            "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>"
+        );
+        if self.is_rtl {
+            self.body_xml.push_str("<w:bidi/>");
+        }
+        let _ = write!(self.body_xml, "<w:outlineLvl w:val=\"{outline_lvl}\"/>");
+        self.body_xml
+            .push_str("</w:pPr><w:r><w:t xml:space=\"preserve\">");
+        push_xml_text(&mut self.body_xml, title);
+        self.body_xml.push_str("</w:t></w:r></w:p>\n");
+        self.check_xml_growth(before)
+    }
+
+    fn emit_block(
+        &mut self,
+        blk: &ExportBlock<'a>,
+        chapter_heading_level: usize,
+        in_quote: bool,
+    ) -> Result<(), SessionError> {
+        match blk {
+            ExportBlock::Paragraph { content, align } => {
+                let plain = inlines_plain_text(content);
+                let is_literal_sb = !in_quote && is_text_scene_break(&plain);
+                let style_id = if in_quote {
+                    "Quote"
+                } else if is_literal_sb {
+                    "QuireLiteralParagraph"
+                } else {
+                    match align {
+                        Some(TextAlign::Left) => "QuireAlignLeft",
+                        Some(TextAlign::Center) => "QuireAlignCenter",
+                        Some(TextAlign::Right) => "QuireAlignRight",
+                        None => "Normal",
+                    }
+                };
+                let before = self.body_xml.len();
+                let _ = write!(
+                    self.body_xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>"
+                );
+                if self.is_rtl {
+                    self.body_xml.push_str("<w:bidi/>");
+                }
+                if (in_quote || is_literal_sb)
+                    && let Some(a) = align
+                {
+                    let _ = write!(self.body_xml, "<w:jc w:val=\"{}\"/>", jc_val(*a));
+                }
+                self.body_xml.push_str("</w:pPr>");
+                self.check_xml_growth(before)?;
+                self.emit_inlines(content, false, false, true)?;
+                let close_before = self.body_xml.len();
+                self.body_xml.push_str("</w:p>\n");
+                self.check_xml_growth(close_before)?;
+            }
+            ExportBlock::Heading {
+                level,
+                content,
+                align,
+            } => {
+                let lvl = (*level).clamp(2, 6);
+                let word_lvl = chapter_heading_level + usize::from(lvl.saturating_sub(1).max(1));
+                let (style_id, direct_outline): (String, Option<usize>) = if word_lvl <= 6 {
+                    (format!("Heading{word_lvl}"), None)
+                } else {
+                    (format!("QuireHeading{lvl}"), Some((word_lvl - 1).min(8)))
+                };
+                let before = self.body_xml.len();
+                let _ = write!(
+                    self.body_xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>"
+                );
+                if self.is_rtl {
+                    self.body_xml.push_str("<w:bidi/>");
+                }
+                if let Some(a) = align {
+                    let _ = write!(self.body_xml, "<w:jc w:val=\"{}\"/>", jc_val(*a));
+                }
+                if let Some(ol) = direct_outline {
+                    let _ = write!(self.body_xml, "<w:outlineLvl w:val=\"{ol}\"/>");
+                }
+                self.body_xml.push_str("</w:pPr>");
+                self.check_xml_growth(before)?;
+                self.emit_inlines(content, false, false, true)?;
+                let close_before = self.body_xml.len();
+                self.body_xml.push_str("</w:p>\n");
+                self.check_xml_growth(close_before)?;
+            }
+            ExportBlock::SceneBreak => {
+                let before = self.body_xml.len();
+                self.body_xml
+                    .push_str("<w:p><w:pPr><w:pStyle w:val=\"QuireSceneBreak\"/></w:pPr><w:r><w:t>* * *</w:t></w:r></w:p>\n");
+                self.check_xml_growth(before)?;
+            }
+            ExportBlock::BlockQuote(inner) => {
+                for child in inner {
+                    self.emit_block(child, chapter_heading_level, true)?;
+                }
+            }
+            ExportBlock::List { ordered, items } => {
+                let num_id = if *ordered { "2" } else { "1" };
+                for item in *items {
+                    let style_id = if list_item_starts_with_literal_bullet(item) {
+                        "QuireLiteralListItem"
+                    } else {
+                        "ListParagraph"
+                    };
+                    let before = self.body_xml.len();
+                    let _ = write!(
+                        self.body_xml,
+                        "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num_id}\"/></w:numPr>"
+                    );
+                    if self.is_rtl {
+                        self.body_xml.push_str("<w:bidi/>");
+                    }
+                    self.body_xml.push_str("</w:pPr>");
+                    self.check_xml_growth(before)?;
+                    self.emit_inlines(item, false, false, true)?;
+                    let close_before = self.body_xml.len();
+                    self.body_xml.push_str("</w:p>\n");
+                    self.check_xml_growth(close_before)?;
+                }
+            }
+            ExportBlock::Table { headers, rows } => {
+                let cols = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+                if cols == 0 {
+                    return Ok(());
+                }
+                let body_twips = (self.body_w_mm * MM_TO_TWIPS).round().max(1440.0) as u32;
+                let col_w = (body_twips / cols as u32).max(240);
+                let tbl_before = self.body_xml.len();
+                self.body_xml.push_str(
+                    "<w:tbl><w:tblPr><w:tblBorders>\
+                     <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"888888\"/>\
+                     <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"888888\"/>\
+                     <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CCCCCC\"/>\
+                     </w:tblBorders></w:tblPr><w:tblGrid>",
+                );
+                for _ in 0..cols {
+                    let _ = write!(self.body_xml, "<w:gridCol w:w=\"{col_w}\"/>");
+                }
+                self.body_xml.push_str("</w:tblGrid>");
+                self.check_xml_growth(tbl_before)?;
+                if !headers.is_empty() {
+                    let h_before = self.body_xml.len();
+                    self.body_xml
+                        .push_str("<w:tr><w:trPr><w:tblHeader/></w:trPr>");
+                    self.check_xml_growth(h_before)?;
+                    for cell in *headers {
+                        let c_before = self.body_xml.len();
+                        self.body_xml
+                            .push_str("<w:tc><w:p><w:pPr><w:pStyle w:val=\"QuireTableCell\"/>");
+                        if self.is_rtl {
+                            self.body_xml.push_str("<w:bidi/>");
+                        }
+                        self.body_xml.push_str("</w:pPr>");
+                        self.check_xml_growth(c_before)?;
+                        self.emit_inlines(cell, false, false, true)?;
+                        let ce_before = self.body_xml.len();
+                        self.body_xml.push_str("</w:p></w:tc>");
+                        self.check_xml_growth(ce_before)?;
+                    }
+                    let hr_before = self.body_xml.len();
+                    self.body_xml.push_str("</w:tr>");
+                    self.check_xml_growth(hr_before)?;
+                }
+                for row in *rows {
+                    let r_before = self.body_xml.len();
+                    self.body_xml.push_str("<w:tr>");
+                    self.check_xml_growth(r_before)?;
+                    for cell in row {
+                        let c_before = self.body_xml.len();
+                        self.body_xml
+                            .push_str("<w:tc><w:p><w:pPr><w:pStyle w:val=\"QuireTableCell\"/>");
+                        if self.is_rtl {
+                            self.body_xml.push_str("<w:bidi/>");
+                        }
+                        self.body_xml.push_str("</w:pPr>");
+                        self.check_xml_growth(c_before)?;
+                        self.emit_inlines(cell, false, false, true)?;
+                        let ce_before = self.body_xml.len();
+                        self.body_xml.push_str("</w:p></w:tc>");
+                        self.check_xml_growth(ce_before)?;
+                    }
+                    let re_before = self.body_xml.len();
+                    self.body_xml.push_str("</w:tr>");
+                    self.check_xml_growth(re_before)?;
+                }
+                let te_before = self.body_xml.len();
+                self.body_xml.push_str("</w:tbl>\n");
+                self.check_xml_growth(te_before)?;
+            }
+            ExportBlock::Image {
+                asset_id,
+                alt,
+                caption,
+            } => {
+                let Some(media_idx) = self.register_image(asset_id)? else {
+                    return Ok(());
+                };
+                let docpr_id = self.alloc_docpr_id();
+                let media_rel = self.media[media_idx].rel_id.clone();
+                let media_name = self.media[media_idx].filename.clone();
+                let cx = self.media[media_idx].width_emu;
+                let cy = self.media[media_idx].height_emu;
+                let is_svg = self.media[media_idx].is_svg;
+                let descr_attr = if alt.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" descr=\"{}\"", escape_xml_attr(alt))
+                };
+
+                let blip_xml = if is_svg {
+                    let png_rid = self.svg_placeholder_rel_id.clone().unwrap_or_default();
+                    format!(
+                        "<a:blip r:embed=\"{png_rid}\">\
+                           <a:extLst>\
+                             <a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\">\
+                               <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{media_rel}\"/>\
+                             </a:ext>\
+                           </a:extLst>\
+                         </a:blip>"
+                    )
+                } else {
+                    format!("<a:blip r:embed=\"{media_rel}\"/>")
+                };
+
+                let fig_before = self.body_xml.len();
+                let _ = writeln!(
+                    self.body_xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"QuireFigure\"/></w:pPr><w:r><w:drawing>\
+                     <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+                       <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+                       <wp:docPr id=\"{docpr_id}\" name=\"{}\"{descr_attr}/>\
+                       <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+                         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+                           <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+                             <pic:nvPicPr>\
+                               <pic:cNvPr id=\"{docpr_id}\" name=\"{}\"/>\
+                               <pic:cNvPicPr/>\
+                             </pic:nvPicPr>\
+                             <pic:blipFill>{blip_xml}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+                             <pic:spPr>\
+                               <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+                               <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
+                             </pic:spPr>\
+                           </pic:pic>\
+                         </a:graphicData>\
+                       </a:graphic>\
+                     </wp:inline>\
+                     </w:drawing></w:r></w:p>",
+                    escape_xml_attr(&media_name),
+                    escape_xml_attr(&media_name),
+                );
+                if let Some(cap) = caption {
+                    if self.total_bytes_budget.saturating_add(cap.len()) > self.max_total_bytes {
+                        return Err(SessionError::ProjectArchiveFull {
+                            max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                        });
+                    }
+                    self.body_xml
+                        .push_str("<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>");
+                    if self.is_rtl {
+                        self.body_xml.push_str("<w:bidi/>");
+                    }
+                    self.body_xml
+                        .push_str("</w:pPr><w:r><w:t xml:space=\"preserve\">");
+                    push_xml_text(&mut self.body_xml, cap);
+                    self.body_xml.push_str("</w:t></w:r></w:p>\n");
+                }
+                self.check_xml_growth(fig_before)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_inlines(
+        &mut self,
+        inlines: &'a [Inline],
+        bold: bool,
+        italic: bool,
+        allow_footnotes: bool,
+    ) -> Result<(), SessionError> {
+        let footnotes = if allow_footnotes {
+            Some(&mut self.footnotes)
+        } else {
+            None
+        };
+        emit_inlines_into(
+            &mut self.body_xml,
+            inlines,
+            bold,
+            italic,
+            self.is_rtl,
+            &self.ruby_lid,
+            footnotes,
+            &mut self.total_bytes_budget,
+            self.max_total_bytes,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_inlines_into<'a>(
+    out: &mut String,
+    inlines: &'a [Inline],
+    bold: bool,
+    italic: bool,
+    is_rtl: bool,
+    ruby_lid: &str,
+    mut footnotes: Option<&mut Vec<&'a [Inline]>>,
+    used_bytes: &mut usize,
+    max_total_bytes: usize,
+) -> Result<(), SessionError> {
+    for inl in inlines {
+        match inl {
+            Inline::Text(s) => {
+                emit_text_run(
+                    out,
+                    s,
+                    bold,
+                    italic,
+                    None,
+                    is_rtl,
+                    used_bytes,
+                    max_total_bytes,
+                )?;
+            }
+            Inline::Emphasis(children) => {
+                emit_inlines_into(
+                    out,
+                    children,
+                    bold,
+                    true,
+                    is_rtl,
+                    ruby_lid,
+                    footnotes.as_deref_mut(),
+                    used_bytes,
+                    max_total_bytes,
+                )?;
+            }
+            Inline::Strong(children) => {
+                emit_inlines_into(
+                    out,
+                    children,
+                    true,
+                    italic,
+                    is_rtl,
+                    ruby_lid,
+                    footnotes.as_deref_mut(),
+                    used_bytes,
+                    max_total_bytes,
+                )?;
+            }
+            Inline::Superscript(s) => {
+                emit_text_run(
+                    out,
+                    s,
+                    bold,
+                    italic,
+                    Some("superscript"),
+                    is_rtl,
+                    used_bytes,
+                    max_total_bytes,
+                )?;
+            }
+            Inline::Subscript(s) => {
+                emit_text_run(
+                    out,
+                    s,
+                    bold,
+                    italic,
+                    Some("subscript"),
+                    is_rtl,
+                    used_bytes,
+                    max_total_bytes,
+                )?;
+            }
+            Inline::LineBreak => {
+                let before = out.len();
+                out.push_str("<w:r><w:br/></w:r>");
+                charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)?;
+            }
+            Inline::Ruby { base, annotation } => {
+                if used_bytes
+                    .saturating_add(base.len())
+                    .saturating_add(annotation.len())
+                    > max_total_bytes
+                {
+                    return Err(SessionError::ProjectArchiveFull {
+                        max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                    });
+                }
+                let before = out.len();
+                let mut rpr = String::new();
+                push_run_rpr(&mut rpr, bold, italic, None, is_rtl);
+                let _ = write!(
+                    out,
+                    "<w:r>{rpr}<w:ruby>\
+                       <w:rubyPr>\
+                         <w:rubyAlign w:val=\"distributeSpace\"/>\
+                         <w:hps w:val=\"10\"/>\
+                         <w:hpsRaise w:val=\"18\"/>\
+                         <w:hpsBaseText w:val=\"20\"/>\
+                         <w:lid w:val=\"{}\"/>\
+                       </w:rubyPr>\
+                       <w:rt><w:r><w:rPr><w:sz w:val=\"10\"/></w:rPr><w:t xml:space=\"preserve\">",
+                    escape_xml_attr(ruby_lid)
+                );
+                push_xml_text(out, annotation);
+                out.push_str("</w:t></w:r></w:rt><w:rubyBase><w:r>");
+                out.push_str(&rpr);
+                out.push_str("<w:t xml:space=\"preserve\">");
+                push_xml_text(out, base);
+                out.push_str("</w:t></w:r></w:rubyBase></w:ruby></w:r>");
+                charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)?;
+            }
+            Inline::Footnote(children) => {
+                if let Some(ref mut fns) = footnotes {
+                    let before = out.len();
+                    fns.push(children);
+                    let id = fns.len();
+                    let _ = write!(
+                        out,
+                        "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"{id}\"/></w:r>"
+                    );
+                    charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)?;
+                } else {
+                    emit_inlines_into(
+                        out,
+                        children,
+                        bold,
+                        italic,
+                        is_rtl,
+                        ruby_lid,
+                        None,
+                        used_bytes,
+                        max_total_bytes,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_run_rpr(
+    out: &mut String,
+    bold: bool,
+    italic: bool,
+    vert_align: Option<&str>,
+    is_rtl: bool,
+) {
+    if !bold && !italic && vert_align.is_none() && !is_rtl {
+        return;
+    }
+    out.push_str("<w:rPr>");
+    if bold {
+        out.push_str("<w:b/><w:bCs/>");
+    }
+    if italic {
+        out.push_str("<w:i/><w:iCs/>");
+    }
+    if let Some(va) = vert_align {
+        let _ = write!(out, "<w:vertAlign w:val=\"{va}\"/>");
+    }
+    if is_rtl {
+        out.push_str("<w:rtl/>");
+    }
+    out.push_str("</w:rPr>");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_text_run(
+    out: &mut String,
+    text: &str,
+    bold: bool,
+    italic: bool,
+    vert_align: Option<&str>,
+    is_rtl: bool,
+    used_bytes: &mut usize,
+    max_total_bytes: usize,
+) -> Result<(), SessionError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    if used_bytes.saturating_add(text.len()) > max_total_bytes {
+        return Err(SessionError::ProjectArchiveFull {
+            max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+        });
+    }
+    let before = out.len();
+    out.push_str("<w:r>");
+    push_run_rpr(out, bold, italic, vert_align, is_rtl);
+    out.push_str("<w:t xml:space=\"preserve\">");
+    push_xml_text(out, text);
+    out.push_str("</w:t></w:r>");
+    charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)
+}
+
+fn jc_val(align: TextAlign) -> &'static str {
+    match align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+    }
+}
+
+fn has_containers(nodes: &[ExportNode<'_>]) -> bool {
+    nodes.iter().any(|n| !n.children.is_empty())
+}
+
+fn build_minimal_png_placeholder() -> Result<Vec<u8>, SessionError> {
+    let img = RgbaImage::from_pixel(1, 1, Rgba([220, 220, 220, 255]));
+    let mut out = Vec::with_capacity(128);
+    img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| SessionError::InvalidInput(format!("encode SVG fallback PNG: {e}")))?;
+    Ok(out)
+}
+
+fn build_content_types_xml(
+    media: &[DocxMediaEntry<'_>],
+    has_svg_placeholder: bool,
+    has_footnotes: bool,
+) -> String {
+    let mut exts: BTreeMap<String, &'static str> = BTreeMap::new();
+    for m in media {
+        exts.entry(m.ext.to_ascii_lowercase()).or_insert(m.mime);
+    }
+    if has_svg_placeholder {
+        exts.entry("png".to_string()).or_insert("image/png");
+    }
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n\
+           <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n\
+           <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n",
+    );
+    for (ext, mime) in exts {
+        let _ = writeln!(
+            out,
+            "  <Default Extension=\"{}\" ContentType=\"{}\"/>",
+            escape_xml_attr(&ext),
+            escape_xml_attr(mime)
+        );
+    }
+    out.push_str(
+        "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
+         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\n\
+         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\n\
+         <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n",
+    );
+    if has_footnotes {
+        out.push_str(
+            "  <Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>\n",
+        );
+    }
+    out.push_str("</Types>\n");
+    out
+}
+
+fn build_root_rels_xml() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n\
+           <Relationship Id=\"rId1\" Type=\"{REL_TYPE_OFFICE_DOC}\" Target=\"word/document.xml\"/>\n\
+           <Relationship Id=\"rId2\" Type=\"{REL_TYPE_CORE_PROPS}\" Target=\"docProps/core.xml\"/>\n\
+         </Relationships>\n"
+    )
+}
+
+fn build_core_xml(
+    title: &str,
+    authors: &[String],
+    lang: Option<&str>,
+    modified_utc: &str,
+) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:dcterms=\"http://purl.org/dc/terms/\" \
+         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">\n",
+    );
+    let _ = writeln!(out, "  <dc:title>{}</dc:title>", escape_xml_text(title));
+    let clean_authors: Vec<&str> = authors
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !clean_authors.is_empty() {
+        let joined = clean_authors.join("; ");
+        let _ = writeln!(
+            out,
+            "  <dc:creator>{}</dc:creator>",
+            escape_xml_text(&joined)
+        );
+    }
+    if let Some(l) = lang.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = writeln!(out, "  <dc:language>{}</dc:language>", escape_xml_text(l));
+    }
+    let _ = writeln!(
+        out,
+        "  <dcterms:modified xsi:type=\"dcterms:W3CDTF\">{}</dcterms:modified>",
+        escape_xml_text(modified_utc)
+    );
+    out.push_str("</cp:coreProperties>\n");
+    out
+}
+
+fn build_styles_xml(
+    layout: &LayoutSpec,
+    lang: Option<&str>,
+    containerized: bool,
+    is_rtl: bool,
+) -> String {
+    let body_half_pt = (layout.font_size_pt * 2.0).round().clamp(14.0, 48.0) as u32;
+    let indent_twips = if layout.indent_em > 0.0 {
+        (layout.indent_em * layout.font_size_pt * 20.0)
+            .round()
+            .clamp(0.0, 1440.0) as u32
+    } else {
+        0
+    };
+    let natural_jc = if is_rtl { "right" } else { "left" };
+    let normal_jc = if layout.justify {
+        "<w:jc w:val=\"both\"/>"
+    } else {
+        ""
+    };
+    let normal_ind = if indent_twips > 0 {
+        format!("<w:ind w:firstLine=\"{indent_twips}\"/>")
+    } else {
+        String::new()
+    };
+    let lang_xml = lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|l| {
+            let esc = escape_xml_attr(l);
+            format!("<w:lang w:val=\"{esc}\" w:eastAsia=\"{esc}\" w:bidi=\"{esc}\"/>")
+        })
+        .unwrap_or_default();
+    let leaf_base = if containerized {
+        "Heading2"
+    } else {
+        "Heading1"
+    };
+
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
+           <w:docDefaults>\n\
+             <w:rPrDefault><w:rPr><w:sz w:val=\"{body_half_pt}\"/><w:szCs w:val=\"{body_half_pt}\"/>{lang_xml}</w:rPr></w:rPrDefault>\n\
+             <w:pPrDefault/>\n\
+           </w:docDefaults>\n\
+           <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\n\
+             <w:name w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:after=\"120\"/>{normal_ind}{normal_jc}</w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\n\
+             <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"360\" w:after=\"160\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"0\"/></w:pPr>\n\
+             <w:rPr><w:b/><w:sz w:val=\"36\"/><w:szCs w:val=\"36\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading2\">\n\
+             <w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"280\" w:after=\"120\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"1\"/></w:pPr>\n\
+             <w:rPr><w:b/><w:sz w:val=\"30\"/><w:szCs w:val=\"30\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading3\">\n\
+             <w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"220\" w:after=\"100\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"2\"/></w:pPr>\n\
+             <w:rPr><w:b/><w:sz w:val=\"26\"/><w:szCs w:val=\"26\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading4\">\n\
+             <w:name w:val=\"heading 4\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"180\" w:after=\"80\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"3\"/></w:pPr>\n\
+             <w:rPr><w:b/><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading5\">\n\
+             <w:name w:val=\"heading 5\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"160\" w:after=\"60\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"4\"/></w:pPr>\n\
+             <w:rPr><w:b/><w:i/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Heading6\">\n\
+             <w:name w:val=\"heading 6\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:keepNext/><w:spacing w:before=\"140\" w:after=\"60\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"5\"/></w:pPr>\n\
+             <w:rPr><w:i/><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireBook\">\n\
+             <w:name w:val=\"QuireBook\"/><w:basedOn w:val=\"Heading1\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireVolume\">\n\
+             <w:name w:val=\"QuireVolume\"/><w:basedOn w:val=\"Heading2\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuirePart\">\n\
+             <w:name w:val=\"QuirePart\"/><w:basedOn w:val=\"Heading1\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireFrontMatter\">\n\
+             <w:name w:val=\"QuireFrontMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireChapter\">\n\
+             <w:name w:val=\"QuireChapter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireBackMatter\">\n\
+             <w:name w:val=\"QuireBackMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading2\">\n\
+             <w:name w:val=\"QuireHeading2\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading3\">\n\
+             <w:name w:val=\"QuireHeading3\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading4\">\n\
+             <w:name w:val=\"QuireHeading4\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading5\">\n\
+             <w:name w:val=\"QuireHeading5\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"7\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading6\">\n\
+             <w:name w:val=\"QuireHeading6\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"8\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignLeft\">\n\
+             <w:name w:val=\"QuireAlignLeft\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"left\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignCenter\">\n\
+             <w:name w:val=\"QuireAlignCenter\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignRight\">\n\
+             <w:name w:val=\"QuireAlignRight\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireLiteralParagraph\">\n\
+             <w:name w:val=\"QuireLiteralParagraph\"/><w:basedOn w:val=\"Normal\"/>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireSceneBreak\">\n\
+             <w:name w:val=\"QuireSceneBreak\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"180\" w:after=\"180\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireFigure\">\n\
+             <w:name w:val=\"QuireFigure\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"120\" w:after=\"60\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireTableCell\">\n\
+             <w:name w:val=\"QuireTableCell\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"0\" w:after=\"40\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Quote\">\n\
+             <w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"120\" w:after=\"120\"/><w:ind w:left=\"720\" w:right=\"720\" w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\n\
+             <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"60\" w:after=\"160\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+             <w:rPr><w:i/><w:sz w:val=\"17\"/><w:szCs w:val=\"17\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\">\n\
+             <w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:left=\"720\" w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireLiteralListItem\">\n\
+             <w:name w:val=\"QuireLiteralListItem\"/><w:basedOn w:val=\"ListParagraph\"/>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\">\n\
+             <w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:rPr><w:sz w:val=\"18\"/><w:szCs w:val=\"18\"/></w:rPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"character\" w:styleId=\"FootnoteReference\">\n\
+             <w:name w:val=\"footnote reference\"/>\n\
+             <w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>\n\
+           </w:style>\n\
+         </w:styles>\n"
+    )
+}
+
+const NUMBERING_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
+  <w:abstractNum w:abstractNumId=\"0\">\n\
+    <w:lvl w:ilvl=\"0\">\n\
+      <w:start w:val=\"1\"/>\n\
+      <w:numFmt w:val=\"bullet\"/>\n\
+      <w:lvlText w:val=\"•\"/>\n\
+      <w:lvlJc w:val=\"left\"/>\n\
+      <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\n\
+    </w:lvl>\n\
+  </w:abstractNum>\n\
+  <w:abstractNum w:abstractNumId=\"1\">\n\
+    <w:lvl w:ilvl=\"0\">\n\
+      <w:start w:val=\"1\"/>\n\
+      <w:numFmt w:val=\"decimal\"/>\n\
+      <w:lvlText w:val=\"%1.\"/>\n\
+      <w:lvlJc w:val=\"left\"/>\n\
+      <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\n\
+    </w:lvl>\n\
+  </w:abstractNum>\n\
+  <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\n\
+  <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\n\
+</w:numbering>\n";
+
+fn build_footnotes_xml(
+    footnotes: &[&[Inline]],
+    is_rtl: bool,
+    ruby_lid: &str,
+    used_bytes: &mut usize,
+    max_total_bytes: usize,
+) -> Result<String, SessionError> {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
+           <w:footnote w:type=\"separator\" w:id=\"-1\">\n\
+             <w:p><w:r><w:separator/></w:r></w:p>\n\
+           </w:footnote>\n\
+           <w:footnote w:type=\"continuationSeparator\" w:id=\"0\">\n\
+             <w:p><w:r><w:continuationSeparator/></w:r></w:p>\n\
+           </w:footnote>\n",
+    );
+    charge_export_bytes(used_bytes, max_total_bytes, out.len())?;
+    for (idx, note) in footnotes.iter().enumerate() {
+        let before = out.len();
+        let id = idx + 1;
+        let _ = write!(
+            out,
+            "  <w:footnote w:id=\"{id}\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/>"
+        );
+        if is_rtl {
+            out.push_str("<w:bidi/>");
+        }
+        out.push_str(
+            "</w:pPr><w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r>",
+        );
+        charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)?;
+        emit_inlines_into(
+            &mut out,
+            note,
+            false,
+            false,
+            is_rtl,
+            ruby_lid,
+            None,
+            used_bytes,
+            max_total_bytes,
+        )?;
+        let close_before = out.len();
+        out.push_str("</w:p></w:footnote>\n");
+        charge_export_bytes(used_bytes, max_total_bytes, out.len() - close_before)?;
+    }
+    let end_before = out.len();
+    out.push_str("</w:footnotes>\n");
+    charge_export_bytes(used_bytes, max_total_bytes, out.len() - end_before)?;
+    Ok(out)
+}
+
+fn build_doc_rels_xml(
+    media: &[DocxMediaEntry<'_>],
+    svg_placeholder_rel_id: Option<&str>,
+    has_footnotes: bool,
+) -> String {
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n\
+           <Relationship Id=\"rId1\" Type=\"{REL_TYPE_STYLES}\" Target=\"styles.xml\"/>\n\
+           <Relationship Id=\"rId2\" Type=\"{REL_TYPE_NUMBERING}\" Target=\"numbering.xml\"/>\n"
+    );
+    if has_footnotes {
+        let _ = writeln!(
+            out,
+            "  <Relationship Id=\"rId3\" Type=\"{REL_TYPE_FOOTNOTES}\" Target=\"footnotes.xml\"/>"
+        );
+    }
+    if let Some(pid) = svg_placeholder_rel_id {
+        let _ = writeln!(
+            out,
+            "  <Relationship Id=\"{pid}\" Type=\"{REL_TYPE_IMAGE}\" Target=\"media/svg-fallback.png\"/>"
+        );
+    }
+    for m in media {
+        let _ = writeln!(
+            out,
+            "  <Relationship Id=\"{}\" Type=\"{REL_TYPE_IMAGE}\" Target=\"media/{}\"/>",
+            escape_xml_attr(&m.rel_id),
+            escape_xml_attr(&m.filename)
+        );
+    }
+    out.push_str("</Relationships>\n");
+    out
+}
+
+const DOCUMENT_XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" \
+xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">\n\
+<w:body>\n";
+
+const DOCUMENT_XML_FOOTER: &str = "</w:body>\n</w:document>\n";
+
+fn build_sect_pr_xml(layout: &LayoutSpec, is_rtl: bool) -> String {
+    let pg_w =
+        ((layout.trim_width_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
+    let pg_h =
+        ((layout.trim_height_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
+    let max_h_mar = pg_w.saturating_sub(720) / 2;
+    let max_v_mar = pg_h.saturating_sub(720) / 2;
+    let mar_top =
+        ((layout.margin_top_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
+    let mar_bottom =
+        ((layout.margin_bottom_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
+    let mar_left =
+        ((layout.margin_inner_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
+    let mar_right =
+        ((layout.margin_outer_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
+    let bidi_xml = if is_rtl { "<w:bidi/>" } else { "" };
+
+    format!(
+        "<w:sectPr>\
+           <w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+           <w:pgMar w:top=\"{mar_top}\" w:right=\"{mar_right}\" w:bottom=\"{mar_bottom}\" w:left=\"{mar_left}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+           {bidi_xml}\
+         </w:sectPr>\n"
+    )
+}
+
+/// Exports a literary project as a clean, book-subset styled `.docx` archive.
+pub fn export_docx(
+    project: &Project,
+    args: &ExportManuscriptArgs,
+) -> Result<ManuscriptExportResult, SessionError> {
+    export_docx_with_budget(project, args, MAX_ARCHIVE_TOTAL_BYTES)
+}
+
+fn export_docx_with_budget(
+    project: &Project,
+    args: &ExportManuscriptArgs,
+    max_total_bytes: usize,
+) -> Result<ManuscriptExportResult, SessionError> {
+    let work = project
+        .work()
+        .ok_or(SessionError::UnsupportedForPdf("export_manuscript"))?;
+    let modified_utc = resolve_modified_utc(args.modified_utc.as_deref())?;
+    let selection = resolve_export_selection(project, work, args)?;
+
+    let title = if selection.title.trim().is_empty() {
+        "Untitled".to_string()
+    } else {
+        selection.title
+    };
+    let lang = work
+        .effective_language()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let is_rtl = is_export_horizontal_rtl(work, selection.layout, lang);
+    let ruby_lid = lang.unwrap_or("ja-JP").to_string();
+    let body_w_mm = (selection.layout.trim_width_mm
+        - selection.layout.margin_inner_mm
+        - selection.layout.margin_outer_mm)
+        .max(40.0);
+    let body_h_mm = (selection.layout.trim_height_mm
+        - selection.layout.margin_top_mm
+        - selection.layout.margin_bottom_mm)
+        .max(40.0);
+    let containerized = has_containers(&selection.nodes);
+
+    let mut ctx = DocxBuildCtx {
+        work,
+        project,
+        layout: selection.layout,
+        include_hidden_images: args.include_hidden_images,
+        is_rtl,
+        ruby_lid,
+        body_w_mm,
+        body_h_mm,
+        body_xml: String::with_capacity(16 * 1024),
+        footnotes: Vec::new(),
+        media: Vec::new(),
+        media_by_asset: HashMap::new(),
+        total_bytes_budget: 0,
+        max_total_bytes,
+        svg_placeholder_rel_id: None,
+        svg_placeholder_bytes: None,
+        next_rel_num: 4, // rId1=styles, rId2=numbering, rId3=footnotes
+        next_docpr_id: 1,
+        hidden_images_omitted: 0,
+        webp_transcoded_count: 0,
+        svg_compat_count: 0,
+        omitted_images: Vec::new(),
+        warned_omitted_assets: HashSet::new(),
+    };
+
+    ctx.emit_nodes(&selection.nodes, 0)?;
+
+    let has_footnotes = !ctx.footnotes.is_empty();
+    let content_types = build_content_types_xml(
+        &ctx.media,
+        ctx.svg_placeholder_bytes.is_some(),
+        has_footnotes,
+    );
+    let root_rels = build_root_rels_xml();
+    let core_xml = build_core_xml(&title, &work.metadata.authors, lang, &modified_utc);
+    let styles_xml = build_styles_xml(ctx.layout, lang, containerized, is_rtl);
+    let doc_rels = build_doc_rels_xml(
+        &ctx.media,
+        ctx.svg_placeholder_rel_id.as_deref(),
+        has_footnotes,
+    );
+    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl);
+
+    let mut zip = BoundedZipWriter::with_limit(max_total_bytes);
+    zip.write_deflated("[Content_Types].xml", content_types.as_bytes())?;
+    zip.write_deflated("_rels/.rels", root_rels.as_bytes())?;
+    zip.write_deflated("docProps/core.xml", core_xml.as_bytes())?;
+    zip.write_deflated("word/styles.xml", styles_xml.as_bytes())?;
+    zip.write_deflated("word/numbering.xml", NUMBERING_XML.as_bytes())?;
+    zip.write_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
+    zip.write_deflated_slices(
+        "word/document.xml",
+        &[
+            DOCUMENT_XML_HEADER.as_bytes(),
+            ctx.body_xml.as_bytes(),
+            sect_pr_xml.as_bytes(),
+            DOCUMENT_XML_FOOTER.as_bytes(),
+        ],
+    )?;
+    // Release body_xml immediately before building footnotes or writing media (`M-2`).
+    ctx.body_xml = String::new();
+    if has_footnotes {
+        let fn_xml = build_footnotes_xml(
+            &ctx.footnotes,
+            is_rtl,
+            &ctx.ruby_lid,
+            &mut ctx.total_bytes_budget,
+            ctx.max_total_bytes,
+        )?;
+        zip.write_deflated("word/footnotes.xml", fn_xml.as_bytes())?;
+    }
+    if let Some(ref png) = ctx.svg_placeholder_bytes {
+        zip.write_stored("word/media/svg-fallback.png", png)?;
+    }
+    for m in &ctx.media {
+        let path = format!("word/media/{}", m.filename);
+        if is_already_compressed_mime(m.mime) {
+            zip.write_stored(&path, m.bytes.as_ref())?;
+        } else {
+            zip.write_deflated(&path, m.bytes.as_ref())?;
+        }
+    }
+    let bytes = zip.finish()?;
+
+    let mut structured_warnings = Vec::new();
+    if ctx.hidden_images_omitted > 0 {
+        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
+            ctx.hidden_images_omitted,
+        ));
+    }
+    if ctx.webp_transcoded_count > 0 {
+        structured_warnings.push(StructuredWarning::export_webp_transcoded_to_png(
+            ctx.webp_transcoded_count,
+        ));
+    }
+    if ctx.svg_compat_count > 0 {
+        structured_warnings.push(StructuredWarning::docx_export_svg_compatibility(
+            ctx.svg_compat_count,
+        ));
+    }
+    structured_warnings.extend(ctx.omitted_images);
+    let warnings = structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
+
+    Ok(ManuscriptExportResult {
+        format: ExportManuscriptFormat::Docx,
+        bytes,
+        filename_ext: "docx".to_string(),
+        mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            .to_string(),
+        hidden_images_omitted: ctx.hidden_images_omitted,
+        warnings,
+        structured_warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use zip::ZipArchive;
+
+    use super::*;
+    use crate::diagnostics::WarningDetail;
+    use crate::model::{
+        AssetStore, Block, LiteraryNode, NodeId, PageDirection, SourceWritingMode, TextDirection,
+        WorkMetadata,
+    };
+
+    fn make_rgb_image(w: u32, h: u32, fmt: ImageFormat) -> Vec<u8> {
+        let mut img = image::RgbImage::new(w, h);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([(x % 251) as u8, (y % 251) as u8, ((x + y) % 251) as u8]);
+        }
+        let mut out = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut out, fmt)
+            .expect("encode image");
+        out.into_inner()
+    }
+
+    fn ppr_child_order_rank(tag: &str) -> Option<usize> {
+        const ORDER: &[&str] = &[
+            "pStyle",
+            "keepNext",
+            "keepLines",
+            "pageBreakBefore",
+            "framePr",
+            "widowControl",
+            "numPr",
+            "suppressLineNumbers",
+            "pBdr",
+            "shd",
+            "tabs",
+            "suppressAutoHyphens",
+            "kinsoku",
+            "wordWrap",
+            "overflowPunct",
+            "topLinePunct",
+            "autoSpaceDE",
+            "autoSpaceDN",
+            "bidi",
+            "adjustRightInd",
+            "snapToGrid",
+            "spacing",
+            "ind",
+            "contextualSpacing",
+            "mirrorIndents",
+            "suppressOverlap",
+            "jc",
+            "textDirection",
+            "textAlignment",
+            "textboxTightWrap",
+            "outlineLvl",
+            "divId",
+            "cnfStyle",
+            "rPr",
+            "sectPr",
+            "pPrChange",
+        ];
+        ORDER.iter().position(|&name| name == tag)
+    }
+
+    fn assert_strict_ppr_order(xml: &str, part_name: &str) {
+        let mut rest = xml;
+        while let Some(start) = rest.find("<w:pPr>") {
+            let after_open = &rest[start + "<w:pPr>".len()..];
+            let end = after_open.find("</w:pPr>").expect("matching </w:pPr>");
+            let inner = &after_open[..end];
+            let mut last_rank: Option<usize> = None;
+            let mut last_tag = "";
+            let mut depth = 0usize;
+            let bytes = inner.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'<' {
+                    let close = inner[i..].find('>').expect("closing >") + i;
+                    let raw = inner[i + 1..close].trim();
+                    if raw.starts_with('/') {
+                        depth = depth.saturating_sub(1);
+                    } else {
+                        let self_closing = raw.ends_with('/');
+                        if depth == 0 {
+                            let tag_full = raw
+                                .trim_end_matches('/')
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or("");
+                            let local = tag_full.rsplit(':').next().unwrap_or(tag_full);
+                            let rank = ppr_child_order_rank(local).unwrap_or_else(|| {
+                                panic!(
+                                    "{part_name}: unexpected CT_PPr child <w:{local}> in {inner}"
+                                )
+                            });
+                            if let Some(prev) = last_rank {
+                                assert!(
+                                    rank >= prev,
+                                    "{part_name}: ECMA-376 CT_PPr order violation: <w:{local}> (rank {rank}) after <w:{last_tag}> (rank {prev}) in {inner}"
+                                );
+                            }
+                            last_rank = Some(rank);
+                            last_tag = local;
+                        }
+                        if !self_closing {
+                            depth += 1;
+                        }
+                    }
+                    i = close + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            rest = &after_open[end + "</w:pPr>".len()..];
+        }
+    }
+
+    #[test]
+    fn docx_enforces_ct_ppr_schema_order_tblgrid_style_reset_and_page_clamp() {
+        let mut assets = AssetStore::default();
+        let png_id = assets.insert(
+            "fig.png",
+            "image/png",
+            make_rgb_image(12, 12, ImageFormat::Png),
+        );
+        let jpg_a = assets.insert(
+            "photo_a.jpg",
+            "image/jpg",
+            make_rgb_image(10, 10, ImageFormat::Jpeg),
+        );
+        let jpg_b = assets.insert(
+            "photo_b.jpeg",
+            "image/jpeg",
+            make_rgb_image(10, 10, ImageFormat::Jpeg),
+        );
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Schema Proof".into(),
+                authors: vec!["Author A".into(), "Author B".into()],
+                language: Some("ar".into()),
+                identifier: None,
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "Part I".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Part epigraph prose.".into(),
+                )])],
+                children: vec![LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks: vec![
+                        Block::Heading {
+                            level: 2,
+                            content: vec![Inline::Text("Section Heading".into())],
+                            align: Some(TextAlign::Center),
+                        },
+                        Block::Heading {
+                            level: 6,
+                            content: vec![Inline::Text("Deep Heading".into())],
+                            align: Some(TextAlign::Left),
+                        },
+                        Block::paragraph(vec![
+                            Inline::Text("Body with note".into()),
+                            Inline::Footnote(vec![Inline::Text("Note body.".into())]),
+                        ]),
+                        Block::aligned_paragraph(
+                            vec![Inline::Text("***".into())],
+                            Some(TextAlign::Center),
+                        ),
+                        Block::SceneBreak,
+                        Block::BlockQuote(vec![Block::aligned_paragraph(
+                            vec![Inline::Text("Quoted text.".into())],
+                            Some(TextAlign::Right),
+                        )]),
+                        Block::List {
+                            ordered: false,
+                            items: vec![vec![Inline::Text("Bullet".into())]],
+                        },
+                        Block::Table {
+                            headers: vec![
+                                vec![Inline::Text("H1".into())],
+                                vec![Inline::Text("H2".into())],
+                                vec![Inline::Text("H3".into())],
+                            ],
+                            rows: vec![vec![
+                                vec![Inline::Text("R1C1".into())],
+                                vec![Inline::Text("R1C2".into())],
+                                vec![Inline::Text("R1C3".into())],
+                            ]],
+                        },
+                        Block::Image {
+                            asset_id: png_id,
+                            alt: "Figure".into(),
+                            caption: Some("Caption".into()),
+                        },
+                        Block::Image {
+                            asset_id: jpg_a,
+                            alt: "Photo A".into(),
+                            caption: None,
+                        },
+                        Block::Image {
+                            asset_id: jpg_b,
+                            alt: "Photo B".into(),
+                            caption: None,
+                        },
+                    ],
+                    children: Vec::new(),
+                }],
+            }],
+            assets,
+            source_writing_mode: Some(SourceWritingMode::HorizontalRtl),
+            source_page_direction: Some(PageDirection::Rtl),
+            ..Default::default()
+        };
+
+        let mut project = Project::from_work(work);
+        // Oversized trim > 22 in must clamp to 31680 twips (`W4E-21`).
+        project.volumes[0].layout.trim_width_mm = 700.0;
+        project.volumes[0].layout.trim_height_mm = 800.0;
+
+        let res = export_docx(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export docx");
+        let mut za = ZipArchive::new(Cursor::new(&res.bytes)).expect("open docx zip");
+
+        let mut read_part = |name: &str| -> String {
+            let mut s = String::new();
+            za.by_name(name)
+                .expect(name)
+                .read_to_string(&mut s)
+                .unwrap();
+            s
+        };
+
+        let styles_xml = read_part("word/styles.xml");
+        let document_xml = read_part("word/document.xml");
+        let footnotes_xml = read_part("word/footnotes.xml");
+        let core_xml = read_part("docProps/core.xml");
+        let content_types_xml = read_part("[Content_Types].xml");
+
+        // W4E-06: strict CT_PPr child ordering across all three XML parts.
+        assert_strict_ppr_order(&styles_xml, "word/styles.xml");
+        assert_strict_ppr_order(&document_xml, "word/document.xml");
+        assert_strict_ppr_order(&footnotes_xml, "word/footnotes.xml");
+
+        // W4E-06: `<w:tblGrid>` immediately after `</w:tblPr>` with 3 `<w:gridCol>` entries.
+        assert!(document_xml.contains("</w:tblPr><w:tblGrid>"));
+        assert_eq!(document_xml.matches("<w:gridCol ").count(), 3);
+
+        // W4E-07: non-body styles reset `firstLine="0"` and image paragraphs use `QuireFigure`.
+        assert!(styles_xml.contains("w:styleId=\"QuireFigure\""));
+        assert!(styles_xml.contains("w:styleId=\"QuireTableCell\""));
+        assert!(document_xml.contains("<w:pStyle w:val=\"QuireFigure\"/>"));
+        assert!(document_xml.contains("<w:pStyle w:val=\"QuireTableCell\"/>"));
+
+        // W4E-01: single `<dc:creator>` joined with `"; "`.
+        assert_eq!(core_xml.matches("<dc:creator>").count(), 1);
+        assert!(core_xml.contains("<dc:creator>Author A; Author B</dc:creator>"));
+
+        // W4E-14: deduplicated lowercase `Extension="jpg"` in `[Content_Types].xml`.
+        assert_eq!(content_types_xml.matches("Extension=\"jpg\"").count(), 1);
+
+        // W4E-21: clamped page size <= 31680 twips.
+        assert!(document_xml.contains("<w:pgSz w:w=\"31680\" w:h=\"31680\"/>"));
+
+        // W4E-03: container's own epigraph prose preserved in document.xml before child chapter.
+        let part_pos = document_xml.find("Part I").unwrap();
+        let epi_pos = document_xml.find("Part epigraph prose.").unwrap();
+        let ch_pos = document_xml.find("Chapter 1").unwrap();
+        assert!(part_pos < epi_pos && epi_pos < ch_pos);
+    }
+
+    #[test]
+    fn docx_register_image_aborts_immediately_on_budget_and_skips_corrupt_or_missing_assets() {
+        // 1. Cumulative media budget enforced inside `register_image` (`W4E-02`).
+        let webp_a = make_rgb_image(48, 48, ImageFormat::WebP);
+        let webp_b = make_rgb_image(48, 48, ImageFormat::WebP);
+        let mut assets = AssetStore::default();
+        let id_a = assets.insert("a.webp", "image/webp", webp_a);
+        let id_b = assets.insert("b.webp", "image/webp", webp_b);
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Budget Guard".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: id_a,
+                        alt: "A".into(),
+                        caption: None,
+                    },
+                    Block::Image {
+                        asset_id: id_b,
+                        alt: "B".into(),
+                        caption: None,
+                    },
+                ],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let err = export_docx_with_budget(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+            128,
+        )
+        .expect_err("must abort immediately with ProjectArchiveFull when budget exceeded");
+        assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
+
+        // 2. Corrupt WebP and missing asset emit structured warnings and skip cleanly (`W4E-15`).
+        let mut bad_assets = AssetStore::default();
+        let bad_webp = bad_assets.insert(
+            "corrupt.webp",
+            "image/webp",
+            b"RIFF\x10\x00\x00\x00WEBPVP8 \x00\x00\x00\x00".to_vec(),
+        );
+        let good_png = bad_assets.insert(
+            "good.png",
+            "image/png",
+            make_rgb_image(8, 8, ImageFormat::Png),
+        );
+        let work2 = Work {
+            metadata: WorkMetadata {
+                title: "Corrupt Media".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![
+                    Block::Image {
+                        asset_id: bad_webp,
+                        alt: "Broken".into(),
+                        caption: None,
+                    },
+                    Block::Image {
+                        asset_id: AssetId("missing.png".into()),
+                        alt: "Missing".into(),
+                        caption: None,
+                    },
+                    Block::Image {
+                        asset_id: good_png,
+                        alt: "Good".into(),
+                        caption: None,
+                    },
+                ],
+                children: Vec::new(),
+            }],
+            assets: bad_assets,
+            ..Default::default()
+        };
+        let res = export_docx(
+            &Project::from_work(work2),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("corrupt WebP and missing asset must warn and skip, not abort export");
+        assert!(res.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ExportImageOmitted { asset_id }) if asset_id == "corrupt.webp"
+        )));
+        assert!(res.structured_warnings.iter().any(|w| matches!(
+            &w.detail,
+            Some(WarningDetail::ExportImageOmitted { asset_id }) if asset_id == "missing.png"
+        )));
+    }
+
+    #[test]
+    fn docx_aborts_immediately_when_body_xml_or_footnotes_exceed_budget() {
+        let blocks: Vec<Block> = (0..64)
+            .map(|i| {
+                Block::paragraph(vec![
+                    Inline::Text(format!("Paragraph {i}: {}", "word ".repeat(30))),
+                    Inline::Footnote(vec![Inline::Text(format!(
+                        "Footnote {i}: {}",
+                        "detail ".repeat(20)
+                    ))]),
+                ])
+            })
+            .collect();
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Budget XML Test".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let project = Project::from_work(work);
+
+        // Tight cap trips incrementally during body_xml emission before ZIP write.
+        let err = export_docx_with_budget(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+            2048,
+        )
+        .expect_err("body_xml exceeding budget must abort immediately");
+        assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
+
+        // Footnote-heavy single paragraph trips incrementally inside build_footnotes_xml.
+        let fn_work = Work {
+            metadata: WorkMetadata {
+                title: "Footnote Budget Test".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(
+                    (0..40)
+                        .map(|i| {
+                            Inline::Footnote(vec![Inline::Text(format!(
+                                "Note {i}: {}",
+                                "note ".repeat(30)
+                            ))])
+                        })
+                        .collect(),
+                )],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let fn_err = export_docx_with_budget(
+            &Project::from_work(fn_work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+            6_000,
+        )
+        .expect_err("footnotes_xml exceeding budget must abort immediately");
+        assert!(matches!(fn_err, SessionError::ProjectArchiveFull { .. }));
+    }
+
+    #[test]
+    fn docx_deep_tree_defines_quire_heading2_and_3_and_all_referenced_styles() {
+        // 5 nested containers (depth 0..4) + leaf chapter (depth 5, chapter_heading_level = 6)
+        // forces level 2..=6 subheadings to emit QuireHeading2..=QuireHeading6.
+        let leaf = LiteraryNode {
+            id: NodeId(6),
+            kind: NodeKind::Chapter,
+            title: "Deep Chapter".into(),
+            blocks: (2u8..=6)
+                .map(|lvl| Block::Heading {
+                    level: lvl,
+                    content: vec![Inline::Text(format!("Heading Level {lvl}"))],
+                    align: None,
+                })
+                .collect(),
+            children: Vec::new(),
+        };
+        let mut node = leaf;
+        for id in (1u32..=5).rev() {
+            node = LiteraryNode {
+                id: NodeId(id),
+                kind: match id {
+                    1 => NodeKind::Book,
+                    2 => NodeKind::Volume,
+                    _ => NodeKind::Part,
+                },
+                title: format!("Container {id}"),
+                blocks: Vec::new(),
+                children: vec![node],
+            };
+        }
+        let mut project = Project::from_work(Work {
+            metadata: WorkMetadata {
+                title: "Deep Tree DOCX".into(),
+                language: Some("en".into()),
+                ..Default::default()
+            },
+            tree: vec![node],
+            ..Default::default()
+        });
+        // Also verify active layout text_direction=Rtl propagates into DOCX even with untagged work.
+        project.volumes[0].layout.text_direction = TextDirection::Rtl;
+
+        let res = export_docx(
+            &project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export deep docx");
+        let mut za = ZipArchive::new(Cursor::new(&res.bytes)).expect("open docx");
+        let mut doc_xml = String::new();
+        za.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut doc_xml)
+            .unwrap();
+        let mut styles_xml = String::new();
+        za.by_name("word/styles.xml")
+            .unwrap()
+            .read_to_string(&mut styles_xml)
+            .unwrap();
+
+        assert_strict_ppr_order(&doc_xml, "word/document.xml");
+        assert_strict_ppr_order(&styles_xml, "word/styles.xml");
+        assert!(
+            doc_xml.contains("<w:bidi/>"),
+            "layout text_direction=Rtl must emit bidi"
+        );
+
+        for lvl in 2..=6 {
+            let sid = format!("QuireHeading{lvl}");
+            assert!(
+                doc_xml.contains(&format!("w:pStyle w:val=\"{sid}\"")),
+                "expected {sid} in document.xml"
+            );
+            assert!(
+                styles_xml.contains(&format!("w:styleId=\"{sid}\"")),
+                "expected {sid} defined in styles.xml"
+            );
+        }
+
+        // Verify EVERY w:pStyle referenced in document.xml exists in styles.xml.
+        let mut rest = doc_xml.as_str();
+        while let Some(pos) = rest.find("w:pStyle w:val=\"") {
+            let after = &rest[pos + "w:pStyle w:val=\"".len()..];
+            let end = after.find('"').expect("closing quote");
+            let sid = &after[..end];
+            assert!(
+                styles_xml.contains(&format!("w:styleId=\"{sid}\"")),
+                "undefined paragraph style '{sid}' referenced in word/document.xml"
+            );
+            rest = &after[end + 1..];
+        }
+    }
+}

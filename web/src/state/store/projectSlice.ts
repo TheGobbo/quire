@@ -8,7 +8,9 @@ import {
 import {
   type AppendOptions,
   type CombineOptions,
+  type ExportManuscriptInput,
   type FontRegisterResult,
+  type ManuscriptExportReport,
   type QuireClient,
   QuireError,
   type StructureReport,
@@ -55,6 +57,7 @@ export type ProjectSliceActions = Pick<
   | 'importDroppedFile'
   | 'importDroppedFiles'
   | 'exportArchive'
+  | 'exportManuscript'
   | 'restoreDraft'
   | 'discardDraft'
   | 'loadMoreTreeNodes'
@@ -160,6 +163,7 @@ export function createProjectSlice(
     assetsOpen: false,
     assetsReturnToBookOptions: false,
     bookshelfOpen: false,
+    exportManuscriptOpen: false,
     commandPaletteOpen: false,
     splitEditorRequest: null,
     exportPreflight: null,
@@ -862,6 +866,58 @@ export function createProjectSlice(
         deps.i18n.t('busy.exportArchive'),
         'structural',
       );
+    },
+
+    exportManuscript: async (args: ExportManuscriptInput): Promise<ManuscriptExportReport | null> => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      if (get().projectGen !== genAtStart) return null;
+      let exportedReport: ManuscriptExportReport | null = null;
+      await h.runAction(
+        async (client) => {
+          const exported = await client.exportManuscript(args);
+          if (get().projectGen !== genAtStart) return;
+          const state = get();
+          const targetVolId = args.volume_id ?? state.activeVolumeId ?? 1;
+          const vol = state.structure?.volumes.find((v) => v.volume_id === targetVolId);
+          const isVolScoped = args.scope === 'volume' || args.format === 'typst_bundle';
+          const baseTitle = isVolScoped
+            ? vol?.subtitle?.trim()
+              ? `${vol.title}-${vol.subtitle}`
+              : (vol?.title ?? state.structure?.title ?? 'book')
+            : (state.structure?.title ?? 'book');
+          const suffix =
+            args.format === 'typst_bundle'
+              ? 'typst.zip'
+              : args.format === 'markdown' && exported.filename_ext === 'zip'
+                ? 'markdown.zip'
+                : `manuscript.${exported.filename_ext}`;
+          const fname = exported.filename ?? slugFile(baseTitle, suffix);
+          deps.triggerDownload(exported.bytes, fname, exported.mime_type);
+          const { bytes: _bytes, filename: _filename, ...report } = exported;
+          void _bytes;
+          void _filename;
+          exportedReport = report;
+          const noteCount =
+            report.structured_warnings.length > 0
+              ? report.structured_warnings.length
+              : report.warnings.length;
+          if (noteCount > 0) {
+            h.pushToast(
+              'warn',
+              deps.i18n.tp('toast.exportedManuscriptWithNotes', noteCount, {
+                filename: fname,
+                count: deps.i18n.formatNumber?.(noteCount, 0) ?? String(noteCount),
+              }),
+            );
+          } else {
+            h.pushToast('ok', deps.i18n.t('toast.exportedManuscript', { filename: fname }));
+          }
+        },
+        deps.i18n.t('busy.exportManuscript'),
+        'structural',
+      );
+      return exportedReport;
     },
 
     restoreDraft: async () => {
