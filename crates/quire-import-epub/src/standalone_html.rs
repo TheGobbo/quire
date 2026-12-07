@@ -94,6 +94,8 @@ impl Importer for HtmlImporter {
             &mut shared_css_cache,
             false,
             ImageSource::Standalone,
+            None,
+            None,
             ctx.content_budget,
             &mut assets,
             &mut seen_assets,
@@ -204,8 +206,14 @@ impl Importer for HtmlImporter {
             );
         }
 
-        let section_count = work.reading_order_nodes().len();
-        let did_split = work.tree.len() > nodes_before_split || section_count > 1;
+        let reading_nodes = work.reading_order_nodes();
+        let chapter_count = work.chapter_nodes().len();
+        let summary_chapters = if chapter_count > 0 {
+            chapter_count
+        } else {
+            reading_nodes.len()
+        };
+        let did_split = work.tree.len() > nodes_before_split || reading_nodes.len() > 1;
         let split_rule = if did_split {
             ImportSplitRule::HtmlHeadings
         } else {
@@ -216,7 +224,7 @@ impl Importer for HtmlImporter {
                 SourceFormat::Html,
                 split_rule,
                 0,
-                section_count,
+                summary_chapters,
             ));
         if !did_split {
             ctx.warnings.push_structured_summary(
@@ -600,5 +608,25 @@ mod tests {
                     Some(WarningDetail::VerticalWritingFallback { .. })
                 ))
         );
+
+        // P5-11: AO3-style HTML with Preface + 2 Chapters reports 2 chapters (not 3).
+        let ao3_html = concat!(
+            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>",
+            "<title>Lanterns of the North</title></head><body>",
+            "<div id=\"preface\"><h1>Lanterns of the North</h1><p>Preface.</p></div>",
+            "<div id=\"chapters\"><h2>Chapter 1: First Watch</h2><p>Cold wind swept across.</p>",
+            "<h2>Chapter 2: Second Watch</h2><p>A distant signal answered.</p></div>",
+            "</body></html>"
+        );
+        let ao3_work = import_html(Some("lanterns.html"), ao3_html).unwrap();
+        assert_eq!(ao3_work.chapter_nodes().len(), 2);
+        assert!(ao3_work.structured_import_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::ImportStructureSummary {
+                format: SourceFormat::Html,
+                chapter_count: 2,
+                ..
+            })
+        )));
     }
 }

@@ -226,57 +226,132 @@ export function toastFooterLaneWidth(
   return width >= MIN_TOAST_FOOTER_LANE_PX ? width : null;
 }
 
-/** Keeps the stack at its bottom-start place, tucked beside or lifted above open dialog footers. */
+/**
+ * Distance from the viewport bottom that lifts the toast stack clear of any open bottom
+ * `QSheet size="auto"`, or 0 when no bottom sheet is visible. Uses untransformed resting height
+ * so entrance animations never under-lift, and clamps so tall sheets never push toasts off-screen.
+ */
+export function toastBottomSheetLift(
+  sheets: readonly { top: number; height: number; bottomInset?: number }[],
+  stackHeight: number,
+  viewportHeight: number,
+): number {
+  let lift = 0;
+  for (const s of sheets) {
+    if (s.height <= 0) continue;
+    const restingTop = Math.min(s.top, viewportHeight - (s.bottomInset ?? 0) - s.height);
+    lift = Math.max(lift, viewportHeight - restingTop + TOAST_FOOTER_GAP_PX);
+  }
+  if (lift <= 0) return 0;
+  const maxLift = Math.max(
+    TOAST_FOOTER_GAP_PX,
+    viewportHeight - stackHeight - TOAST_FOOTER_GAP_PX,
+  );
+  return Math.min(lift, maxLift);
+}
+
+/** Keeps the stack at its bottom-start place, tucked beside or lifted above open dialog footers and bottom sheets. */
 function useDialogFooterLift(ref: React.RefObject<HTMLElement | null>, active: boolean, toasts: unknown): void {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!active || !el) return;
     let frame = 0;
+    let observedSheets: Element[] = [];
+    const sheetResizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            schedule();
+          })
+        : null;
+    const syncObservedSheets = (next: Element[]) => {
+      if (!sheetResizeObserver) return;
+      if (
+        next.length === observedSheets.length &&
+        next.every((node, i) => node === observedSheets[i])
+      ) {
+        return;
+      }
+      sheetResizeObserver.disconnect();
+      observedSheets = next;
+      for (const node of next) sheetResizeObserver.observe(node);
+    };
     const update = () => {
       frame = 0;
       const dialogOpen = Array.from(document.querySelectorAll('[data-q-slot="dialog"]')).some((d) => {
         const r = d.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       });
+      const visibleAutoSheets = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-q-sheet="auto"]'),
+      ).filter((s) => {
+        const r = s.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      syncObservedSheets(visibleAutoSheets);
+      const sheetOpen = visibleAutoSheets.length > 0;
       el.toggleAttribute('data-q-dialog-open', dialogOpen);
+      el.toggleAttribute('data-q-sheet-open', sheetOpen);
       el.style.removeProperty('--q-toast-lift');
       el.style.removeProperty('--q-toast-max-w');
-      if (!dialogOpen) return;
-      // The footer controls layoutAudit checks toasts against (FOOTER_CONTROL_QUERY).
-      const controls = document.querySelectorAll(
-        '[data-q-dialog-footer] :is(button, a, input, select, [role="button"])',
-      );
-      const buttons = Array.from(controls, (c) => c.getBoundingClientRect()).filter(
-        (r) => r.width > 0 && r.height > 0,
-      );
-      if (buttons.length === 0) return;
-      let stackRect = el.getBoundingClientRect();
-      let lift = toastFooterLift(stackRect, buttons, window.innerHeight);
-      if (lift > 0) {
-        const rtl = getComputedStyle(el).direction === 'rtl';
-        const lane = toastFooterLaneWidth(stackRect, buttons, rtl);
-        if (lane !== null) {
-          el.style.setProperty('--q-toast-max-w', `${lane}px`);
-          stackRect = el.getBoundingClientRect();
-          lift = toastFooterLift(stackRect, buttons, window.innerHeight);
-          if (lift > 0) el.style.removeProperty('--q-toast-max-w');
+      if (!dialogOpen && !sheetOpen) return;
+
+      let lift = 0;
+      if (sheetOpen) {
+        const stackHeight = el.getBoundingClientRect().height;
+        const sheetMetrics = visibleAutoSheets.map((s) => {
+          const r = s.getBoundingClientRect();
+          const bottomRaw = Number.parseFloat(getComputedStyle(s).bottom);
+          return {
+            top: r.top,
+            height: s.offsetHeight || r.height,
+            bottomInset: Number.isFinite(bottomRaw) ? Math.max(0, bottomRaw) : 0,
+          };
+        });
+        lift = Math.max(lift, toastBottomSheetLift(sheetMetrics, stackHeight, window.innerHeight));
+      }
+
+      if (dialogOpen) {
+        // The footer controls layoutAudit checks toasts against (FOOTER_CONTROL_QUERY).
+        const controls = document.querySelectorAll(
+          '[data-q-dialog-footer] :is(button, a, input, select, [role="button"])',
+        );
+        const buttons = Array.from(controls, (c) => c.getBoundingClientRect()).filter(
+          (r) => r.width > 0 && r.height > 0,
+        );
+        if (buttons.length > 0) {
+          let stackRect = el.getBoundingClientRect();
+          let dialogLift = toastFooterLift(stackRect, buttons, window.innerHeight);
+          if (dialogLift > 0 && lift === 0) {
+            const rtl = getComputedStyle(el).direction === 'rtl';
+            const lane = toastFooterLaneWidth(stackRect, buttons, rtl);
+            if (lane !== null) {
+              el.style.setProperty('--q-toast-max-w', `${lane}px`);
+              stackRect = el.getBoundingClientRect();
+              dialogLift = toastFooterLift(stackRect, buttons, window.innerHeight);
+              if (dialogLift > 0) el.style.removeProperty('--q-toast-max-w');
+            }
+          }
+          lift = Math.max(lift, dialogLift);
         }
       }
-      if (lift > 0) el.style.setProperty('--q-toast-lift', `${lift}px`);
+
+      if (lift > 0) el.style.setProperty('--q-toast-lift', `${Math.ceil(lift)}px`);
     };
     const schedule = () => {
       if (frame === 0) frame = window.requestAnimationFrame(update);
     };
     update();
-    // Dialogs open, close, and change height while a notice is shown.
+    // Dialogs and bottom sheets open, close, and change height while a notice is shown.
     const observer = new MutationObserver(schedule);
     observer.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('resize', schedule);
     return () => {
       if (frame !== 0) window.cancelAnimationFrame(frame);
       observer.disconnect();
+      sheetResizeObserver?.disconnect();
       window.removeEventListener('resize', schedule);
       el.removeAttribute('data-q-dialog-open');
+      el.removeAttribute('data-q-sheet-open');
       el.style.removeProperty('--q-toast-lift');
       el.style.removeProperty('--q-toast-max-w');
     };

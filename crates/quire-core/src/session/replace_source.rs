@@ -2025,7 +2025,22 @@ impl QuireSession {
     /// Discards any currently staged manuscript replacement and frees its memory immediately.
     /// Returns `true` if a staged replacement was active.
     pub fn discard_replace_manuscript(&mut self) -> bool {
-        self.staged_replace.take().is_some()
+        self.discard_replace_manuscript_matching(None)
+    }
+
+    /// Discards the currently staged manuscript replacement when it matches `expected_stage_id`
+    /// (or unconditionally when `expected_stage_id` is `None`) and frees its memory immediately.
+    /// Leaving a newer staged plan intact prevents a late cancel from wiping a subsequent stage.
+    pub fn discard_replace_manuscript_matching(&mut self, expected_stage_id: Option<&str>) -> bool {
+        let matches = match (&self.staged_replace, expected_stage_id) {
+            (Some(staged), Some(id)) => staged.stage_id == id,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if matches {
+            self.staged_replace = None;
+        }
+        matches
     }
 }
 
@@ -2862,8 +2877,15 @@ mod tests {
             .expect_err("stale expected_state_version must fail");
         assert!(matches!(stale, SessionError::StalePreview { .. }));
 
-        // Discard clears active staged plan cleanly.
-        assert!(session.discard_replace_manuscript());
+        // Stage-scoped discard ignores stale stage IDs and leaves the newer stage intact (P5-01).
+        assert!(
+            !session.discard_replace_manuscript_matching(Some("stale-stage-id")),
+            "stale stage_id must not discard an active newer stage"
+        );
+        assert!(
+            session.discard_replace_manuscript_matching(Some(&stage.stage_id)),
+            "matching stage_id must discard the active stage"
+        );
         assert!(!session.discard_replace_manuscript());
 
         // Reject PDF and `.quire` archive as incoming replacement source.

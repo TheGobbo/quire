@@ -44,6 +44,7 @@ import {
   QToastStack,
   QUiLabelsProvider,
   type QUiLabels,
+  useBackDismiss,
   useKeyboardInset,
   useMediaQuery,
   usePhoneLayout,
@@ -660,6 +661,8 @@ function StudioShell() {
   useKeyboardInset(isPhone);
   const isMobileDrawer = useMediaQuery('(max-width: 720px)');
   const [windowDragOver, setWindowDragOver] = useState(false);
+
+  useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
 
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;

@@ -2444,3 +2444,179 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn p5_http_header_line_trickle_deadline_error_codes_and_midcall_delete_revocation() {
+    use std::io::{BufReader, Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+
+    // 1. P5-07: Trickling 1 byte every 120 ms inside a single unfinished request line must trip
+    //    `header_deadline` (400 ms) rather than resetting SO_RCVTIMEO on each byte.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let trickle = std::thread::spawn(move || {
+        let mut client = TcpStream::connect(addr).expect("connect");
+        for &b in b"GET /health?aaaaaaaaaaaaaaaa HTTP/1.1\r\n" {
+            if client.write_all(&[b]).is_err() {
+                break;
+            }
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+    let (server_stream, _) = listener.accept().expect("accept");
+    let mut reader = BufReader::new(server_stream);
+    let started = Instant::now();
+    let res =
+        super::parser::read_request_head(&mut reader, Instant::now() + Duration::from_millis(350));
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(res, Err(super::parser::HeadParseError::Timeout)),
+        "expected HeadParseError::Timeout for trickling header line"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "single-line trickle must enforce aggregate header deadline, took {elapsed:?}"
+    );
+    drop(reader);
+    let _ = trickle.join();
+
+    // 2. P5-10: All HTTP JSON error responses populate stable `"code"`, and unknown sessions
+    //    consistently return `404` + `"code":"session_expired"` across /mcp and /api/*.
+    let (tmp_root, host) = temp_host("p5-http");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let cases = [
+        (
+            "POST /mcp unknown sid",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nMcp-Session-Id: quire-0000\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            ),
+            "404 Not Found",
+            "session_expired",
+        ),
+        (
+            "POST /mcp missing sid",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            ),
+            "400 Bad Request",
+            "invalid_input",
+        ),
+        (
+            "POST /mcp bad sid chars",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nMcp-Session-Id: a.b\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            ),
+            "400 Bad Request",
+            "invalid_input",
+        ),
+        (
+            "POST /mcp evil Origin",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nOrigin: http://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}",
+                ping.len()
+            ),
+            "403 Forbidden",
+            "forbidden",
+        ),
+        (
+            "GET /api/asset unknown sid",
+            "GET /api/asset?id=x HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-0000\r\n\r\n"
+                .to_string(),
+            "404 Not Found",
+            "session_expired",
+        ),
+        (
+            "GET /api/asset missing sid",
+            "GET /api/asset?id=x HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n".to_string(),
+            "400 Bad Request",
+            "invalid_input",
+        ),
+        (
+            "POST /api/upload unknown sid",
+            "POST /api/upload?filename=a.md HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: quire-0000\r\nContent-Length: 1\r\n\r\nx"
+                .to_string(),
+            "404 Not Found",
+            "session_expired",
+        ),
+    ];
+    for (label, raw_req, expected_status, expected_code) in cases {
+        let resp = send_raw_http(&state, &raw_req);
+        assert!(
+            resp.starts_with(&format!("HTTP/1.1 {expected_status}")),
+            "{label}: expected {expected_status}, got {resp}"
+        );
+        let (_, body) = resp.split_once("\r\n\r\n").expect("http body");
+        let json: serde_json::Value = serde_json::from_str(body).expect("json error body");
+        assert_eq!(
+            json.get("code").and_then(|v| v.as_str()),
+            Some(expected_code),
+            "{label}: expected code={expected_code}, got {body}"
+        );
+    }
+
+    // 3. P5-19: DELETE /mcp while an MCP tool call is executing under the session lock revokes
+    //    any files stored by that call and returns 404 `session_expired` instead of 200 OK.
+    let (sid, srv) = state.create_session().expect("create session");
+    {
+        let mut guard = srv.lock().unwrap();
+        guard
+            .session
+            .import_source(&quire_core::importer::MarkdownImporter, b"# One\n\nText.\n")
+            .expect("import md");
+    }
+    let tool_body = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"export_manuscript","arguments":{"format":"markdown"}}}"#;
+    let raw_tool_req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nMcp-Session-Id: {sid}\r\nContent-Length: {}\r\n\r\n{tool_body}",
+        tool_body.len()
+    );
+    // Hold the session mutex while sending POST /mcp so we deterministically invoke DELETE /mcp
+    // after handle_mcp_post looks up the session and before lock_session_isolated finishes.
+    let held_guard = srv.lock().unwrap();
+    let srv_listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let srv_addr = srv_listener.local_addr().unwrap();
+    let state_bg = Arc::clone(&state);
+    let server_thread = std::thread::spawn(move || {
+        let (sock, _) = srv_listener.accept().unwrap();
+        let _ = super::router::handle_connection(sock, &state_bg);
+    });
+    let mut client = TcpStream::connect(srv_addr).unwrap();
+    client.write_all(raw_tool_req.as_bytes()).unwrap();
+    client.flush().unwrap();
+    // Wait briefly for handler thread to pass get_session() and block on the session mutex,
+    // then remove the session from the table (simulating concurrent DELETE /mcp) and release lock.
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(state.delete_session(Some(&sid)));
+    drop(held_guard);
+    let mut resp_buf = String::new();
+    let _ = client.read_to_string(&mut resp_buf);
+    server_thread.join().unwrap();
+
+    assert!(
+        resp_buf.starts_with("HTTP/1.1 404 Not Found"),
+        "tool call whose session was deleted mid-flight must return 404, got: {resp_buf}"
+    );
+    assert!(
+        resp_buf.contains("\"code\":\"session_expired\""),
+        "expected session_expired code, got: {resp_buf}"
+    );
+    assert_eq!(
+        fs::read_dir(state.files.root_dir()).unwrap().count(),
+        0,
+        "files stored during a deleted-mid-call tool invocation must be revoked immediately"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

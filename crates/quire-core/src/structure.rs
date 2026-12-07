@@ -903,11 +903,55 @@ impl BodyMetrics {
             }
             Block::Table { headers, rows } => {
                 let row_count = rows.len() + usize::from(!headers.is_empty());
-                (row_count as f64 * 1.4).max(2.0)
+                let max_cols = rows
+                    .iter()
+                    .map(Vec::len)
+                    .max()
+                    .unwrap_or(0)
+                    .max(headers.len())
+                    .max(1);
+                // Narrow columns in wide tables wrap each cell across more lines and incur
+                // disproportionate Typst table layout cost (`P5-04`).
+                let col_factor = if max_cols > 6 {
+                    1.0 + (max_cols - 6) as f64 * 0.25
+                } else {
+                    1.0
+                };
+                (row_count as f64 * 1.4 * col_factor).max(2.0)
             }
             Block::Image { .. } => self.lines_per_page * 0.45,
         }
     }
+}
+
+/// Counts total table cells (`headers.len() + sum(row.len())`) in `block`, recursing into
+/// `Block::BlockQuote` (`P5-04`).
+pub fn count_block_table_cells(block: &Block) -> usize {
+    match block {
+        Block::Table { headers, rows } => headers.len().saturating_add(
+            rows.iter()
+                .map(Vec::len)
+                .fold(0usize, usize::saturating_add),
+        ),
+        Block::BlockQuote(inner) => inner
+            .iter()
+            .map(count_block_table_cells)
+            .fold(0usize, usize::saturating_add),
+        _ => 0,
+    }
+}
+
+/// Counts total table cells across all included nodes of `vol` (`P5-04`).
+pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> usize {
+    let node_map = work.node_map();
+    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone());
+    expanded
+        .iter()
+        .filter_map(|id| node_map.get(id))
+        .flat_map(|node| node.blocks.iter())
+        .map(count_block_table_cells)
+        .fold(0usize, usize::saturating_add)
 }
 
 /// Estimates how many body lines a single block occupies under `layout`.

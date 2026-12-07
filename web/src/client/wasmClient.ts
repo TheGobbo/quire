@@ -743,8 +743,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('applyReplaceManuscript', [args]);
   }
 
-  discardReplaceManuscript(): Promise<boolean> {
-    return this.call('discardReplaceManuscript');
+  discardReplaceManuscript(stageId?: string): Promise<boolean> {
+    return this.call('discardReplaceManuscript', [stageId]);
   }
 
   loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {

@@ -1129,9 +1129,12 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Discards any currently staged manuscript replacement and frees its memory (`Wave 4F`).
-    pub fn discard_replace_manuscript(&mut self) -> bool {
-        self.inner.discard_replace_manuscript()
+    /// Discards the currently staged manuscript replacement and frees its memory (`Wave 4F`).
+    /// When `expected_stage_id` is provided, only discards if the active staged plan matches that
+    /// stage ID so a late cancel cannot wipe a newer staged replacement (`P5-01`).
+    pub fn discard_replace_manuscript(&mut self, expected_stage_id: Option<String>) -> bool {
+        self.inner
+            .discard_replace_manuscript_matching(expected_stage_id.as_deref())
     }
 
     pub fn load_project_archive(&mut self, archive_bytes: &[u8]) -> Result<String, JsValue> {

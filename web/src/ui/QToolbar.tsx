@@ -332,6 +332,8 @@ export function QToolbarGroup({
       kids.every(
         (child) =>
           React.isValidElement<{ variant?: string }>(child) &&
+          typeof child.type === 'function' &&
+          (child.type as { displayName?: string }).displayName === 'QButton' &&
           (child.props.variant === 'ribbon' || child.props.variant === 'ribbonPrimary'),
       );
     return (

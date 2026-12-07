@@ -814,7 +814,8 @@ async function handleCall(
       return { value: JSON.parse(s.apply_replace_manuscript(JSON.stringify(applyArgs))) };
     }
     case 'discardReplaceManuscript': {
-      return { value: s.discard_replace_manuscript() };
+      const [stageId] = args as [string | undefined];
+      return { value: s.discard_replace_manuscript(stageId ?? undefined) };
     }
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];

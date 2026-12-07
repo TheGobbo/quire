@@ -295,7 +295,6 @@ impl McpServer {
                         ("upload_id", parsed.upload_id.is_some()),
                         ("base64_data", parsed.base64_data.is_some()),
                         ("filename", parsed.filename.is_some()),
-                        ("stage_id", parsed.stage_id.is_some()),
                         (
                             "expected_state_version",
                             parsed.expected_state_version.is_some(),
@@ -303,7 +302,9 @@ impl McpServer {
                         ("source_digest", parsed.source_digest.is_some()),
                     ],
                 )?;
-                let discarded = self.session.discard_replace_manuscript();
+                let discarded = self
+                    .session
+                    .discard_replace_manuscript_matching(parsed.stage_id.as_deref());
                 Ok(json!({ "discarded": discarded }))
             }
         }

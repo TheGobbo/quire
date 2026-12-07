@@ -588,7 +588,12 @@ fn render_inlines_into<'a>(
     }
 }
 
-fn build_frontmatter(title: &str, authors: &[String], language: Option<&str>) -> String {
+fn build_frontmatter(
+    title: &str,
+    authors: &[String],
+    language: Option<&str>,
+    containerized: bool,
+) -> String {
     let mut out = String::from("---\n");
     let _ = writeln!(out, "title: {}", quote_yaml_scalar(title));
     let clean_authors: Vec<&str> = authors
@@ -606,6 +611,8 @@ fn build_frontmatter(title: &str, authors: &[String], language: Option<&str>) ->
     if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "language: {}", quote_yaml_scalar(lang));
     }
+    let structure = if containerized { "parts" } else { "flat" };
+    let _ = writeln!(out, "quire_structure: {structure}");
     out.push_str("---\n\n");
     out
 }
@@ -640,7 +647,12 @@ fn export_markdown_with_budget(
     let containerized = has_containers(&selection.nodes);
 
     let mut out = String::with_capacity(16 * 1024);
-    out.push_str(&build_frontmatter(&title, &work.metadata.authors, lang));
+    out.push_str(&build_frontmatter(
+        &title,
+        &work.metadata.authors,
+        lang,
+        containerized,
+    ));
     let mut initial_bytes = 0usize;
     charge_export_bytes(&mut initial_bytes, max_total_bytes, out.len())?;
 
@@ -1023,5 +1035,212 @@ mod tests {
                 "> Quoted note",
             ]
         );
+    }
+
+    #[test]
+    fn markdown_roundtrip_preserves_html_entities_part_prose_flat_subheadings_and_image_zip() {
+        use crate::importer::ImporterRegistry;
+        use crate::model::AssetStore;
+
+        // 1. P5-03: `<sup>` and `<ruby>` containing `&` and `<`, plus literal `&amp;` and `—`.
+        let mut ent_work = Work::default();
+        ent_work.metadata.title = "Entity Roundtrip".into();
+        ent_work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Text("Tom ".into()),
+                Inline::Superscript("a&b".into()),
+                Inline::Text(" plus ".into()),
+                Inline::Ruby {
+                    base: "X&Y".into(),
+                    annotation: "p<q".into(),
+                },
+                Inline::Text(" — \u{201C}quoted\u{201D} literal &amp; end.".into()),
+            ])],
+            children: Vec::new(),
+        });
+        let ent_exp = export_markdown(
+            &Project::from_work(ent_work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export entity markdown");
+        let ent_re = MarkdownImporter
+            .import(&ent_exp.bytes)
+            .expect("reimport entity markdown");
+        let Block::Paragraph { ref content, .. } = ent_re.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(
+            ent_re.tree[0].blocks[0].plain_text(),
+            "Tom a&b plus X&Y — \u{201C}quoted\u{201D} literal &amp; end."
+        );
+        assert!(content.contains(&Inline::Superscript("a&b".into())));
+        assert!(content.contains(&Inline::Ruby {
+            base: "X&Y".into(),
+            annotation: "p<q".into(),
+        }));
+
+        // 2. P5-18 scenario A: Parts WITH intro prose + child chapters round-trip identically.
+        let mut parts_work = Work::default();
+        parts_work.metadata.title = "Parts With Intro".into();
+        parts_work.tree = vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "Part 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Intro prose for part 1 PARTPROSE1.".into(),
+                )])],
+                children: vec![
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1.1".into(),
+                        blocks: vec![
+                            Block::paragraph(vec![Inline::Text("Body 1.1.".into())]),
+                            Block::heading(2, vec![Inline::Text("Inner Sub".into())]),
+                        ],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(3),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1.2".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text("Body 1.2.".into())])],
+                        children: Vec::new(),
+                    },
+                ],
+            },
+            LiteraryNode {
+                id: NodeId(4),
+                kind: NodeKind::Part,
+                title: "Part 2".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Intro prose for part 2 PARTPROSE2.".into(),
+                )])],
+                children: vec![LiteraryNode {
+                    id: NodeId(5),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 2.1".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Body 2.1.".into())])],
+                    children: Vec::new(),
+                }],
+            },
+        ];
+        let parts_exp = export_markdown(
+            &Project::from_work(parts_work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export parts markdown");
+        let parts_re = MarkdownImporter
+            .import(&parts_exp.bytes)
+            .expect("reimport parts markdown");
+        assert_eq!(parts_re.tree.len(), 2);
+        assert_eq!(parts_re.tree[0].kind, NodeKind::Part);
+        assert_eq!(parts_re.tree[0].title, "Part 1");
+        assert_eq!(
+            parts_re.tree[0].blocks[0].plain_text(),
+            "Intro prose for part 1 PARTPROSE1."
+        );
+        assert_eq!(parts_re.tree[0].children.len(), 2);
+        assert_eq!(parts_re.tree[0].children[0].kind, NodeKind::Chapter);
+        assert_eq!(parts_re.tree[0].children[0].title, "Chapter 1.1");
+        assert!(matches!(
+            parts_re.tree[0].children[0].blocks[1],
+            Block::Heading { level: 2, .. }
+        ));
+        assert_eq!(parts_re.tree[1].kind, NodeKind::Part);
+        assert_eq!(
+            parts_re.tree[1].blocks[0].plain_text(),
+            "Intro prose for part 2 PARTPROSE2."
+        );
+        assert_eq!(parts_re.tree[1].children.len(), 1);
+
+        // 3. P5-18 scenario B: Flat chapter opening directly with a `## Notes` subheading stays flat.
+        let mut flat_work = Work::default();
+        flat_work.metadata.title = "Flat Chapter With Heading".into();
+        flat_work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                Block::heading(2, vec![Inline::Text("Notes".into())]),
+                Block::paragraph(vec![Inline::Text("Walk north.".into())]),
+            ],
+            children: Vec::new(),
+        });
+        let flat_exp = export_markdown(
+            &Project::from_work(flat_work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export flat markdown");
+        let flat_re = MarkdownImporter
+            .import(&flat_exp.bytes)
+            .expect("reimport flat markdown");
+        assert_eq!(flat_re.tree.len(), 1);
+        assert_eq!(flat_re.tree[0].kind, NodeKind::Chapter);
+        assert_eq!(flat_re.tree[0].title, "Chapter 1");
+        assert!(flat_re.tree[0].children.is_empty());
+        assert!(matches!(
+            flat_re.tree[0].blocks[0],
+            Block::Heading { level: 2, .. }
+        ));
+
+        // 4. P5-24: Markdown export with bundled images (`.zip`) re-imports via ImporterRegistry
+        // preserving both prose and embedded images.
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+            0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let mut assets = AssetStore::default();
+        let aid = assets.insert("plates/crest.png", "image/png", PNG_1X1.to_vec());
+        let mut ill_work = Work {
+            metadata: crate::model::WorkMetadata {
+                title: "Illustrated Bundle".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Opening text.".into())]),
+                    Block::Image {
+                        asset_id: aid,
+                        alt: "Crest".into(),
+                        caption: Some("Fig. 1".into()),
+                    },
+                ],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        ill_work.next_node_id = Some(2);
+        let zip_exp = export_markdown(
+            &Project::from_work(ill_work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export illustrated markdown zip");
+        assert_eq!(zip_exp.filename_ext, "zip");
+
+        let reg = ImporterRegistry::new().with_builtin_text_importers();
+        let mut session = crate::session::QuireSession::new();
+        let report = session
+            .import_with_registry(&reg, Some("illustrated.zip"), zip_exp.bytes)
+            .expect("re-import Markdown+images ZIP bundle");
+        assert_eq!(report.chapter_count, 1);
+        assert_eq!(report.asset_count, 1);
+        let re_work = session.project().unwrap().work().unwrap();
+        assert_eq!(re_work.tree[0].blocks[0].plain_text(), "Opening text.");
+        assert!(matches!(
+            &re_work.tree[0].blocks[1],
+            Block::Image { alt, caption, .. } if alt == "Crest" && caption.as_deref() == Some("Fig. 1")
+        ));
     }
 }

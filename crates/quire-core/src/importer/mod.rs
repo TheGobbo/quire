@@ -216,6 +216,32 @@ impl ImporterRegistry {
         let ext = filename.and_then(|n| self.declared_extension(n));
         let filename_display = filename.unwrap_or("uploaded file");
 
+        // 0. Uniform 0-byte input rejection across all formats so WASM and Native agree (P5-21).
+        if bytes.is_empty() {
+            let (trace_message, user_message) = match ext.as_deref() {
+                Some(declared) => (
+                    format!("source file named .{declared} is empty (0 bytes)"),
+                    format!(
+                        "file '{filename_display}' is named .{declared} and is empty (0 bytes)"
+                    ),
+                ),
+                None => (
+                    "source file is empty (0 bytes)".to_string(),
+                    format!("file '{filename_display}' is empty (0 bytes)"),
+                ),
+            };
+            return Err(SniffRejection {
+                op: if ext.as_deref() == Some("pdf") {
+                    "import_pdf"
+                } else {
+                    "import_source"
+                },
+                kind: SniffRejectionKind::InvalidContainer,
+                trace_message,
+                user_message,
+            });
+        }
+
         // 1. Explicit `.quire` extension is always a project archive, never a source book.
         if ext.as_deref() == Some("quire") {
             return Err(SniffRejection {
@@ -358,10 +384,50 @@ impl ImporterRegistry {
                                 "source file named .epub is a Word (.docx) archive, not an EPUB"
                                     .to_string(),
                             user_message: format!(
+                                "file '{filename_display}' is named .epub but is a Word (.docx) archive; rename it to .docx"
+                            ),
+                        });
+                    }
+                }
+                Ok(ZipContainerKind::MarkdownBundle) => {
+                    if ext.as_deref() == Some("epub") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            kind: SniffRejectionKind::InvalidContainer,
+                            trace_message:
+                                "source file named .epub is not a valid ZIP/EPUB archive"
+                                    .to_string(),
+                            user_message: format!(
                                 "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
                             ),
                         });
                     }
+                    if ext.as_deref() == Some("docx") {
+                        return Err(SniffRejection {
+                            op: "import_source",
+                            kind: SniffRejectionKind::InvalidContainer,
+                            trace_message:
+                                "source file named .docx is not a valid Word (.docx) archive"
+                                    .to_string(),
+                            user_message: format!(
+                                "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
+                            ),
+                        });
+                    }
+                    if matches!(ext.as_deref(), None | Some("md" | "markdown"))
+                        && let Some(imp) = self.find_by_format_id("md")
+                    {
+                        return Ok(SniffedSource::Literary(imp));
+                    }
+                    let list = self.format_list();
+                    return Err(SniffRejection {
+                        op: "import_source",
+                        kind: SniffRejectionKind::UnsupportedFormat,
+                        trace_message: format!("unsupported source format (supports {list})"),
+                        user_message: format!(
+                            "unsupported source format for '{filename_display}' (supports {list})"
+                        ),
+                    });
                 }
                 Ok(ZipContainerKind::OtherZip) => {
                     if ext.as_deref() == Some("epub") {
@@ -468,18 +534,6 @@ impl ImporterRegistry {
                     declared.as_str(),
                     "html" | "xhtml" | "htm" | "md" | "markdown" | "txt"
                 ) {
-                    if bytes.is_empty() {
-                        return Err(SniffRejection {
-                            op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
-                            trace_message: format!(
-                                "source file named .{declared} is empty (0 bytes)"
-                            ),
-                            user_message: format!(
-                                "file '{filename_display}' is named .{declared} and is empty (0 bytes)"
-                            ),
-                        });
-                    }
                     if !is_decodable_text_bytes(bytes) || is_pdf_bytes(bytes) {
                         return Err(SniffRejection {
                             op: "import_source",
@@ -861,17 +915,77 @@ mod tests {
             .expect("NUL bytes in .txt must fail loud");
         assert!(bad_bin.user_message.contains("UTF-8 or UTF-16"));
 
-        // Empty 0-byte `.md` reports empty (0 bytes) rather than invalid text encoding (W4C-13).
-        let empty_md = full_text_reg
-            .sniff(Some("empty.md"), b"")
+        // Empty 0-byte files across all formats report empty (0 bytes) uniformly (W4C-13, P5-21).
+        for empty_name in [
+            "empty.md",
+            "empty.txt",
+            "empty.html",
+            "empty.epub",
+            "empty.docx",
+            "empty.pdf",
+        ] {
+            let empty_err = full_text_reg
+                .sniff(Some(empty_name), b"")
+                .err()
+                .expect("0-byte file must fail loud");
+            assert!(
+                empty_err.user_message.contains("empty (0 bytes)"),
+                "expected empty file error for {empty_name}, got: {}",
+                empty_err.user_message
+            );
+            assert!(!empty_err.user_message.contains("UTF-8"));
+        }
+        let anon_empty = full_text_reg
+            .sniff(None, b"")
             .err()
-            .expect("0-byte .md must fail loud");
+            .expect("anonymous 0-byte input must fail loud");
+        assert!(anon_empty.user_message.contains("empty (0 bytes)"));
+
+        // P5-26: Word (.docx) renamed .epub gets symmetric rename hint, and valid OPC .docx
+        // with officeDocument outside `word/` sniffs cleanly as Docx.
+        let docx_bytes = make_zip(&[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+                zip::CompressionMethod::Deflated,
+            ),
+            (
+                "word/document.xml",
+                b"<w:document/>",
+                zip::CompressionMethod::Deflated,
+            ),
+        ]);
+        let docx_as_epub = full_text_reg
+            .sniff(Some("misnamed.epub"), &docx_bytes)
+            .err()
+            .expect(".docx renamed .epub must be rejected");
         assert!(
-            empty_md.user_message.contains("empty (0 bytes)"),
-            "expected empty file error, got: {}",
-            empty_md.user_message
+            docx_as_epub.user_message.contains("rename it to .docx"),
+            "expected symmetric rename hint, got: {}",
+            docx_as_epub.user_message
         );
-        assert!(!empty_md.user_message.contains("UTF-8"));
+        let custom_dir_docx = make_zip(&[
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/custom/dir/main.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+                zip::CompressionMethod::Deflated,
+            ),
+            (
+                "_rels/.rels",
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="custom/dir/main.xml"/></Relationships>"#,
+                zip::CompressionMethod::Deflated,
+            ),
+            (
+                "custom/dir/main.xml",
+                b"<w:document/>",
+                zip::CompressionMethod::Deflated,
+            ),
+        ]);
+        assert_eq!(
+            sniff_zip_container(&custom_dir_docx),
+            Ok(ZipContainerKind::Docx),
+            "OPC .docx with officeDocument outside word/ must sniff as Docx"
+        );
 
         // Valid EPUB with trailing NUL / CRLF / padding bytes sniffs cleanly (W4C-04).
         let base_epub = stub_epub_bytes();

@@ -1568,7 +1568,8 @@ impl QuireSession {
             vol.toc.validate().map_err(SessionError::InvalidInput)?;
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
-            // so compiling an unsplit 2.7M-word webnovel or pathological trim/font returns an actionable error.
+            // so compiling an unsplit 2.7M-word webnovel, pathological trim/font, or giant multi-thousand-cell
+            // table returns an actionable error in milliseconds before Typst allocates RAM (`P5-04`).
             let continued = project.containers_continued_in(volume_id);
             let estimate = estimate_volume_pagination(work, vol, 1.0, &continued);
             if estimate.words > max_words || estimate.estimated_pages > max_pages {
@@ -1578,6 +1579,19 @@ impl QuireSession {
                     estimated_pages: estimate.estimated_pages,
                     max_words,
                     max_pages,
+                });
+            }
+            let max_table_cells = if max_actual_pages_override == Some(0) {
+                usize::MAX
+            } else {
+                self.memory_profile.max_compile_table_cells()
+            };
+            let table_cells = crate::structure::count_volume_table_cells(work, vol);
+            if table_cells > max_table_cells {
+                return Err(SessionError::VolumeTablesTooLarge {
+                    volume_id,
+                    table_cells,
+                    max_table_cells,
                 });
             }
 

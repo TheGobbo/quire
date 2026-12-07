@@ -30,7 +30,7 @@ import {
   QPreviewStage,
   useMediaQuery,
 } from '@/ui';
-import { ChevronDown, ChevronUp } from '@/ui/icons';
+import { BookOpen, ChevronDown, ChevronUp, FileText, StackedPages } from '@/ui/icons';
 import {
   type BookPreviewLink,
   type BookPreviewTab,
@@ -1236,14 +1236,28 @@ export function BookOptionsPreview({
     );
   };
 
+  const notToScaleChip = (
+    <span
+      className={styles.notToScaleChip}
+      role="note"
+      tabIndex={0}
+      data-q-tip={notToScaleTip}
+      data-testid="book-options-preview-fidelity"
+    >
+      {t('impose.preview.notToScale')}
+    </span>
+  );
+
   return (
     <QPreviewStage<BookPreviewTab>
       className={optStyles.bookOptPreviewPane}
+      stageClassName={styles.bookOptPreviewStage}
       testId="book-options-preview"
       stageTestId="book-options-preview-stage"
       pending={pending}
       pendingLabel={t('status.updating')}
       collapsed={isCollapsed}
+      cornerExtra={narrowPreview ? notToScaleChip : undefined}
       stageProps={{
         ...stageHandlers,
         'data-active-link': linked ?? undefined,
@@ -1255,22 +1269,29 @@ export function BookOptionsPreview({
         testId: 'book-preview-mode',
         linkedValue: offViewLinkedTab,
         options: [
-          { value: 'chapter', label: t('bookOpt.previewChapter'), testId: 'book-preview-chapter' },
-          { value: 'body', label: t('bookOpt.previewBody'), testId: 'book-preview-body' },
-          { value: 'pages', label: t('bookOpt.previewPages'), testId: 'book-preview-toc' },
+          {
+            value: 'chapter',
+            label: t('bookOpt.previewChapter'),
+            icon: <FileText size={15} />,
+            testId: 'book-preview-chapter',
+          },
+          {
+            value: 'body',
+            label: t('bookOpt.previewBody'),
+            icon: <BookOpen size={15} />,
+            testId: 'book-preview-body',
+          },
+          {
+            value: 'pages',
+            label: t('bookOpt.previewPages'),
+            icon: <StackedPages size={15} />,
+            testId: 'book-preview-toc',
+          },
         ],
       }}
       headerEnd={
         <>
-          <span
-            className={styles.notToScaleChip}
-            role="note"
-            tabIndex={0}
-            data-q-tip={notToScaleTip}
-            data-testid="book-options-preview-fidelity"
-          >
-            {t('impose.preview.notToScale')}
-          </span>
+          {!narrowPreview && notToScaleChip}
           {narrowPreview && (
             <QButton
               variant="ghost"

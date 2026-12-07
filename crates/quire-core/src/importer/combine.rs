@@ -16,7 +16,7 @@ use crate::model::bounds::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PAGE_
 use crate::model::{
     AddedPagePosition, AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, PageDirection,
     PhysicalBook, Project, SourceFormat, SourceWritingMode, Work, WorkMetadata,
-    is_auto_excluded_boilerplate, is_rtl_language, primary_lang_subtag,
+    is_auto_excluded_boilerplate, is_rtl_language, primary_lang_subtag, validate_text_field,
 };
 use crate::warning_classify::StructuredWarning;
 
@@ -658,10 +658,12 @@ pub fn append_into(
                 "new_volume_title must not be empty".into(),
             ));
         }
-        if trimmed.chars().count() > MAX_PAGE_TITLE_CHARS {
-            return Err(SessionError::InvalidInput(format!(
-                "new_volume_title must be at most {MAX_PAGE_TITLE_CHARS} characters"
-            )));
+        validate_text_field(trimmed, "new_volume_title", MAX_PAGE_TITLE_CHARS)
+            .map_err(SessionError::InvalidInput)?;
+        if trimmed.chars().any(char::is_control) {
+            return Err(SessionError::InvalidInput(
+                "new_volume_title must not contain control characters".into(),
+            ));
         }
         Some(trimmed.to_string())
     } else {
@@ -1842,5 +1844,35 @@ mod tests {
             }),
             "summary warning from later file must survive 256 per-item cap"
         );
+    }
+
+    #[test]
+    fn append_into_rejects_control_characters_in_new_volume_title() {
+        use crate::importer::{Importer, MarkdownImporter};
+        let initial = MarkdownImporter
+            .import(b"# One\n\nOpening paragraph.\n")
+            .expect("import a.md");
+        let mut project = Project::from_work(initial);
+        for bad_title in ["Vol\0Two", "Vol\x1b[31mTwo", "Vol\nTwo"] {
+            let incoming = MarkdownImporter
+                .import(b"# Two\n\nSecond paragraph.\n")
+                .expect("import b.md");
+            let err = append_into(
+                &mut project,
+                incoming,
+                AppendOptions {
+                    mode: CombineMode::Auto,
+                    target_volume_id: None,
+                    new_volume_title: Some(bad_title.to_string()),
+                },
+                Some("b.md"),
+            )
+            .expect_err("control characters in new_volume_title must be rejected");
+            assert!(
+                matches!(err, SessionError::InvalidInput(_)),
+                "expected InvalidInput for {bad_title:?}, got {err:?}"
+            );
+        }
+        assert_eq!(project.volumes.len(), 1);
     }
 }

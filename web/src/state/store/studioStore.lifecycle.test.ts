@@ -995,7 +995,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     });
     expect(staleApply).toEqual({ ok: false, code: 'stale_preview' });
 
-    // 2. Stage starts, then project closes (bumping projectGen) before stage resolves (W4F-07).
+    // 2. Stage starts, then project closes (bumping projectGen) before stage resolves (W4F-07 / P5-01).
     const stagePromise = store
       .getState()
       .stageReplaceManuscript('v2.md', new Uint8Array([0x23, 0x20, 0x41]));
@@ -1007,6 +1007,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     const res = await stagePromise;
     expect(res).toBeNull();
     expect(discardSpy).toHaveBeenCalledTimes(1);
+    expect(discardSpy).toHaveBeenCalledWith('replace-stale');
+
+    // 3. Store discardReplaceManuscript forwards an explicit stageId (P5-01).
+    await store.getState().discardReplaceManuscript('replace-99');
+    expect(discardSpy).toHaveBeenCalledTimes(2);
+    expect(discardSpy).toHaveBeenLastCalledWith('replace-99');
 
     handle.dispose();
   });

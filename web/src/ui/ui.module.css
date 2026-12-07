@@ -408,6 +408,7 @@
   gap: 8px;
   min-height: 30px;
   min-width: 100px;
+  max-width: 100%;
   padding-block: 4px;
   padding-inline: 9px;
   background: var(--q-bg-input);
@@ -417,6 +418,10 @@
   font-size: var(--q-text-md);
   cursor: pointer;
   text-align: start;
+}
+
+.selectTrigger > svg {
+  flex-shrink: 0;
 }
 
 .selectTrigger:hover:not(:disabled):not([data-disabled]) {
@@ -445,24 +450,34 @@
 }
 
 .selectValue {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 /* fitOptions: every option label shares the value's grid cell, invisible, so the trigger is as
-   wide as the widest option whichever one is selected. */
+   wide as the widest option whichever one is selected; when space is constrained it truncates
+   cleanly before the trailing chevron. */
 .selectSizer {
   display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .selectSizer > * {
   grid-area: 1 / 1;
+  min-width: 0;
+  max-width: 100%;
 }
 .selectSizerItem {
   visibility: hidden;
   white-space: nowrap;
+  overflow: hidden;
   pointer-events: none;
 }
 .selectSizerItem::after {
@@ -1831,15 +1846,15 @@
   }
 }
 
-/* On phone widths or short landscape screens with a modal open, cap visible notices to the newest
-   one so a 3-notice stack cannot rise into dialog body controls. Dismissing the newest reveals any
-   older active notice. */
+/* On phone widths or short landscape screens with a modal or bottom sheet open, cap visible notices
+   to the newest one so a 3-notice stack cannot rise into dialog body controls or the top bar.
+   Dismissing the newest reveals any older active notice. */
 @media (max-width: 640px), (max-height: 500px) {
-  .toastStack[data-q-dialog-open] > .toastItem:not(:last-child) {
+  .toastStack:is([data-q-dialog-open], [data-q-sheet-open]) > .toastItem:not(:last-child) {
     display: none;
   }
 
-  .toastStack[data-q-dialog-open] > .toastItem {
+  .toastStack:is([data-q-dialog-open], [data-q-sheet-open]) > .toastItem {
     padding-block: 7px;
   }
 }
@@ -2396,8 +2411,19 @@
 
 .sheetFooterBtn {
   width: 100%;
+  min-width: 0;
   min-height: 44px;
+  padding-inline: 10px;
+  padding-block: 6px;
+  gap: 6px;
   justify-content: center;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.sheetFooterBtn .sheetCmdLabel {
+  flex: 0 1 auto;
 }
 
 /* QToolbar variant="sheet" (Phone Ribbon Variant A, §2.2.2) */
@@ -2429,6 +2455,10 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+.sheetCmdGrid > * {
+  min-width: 0;
 }
 
 .sheetFieldStack {

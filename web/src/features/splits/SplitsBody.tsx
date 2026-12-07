@@ -931,7 +931,7 @@ export function SplitsBody({
                       {vol && (
                         <span className={styles.bookStats}>
                           <span>{tp('pane.chaptersCount', vol.chapter_count)}</span>
-                          <span>·</span>
+                          <span aria-hidden="true">·</span>
                           <button
                             type="button"
                             tabIndex={-1}
@@ -941,15 +941,15 @@ export function SplitsBody({
                           >
                             {t('pane.estPages', { pages: formatNumber(vol.estimated_pages, 0) })}
                           </button>
-                          <span>·</span>
+                          <span aria-hidden="true">·</span>
                           <span>
                             {tp('status.sigs', vol.estimated_signature_plan.sheets_per_sig.length)}
                           </span>
-                          <span>·</span>
+                          <span aria-hidden="true">·</span>
                           <span>
                             {tp('status.blanksEst', vol.estimated_signature_plan.blank_pages)}
                           </span>
-                          <span>·</span>
+                          <span aria-hidden="true">·</span>
                           <span>
                             {t('status.spine', {
                               mm: formatNumber(vol.estimated_spine_mm, 1),

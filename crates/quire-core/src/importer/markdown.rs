@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
 
+use crate::images::{MAX_IMAGE_ASSET_BYTES, canonical_image_mime, validate_image_intrinsic_dims};
 use crate::importer::budget::{
     count_inline_bytes, count_inline_nodes, count_inline_words, short_path,
 };
@@ -8,13 +10,13 @@ use crate::importer::postprocess::{
     strip_leading_list_bullet,
 };
 use crate::importer::zip_io::{
-    decode_data_image_uri, decode_text_bytes, has_zip_magic, is_decodable_text_bytes, mime_to_ext,
-    sanitized_filename_stem,
+    ZipIndex, decode_data_image_uri, decode_text_bytes, guess_mime, has_zip_magic,
+    is_decodable_text_bytes, mime_to_ext, percent_decode, read_zip_into, sanitized_filename_stem,
 };
 use crate::importer::{ImportContext, ImportError, Importer};
 use crate::model::{
-    AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat,
-    SourceWritingMode, Work, WorkMetadata, is_rtl_language,
+    AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection,
+    SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
 use crate::pdf::is_pdf_bytes;
 use crate::warning_classify::{ImportSplitRule, StructuredWarning};
@@ -57,118 +59,201 @@ impl Importer for MarkdownImporter {
         bytes: &[u8],
         ctx: &mut ImportContext<'_>,
     ) -> Result<Work, ImportError> {
-        let text = decode_text_bytes(bytes)?;
-        let lines: Vec<&str> = text.split('\n').collect();
-        let source_label = ctx
-            .filename
-            .map(|f| short_path(f).into_owned())
-            .unwrap_or_else(|| "manuscript.md".to_string());
-        let fallback_title =
-            sanitized_filename_stem(ctx.filename).unwrap_or_else(|| "Untitled".to_string());
-
-        // 1. Optional YAML frontmatter starting on line 1 (`---`).
-        let (frontmatter, body_start_line) = parse_frontmatter(&lines, ctx);
-        let body_lines = &lines[body_start_line..];
-
-        // 2. Pre-scan footnote definitions `[^id]: ...` outside fenced code blocks.
-        let (footnote_defs, consumed_lines) = prescan_footnotes(body_lines);
-
-        // 3. Parse top-level block stream.
-        let mut state = MdParseState {
-            source_label: &source_label,
-            footnote_defs: &footnote_defs,
-            active_footnotes: HashSet::new(),
-            footnote_cache: HashMap::new(),
-            footnote_cycle_seen: false,
-            assets: AssetStore::default(),
-            data_uri_seq: 0,
-            stats: MdStats::default(),
-        };
-        let md_blocks = state.parse_blocks(body_lines, Some(&consumed_lines), 0, ctx)?;
-
-        if md_blocks.is_empty() {
-            return Err(ImportError::InvalidStructure(
-                "Markdown file contains no readable content".into(),
-            ));
+        if has_zip_magic(bytes) {
+            return import_markdown_bundle_zip(bytes, ctx);
         }
-
-        // 4. Split headings into Work.tree with canonical `Block::Heading.level` (`2..=6`).
-        let has_fm_title = frontmatter.title.is_some();
-        let mut work_title = frontmatter.title.unwrap_or_else(|| fallback_title.clone());
-        let (tree, split_rule, part_count, section_count, no_headings) =
-            build_tree_from_md_blocks(md_blocks, has_fm_title, &mut work_title, ctx)?;
-
-        // Truncate overly long titles safely (matching EpubImporter).
-        if work_title.chars().count() > MAX_TITLE_CHARS {
-            let orig_len = work_title.chars().count();
-            let mut truncated: String = work_title.chars().take(MAX_TITLE_CHARS - 1).collect();
-            truncated.push('…');
-            work_title = truncated;
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::import_title_truncated(
-                    orig_len,
-                    MAX_TITLE_CHARS,
-                ));
-        }
-
-        // 5. Emit deduplicated summary diagnostics for stripped/flattened constructs & structure.
-        if state.stats.links_stripped > 0 {
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::markdown_links_stripped(
-                    state.stats.links_stripped,
-                ));
-        }
-        if state.stats.nested_lists_flattened > 0 {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::markdown_nested_lists_flattened(
-                    state.stats.nested_lists_flattened,
-                ),
-            );
-        }
-        if state.stats.code_blocks_flattened > 0 {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::markdown_code_blocks_flattened(
-                    state.stats.code_blocks_flattened,
-                ),
-            );
-        }
-        if state.stats.strikethrough_flattened > 0 {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::markdown_strikethrough_flattened(
-                    state.stats.strikethrough_flattened,
-                ),
-            );
-        }
-        ctx.warnings
-            .push_structured_summary(StructuredWarning::import_structure_summary(
-                SourceFormat::Markdown,
-                split_rule,
-                part_count,
-                section_count,
-            ));
-        if no_headings {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_no_headings_single_chapter(SourceFormat::Markdown),
-            );
-        }
-
-        let is_rtl = frontmatter.language.as_deref().is_some_and(is_rtl_language);
-        let work = Work {
-            metadata: WorkMetadata {
-                title: work_title,
-                authors: frontmatter.authors,
-                language: frontmatter.language,
-                identifier: None,
-            },
-            tree,
-            assets: state.assets,
-            source_format: Some(SourceFormat::Markdown),
-            source_page_direction: is_rtl.then_some(PageDirection::Rtl),
-            source_writing_mode: is_rtl.then_some(SourceWritingMode::HorizontalRtl),
-            ..Work::default()
-        };
-        Ok(work)
+        import_markdown_bytes(bytes, None, ctx)
     }
+}
+
+fn import_markdown_bundle_zip(
+    bytes: &[u8],
+    ctx: &mut ImportContext<'_>,
+) -> Result<Work, ImportError> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| ImportError::InvalidArchive(format!("invalid Markdown bundle ZIP: {e}")))?;
+    let zip_index = ZipIndex::build(&archive, ctx.warnings)?;
+
+    let mut manuscript_entry: Option<String> = None;
+    let mut root_md_entries: Vec<String> = Vec::new();
+    for raw_name in archive.file_names().flatten() {
+        let stripped = raw_name
+            .trim_start_matches(['/', '\\'])
+            .trim_start_matches("./")
+            .trim_start_matches(".\\");
+        if stripped.is_empty()
+            || stripped.ends_with(['/', '\\'])
+            || stripped.starts_with('.')
+            || stripped
+                .get(..9)
+                .is_some_and(|p| p.eq_ignore_ascii_case("__macosx/"))
+            || stripped.contains(['/', '\\'])
+        {
+            continue;
+        }
+        if stripped.eq_ignore_ascii_case("manuscript.md") {
+            manuscript_entry = Some(raw_name.into_owned());
+            break;
+        }
+        let lower = stripped.to_ascii_lowercase();
+        if lower.ends_with(".md") || lower.ends_with(".markdown") {
+            root_md_entries.push(raw_name.into_owned());
+        }
+    }
+
+    let md_entry = manuscript_entry
+        .or_else(|| (root_md_entries.len() == 1).then(|| root_md_entries.remove(0)))
+        .ok_or_else(|| {
+            ImportError::InvalidStructure(
+                "Markdown ZIP bundle does not contain manuscript.md or a single root .md file"
+                    .into(),
+            )
+        })?;
+
+    let mut md_bytes = Vec::new();
+    read_zip_into(
+        &mut archive,
+        &zip_index,
+        &md_entry,
+        &mut md_bytes,
+        ctx.zip_budget,
+    )?;
+
+    let bundle = MdBundleZip {
+        archive,
+        index: zip_index,
+        loaded_images: HashMap::new(),
+        failed_images: HashSet::new(),
+    };
+    import_markdown_bytes(&md_bytes, Some(bundle), ctx)
+}
+
+fn import_markdown_bytes(
+    bytes: &[u8],
+    bundle_zip: Option<MdBundleZip<'_>>,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Work, ImportError> {
+    let text = decode_text_bytes(bytes)?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let source_label = ctx
+        .filename
+        .map(|f| short_path(f).into_owned())
+        .unwrap_or_else(|| "manuscript.md".to_string());
+    let fallback_title =
+        sanitized_filename_stem(ctx.filename).unwrap_or_else(|| "Untitled".to_string());
+
+    // 1. Optional YAML frontmatter starting on line 1 (`---`).
+    let (frontmatter, body_start_line) = parse_frontmatter(&lines, ctx);
+    let body_lines = &lines[body_start_line..];
+
+    // 2. Pre-scan footnote definitions `[^id]: ...` outside fenced code blocks.
+    let (footnote_defs, consumed_lines) = prescan_footnotes(body_lines);
+
+    // 3. Parse top-level block stream.
+    let mut state = MdParseState {
+        source_label: &source_label,
+        footnote_defs: &footnote_defs,
+        active_footnotes: HashSet::new(),
+        footnote_cache: HashMap::new(),
+        footnote_cycle_seen: false,
+        assets: AssetStore::default(),
+        data_uri_seq: 0,
+        bundle_zip,
+        stats: MdStats::default(),
+    };
+    let md_blocks = state.parse_blocks(body_lines, Some(&consumed_lines), 0, ctx)?;
+
+    if md_blocks.is_empty() {
+        return Err(ImportError::InvalidStructure(
+            "Markdown file contains no readable content".into(),
+        ));
+    }
+
+    // 4. Split headings into Work.tree with canonical `Block::Heading.level` (`2..=6`).
+    let has_fm_title = frontmatter.title.is_some();
+    let mut work_title = frontmatter.title.unwrap_or_else(|| fallback_title.clone());
+    let (tree, split_rule, part_count, section_count, no_headings) = build_tree_from_md_blocks(
+        md_blocks,
+        has_fm_title,
+        frontmatter.structure_hint,
+        &mut work_title,
+        ctx,
+    )?;
+
+    // Truncate overly long titles safely (matching EpubImporter).
+    if work_title.chars().count() > MAX_TITLE_CHARS {
+        let orig_len = work_title.chars().count();
+        let mut truncated: String = work_title.chars().take(MAX_TITLE_CHARS - 1).collect();
+        truncated.push('…');
+        work_title = truncated;
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::import_title_truncated(
+                orig_len,
+                MAX_TITLE_CHARS,
+            ));
+    }
+
+    // 5. Emit deduplicated summary diagnostics for stripped/flattened constructs & structure.
+    if state.stats.links_stripped > 0 {
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::markdown_links_stripped(
+                state.stats.links_stripped,
+            ));
+    }
+    if state.stats.nested_lists_flattened > 0 {
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::markdown_nested_lists_flattened(
+                state.stats.nested_lists_flattened,
+            ));
+    }
+    if state.stats.code_blocks_flattened > 0 {
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::markdown_code_blocks_flattened(
+                state.stats.code_blocks_flattened,
+            ));
+    }
+    if state.stats.strikethrough_flattened > 0 {
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::markdown_strikethrough_flattened(
+                state.stats.strikethrough_flattened,
+            ));
+    }
+    ctx.warnings
+        .push_structured_summary(StructuredWarning::import_structure_summary(
+            SourceFormat::Markdown,
+            split_rule,
+            part_count,
+            section_count,
+        ));
+    if no_headings {
+        ctx.warnings
+            .push_structured_summary(StructuredWarning::import_no_headings_single_chapter(
+                SourceFormat::Markdown,
+            ));
+    }
+
+    let is_rtl = frontmatter.language.as_deref().is_some_and(is_rtl_language);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: work_title,
+            authors: frontmatter.authors,
+            language: frontmatter.language,
+            identifier: None,
+        },
+        tree,
+        assets: state.assets,
+        source_format: Some(SourceFormat::Markdown),
+        source_page_direction: is_rtl.then_some(PageDirection::Rtl),
+        source_writing_mode: is_rtl.then_some(SourceWritingMode::HorizontalRtl),
+        ..Work::default()
+    };
+    Ok(work)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdStructureHint {
+    Parts,
+    Flat,
 }
 
 #[derive(Default)]
@@ -176,6 +261,7 @@ struct Frontmatter {
     title: Option<String>,
     authors: Vec<String>,
     language: Option<String>,
+    structure_hint: Option<MdStructureHint>,
 }
 
 struct ActiveBlockScalar {
@@ -261,6 +347,8 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
     let mut fm = Frontmatter::default();
     let mut active_list_key: Option<String> = None;
     let mut active_block_scalar: Option<ActiveBlockScalar> = None;
+    let mut saw_blank_outside_scalar = false;
+    let mut saw_known_meta_key = false;
 
     for &raw in fm_lines {
         let trimmed = raw.trim();
@@ -283,14 +371,21 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
             }
         }
 
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            saw_blank_outside_scalar = true;
+            continue;
+        }
+        if trimmed.starts_with('#') {
             continue;
         }
         if let Some(item_raw) = trimmed.strip_prefix("- ") {
             let Some(ref key) = active_list_key else {
-                ctx.warnings
-                    .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
-                return (Frontmatter::default(), after_fence);
+                if !saw_blank_outside_scalar || saw_known_meta_key {
+                    ctx.warnings.push_structured_summary(
+                        StructuredWarning::markdown_malformed_frontmatter(),
+                    );
+                }
+                return (Frontmatter::default(), 0);
             };
             if matches!(key.as_str(), "author" | "authors") {
                 let val = unquote_yaml_scalar(item_raw);
@@ -300,12 +395,14 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
             }
             continue;
         }
-        // Reject non-list lines without a valid `key: value` pair, dropping the fenced YAML
-        // region instead of leaking raw YAML syntax into the manuscript body.
+        // Reject non-list lines without a valid `key: value` pair, returning 0 so manuscript
+        // prose between leading `---` and a later `---` scene break is never silently lost (P5-02).
         let Some((key_raw, val_raw)) = trimmed.split_once(':') else {
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
-            return (Frontmatter::default(), after_fence);
+            if !saw_blank_outside_scalar || saw_known_meta_key {
+                ctx.warnings
+                    .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
+            }
+            return (Frontmatter::default(), 0);
         };
         let key = key_raw.trim().to_ascii_lowercase();
         if key.is_empty()
@@ -313,9 +410,34 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
-            return (Frontmatter::default(), after_fence);
+            if !saw_blank_outside_scalar || saw_known_meta_key {
+                ctx.warnings
+                    .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
+            }
+            return (Frontmatter::default(), 0);
+        }
+        if matches!(
+            key.as_str(),
+            "title"
+                | "author"
+                | "authors"
+                | "lang"
+                | "language"
+                | "quire_structure"
+                | "subtitle"
+                | "date"
+                | "publisher"
+                | "isbn"
+                | "description"
+                | "abstract"
+                | "tags"
+                | "keywords"
+                | "dir"
+                | "direction"
+                | "writing-mode"
+                | "writing_mode"
+        ) {
+            saw_known_meta_key = true;
         }
         let val_trim = val_raw.trim();
         if val_trim.is_empty() {
@@ -360,12 +482,24 @@ fn parse_frontmatter(lines: &[&str], ctx: &mut ImportContext<'_>) -> (Frontmatte
                     fm.language = Some(s);
                 }
             }
+            "quire_structure" => {
+                let s = unquote_yaml_scalar(val_trim).to_ascii_lowercase();
+                fm.structure_hint = match s.as_str() {
+                    "parts" => Some(MdStructureHint::Parts),
+                    "flat" => Some(MdStructureHint::Flat),
+                    _ => None,
+                };
+            }
             _ => {}
         }
     }
 
     if let Some(done) = active_block_scalar.take() {
         finish_yaml_block_scalar(&mut fm, done);
+    }
+
+    if saw_blank_outside_scalar && !saw_known_meta_key {
+        return (Frontmatter::default(), 0);
     }
 
     (fm, after_fence)
@@ -576,6 +710,13 @@ struct CachedFootnote {
     text_bytes: usize,
 }
 
+struct MdBundleZip<'a> {
+    archive: zip::ZipArchive<Cursor<&'a [u8]>>,
+    index: ZipIndex,
+    loaded_images: HashMap<String, AssetId>,
+    failed_images: HashSet<String>,
+}
+
 struct MdParseState<'a> {
     source_label: &'a str,
     footnote_defs: &'a HashMap<String, String>,
@@ -584,6 +725,7 @@ struct MdParseState<'a> {
     footnote_cycle_seen: bool,
     assets: AssetStore,
     data_uri_seq: usize,
+    bundle_zip: Option<MdBundleZip<'a>>,
     stats: MdStats,
 }
 
@@ -1070,6 +1212,24 @@ impl<'a> MdParseState<'a> {
                     i += 2;
                     text_start = i;
                 }
+                // HTML5 named and numeric character references (O(1) bounded lookahead, P5-03).
+                b'&' => {
+                    if let Some((decoded, consumed_len)) = decode_html_entity_at(&input[i..]) {
+                        flush_plain(&mut out, input, text_start, i, ctx)?;
+                        let mut buf = [0u8; 4];
+                        let s = decoded.encode_utf8(&mut buf);
+                        // Filter decoded entities through the same control-char / BOM / whitespace
+                        // policy as plain text (`W5-04`) so XML-illegal chars never enter the AST.
+                        let cleaned = collapse_inline_ws(s);
+                        if !cleaned.is_empty() {
+                            push_text(&mut out, &cleaned, ctx)?;
+                        }
+                        i += consumed_len;
+                        text_start = i;
+                    } else {
+                        i += 1;
+                    }
+                }
                 // Inline code span `` `...` ``.
                 b'`' => {
                     let tick_count = bytes[i..].iter().take_while(|&&c| c == b'`').count();
@@ -1401,7 +1561,7 @@ impl<'a> MdParseState<'a> {
 
         let inlines = match tag {
             InlineHtmlTag::Sup => {
-                let text = collapse_inline_ws(&strip_simple_tags(inner));
+                let text = collapse_inline_ws(&decode_html_entities(&strip_simple_tags(inner)));
                 if text.is_empty() {
                     Vec::new()
                 } else {
@@ -1411,7 +1571,7 @@ impl<'a> MdParseState<'a> {
                 }
             }
             InlineHtmlTag::Sub => {
-                let text = collapse_inline_ws(&strip_simple_tags(inner));
+                let text = collapse_inline_ws(&decode_html_entities(&strip_simple_tags(inner)));
                 if text.is_empty() {
                     Vec::new()
                 } else {
@@ -1505,6 +1665,84 @@ impl<'a> MdParseState<'a> {
             return Ok(None);
         }
 
+        if let Some(bundle) = self.bundle_zip.as_mut() {
+            let source = self.source_label.to_string();
+            let Some(rel_path) = sanitize_bundle_image_path(src) else {
+                let img_path = short_path(src).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(source, img_path, false)
+                });
+                return Ok(None);
+            };
+            if let Some(existing_id) = bundle.loaded_images.get(&rel_path) {
+                ctx.content_budget
+                    .add_text_bytes(alt.len() + caption.as_deref().map_or(0, str::len))?;
+                return Ok(Some(Block::Image {
+                    asset_id: existing_id.clone(),
+                    alt: alt.to_string(),
+                    caption,
+                }));
+            }
+            if bundle.failed_images.contains(&rel_path) {
+                return Ok(None);
+            }
+            if bundle.index.resolve(&rel_path).is_none() {
+                bundle.failed_images.insert(rel_path);
+                let img_path = short_path(src).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(source, img_path, false)
+                });
+                return Ok(None);
+            }
+            let mut img_bytes = Vec::new();
+            read_zip_into(
+                &mut bundle.archive,
+                &bundle.index,
+                &rel_path,
+                &mut img_bytes,
+                ctx.zip_budget,
+            )?;
+            if img_bytes.is_empty() || img_bytes.len() > MAX_IMAGE_ASSET_BYTES {
+                bundle.failed_images.insert(rel_path);
+                let img_path = short_path(src).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(source, img_path, false)
+                });
+                return Ok(None);
+            }
+            let mime_hint = guess_mime(&rel_path);
+            let Ok(mime) = canonical_image_mime(mime_hint, &img_bytes) else {
+                bundle.failed_images.insert(rel_path);
+                let img_path = short_path(src).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(source, img_path, false)
+                });
+                return Ok(None);
+            };
+            let Ok(dims) = validate_image_intrinsic_dims(mime, &img_bytes) else {
+                bundle.failed_images.insert(rel_path);
+                let img_path = short_path(src).into_owned();
+                ctx.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(source, img_path, false)
+                });
+                return Ok(None);
+            };
+            ctx.content_budget
+                .add_text_bytes(alt.len() + caption.as_deref().map_or(0, str::len))?;
+            let asset_id = self.assets.insert_with_dims(
+                rel_path.clone(),
+                mime.to_string(),
+                img_bytes,
+                Ok(dims),
+            );
+            bundle.loaded_images.insert(rel_path, asset_id.clone());
+            return Ok(Some(Block::Image {
+                asset_id,
+                alt: alt.to_string(),
+                caption,
+            }));
+        }
+
         // Strict L4/L5 parity: NEVER read relative paths from host disk!
         let local_path = short_path(src).into_owned();
         ctx.warnings
@@ -1513,9 +1751,45 @@ impl<'a> MdParseState<'a> {
     }
 }
 
+/// Validates and normalizes an image path inside a Markdown ZIP bundle (`P5-24`), strictly
+/// rejecting absolute paths, Windows drive letters, NUL/control characters, and `..` traversal.
+fn sanitize_bundle_image_path(raw: &str) -> Option<String> {
+    let stripped = raw.split(['?', '#']).next().unwrap_or(raw).trim();
+    if stripped.is_empty() || stripped.chars().any(char::is_control) {
+        return None;
+    }
+    let decoded = percent_decode(stripped);
+    if decoded.is_empty()
+        || decoded.chars().any(char::is_control)
+        || decoded.starts_with(['/', '\\'])
+    {
+        return None;
+    }
+    // Reject Windows drive prefixes (e.g. `C:\...` or `c:/...`) and URL schemes.
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in decoded.split(['/', '\\']) {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
 fn build_tree_from_md_blocks(
     items: Vec<MdBlock>,
     has_frontmatter_title: bool,
+    structure_hint: Option<MdStructureHint>,
     work_title: &mut String,
     ctx: &mut ImportContext<'_>,
 ) -> Result<(Vec<LiteraryNode>, ImportSplitRule, usize, usize, bool), ImportError> {
@@ -1591,10 +1865,19 @@ fn build_tree_from_md_blocks(
         }
     }
 
-    let is_two_tier_parts = h1_with_h2_and_prose == 0
-        && ((pure_container_h1_count >= 2
-            && pure_container_h1_count > prose_only_chapter_h1_count)
-            || (has_frontmatter_title && h1_indices.len() == 1 && pure_container_h1_count == 1));
+    let is_two_tier_parts = match structure_hint {
+        Some(MdStructureHint::Parts) => !h1_indices.is_empty(),
+        Some(MdStructureHint::Flat) => false,
+        None => {
+            h1_with_h2_and_prose == 0
+                && ((pure_container_h1_count >= 2
+                    && pure_container_h1_count > prose_only_chapter_h1_count)
+                    || (has_frontmatter_title
+                        && h1_indices.len() == 1
+                        && pure_container_h1_count == 1
+                        && h2_indices.len() >= 2))
+        }
+    };
 
     let is_leading_book_title = !is_two_tier_parts
         && !has_frontmatter_title
@@ -1716,6 +1999,7 @@ fn build_tree_from_md_blocks(
             next_id += 1;
             part_count += 1;
 
+            let mut part_blocks: Vec<Block> = Vec::new();
             let mut children: Vec<LiteraryNode> = Vec::new();
             let mut cur_ch_title: Option<String> = None;
             let mut cur_ch_blocks: Vec<Block> = Vec::new();
@@ -1739,16 +2023,9 @@ fn build_tree_from_md_blocks(
                             next_id += 1;
                             chapter_count += 1;
                         } else if !cur_ch_blocks.is_empty() {
-                            ctx.content_budget.add_nodes(1)?;
-                            children.push(LiteraryNode {
-                                id: NodeId(next_id),
-                                kind: NodeKind::FrontMatter,
-                                title: part_title.clone(),
-                                blocks: std::mem::take(&mut cur_ch_blocks),
-                                children: Vec::new(),
-                            });
-                            next_id += 1;
-                            chapter_count += 1;
+                            // Direct prose between `# Part` and its first `## Chapter` belongs on
+                            // the Part node itself so Quire exports round-trip losslessly (P5-18).
+                            part_blocks.append(&mut cur_ch_blocks);
                         }
                         cur_ch_title = Some(plain.clone());
                     }
@@ -1775,7 +2052,7 @@ fn build_tree_from_md_blocks(
                 id: part_id,
                 kind: NodeKind::Part,
                 title: part_title,
-                blocks: Vec::new(),
+                blocks: part_blocks,
                 children,
             });
         }
@@ -3197,7 +3474,7 @@ fn parse_inline_ruby(
         let Some(rt_open) = find_ascii_ci(rest, "<rt") else {
             memo.charge_steps(rest.len(), ctx)?;
             let stripped = strip_rp_and_tags(rest, memo, ctx)?;
-            let tail = collapse_inline_ws(&stripped);
+            let tail = collapse_inline_ws(&decode_html_entities(&stripped));
             if !tail.is_empty() {
                 push_text(&mut out, &tail, ctx)?;
             }
@@ -3206,7 +3483,9 @@ fn parse_inline_ruby(
         memo.charge_steps(rt_open + 3, ctx)?;
         let base_raw = &rest[..rt_open];
         let base_stripped = strip_rp_and_tags(base_raw, memo, ctx)?;
-        let base = collapse_inline_ws(&base_stripped).trim().to_string();
+        let base = collapse_inline_ws(&decode_html_entities(&base_stripped))
+            .trim()
+            .to_string();
         let after_rt_start = &rest[rt_open..];
         let Some(gt) = after_rt_start.find('>') else {
             memo.charge_steps(after_rt_start.len(), ctx)?;
@@ -3229,7 +3508,9 @@ fn parse_inline_ruby(
             (after_gt, None)
         };
         let rt_stripped = strip_rp_and_tags(rt_text, memo, ctx)?;
-        let annotation = collapse_inline_ws(&rt_stripped).trim().to_string();
+        let annotation = collapse_inline_ws(&decode_html_entities(&rt_stripped))
+            .trim()
+            .to_string();
         if !base.is_empty() && !annotation.is_empty() {
             ctx.content_budget.add_inlines(1)?;
             ctx.content_budget.add_text_words(&base)?;
@@ -3330,6 +3611,260 @@ fn append_merged_inlines(dst: &mut Vec<Inline>, src: Vec<Inline>) {
             (_, other) => dst.push(other),
         }
     }
+}
+
+/// Decodes a single HTML5 numeric or named character reference at the start of `s` (which must
+/// begin with `&`) in O(1) bounded lookahead (`P5-03`). Returns `(decoded_char, bytes_consumed)`.
+fn decode_html_entity_at(s: &str) -> Option<(char, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'&') || bytes.len() < 3 {
+        return None;
+    }
+    if bytes[1] == b'#' {
+        if bytes.len() >= 4 && matches!(bytes[2], b'x' | b'X') {
+            let mut end = 3usize;
+            let limit = bytes.len().min(3 + 6);
+            while end < limit && bytes[end].is_ascii_hexdigit() {
+                end += 1;
+            }
+            if end > 3 && bytes.get(end) == Some(&b';') {
+                let cp = u32::from_str_radix(&s[3..end], 16).ok()?;
+                let ch = if cp == 0 {
+                    '\u{FFFD}'
+                } else {
+                    char::from_u32(cp).unwrap_or('\u{FFFD}')
+                };
+                return Some((ch, end + 1));
+            }
+            return None;
+        }
+        let mut end = 2usize;
+        let limit = bytes.len().min(2 + 7);
+        while end < limit && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end > 2 && bytes.get(end) == Some(&b';') {
+            let cp = s[2..end].parse::<u32>().ok()?;
+            let ch = if cp == 0 {
+                '\u{FFFD}'
+            } else {
+                char::from_u32(cp).unwrap_or('\u{FFFD}')
+            };
+            return Some((ch, end + 1));
+        }
+        return None;
+    }
+    if !bytes[1].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut end = 2usize;
+    let limit = bytes.len().min(1 + 12);
+    while end < limit && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    if bytes.get(end) != Some(&b';') {
+        return None;
+    }
+    let name = &s[1..end];
+    let ch = lookup_html5_book_entity(name)?;
+    Some((ch, end + 1))
+}
+
+fn decode_html_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut plain_start = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some((ch, consumed)) = decode_html_entity_at(&s[i..])
+        {
+            out.push_str(&s[plain_start..i]);
+            out.push(ch);
+            i += consumed;
+            plain_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&s[plain_start..]);
+    out
+}
+
+fn lookup_html5_book_entity(name: &str) -> Option<char> {
+    Some(match name {
+        // Core XML/HTML markup entities
+        "amp" | "AMP" => '&',
+        "lt" | "LT" => '<',
+        "gt" | "GT" => '>',
+        "quot" | "QUOT" => '"',
+        "apos" => '\'',
+        // Whitespace and bidi/joiner controls
+        "nbsp" => '\u{00A0}',
+        "ensp" => '\u{2002}',
+        "emsp" => '\u{2003}',
+        "thinsp" => '\u{2009}',
+        "hairsp" => '\u{200A}',
+        "numsp" => '\u{2007}',
+        "puncsp" => '\u{2008}',
+        "shy" => '\u{00AD}',
+        "zwnj" => '\u{200C}',
+        "zwj" => '\u{200D}',
+        "lrm" => '\u{200E}',
+        "rlm" => '\u{200F}',
+        // Typography, dashes, quotes, and editorial punctuation
+        "mdash" => '\u{2014}',
+        "ndash" => '\u{2013}',
+        "horbar" => '\u{2015}',
+        "hellip" => '\u{2026}',
+        "lsquo" => '\u{2018}',
+        "rsquo" => '\u{2019}',
+        "sbquo" => '\u{201A}',
+        "ldquo" => '\u{201C}',
+        "rdquo" => '\u{201D}',
+        "bdquo" => '\u{201E}',
+        "laquo" => '\u{00AB}',
+        "raquo" => '\u{00BB}',
+        "lsaquo" => '\u{2039}',
+        "rsaquo" => '\u{203A}',
+        "bull" => '\u{2022}',
+        "middot" => '\u{00B7}',
+        "dagger" => '\u{2020}',
+        "Dagger" => '\u{2021}',
+        "sect" => '\u{00A7}',
+        "para" => '\u{00B6}',
+        "permil" => '\u{2030}',
+        "prime" => '\u{2032}',
+        "Prime" => '\u{2033}',
+        "iexcl" => '\u{00A1}',
+        "iquest" => '\u{00BF}',
+        "brvbar" => '\u{00A6}',
+        "oline" => '\u{203E}',
+        "frasl" => '\u{2044}',
+        // Legal, currency, math, and book symbols
+        "copy" | "COPY" => '\u{00A9}',
+        "reg" | "REG" => '\u{00AE}',
+        "trade" | "TRADE" => '\u{2122}',
+        "times" => '\u{00D7}',
+        "divide" => '\u{00F7}',
+        "minus" => '\u{2212}',
+        "plusmn" => '\u{00B1}',
+        "deg" => '\u{00B0}',
+        "frac12" => '\u{00BD}',
+        "frac14" => '\u{00BC}',
+        "frac34" => '\u{00BE}',
+        "sup1" => '\u{00B9}',
+        "sup2" => '\u{00B2}',
+        "sup3" => '\u{00B3}',
+        "ordf" => '\u{00AA}',
+        "ordm" => '\u{00BA}',
+        "micro" => '\u{00B5}',
+        "not" => '\u{00AC}',
+        "macr" => '\u{00AF}',
+        "acute" => '\u{00B4}',
+        "cedil" => '\u{00B8}',
+        "uml" => '\u{00A8}',
+        "curren" => '\u{00A4}',
+        "cent" => '\u{00A2}',
+        "pound" => '\u{00A3}',
+        "yen" => '\u{00A5}',
+        "euro" => '\u{20AC}',
+        "larr" => '\u{2190}',
+        "uarr" => '\u{2191}',
+        "rarr" => '\u{2192}',
+        "darr" => '\u{2193}',
+        "harr" => '\u{2194}',
+        "infin" => '\u{221E}',
+        "ne" => '\u{2260}',
+        "le" => '\u{2264}',
+        "ge" => '\u{2265}',
+        "asymp" => '\u{2248}',
+        "equiv" => '\u{2261}',
+        "radic" => '\u{221A}',
+        "sum" => '\u{2211}',
+        "prod" => '\u{220F}',
+        "int" => '\u{222B}',
+        "part" => '\u{2202}',
+        "loz" => '\u{25CA}',
+        "spades" => '\u{2660}',
+        "clubs" => '\u{2663}',
+        "hearts" => '\u{2665}',
+        "diams" => '\u{2666}',
+        "check" => '\u{2713}',
+        "cross" => '\u{2717}',
+        // Common Latin-1 and European diacritics
+        "Agrave" => '\u{00C0}',
+        "Aacute" => '\u{00C1}',
+        "Acirc" => '\u{00C2}',
+        "Atilde" => '\u{00C3}',
+        "Auml" => '\u{00C4}',
+        "Aring" => '\u{00C5}',
+        "AElig" => '\u{00C6}',
+        "Ccedil" => '\u{00C7}',
+        "Egrave" => '\u{00C8}',
+        "Eacute" => '\u{00C9}',
+        "Ecirc" => '\u{00CA}',
+        "Euml" => '\u{00CB}',
+        "Igrave" => '\u{00CC}',
+        "Iacute" => '\u{00CD}',
+        "Icirc" => '\u{00CE}',
+        "Iuml" => '\u{00CF}',
+        "ETH" => '\u{00D0}',
+        "Ntilde" => '\u{00D1}',
+        "Ograve" => '\u{00D2}',
+        "Oacute" => '\u{00D3}',
+        "Ocirc" => '\u{00D4}',
+        "Otilde" => '\u{00D5}',
+        "Ouml" => '\u{00D6}',
+        "Oslash" => '\u{00D8}',
+        "Ugrave" => '\u{00D9}',
+        "Uacute" => '\u{00DA}',
+        "Ucirc" => '\u{00DB}',
+        "Uuml" => '\u{00DC}',
+        "Yacute" => '\u{00DD}',
+        "THORN" => '\u{00DE}',
+        "szlig" => '\u{00DF}',
+        "agrave" => '\u{00E0}',
+        "aacute" => '\u{00E1}',
+        "acirc" => '\u{00E2}',
+        "atilde" => '\u{00E3}',
+        "auml" => '\u{00E4}',
+        "aring" => '\u{00E5}',
+        "aelig" => '\u{00E6}',
+        "ccedil" => '\u{00E7}',
+        "egrave" => '\u{00E8}',
+        "eacute" => '\u{00E9}',
+        "ecirc" => '\u{00EA}',
+        "euml" => '\u{00EB}',
+        "igrave" => '\u{00EC}',
+        "iacute" => '\u{00ED}',
+        "icirc" => '\u{00EE}',
+        "iuml" => '\u{00EF}',
+        "eth" => '\u{00F0}',
+        "ntilde" => '\u{00F1}',
+        "ograve" => '\u{00F2}',
+        "oacute" => '\u{00F3}',
+        "ocirc" => '\u{00F4}',
+        "otilde" => '\u{00F5}',
+        "ouml" => '\u{00F6}',
+        "oslash" => '\u{00F8}',
+        "ugrave" => '\u{00F9}',
+        "uacute" => '\u{00FA}',
+        "ucirc" => '\u{00FB}',
+        "uuml" => '\u{00FC}',
+        "yacute" => '\u{00FD}',
+        "thorn" => '\u{00FE}',
+        "yuml" => '\u{00FF}',
+        "OElig" => '\u{0152}',
+        "oelig" => '\u{0153}',
+        "Scaron" => '\u{0160}',
+        "scaron" => '\u{0161}',
+        "Yuml" => '\u{0178}',
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -3634,8 +4169,8 @@ Third body paragraph.
         assert_eq!(work.tree[0].title, "First");
         assert_eq!(work.tree[1].title, "Second");
 
-        // Malformed frontmatter between `---` fences (starting with a real YAML key) warns AND
-        // drops the raw YAML region instead of leaking YAML syntax into body chapters (W4C-07).
+        // Malformed frontmatter between `---` fences warns AND returns 0 so manuscript text
+        // between a leading `---` and a later `---` scene break is never silently dropped (P5-02).
         let bad_fm = "---\ntitle: Broken\nnot valid yaml line\n---\n\n# Chapter 1\n\nBody.\n";
         let bad_work = import_md(Some("bad.md"), bad_fm).unwrap();
         assert!(
@@ -3644,13 +4179,19 @@ Third body paragraph.
                 .iter()
                 .any(|w| matches!(w.detail, Some(WarningDetail::MarkdownMalformedFrontmatter)))
         );
-        assert_eq!(bad_work.tree.len(), 1);
-        assert_eq!(bad_work.tree[0].title, "Chapter 1");
+        let ch1 = bad_work
+            .tree
+            .iter()
+            .find(|n| n.title == "Chapter 1")
+            .expect("Chapter 1 must survive malformed frontmatter");
+        assert_eq!(ch1.blocks[0].plain_text(), "Body.");
         assert!(
-            !bad_work.tree[0]
-                .blocks
+            bad_work
+                .tree
                 .iter()
-                .any(|b| b.plain_text().contains("not valid yaml"))
+                .flat_map(|n| n.blocks.iter())
+                .any(|b| b.plain_text().contains("not valid yaml line")),
+            "malformed frontmatter region must be preserved as body prose rather than dropped"
         );
 
         // UTF-16 BE with BOM + RTL frontmatter `lang: ar`.
@@ -4241,5 +4782,41 @@ Chapter 4 also starts straight with a subheading.
             &one_list.tree[0].blocks[1],
             Block::List { ordered: true, items } if items.len() == 2
         ));
+    }
+
+    #[test]
+    fn markdown_p5_frontmatter_trap_entities_and_bundle_roundtrips() {
+        // P5-02: leading `---` + `Key: value` prose + blank line + body prose + scene break `---`
+        // must preserve ALL manuscript text without dropping anything.
+        let trap_md = "---\nWarning: contains themes.\n\nThe opening paragraph of the story PROSE_D.\n\n---\n\nThe second scene PROSE_E.\n";
+        let trap_work = import_md(Some("trap.md"), trap_md).unwrap();
+        let all_text: String = trap_work
+            .tree
+            .iter()
+            .flat_map(|n| n.blocks.iter())
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(all_text.contains("Warning: contains themes."), "{all_text}");
+        assert!(all_text.contains("PROSE_D"), "{all_text}");
+        assert!(all_text.contains("PROSE_E"), "{all_text}");
+
+        // P5-03: HTML5 named and numeric entities decode cleanly in prose, <sup>/<sub>, and <ruby>,
+        // while backslash-escaped `\&amp;` and inline code stay literal.
+        let ent_md = "## Entities\n\nFish &amp; Chips &mdash; &#8220;quoted&#8221; &nbsp;end &#x1F600; &#0; &#xD800; \\&amp; `&amp;` <sup>a&amp;b</sup> <ruby>X&amp;Y<rt>p&lt;q</rt></ruby>.\n";
+        let ent_work = import_md(Some("entities.md"), ent_md).unwrap();
+        let Block::Paragraph { ref content, .. } = ent_work.tree[0].blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let plain = ent_work.tree[0].blocks[0].plain_text();
+        assert!(
+            plain.contains("Fish & Chips \u{2014} \u{201C}quoted\u{201D} \u{00A0}end \u{1F600} \u{FFFD} \u{FFFD} &amp; &amp; a&b X&Y."),
+            "unexpected decoded plain text: {plain:?}"
+        );
+        assert!(content.contains(&Inline::Superscript("a&b".into())));
+        assert!(content.contains(&Inline::Ruby {
+            base: "X&Y".into(),
+            annotation: "p<q".into(),
+        }));
     }
 }

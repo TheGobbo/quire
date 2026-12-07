@@ -878,7 +878,11 @@ pub(crate) fn prepare_preset_application(
         }
     }
 
-    let preset: CraftPreset = serde_json::from_str(&args.preset_json)
+    let preset_json = args
+        .preset_json
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&args.preset_json);
+    let preset: CraftPreset = serde_json::from_str(preset_json)
         .map_err(|e| SessionError::InvalidInput(format!("invalid craft preset JSON: {e}")))?;
 
     if preset.schema_version < 1 {
@@ -1859,5 +1863,27 @@ mod tests {
                 .and_then(|w| w.detail.as_ref()),
             Some(WarningDetail::PresetWarningsOmitted { count: 11 })
         ));
+    }
+
+    #[test]
+    fn apply_preset_strips_leading_utf8_bom() {
+        let mut session = session_from_project(&make_literary_project("BOM Book", 1));
+        let exported = session
+            .export_preset(&ExportPresetArgs {
+                volume_id: Some(1),
+                name: Some("BOM Recipe".into()),
+                description: None,
+                include_direction: false,
+            })
+            .expect("export preset");
+        let bom_json = format!("\u{feff}{}", exported.preset_json);
+        let applied = session
+            .apply_preset(&ApplyPresetArgs {
+                preset_json: bom_json,
+                volume_id: Some(1),
+                apply_direction: false,
+            })
+            .expect("UTF-8 BOM preset must apply cleanly");
+        assert_eq!(applied.preset_name, "BOM Recipe");
     }
 }

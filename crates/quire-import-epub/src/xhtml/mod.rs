@@ -19,11 +19,12 @@ use quire_core::model::{
 use crate::css::{CssAlignRules, OriginAllocator, OriginId};
 
 use figures::ImageImporter;
-use footnotes::prescan_xhtml;
+use footnotes::{XhtmlPrescan, prescan_xhtml};
 use parser::{SectionInput, SectionParser};
 
 pub(crate) use align::ComplexCssRuleCache;
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
+pub(crate) use footnotes::CrossFileFootnotes;
 
 #[derive(Debug, Default)]
 pub(crate) struct XhtmlDocMeta {
@@ -235,6 +236,8 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     shared_css_cache: &'b mut ComplexCssRuleCache,
     book_is_rtl: bool,
     image_source: ImageSource<'b, 'a>,
+    precomputed_prescan: Option<XhtmlPrescan>,
+    cross_file_footnotes: Option<&'b mut CrossFileFootnotes>,
     content_budget: &'b mut ImportContentBudget,
     assets: &'b mut quire_core::model::AssetStore,
     seen_assets: &'b mut HashMap<String, AssetId>,
@@ -243,7 +246,10 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     linked_image_targets: &'b mut HashMap<AssetId, String>,
     import_warnings: &'b mut ImportWarningLog,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
-    let prescan = prescan_xhtml(xhtml, content_budget)?;
+    let prescan = match precomputed_prescan {
+        Some(p) => p,
+        None => prescan_xhtml(xhtml, content_budget)?,
+    };
     SectionParser::new(
         SectionInput {
             source_path,
@@ -267,6 +273,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
             linked_image_targets,
         },
         prescan,
+        cross_file_footnotes,
         origin_alloc,
         shared_css_cache,
         content_budget,
@@ -398,6 +405,8 @@ mod tests {
                 zip_budget: &mut zip_budget,
                 manifest_by_path: &manifest_by_path,
             },
+            None,
+            None,
             &mut ImportContentBudget::new(),
             &mut quire_core::model::AssetStore::default(),
             &mut HashMap::new(),

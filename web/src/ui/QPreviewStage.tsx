@@ -168,6 +168,7 @@ export function QPreviewStage<TView extends string = string>({
             className={`${styles.previewCorner} ${
               spinnerCorner === 'bottom-end' ? styles.previewCornerBottom : ''
             }`}
+            data-q-slot="preview-corner"
             aria-hidden={!showSpinner && !cornerExtra ? 'true' : undefined}
           >
             <span className={styles.previewCornerSlot}>

@@ -2718,3 +2718,99 @@ fn docx_deep_tree_quire_heading2_and_3_roundtrip_cleanly() {
         }
     );
 }
+
+#[test]
+fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
+    // 1. P5-15: mc:AlternateContent whose mc:Choice carries text runs must skip mc:Fallback.
+    let mut b_alt = DocxBuilder::new();
+    b_alt.set_styles(standard_styles_xml());
+    let work_alt = DocxImporter
+        .import(&b_alt.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Alt</w:t></w:r></w:p>
+            <w:p>
+              <w:r><w:t xml:space="preserve">Before </w:t></w:r>
+              <mc:AlternateContent>
+                <mc:Choice Requires="w14"><w:r><w:t xml:space="preserve">CHOICETEXT </w:t></w:r></mc:Choice>
+                <mc:Fallback><w:r><w:t xml:space="preserve">FALLBACKTEXT </w:t></w:r></mc:Fallback>
+              </mc:AlternateContent>
+              <w:r><w:t>after.</w:t></w:r>
+            </w:p>
+            <w:p>
+              <mc:AlternateContent>
+                <mc:Choice Requires="wps"><w:r><w:t>UNKNOWNNSCHOICE</w:t></w:r></mc:Choice>
+                <mc:Fallback><w:r><w:t>FALLBACK2</w:t></w:r></mc:Fallback>
+              </mc:AlternateContent>
+            </w:p>
+            "#,
+        ))
+        .expect("import altcontent docx");
+    let alt_texts: Vec<String> = work_alt.tree[0]
+        .blocks
+        .iter()
+        .map(Block::plain_text)
+        .collect();
+    assert_eq!(
+        alt_texts,
+        vec!["Before CHOICETEXT after.", "UNKNOWNNSCHOICE"]
+    );
+
+    // 2. P5-17: Tracked deletion of a paragraph mark (<w:pPr><w:rPr><w:del/>) merges the
+    //    following plain paragraph cleanly and counts toward DocxTrackChangesResolved.
+    let mut b_del = DocxBuilder::new();
+    b_del.set_styles(standard_styles_xml());
+    let work_del = DocxImporter
+        .import(&b_del.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Tracked</w:t></w:r></w:p>
+            <w:p>
+              <w:pPr><w:rPr><w:del w:id="7" w:author="A"/></w:rPr></w:pPr>
+              <w:r><w:t xml:space="preserve">Para A with deleted mark, </w:t></w:r>
+            </w:p>
+            <w:p><w:r><w:t>joined Para B.</w:t></w:r></w:p>
+            "#,
+        ))
+        .expect("import tracked deleted para mark docx");
+    let del_texts: Vec<String> = work_del.tree[0]
+        .blocks
+        .iter()
+        .map(Block::plain_text)
+        .collect();
+    assert_eq!(del_texts, vec!["Para A with deleted mark, joined Para B."]);
+    assert!(work_del.structured_import_warnings.iter().any(|w| matches!(
+        w.detail,
+        Some(WarningDetail::DocxTrackChangesResolved { deletions, .. }) if deletions >= 1
+    )));
+
+    // 3. P5-25: Corrupt PNG must emit an unreadable/corrupt image warning, never
+    //    "unsupported format (PNG) ... convert to PNG".
+    let mut b_png = DocxBuilder::new();
+    b_png.set_styles(standard_styles_xml());
+    b_png.add_entry("word/media/broken.png", b"not-a-valid-png-payload".to_vec());
+    b_png.add_doc_rel("rIdBadPng", TRANS_IMAGE_REL, "media/broken.png", false);
+    let work_png = DocxImporter
+        .import(&b_png.build_with_body(
+            r#"
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Broken PNG</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Caption prose.</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Bad"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdBadPng"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+            "#,
+        ))
+        .expect("import corrupt png docx");
+    assert!(
+        !work_png
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("unsupported format") && w.contains("PNG")),
+        "corrupt PNG must not claim PNG is an unsupported format: {:?}",
+        work_png.import_warnings
+    );
+    assert!(
+        work_png
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("corrupt or unreadable image") && w.contains("broken.png")),
+        "expected corrupt/unreadable image warning, got: {:?}",
+        work_png.import_warnings
+    );
+}

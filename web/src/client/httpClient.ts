@@ -1513,10 +1513,10 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
-  async discardReplaceManuscript(): Promise<boolean> {
-    const res = await this.callTool<{ discarded?: boolean }>('replace_manuscript_source', {
-      action: 'discard',
-    });
+  async discardReplaceManuscript(stageId?: string): Promise<boolean> {
+    const args: Record<string, unknown> = { action: 'discard' };
+    if (stageId !== undefined) args.stage_id = stageId;
+    const res = await this.callTool<{ discarded?: boolean }>('replace_manuscript_source', args);
     return Boolean(res.discarded);
   }
 

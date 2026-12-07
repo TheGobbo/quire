@@ -442,7 +442,11 @@ pub(super) fn splice_inlines_preserving_structure(
                 }
             }
 
-            let straddles_boundary = ctx.old_start < node_start || ctx.old_end > node_end;
+            let wholly_deleted = ctx.old_start <= node_start
+                && ctx.old_end >= node_end
+                && ctx.replacement.is_empty();
+            let straddles_boundary =
+                !wholly_deleted && (ctx.old_start < node_start || ctx.old_end > node_end);
 
             match node {
                 Inline::Text(s) => {

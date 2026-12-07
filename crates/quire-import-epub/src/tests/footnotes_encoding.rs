@@ -746,3 +746,108 @@ fn noteref_anchor_direction_ends_with_the_anchor() {
         .unwrap_or_else(|| panic!("missing paragraph in {blocks:?}"));
     assert_eq!(signed.align(), Some(TextAlign::Right));
 }
+
+#[test]
+fn footnote_leading_quantity_numeral_before_lowercase_word_is_preserved() {
+    // P5-16: "1 mile north..." must not lose its leading "1".
+    assert_eq!(
+        imported_note_text("1", "<p>1 mile north of the village.</p>"),
+        "1 mile north of the village."
+    );
+    assert_eq!(
+        imported_note_text("1", "<p>1 <em>mile</em> north.</p>"),
+        "1 mile north."
+    );
+    // Delimited markers before lowercase words still strip cleanly.
+    assert_eq!(
+        imported_note_text("1", "<p>1. mile north.</p>"),
+        "mile north."
+    );
+    assert_eq!(
+        imported_note_text("1", "<p>1 — mile north.</p>"),
+        "mile north."
+    );
+    assert_eq!(
+        imported_note_text("1", "<p>1\u{00A0}mile north.</p>"),
+        "mile north."
+    );
+}
+
+#[test]
+fn cross_file_standard_ebooks_endnotes_resolve_without_duplicate_backmatter() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // P5-05: Standard Ebooks pattern where chapter noterefs point to `endnotes.xhtml#note-N`.
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("mimetype", opts).unwrap();
+        zw.write_all(b"application/epub+zip").unwrap();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>SE Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c0" href="c0.xhtml" media-type="application/xhtml+xml"/><item id="end" href="endnotes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/><itemref idref="end"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c0.xhtml">Chapter 1</a></li><li><a href="endnotes.xhtml">Endnotes</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c0.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1><p>Text<a href="endnotes.xhtml#note-1" id="noteref-1" epub:type="noteref">1</a> more<a href="endnotes.xhtml#note-2" id="noteref-2" epub:type="noteref">2</a> missing<a href="endnotes.xhtml#note-99" epub:type="noteref">3</a>.</p></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/endnotes.xhtml", opts).unwrap();
+        zw.write_all(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Endnotes</title></head><body epub:type=\"backmatter\"><section id=\"endnotes\" epub:type=\"endnotes\"><h2>Endnotes</h2><ol><li id=\"note-1\" epub:type=\"endnote\"><p>1 mile north. <a href=\"c0.xhtml#noteref-1\" epub:type=\"backlink\">\u{21A9}</a></p></li><li id=\"note-2\" epub:type=\"endnote\"><p>Second note. <a href=\"c0.xhtml#noteref-2\" epub:type=\"backlink\">\u{21A9}</a></p></li></ol></section></body></html>".as_bytes(),
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import cross-file endnotes epub");
+    assert_eq!(
+        work.tree.len(),
+        1,
+        "consumed endnotes-only file must not appear as duplicate back matter: {:?}",
+        work.tree
+    );
+    let Block::Paragraph { ref content, .. } = work.tree[0].blocks[1] else {
+        panic!("expected paragraph, got {:?}", work.tree[0].blocks);
+    };
+    let footnotes: Vec<String> = content
+        .iter()
+        .filter_map(|inl| match inl {
+            Inline::Footnote(inner) => {
+                let mut s = String::new();
+                for child in inner {
+                    child.plain_text(&mut s);
+                }
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(footnotes, vec!["1 mile north.", "Second note."]);
+    assert!(
+        !footnotes.iter().any(|f| f.contains('\u{21A9}')),
+        "backlink glyphs must be stripped: {footnotes:?}"
+    );
+    assert!(
+        work.import_warnings
+            .iter()
+            .any(|w| w.contains("unresolved cross-file note reference") && w.contains("note-99")),
+        "unresolved cross-file noteref must emit warning: {:?}",
+        work.import_warnings
+    );
+}

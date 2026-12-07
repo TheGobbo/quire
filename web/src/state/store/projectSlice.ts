@@ -1026,7 +1026,7 @@ export function createProjectSlice(
         async (client) => {
           const report = await client.stageReplaceManuscript(filename, bytes, options);
           if (get().projectGen !== genAtStart) {
-            void client.discardReplaceManuscript().catch(() => {});
+            void client.discardReplaceManuscript(report.stage_id).catch(() => {});
             return null;
           }
           return report;
@@ -1123,11 +1123,11 @@ export function createProjectSlice(
       return ok === true ? { ok: true } : { ok: false, code: errorCode };
     },
 
-    discardReplaceManuscript: async (): Promise<void> => {
+    discardReplaceManuscript: async (stageId?: string): Promise<void> => {
       const client = get().client;
       if (!client) return;
       try {
-        await client.discardReplaceManuscript();
+        await client.discardReplaceManuscript(stageId);
       } catch {
         // Best-effort cleanup when closing the dialog or switching projects.
       }

@@ -501,7 +501,7 @@ pub(super) struct ReplaceManuscriptSourceMcpArgs {
     /// Stage only: filename hint (e.g. `'manuscript-v2.docx'` or `'draft.md'`).
     #[serde(default)]
     pub(super) filename: Option<String>,
-    /// Apply only: staged identifier returned by `action: "stage"`.
+    /// Apply (required) or Discard (optional): staged identifier returned by `action: "stage"`. When provided on `discard`, only clears the staged replacement if its `stage_id` matches.
     #[serde(default)]
     pub(super) stage_id: Option<String>,
     /// Apply only: project `state_version` returned by `action: "stage"` (`stale_preview` on mismatch).

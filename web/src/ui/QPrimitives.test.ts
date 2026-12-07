@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toastFooterLaneWidth, toastFooterLift } from './QPrimitives';
+import { toastBottomSheetLift, toastFooterLaneWidth, toastFooterLift } from './QPrimitives';
 
 const box = (left: number, top: number, width: number, height: number) => ({
   left,
@@ -58,5 +58,33 @@ describe('toastFooterLaneWidth', () => {
     const rtlStack = box(14, 790, 362, 46);
     const rtlCloseBtn = box(16, 796, 59, 36);
     expect(toastFooterLaneWidth(rtlStack, [rtlCloseBtn], true)).toBe(376 - 75 - 8);
+  });
+});
+
+describe('toastBottomSheetLift (P5-14)', () => {
+  it('returns 0 when no bottom sheet is visible', () => {
+    expect(toastBottomSheetLift([], 48, 844)).toBe(0);
+    expect(toastBottomSheetLift([{ top: 844, height: 0 }], 48, 844)).toBe(0);
+  });
+
+  it('lifts the stack 8px above the sheet resting top, even mid-entrance animation', () => {
+    // 390x844 phone: 360px tall sheet resting at top=484, currently shifted +20px by entrance transform.
+    expect(toastBottomSheetLift([{ top: 504, height: 360, bottomInset: 0 }], 48, 844)).toBe(
+      360 + 8,
+    );
+    // Settled sheet at top=484 yields the same lift.
+    expect(toastBottomSheetLift([{ top: 484, height: 360, bottomInset: 0 }], 48, 844)).toBe(
+      360 + 8,
+    );
+  });
+
+  it('accounts for keyboard bottom inset and clamps tall sheets inside the viewport', () => {
+    expect(toastBottomSheetLift([{ top: 344, height: 300, bottomInset: 200 }], 48, 844)).toBe(
+      500 + 8,
+    );
+    // Very tall sheet on a short 640px screen clamps so the 48px stack stays 8px below the top edge.
+    expect(toastBottomSheetLift([{ top: 20, height: 620, bottomInset: 0 }], 48, 640)).toBe(
+      640 - 48 - 8,
+    );
   });
 });

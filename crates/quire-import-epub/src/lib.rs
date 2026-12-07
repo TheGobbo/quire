@@ -30,8 +30,9 @@ use opf::{
     load_toc, parse_container_opf_path, parse_opf,
 };
 use xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, finalize_pending_nodes_with_alignment,
-    parse_xhtml_sections, strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
+    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode,
+    finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
+    upgrade_lightbox_thumbnails,
 };
 
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
@@ -221,6 +222,7 @@ impl Importer for EpubImporter {
         let mut seen_titles: HashSet<String> = HashSet::new();
         let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
         let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
+        let mut cross_file_footnotes = CrossFileFootnotes::default();
         let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
 
@@ -262,36 +264,45 @@ impl Importer for EpubImporter {
                 continue;
             }
 
-            raw_buf.clear();
-            if missing_spine_paths.contains(item.path.as_str()) {
-                continue;
-            }
-            if zip_index.resolve(&item.path).is_none() {
-                missing_spine_paths.insert(item.path.as_str());
-                import_warnings.push_with(|| {
-                    format!(
-                        "spine file '{}' is missing from the EPUB archive and was skipped",
-                        short_path(&item.path)
-                    )
-                });
-                continue;
-            }
-            if let Err(err) =
-                read_zip_into(&mut archive, &zip_index, &item.path, &mut raw_buf, budget)
+            let (xhtml, precomputed_prescan) = if let Some((cached_xhtml, cached_prescan)) =
+                cross_file_footnotes.take_cached_file(&item.path)
             {
-                if has_drm_encryption
-                    && !matches!(
-                        &err,
-                        ImportError::InvalidArchive(msg) if msg.contains("decompressed size limit")
-                    )
-                {
-                    return Err(ImportError::InvalidStructure(
-                        "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                    ));
+                (cached_xhtml, Some(cached_prescan))
+            } else {
+                raw_buf.clear();
+                if missing_spine_paths.contains(item.path.as_str()) {
+                    continue;
                 }
-                return Err(err);
-            }
-            let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
+                if zip_index.resolve(&item.path).is_none() {
+                    missing_spine_paths.insert(item.path.as_str());
+                    import_warnings.push_with(|| {
+                        format!(
+                            "spine file '{}' is missing from the EPUB archive and was skipped",
+                            short_path(&item.path)
+                        )
+                    });
+                    continue;
+                }
+                if let Err(err) =
+                    read_zip_into(&mut archive, &zip_index, &item.path, &mut raw_buf, budget)
+                {
+                    if has_drm_encryption
+                        && !matches!(
+                            &err,
+                            ImportError::InvalidArchive(msg) if msg.contains("decompressed size limit")
+                        )
+                    {
+                        return Err(ImportError::InvalidStructure(
+                                "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
+                            ));
+                    }
+                    return Err(err);
+                }
+                (
+                    decode_xml_bytes(&raw_buf, &item.path, import_warnings),
+                    None,
+                )
+            };
             let file_dir = parent_dir(&item.path);
             let file_toc = toc_index_by_file.get(item.path.as_str());
 
@@ -331,6 +342,8 @@ impl Importer for EpubImporter {
                     zip_budget: budget,
                     manifest_by_path: &opf.manifest_by_path,
                 },
+                precomputed_prescan,
+                Some(&mut cross_file_footnotes),
                 content_budget,
                 &mut work.assets,
                 &mut seen_assets,

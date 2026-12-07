@@ -18,12 +18,79 @@ use super::tags::{
 };
 use super::{push_entity_ref, push_styled_text};
 
+#[derive(Clone)]
 pub(super) struct FootnoteDef {
     pub(super) inlines: Vec<Inline>,
     pub(super) inline_count: usize,
     pub(super) word_count: usize,
     pub(super) text_bytes: usize,
     pub(super) stripped_leading_backlink: bool,
+}
+
+/// Spine-wide cross-file footnote/endnote resolution cache (`P5-05`).
+/// Lazily prescans target archive files on first cross-file noteref and reuses both the decoded
+/// XHTML (up to 16 MiB) and prescan when the spine later reaches that file, so neither
+/// `ZipBudget` nor `MAX_EPUB_XML_ELEMENTS` is double-charged.
+#[derive(Default)]
+pub(crate) struct CrossFileFootnotes {
+    /// Parsed footnote definitions keyed by normalized archive path, then fragment ID.
+    pub(super) defs_by_file: HashMap<String, HashMap<String, FootnoteDef>>,
+    /// Normalized archive paths already scanned (even if empty or missing).
+    pub(super) scanned_paths: HashSet<String>,
+    /// Normalized archive paths whose main spine parse already completed (`W5-07`).
+    pub(super) parsed_paths: HashSet<String>,
+    /// Cached `(decoded_xhtml, prescan)` waiting for the main spine loop to visit `path`.
+    cached_files: HashMap<String, (String, XhtmlPrescan)>,
+    cached_xhtml_bytes: usize,
+    /// Fragment IDs already consumed by a cross-file noteref, keyed by normalized archive path
+    /// (`W5-01` O(1) lookup per spine file).
+    pub(super) consumed: HashMap<String, HashSet<String>>,
+}
+
+const MAX_CACHED_ENDNOTE_XHTML_BYTES: usize = 16 * 1024 * 1024;
+
+impl CrossFileFootnotes {
+    pub(crate) fn take_cached_file(&mut self, path: &str) -> Option<(String, XhtmlPrescan)> {
+        let entry = self.cached_files.remove(path)?;
+        self.cached_xhtml_bytes = self.cached_xhtml_bytes.saturating_sub(entry.0.len());
+        Some(entry)
+    }
+
+    pub(super) fn store_scanned_file(
+        &mut self,
+        path: String,
+        xhtml: String,
+        prescan: XhtmlPrescan,
+    ) {
+        self.scanned_paths.insert(path.clone());
+        if !prescan.footnote_defs.is_empty() {
+            self.defs_by_file
+                .insert(path.clone(), prescan.footnote_defs.clone());
+        }
+        if self.cached_xhtml_bytes.saturating_add(xhtml.len()) <= MAX_CACHED_ENDNOTE_XHTML_BYTES {
+            self.cached_xhtml_bytes += xhtml.len();
+            self.cached_files.insert(path, (xhtml, prescan));
+        }
+    }
+
+    pub(super) fn record_parsed_file_defs(
+        &mut self,
+        path: &str,
+        defs: &HashMap<String, FootnoteDef>,
+    ) {
+        self.scanned_paths.insert(path.to_string());
+        self.parsed_paths.insert(path.to_string());
+        if !defs.is_empty() && !self.defs_by_file.contains_key(path) {
+            self.defs_by_file.insert(path.to_string(), defs.clone());
+        }
+    }
+
+    pub(super) fn consumed_ids_for(&self, path: &str) -> Vec<String> {
+        self.consumed
+            .get(path)
+            .map(|ids| ids.iter().cloned().collect())
+            .unwrap_or_default()
+    }
 }
 
 fn has_non_ws_inline(inlines: &[Inline]) -> bool {
@@ -56,7 +123,7 @@ fn has_non_ws_inline(inlines: &[Inline]) -> bool {
 }
 
 /// Information collected during the single-pass pre-scan of an XHTML spine document.
-pub(super) struct XhtmlPrescan {
+pub(crate) struct XhtmlPrescan {
     pub(super) footnote_defs: HashMap<String, FootnoteDef>,
     /// Byte offsets (matching `quick_xml::Reader::buffer_position()` after `Event::Start`) of
     /// `<table>` start tags that have no matching `</table>` before `</body>` or EOF.
@@ -190,11 +257,7 @@ pub(super) fn prescan_xhtml(
                         if !is_void {
                             svg_depth += 1;
                         }
-                    } else if tag == "a"
-                        && attr_value(&e, "role")
-                            .as_deref()
-                            .is_some_and(|r| r.contains("doc-backlink"))
-                    {
+                    } else if tag == "a" && is_backlink_anchor(&e) {
                         skip_backlink_depth = 1;
                         if !ruby.active && !has_non_ws_inline(&buf) {
                             stripped_leading_backlink = true;
@@ -400,6 +463,18 @@ pub(super) fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
     etype.split_whitespace().any(|t| t == "noteref") || role == "doc-noteref"
 }
 
+fn is_backlink_anchor(e: &BytesStart<'_>) -> bool {
+    let etype = attr_value(e, "type")
+        .or_else(|| attr_value(e, "epub:type"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    etype.split_whitespace().any(|t| t == "backlink")
+        || role.split_whitespace().any(|t| t == "doc-backlink")
+}
+
 /// Removes a marker at the start of a note when it repeats the label of the note reference.
 ///
 /// Only a token equal to the label is removed, in one of the forms `1`, `1.`, `1:`, `1)`,
@@ -440,10 +515,12 @@ enum MarkerCut {
 struct MarkerMatch {
     /// Bytes of the marker and of the whitespace after it.
     len: usize,
-    /// The marker has brackets or closing punctuation.
+    /// The marker has brackets or closing punctuation (`.`, `)`, `:`, `]`, `—`, `–`, `-`).
     decorated: bool,
     /// Whitespace follows the marker.
     spaced: bool,
+    /// Separator after the marker included a tab or non-breaking space.
+    special_sep: bool,
 }
 
 /// A marker label without one pair of brackets and without its closing punctuation.
@@ -483,8 +560,29 @@ fn match_marker(text: &str, core: &str) -> Option<MarkerMatch> {
         Some(punctuated) => (punctuated, true),
         None => (rest, decorated),
     };
+    // Optional dash separator (`1 — text`, `1 – text`, `1 - text`, `1—text`).
+    // Never treat an unspaced numeric range (`1–2 Samuel`) as a footnote marker (`W5-09`).
+    let (rest, decorated) = if !decorated {
+        let ws_trimmed = rest.trim_start();
+        if let Some(after_dash) = ws_trimmed.strip_prefix(['\u{2014}', '\u{2013}'])
+            && !after_dash.starts_with(|c: char| c.is_ascii_digit())
+        {
+            (after_dash, true)
+        } else if ws_trimmed.len() < rest.len()
+            && let Some(after_hyphen) = ws_trimmed.strip_prefix('-')
+            && after_hyphen.starts_with(char::is_whitespace)
+        {
+            (after_hyphen, true)
+        } else {
+            (rest, decorated)
+        }
+    } else {
+        (rest, decorated)
+    };
     let after = rest.trim_start();
-    let spaced = after.len() < rest.len();
+    let ws_slice = &rest[..rest.len() - after.len()];
+    let spaced = !ws_slice.is_empty();
+    let special_sep = ws_slice.contains(['\t', '\u{00A0}']);
     let symbol_before_word = !decorated
         && !core.chars().any(char::is_alphanumeric)
         && after.starts_with(char::is_alphanumeric);
@@ -495,6 +593,7 @@ fn match_marker(text: &str, core: &str) -> Option<MarkerMatch> {
         len: text.len() - after.len(),
         decorated,
         spaced,
+        special_sep,
     })
 }
 
@@ -503,6 +602,9 @@ fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
     let next = rest.first();
     // A bare letter or word can be the first word of the note, so it needs more evidence.
     let is_bare_word = |m: &MarkerMatch| !m.decorated && core.chars().any(char::is_alphabetic);
+    let is_bare_numeral = |m: &MarkerMatch| {
+        !m.decorated && !m.special_sep && core.chars().all(|c| c.is_ascii_digit())
+    };
     match first {
         Inline::Text(text) => {
             let m = match_marker(text, core)?;
@@ -510,11 +612,33 @@ fn leading_marker(note: &[Inline], core: &str) -> Option<MarkerCut> {
                 return None;
             }
             if m.len < text.len() {
+                // Do not strip a bare numeral followed by an ordinary space and lowercase prose
+                // word (e.g. `"1 mile north of the village."`, P5-16).
+                if is_bare_numeral(&m)
+                    && text[m.len..].chars().next().is_some_and(char::is_lowercase)
+                {
+                    return None;
+                }
                 return Some(MarkerCut::Prefix(m.len));
             }
             // The text run is only the marker. Without whitespace or punctuation after it, the
             // next inline can continue the token, as the superscript does in `1<sup>st</sup>`.
             let ends_token = m.spaced || m.decorated || matches!(next, Some(Inline::LineBreak));
+            if is_bare_numeral(&m)
+                && !matches!(next, Some(Inline::LineBreak))
+                && let Some(next_inl) = next
+            {
+                let mut next_plain = String::new();
+                next_inl.plain_text(&mut next_plain);
+                if next_plain
+                    .trim_start()
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_lowercase)
+                {
+                    return None;
+                }
+            }
             (ends_token && rest.iter().any(has_text)).then_some(MarkerCut::Whole)
         }
         Inline::Superscript(_) | Inline::Subscript(_) | Inline::Strong(_) | Inline::Emphasis(_) => {

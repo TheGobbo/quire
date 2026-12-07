@@ -40,6 +40,24 @@ fn is_api_or_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/api/")
 }
 
+/// Writes a structured JSON HTTP error response that always carries a stable `"code"` (`P5-10`).
+fn write_json_error(
+    stream: &mut TcpStream,
+    status: &str,
+    code: &str,
+    message: &str,
+    session_id: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    write_json(
+        stream,
+        status,
+        &json!({ "error": message, "code": code }),
+        session_id,
+        cors_origin,
+    )
+}
+
 pub(super) fn handle_connection(
     mut stream: TcpStream,
     state: &Arc<HttpAppState>,
@@ -139,10 +157,11 @@ pub(super) fn handle_connection(
     if let Some(sid) = head.session_id.as_deref()
         && !is_valid_session_id(sid)
     {
-        return write_json(
+        return write_json_error(
             &mut stream,
             "400 Bad Request",
-            &json!({ "error": "invalid Mcp-Session-Id header" }),
+            ErrorCode::InvalidInput.as_str(),
+            "invalid Mcp-Session-Id header",
             None,
             None,
         );
@@ -152,10 +171,11 @@ pub(super) fn handle_connection(
     // never drive the local API cross-origin.
     let cors_origin = match head.origin.as_deref() {
         Some(orig) if !is_allowed_origin(orig, endpoints) => {
-            return write_json(
+            return write_json_error(
                 &mut stream,
                 "403 Forbidden",
-                &json!({ "error": "cross-origin request rejected" }),
+                "forbidden",
+                "cross-origin request rejected",
                 None,
                 None,
             );
@@ -522,10 +542,11 @@ pub(super) fn with_session<T>(
     match lock_session_isolated(state, sid, srv, f) {
         Ok(value) => Ok(Some(value)),
         Err(_) => {
-            write_json(
+            write_json_error(
                 stream,
                 "500 Internal Server Error",
-                &json!({ "error": SESSION_INVALIDATED_MSG }),
+                "internal",
+                SESSION_INVALIDATED_MSG,
                 None,
                 cors_origin,
             )?;
@@ -709,28 +730,31 @@ fn handle_asset(
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
     let Some(sid) = req_session_id else {
-        return write_json(
+        return write_json_error(
             stream,
             "400 Bad Request",
-            &json!({ "error": "missing Mcp-Session-Id header" }),
+            ErrorCode::InvalidInput.as_str(),
+            "missing Mcp-Session-Id header",
             None,
             cors_origin,
         );
     };
     let Some(asset_id) = query_param(query, "id") else {
-        return write_json(
+        return write_json_error(
             stream,
             "400 Bad Request",
-            &json!({ "error": "missing required 'id' query parameter" }),
+            ErrorCode::InvalidInput.as_str(),
+            "missing required 'id' query parameter",
             Some(sid),
             cors_origin,
         );
     };
     let Some(srv) = state.get_session(sid) else {
-        return write_json(
+        return write_json_error(
             stream,
             "404 Not Found",
-            &json!({ "error": "unknown or expired Mcp-Session-Id" }),
+            "session_expired",
+            "unknown or expired Mcp-Session-Id",
             None,
             cors_origin,
         );
@@ -990,10 +1014,11 @@ fn handle_impose_preview(
     };
     match serde_json::to_value(&result) {
         Ok(value) => write_json(stream, "200 OK", &value, None, cors_origin),
-        Err(e) => write_json(
+        Err(e) => write_json_error(
             stream,
             "500 Internal Server Error",
-            &json!({ "error": format!("failed to serialize imposition preview: {e}") }),
+            "internal",
+            &format!("failed to serialize imposition preview: {e}"),
             None,
             cors_origin,
         ),
@@ -1291,10 +1316,11 @@ fn handle_mcp_post(
                     );
                 }
                 Err(CreateSessionError::Internal(msg)) => {
-                    return write_json(
+                    return write_json_error(
                         stream,
                         "500 Internal Server Error",
-                        &json!({ "error": msg }),
+                        "internal",
+                        &msg,
                         None,
                         cors_origin,
                     );
@@ -1303,19 +1329,21 @@ fn handle_mcp_post(
         }
     } else {
         let Some(sid) = req_session_id else {
-            return write_json(
+            return write_json_error(
                 stream,
                 "400 Bad Request",
-                &json!({ "error": "missing Mcp-Session-Id header; call initialize first" }),
+                ErrorCode::InvalidInput.as_str(),
+                "missing Mcp-Session-Id header; call initialize first",
                 None,
                 cors_origin,
             );
         };
         let Some(srv) = state.get_session(sid) else {
-            return write_json(
+            return write_json_error(
                 stream,
                 "404 Not Found",
-                &json!({ "error": "unknown or expired Mcp-Session-Id; call initialize to start a new session" }),
+                "session_expired",
+                "unknown or expired Mcp-Session-Id; call initialize to start a new session",
                 None,
                 cors_origin,
             );
@@ -1364,6 +1392,20 @@ fn handle_mcp_post(
             );
         }
     };
+    // Re-verify the session is still registered after executing the tool; if `DELETE /mcp` (or TTL
+    // eviction) closed it mid-call, revoke any files stored during the call so nothing leaks on
+    // disk and return 404 `session_expired` (`P5-19`).
+    if state.get_session(&active_sid).is_none() {
+        state.files.revoke_session(&active_sid);
+        return write_json_error(
+            stream,
+            "404 Not Found",
+            "session_expired",
+            "unknown or expired Mcp-Session-Id; call initialize to start a new session",
+            None,
+            cors_origin,
+        );
+    }
     match reply {
         Some(resp) => write_json(stream, "200 OK", &resp, Some(&active_sid), cors_origin),
         None => write_response(

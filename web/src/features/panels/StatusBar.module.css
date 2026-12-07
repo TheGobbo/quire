@@ -36,7 +36,7 @@
 
 .statusSeg::before {
   content: '·';
-  color: var(--q-border-strong);
+  color: var(--q-ink-muted);
 }
 
 /* Lowest-priority figures give way first on narrow windows; the Signatures Map has them all. */
@@ -66,7 +66,7 @@
 }
 
 .statusSep {
-  color: var(--q-border-strong);
+  color: var(--q-ink-muted);
 }
 
 .statusLink {

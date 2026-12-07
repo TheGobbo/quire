@@ -75,6 +75,28 @@ function isEventInPersistentOverlay(event: Event | undefined): boolean {
   return target instanceof Element && target.closest(PERSISTENT_OVERLAY_QUERY) !== null;
 }
 
+function isUsableFocusTarget(el: HTMLElement | null | undefined): el is HTMLElement {
+  if (!el || !el.isConnected || el === document.body) return false;
+  if (el.closest('[inert]')) return false;
+  if ('disabled' in el && Boolean((el as HTMLButtonElement).disabled)) return false;
+  if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+  return true;
+}
+
+/**
+ * Fallback focus target when a dialog/modal sheet closes after its opener unmounted (e.g. a
+ * command inside the phone ribbon bottom sheet, which closes when opening the dialog).
+ */
+function fallbackShellFocusTarget(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const candidates = [
+    document.querySelector<HTMLElement>('[data-testid^="ribbon-tab-"][aria-selected="true"]'),
+    document.querySelector<HTMLElement>('[data-testid="ribbon-tab-file"]'),
+    document.querySelector<HTMLElement>('[data-testid="toggle-left-pane"]'),
+  ];
+  return candidates.find(isUsableFocusTarget) ?? null;
+}
+
 /**
  * Blurs a focused `QNumberInput` inside `root` so it commits its typed value. Escape, an outside
  * press, or a button an agent presses without moving focus would otherwise act on the old value.
@@ -158,6 +180,26 @@ export function QDialog({
   const [content, setContent] = React.useState<HTMLDivElement | null>(null);
   const [bodyEl, setBodyEl] = React.useState<HTMLDivElement | null>(null);
   const bodyScroll = useVerticalScrollEdges(bodyEl, open);
+  const openerRef = React.useRef<HTMLElement | null>(null);
+  const wasOpenRef = React.useRef(false);
+
+  React.useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
+      const active = document.activeElement;
+      openerRef.current =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !(content && content.contains(active))
+          ? active
+          : null;
+    }
+    wasOpenRef.current = open;
+  }, [open, content]);
+
+  const resolveFinalFocus = React.useCallback((): HTMLElement | null => {
+    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
+    return fallbackShellFocusTarget();
+  }, []);
   // The element focused when the guard opened, or null while the guard is hidden.
   const [confirmingDiscard, setConfirmingDiscard] = React.useState<{
     returnFocus: HTMLElement | null;
@@ -287,6 +329,7 @@ export function QDialog({
       <DialogBackdrop className={styles.dialogBackdrop} />
       <DialogContent
         ref={setContent}
+        finalFocus={resolveFinalFocus}
         data-testid={testId}
         data-q-slot="dialog"
         data-q-confirm={confirm ? 'true' : undefined}
@@ -484,14 +527,26 @@ export function QSheet({
     else closeSheet();
   });
 
-  // Capture opener only once per `closed -> open` transition.
-  React.useEffect(() => {
-    if (open && !wasOpenRef.current && !useModalDialog) {
+  const resolveModalFinalFocus = React.useCallback((): HTMLElement | null => {
+    const explicit = typeof returnFocusTo === 'function' ? returnFocusTo() : returnFocusTo;
+    if (isUsableFocusTarget(explicit)) return explicit;
+    if (isUsableFocusTarget(openerRef.current)) return openerRef.current;
+    return fallbackShellFocusTarget();
+  }, [returnFocusTo]);
+
+  // Capture opener once per `closed -> open` transition (for both modal and non-modal sheets).
+  React.useLayoutEffect(() => {
+    if (open && !wasOpenRef.current) {
       const active = document.activeElement;
-      openerRef.current = active instanceof HTMLElement ? active : null;
+      openerRef.current =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        !(sheetEl && sheetEl.contains(active))
+          ? active
+          : null;
     }
     wasOpenRef.current = open;
-  }, [open, useModalDialog]);
+  }, [open, sheetEl]);
 
   // Inert covered shell inner wrappers while a non-modal shell auto sheet is open.
   React.useEffect(() => {
@@ -626,6 +681,7 @@ export function QSheet({
         {size === 'auto' && <DialogBackdrop className={styles.sheetCatcherModal} />}
         <DialogContent
           ref={setSheetEl}
+          finalFocus={resolveModalFinalFocus}
           id={id}
           data-testid={testId}
           data-q-slot="dialog"
@@ -696,6 +752,8 @@ export function QLightbox({
   testId,
   children,
 }: QLightboxProps) {
+  useBackDismiss(open && isPhoneLayout(), () => onOpenChange(false));
+
   return (
     <Dialog
       open={open}

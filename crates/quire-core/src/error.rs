@@ -113,6 +113,14 @@ pub enum SessionError {
         max_words: usize,
         max_pages: usize,
     },
+    #[error(
+        "volume {volume_id} exceeds the single-compile table cell limit ({table_cells} table cells; limit {max_table_cells} cells); split the project into multiple volumes or simplify large tables first"
+    )]
+    VolumeTablesTooLarge {
+        volume_id: u32,
+        table_cells: usize,
+        max_table_cells: usize,
+    },
     #[error("nothing to undo")]
     NothingToUndo,
     #[error("nothing to redo")]
@@ -154,7 +162,9 @@ impl SessionError {
             Self::NodeNotFound(_) => ErrorCode::NodeNotFound,
             Self::AssetNotFound(_) => ErrorCode::AssetNotFound,
             Self::EmptyVolume(_) => ErrorCode::EmptyVolume,
-            Self::VolumeTooLarge { .. } => ErrorCode::VolumeTooLarge,
+            Self::VolumeTooLarge { .. } | Self::VolumeTablesTooLarge { .. } => {
+                ErrorCode::VolumeTooLarge
+            }
             Self::NothingToUndo => ErrorCode::NothingToUndo,
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,

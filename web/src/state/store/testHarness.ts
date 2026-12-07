@@ -229,7 +229,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       structured_import_warnings: [],
     })),
     applyReplaceManuscript: vi.fn(async () => currentReport),
-    discardReplaceManuscript: vi.fn(async () => true),
+    discardReplaceManuscript: vi.fn(async (_stageId?: string) => true),
     inspectStructure: vi.fn(async () => currentReport),
     readChapter: vi.fn(async (nodeId: number) => makeChapter(nodeId)),
     editBlock: vi.fn(async () => ({ changed: true, warnings: [] })),

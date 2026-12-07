@@ -166,3 +166,5 @@ export function QButton({
     </Button>
   );
 }
+
+QButton.displayName = 'QButton';

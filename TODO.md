@@ -2,10 +2,6 @@
 
 Remove an item when it is done. Do not keep a record of completed work here.
 
-## Active Pre-Release Work
-
-- **Wave 5 Pre-Release Adversarial Fuzzing Blitz:** Live Browser WASM & Local Native Studio UI (`window.__quireAgent`), live `quire serve` HTTP + `POST /mcp` / `quire mcp` stdio, and adversarial manuscript/preset/archive fuzzing across Waves `0`..`4F`, followed by hardening fixes and final sign-off.
-
 ## Deferred Ideas & Enhancements
 
 Hold until after public launch and real bookbinder feedback. Each needs a decision before work starts.

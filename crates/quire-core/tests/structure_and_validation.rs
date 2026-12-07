@@ -796,6 +796,96 @@ fn imposition_plan_warnings_consistent_across_set_compile_impose_and_memory_prof
             ..
         }
     ));
+
+    // 4) P5-04: Pre-compile table-cell guard rejects a 64x1000 table fast (before Typst runs)
+    //    while a normal 100x5 book table compiles cleanly.
+    let giant_headers: Vec<Vec<Inline>> = (0..64)
+        .map(|c| vec![Inline::Text(format!("C{c}"))])
+        .collect();
+    let giant_rows: Vec<Vec<Vec<Inline>>> = (0..1_000)
+        .map(|r| {
+            (0..64)
+                .map(|c| vec![Inline::Text(format!("{r}:{c}"))])
+                .collect()
+        })
+        .collect();
+    let giant_table_work = Work {
+        metadata: WorkMetadata {
+            title: "Giant Table Probe".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Matrix".into(),
+            blocks: vec![Block::Table {
+                headers: giant_headers,
+                rows: giant_rows,
+            }],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    if let Some(mut giant_sess) = common::make_session(giant_table_work, true) {
+        let started = std::time::Instant::now();
+        let table_err = giant_sess
+            .compile_and_inspect(1)
+            .expect_err("64x1000 table must fail pre-compile table-cell guard");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "table-cell guard must reject in milliseconds, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                table_err,
+                SessionError::VolumeTablesTooLarge {
+                    volume_id: 1,
+                    table_cells: 64_064,
+                    max_table_cells: 12_000,
+                }
+            ),
+            "expected VolumeTablesTooLarge, got {table_err:?}"
+        );
+        assert_eq!(
+            table_err.code(),
+            quire_core::error::ErrorCode::VolumeTooLarge
+        );
+    }
+
+    let normal_headers: Vec<Vec<Inline>> = (0..5)
+        .map(|c| vec![Inline::Text(format!("Col {c}"))])
+        .collect();
+    let normal_rows: Vec<Vec<Vec<Inline>>> = (0..100)
+        .map(|r| {
+            (0..5)
+                .map(|c| vec![Inline::Text(format!("v{r}-{c}"))])
+                .collect()
+        })
+        .collect();
+    let normal_table_work = Work {
+        metadata: WorkMetadata {
+            title: "Normal Book Table".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Appendix".into(),
+            blocks: vec![Block::Table {
+                headers: normal_headers,
+                rows: normal_rows,
+            }],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    if let Some(mut normal_sess) = common::make_session(normal_table_work, true) {
+        let diag = normal_sess
+            .compile_and_inspect(1)
+            .expect("100x5 (505-cell) book table must compile normally");
+        assert!(diag.total_pages >= 1);
+    }
 }
 
 #[test]

@@ -46,7 +46,8 @@ use super::figures::{
     is_figure_caption, is_figure_container,
 };
 use super::footnotes::{
-    FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor, strip_leading_note_marker,
+    CrossFileFootnotes, FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor,
+    prescan_xhtml, strip_leading_note_marker,
 };
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
@@ -86,6 +87,8 @@ pub(super) struct SectionParser<'b, 'a> {
     footnote_defs: HashMap<String, FootnoteDef>,
     unclosed_tables: HashSet<u64>,
     referenced_footnotes: HashSet<String>,
+    consumed_cross_file_notes: usize,
+    cross_file_footnotes: Option<&'b mut CrossFileFootnotes>,
     doc_meta: XhtmlDocMeta,
     local_css_rules: Option<CssAlignRules>,
     html_open: bool,
@@ -193,15 +196,27 @@ pub(super) struct SectionParser<'b, 'a> {
 }
 
 impl<'b, 'a> SectionParser<'b, 'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         input: SectionInput<'b>,
         images: ImageImporter<'b, 'a>,
         prescan: XhtmlPrescan,
+        mut cross_file_footnotes: Option<&'b mut CrossFileFootnotes>,
         origin_alloc: &'b mut OriginAllocator,
         shared_css_cache: &'b mut ComplexCssRuleCache,
         content_budget: &'b mut ImportContentBudget,
         import_warnings: &'b mut ImportWarningLog,
     ) -> Self {
+        let mut referenced_footnotes: HashSet<String> = HashSet::new();
+        let mut consumed_cross_file_notes = 0usize;
+        if let Some(cross) = cross_file_footnotes.as_deref_mut() {
+            cross.record_parsed_file_defs(input.source_path, &prescan.footnote_defs);
+            for id in cross.consumed_ids_for(input.source_path) {
+                if prescan.footnote_defs.contains_key(&id) && referenced_footnotes.insert(id) {
+                    consumed_cross_file_notes += 1;
+                }
+            }
+        }
         // Only treat blocks preceding the first fragment anchor as a continuation of the previous
         // chapter when the file has no unfragmented TOC entry of its own and a previous chapter exists.
         let cur_title = if input.allow_leading_continuation {
@@ -221,7 +236,9 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             import_warnings,
             footnote_defs: prescan.footnote_defs,
             unclosed_tables: prescan.unclosed_tables,
-            referenced_footnotes: HashSet::new(),
+            referenced_footnotes,
+            consumed_cross_file_notes,
+            cross_file_footnotes,
             doc_meta: XhtmlDocMeta::default(),
             local_css_rules: None,
             html_open: false,
@@ -1091,6 +1108,17 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             self.push_section(section)?;
         }
 
+        // If cross-file endnotes in this file were already inlined into chapters, drop any
+        // heading-only shell section (e.g. `<h2>Endnotes</h2>` with all `<li>` endnotes consumed)
+        // while keeping any non-consumed prose or remaining endnotes intact (P5-05).
+        if self.consumed_cross_file_notes > 0 {
+            self.sections.retain(|sec| {
+                sec.blocks
+                    .iter()
+                    .any(|b| !matches!(b, Block::Heading { .. }))
+            });
+        }
+
         Ok((self.sections, self.doc_meta))
     }
 
@@ -1620,55 +1648,143 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         let Some(href) = attr_value(e, "href") else {
             return Ok(());
         };
-        if let Some((_, frag)) = href.split_once('#')
-            && !frag.is_empty()
-            && let Some(fn_def) = self.footnote_defs.get(frag)
-            && (is_noteref_anchor(e) || !fn_def.inlines.is_empty())
-        {
-            let is_first_ref = self.referenced_footnotes.insert(frag.to_string());
-            if is_first_ref {
-                self.content_budget.add_inlines(1)?;
-            } else {
-                self.content_budget.add_inlines(1 + fn_def.inline_count)?;
-                self.content_budget.add_words(fn_def.word_count)?;
-                self.content_budget.add_text_bytes(fn_def.text_bytes)?;
-            }
-            let note = Inline::Footnote(fn_def.inlines.clone());
-            let stripped_leading_backlink = fn_def.stripped_leading_backlink;
-            if !self.in_cell
-                && !self.in_table_caption
-                && !self.in_list_item
-                && !self.active_para
-                && self.active_heading.is_none()
-            {
-                self.begin_para();
-            }
-            self.inline_target().push(note);
-            self.mark_inline_target_visible();
-            self.noteref_depth = 1;
-            self.noteref_label.clear();
-            self.cur_noteref_stripped_leading_backlink = stripped_leading_backlink;
-            self.link_depth = self.link_depth.saturating_sub(1);
-            // `</a>` returns early via `noteref_depth`, so pop this anchor from ancestor/dir stacks now.
-            if self.has_complex_css() {
-                self.ancestors
-                    .truncate_to_last_tag("a", self.content_budget);
-            }
-            self.dir_stack.truncate_to_last_tag("a");
-            if self.content_budget.take_complex_css_warning() {
-                self.push_complex_css_budget_warning();
-            }
-            return Ok(());
-        }
         let trimmed_href = href.trim();
-        let is_non_archive_href = trimmed_href.starts_with('#')
-            || ["http://", "https://", "mailto:", "tel:", "data:"]
-                .iter()
-                .any(|scheme| {
-                    trimmed_href
-                        .get(..scheme.len())
-                        .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
-                });
+        let is_external_scheme = ["http://", "https://", "mailto:", "tel:", "data:"]
+            .iter()
+            .any(|scheme| {
+                trimmed_href
+                    .get(..scheme.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+            });
+        let is_noteref = is_noteref_anchor(e);
+
+        if !is_external_scheme
+            && let Some((raw_file_part, frag)) = trimmed_href.split_once('#')
+            && !frag.is_empty()
+        {
+            let target_path = if raw_file_part.is_empty() {
+                None
+            } else {
+                self.content_budget.add_path_work(
+                    self.input
+                        .file_dir
+                        .len()
+                        .saturating_add(raw_file_part.len())
+                        .max(1),
+                )?;
+                if raw_file_part.len() <= MAX_IMPORT_PATH_BYTES * 4 {
+                    let resolved = resolve_href(self.input.file_dir, raw_file_part);
+                    if resolved == self.input.source_path {
+                        None
+                    } else {
+                        Some(resolved)
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some(target_path) = target_path {
+                // Cross-file endnote/footnote resolution (Standard Ebooks pattern, P5-05).
+                let resolved_note = if let Some(cross) = self.cross_file_footnotes.as_deref_mut() {
+                    let is_note_target =
+                        is_noteref || target_path.to_ascii_lowercase().contains("note");
+                    let should_scan = !cross.scanned_paths.contains(&target_path) && is_note_target;
+                    if should_scan {
+                        cross.scanned_paths.insert(target_path.clone());
+                        if let Some(target_xhtml) = self
+                            .images
+                            .read_archive_xhtml(&target_path, self.import_warnings)?
+                        {
+                            let target_prescan = prescan_xhtml(&target_xhtml, self.content_budget)?;
+                            cross.store_scanned_file(
+                                target_path.clone(),
+                                target_xhtml,
+                                target_prescan,
+                            );
+                        }
+                    }
+                    // Require explicit `noteref` (or a dedicated note-file href) so plain
+                    // cross-references to already-parsed chapters never swallow link text (`W5-07`).
+                    if is_note_target
+                        && let Some(fn_def) = cross
+                            .defs_by_file
+                            .get(&target_path)
+                            .and_then(|m| m.get(frag))
+                        && (is_noteref || !fn_def.inlines.is_empty())
+                    {
+                        let inserted = cross
+                            .consumed
+                            .entry(target_path.clone())
+                            .or_default()
+                            .insert(frag.to_string());
+                        // If the target file was already parsed into the book, charge the full
+                        // cloned inline budget instead of treating this as an in-place move (`W5-07`).
+                        let is_first_ref = inserted && !cross.parsed_paths.contains(&target_path);
+                        Some((
+                            is_first_ref,
+                            fn_def.inline_count,
+                            fn_def.word_count,
+                            fn_def.text_bytes,
+                            fn_def.inlines.clone(),
+                            fn_def.stripped_leading_backlink,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let Some((
+                    is_first_ref,
+                    inline_count,
+                    word_count,
+                    text_bytes,
+                    inlines,
+                    stripped_leading_backlink,
+                )) = resolved_note
+                {
+                    return self.emit_resolved_noteref(
+                        is_first_ref,
+                        inline_count,
+                        word_count,
+                        text_bytes,
+                        inlines,
+                        stripped_leading_backlink,
+                    );
+                }
+
+                if is_noteref {
+                    let src_s = short_path(self.input.source_path).into_owned();
+                    let href_s = short_path(trimmed_href).into_owned();
+                    self.import_warnings.push_with(|| {
+                        format!(
+                            "{src_s}: unresolved cross-file note reference '{href_s}' was kept as plain text"
+                        )
+                    });
+                }
+            } else if let Some(fn_def) = self.footnote_defs.get(frag)
+                && (is_noteref || !fn_def.inlines.is_empty())
+            {
+                let is_first_ref = self.referenced_footnotes.insert(frag.to_string());
+                let inline_count = fn_def.inline_count;
+                let word_count = fn_def.word_count;
+                let text_bytes = fn_def.text_bytes;
+                let inlines = fn_def.inlines.clone();
+                let stripped_leading_backlink = fn_def.stripped_leading_backlink;
+                return self.emit_resolved_noteref(
+                    is_first_ref,
+                    inline_count,
+                    word_count,
+                    text_bytes,
+                    inlines,
+                    stripped_leading_backlink,
+                );
+            }
+        }
+
+        let is_non_archive_href = trimmed_href.starts_with('#') || is_external_scheme;
         if !is_non_archive_href && let ImageSource::Zip { zip_index, .. } = &self.images.source {
             self.content_budget
                 .add_path_work(self.input.file_dir.len().saturating_add(href.len()).max(1))?;
@@ -1679,6 +1795,49 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                     self.link_depth = 1;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn emit_resolved_noteref(
+        &mut self,
+        is_first_ref: bool,
+        inline_count: usize,
+        word_count: usize,
+        text_bytes: usize,
+        inlines: Vec<Inline>,
+        stripped_leading_backlink: bool,
+    ) -> Result<(), ImportError> {
+        if is_first_ref {
+            self.content_budget.add_inlines(1)?;
+        } else {
+            self.content_budget.add_inlines(1 + inline_count)?;
+            self.content_budget.add_words(word_count)?;
+            self.content_budget.add_text_bytes(text_bytes)?;
+        }
+        let note = Inline::Footnote(inlines);
+        if !self.in_cell
+            && !self.in_table_caption
+            && !self.in_list_item
+            && !self.active_para
+            && self.active_heading.is_none()
+        {
+            self.begin_para();
+        }
+        self.inline_target().push(note);
+        self.mark_inline_target_visible();
+        self.noteref_depth = 1;
+        self.noteref_label.clear();
+        self.cur_noteref_stripped_leading_backlink = stripped_leading_backlink;
+        self.link_depth = self.link_depth.saturating_sub(1);
+        // `</a>` returns early via `noteref_depth`, so pop this anchor from ancestor/dir stacks now.
+        if self.has_complex_css() {
+            self.ancestors
+                .truncate_to_last_tag("a", self.content_budget);
+        }
+        self.dir_stack.truncate_to_last_tag("a");
+        if self.content_budget.take_complex_css_warning() {
+            self.push_complex_css_budget_warning();
         }
         Ok(())
     }

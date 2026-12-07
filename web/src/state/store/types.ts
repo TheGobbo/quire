@@ -529,8 +529,8 @@ export interface StudioActions {
   ) => Promise<ReplaceManuscriptStageReport | null>;
   /** Commits the staged manuscript replacement atomically and refreshes structure, settings, and preview. */
   applyReplaceManuscript: (args: ApplyReplaceManuscriptArgs) => Promise<ApplyReplaceManuscriptResult>;
-  /** Discards any currently staged manuscript replacement. */
-  discardReplaceManuscript: () => Promise<void>;
+  /** Discards any currently staged manuscript replacement, or only `stageId` when provided. */
+  discardReplaceManuscript: (stageId?: string) => Promise<void>;
   restoreDraft: () => Promise<void>;
   discardDraft: () => Promise<void>;
 

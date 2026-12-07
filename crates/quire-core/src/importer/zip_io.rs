@@ -33,6 +33,7 @@ pub enum ZipContainerKind {
     Epub,
     Docx,
     OpenDocument,
+    MarkdownBundle,
     OtherZip,
 }
 
@@ -95,7 +96,13 @@ pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffErr
     let mut has_odt_mimetype = false;
     let mut has_word_document = false;
     let mut has_content_types = false;
+    let mut has_root_rels = false;
     let mut has_word_prefix = false;
+    let mut has_non_word_ooxml_prefix = false;
+    let mut has_combine_manifest = false;
+    let mut has_manuscript_md = false;
+    let mut root_md_count = 0usize;
+    let mut has_non_bundle_file = false;
     let mut entry_count = 0usize;
 
     while pos < cd_end {
@@ -157,6 +164,10 @@ pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffErr
             has_word_document = true;
         } else if cd_path_eq(name, b"[Content_Types].xml") {
             has_content_types = true;
+        } else if cd_path_eq(name, b"_rels/.rels") {
+            has_root_rels = true;
+        } else if cd_path_eq(name, b"0000-manifest.json") {
+            has_combine_manifest = true;
         } else if cd_path_eq(name, b"mimetype") {
             // Only inspect uncompressed Stored `mimetype` payload (strictly zero decompression).
             if compression_method == 0
@@ -174,22 +185,120 @@ pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffErr
         }
         if cd_path_starts_with(name, b"word/") {
             has_word_prefix = true;
+        } else if cd_path_starts_with(name, b"xl/") || cd_path_starts_with(name, b"ppt/") {
+            has_non_word_ooxml_prefix = true;
         }
+        classify_md_bundle_cd_entry(
+            name,
+            &mut has_manuscript_md,
+            &mut root_md_count,
+            &mut has_non_bundle_file,
+        );
 
         pos = next_pos;
     }
 
     if has_epub_container || has_epub_mimetype {
         Ok(ZipContainerKind::Epub)
-    } else if has_word_document || (has_content_types && has_word_prefix) {
+    } else if has_word_document
+        || (has_content_types && has_word_prefix)
+        || (has_content_types
+            && has_root_rels
+            && !has_non_word_ooxml_prefix
+            && zip_has_wordprocessingml_content_type(bytes))
+    {
         Ok(ZipContainerKind::Docx)
     } else if has_project_json {
         Ok(ZipContainerKind::QuireArchive)
     } else if has_odt_mimetype {
         Ok(ZipContainerKind::OpenDocument)
+    } else if !has_combine_manifest
+        && (has_manuscript_md || (root_md_count == 1 && !has_non_bundle_file))
+    {
+        Ok(ZipContainerKind::MarkdownBundle)
     } else {
         Ok(ZipContainerKind::OtherZip)
     }
+}
+
+/// Bounded fallback check for valid OPC Word packages whose `officeDocument` part lives outside
+/// `word/` (e.g. `custom/dir/main.xml` or root `document.xml`, `P5-26`). Reads at most 256 KiB of
+/// `[Content_Types].xml` only when `[Content_Types].xml` and `_rels/.rels` are both present.
+fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
+    const MAX_CT_SNIFF_BYTES: u64 = 256 * 1024;
+    let Ok(mut archive) = ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return false;
+    };
+    let Ok(file) = archive.by_name("[Content_Types].xml") else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if file.take(MAX_CT_SNIFF_BYTES).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let mut ignored = ImportWarningLog::new();
+    let text = decode_xml_bytes(&buf, "[Content_Types].xml", &mut ignored);
+    text.contains("wordprocessingml.document.main+xml")
+        || text.contains("wordprocessingml.template.main+xml")
+}
+
+fn classify_md_bundle_cd_entry(
+    name: &[u8],
+    has_manuscript_md: &mut bool,
+    root_md_count: &mut usize,
+    has_non_bundle_file: &mut bool,
+) {
+    if name.is_empty() || name.ends_with(b"/") || name.ends_with(b"\\") {
+        return;
+    }
+    if cd_path_starts_with_ascii_ci(name, b"__macosx/") || name.starts_with(b".") {
+        return;
+    }
+    let has_sep = name.iter().any(|&b| b == b'/' || b == b'\\');
+    if !has_sep {
+        if cd_path_eq_ascii_ci(name, b"manuscript.md") {
+            *has_manuscript_md = true;
+            *root_md_count += 1;
+            return;
+        }
+        if ends_with_ascii_ci(name, b".md") || ends_with_ascii_ci(name, b".markdown") {
+            *root_md_count += 1;
+            return;
+        }
+    }
+    let is_image_ext = ends_with_ascii_ci(name, b".png")
+        || ends_with_ascii_ci(name, b".jpg")
+        || ends_with_ascii_ci(name, b".jpeg")
+        || ends_with_ascii_ci(name, b".gif")
+        || ends_with_ascii_ci(name, b".webp")
+        || ends_with_ascii_ci(name, b".svg");
+    if !(cd_path_starts_with_ascii_ci(name, b"images/") || is_image_ext) {
+        *has_non_bundle_file = true;
+    }
+}
+
+fn cd_path_eq_ascii_ci(name: &[u8], expected: &[u8]) -> bool {
+    if name.len() != expected.len() {
+        return false;
+    }
+    name.iter().zip(expected.iter()).all(|(&a, &b)| {
+        let norm_a = if a == b'\\' { b'/' } else { a };
+        norm_a.eq_ignore_ascii_case(&b)
+    })
+}
+
+fn cd_path_starts_with_ascii_ci(name: &[u8], prefix: &[u8]) -> bool {
+    if name.len() < prefix.len() {
+        return false;
+    }
+    name.iter().zip(prefix.iter()).all(|(&a, &b)| {
+        let norm_a = if a == b'\\' { b'/' } else { a };
+        norm_a.eq_ignore_ascii_case(&b)
+    })
+}
+
+fn ends_with_ascii_ci(name: &[u8], suffix: &[u8]) -> bool {
+    name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 /// Validates a candidate EOCD at `eocd` and returns `Ok(Some((eocd, total_entries, cd_offset, cd_end)))`

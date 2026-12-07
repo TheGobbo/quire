@@ -579,7 +579,7 @@ export interface QuireClient {
     options?: Partial<ReplaceManuscriptStageOptions>,
   ): Promise<ReplaceManuscriptStageReport>;
   applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport>;
-  discardReplaceManuscript(): Promise<boolean>;
+  discardReplaceManuscript(stageId?: string): Promise<boolean>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
   registerUserFont(

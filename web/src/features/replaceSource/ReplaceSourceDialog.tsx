@@ -60,8 +60,14 @@ export function ReplaceSourceDialog() {
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const projectGenRef = useRef(projectGen);
-  const stageRequestedRef = useRef(false);
-  const appliedRef = useRef(false);
+  const activeStageIdRef = useRef<string | null>(null);
+
+  const discardActiveStage = useCallback(() => {
+    const stageId = activeStageIdRef.current;
+    if (!stageId) return;
+    activeStageIdRef.current = null;
+    void discardReplaceManuscript(stageId);
+  }, [discardReplaceManuscript]);
 
   useEffect(() => {
     projectGenRef.current = projectGen;
@@ -71,47 +77,42 @@ export function ReplaceSourceDialog() {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (stageRequestedRef.current && !appliedRef.current) {
-        stageRequestedRef.current = false;
-        void discardReplaceManuscript();
-      }
+      discardActiveStage();
     };
-  }, [discardReplaceManuscript]);
+  }, [discardActiveStage]);
 
   useEffect(() => {
     openRef.current = open;
     if (!open) {
       stageSeqRef.current += 1;
-      if (stageRequestedRef.current && !appliedRef.current) {
-        stageRequestedRef.current = false;
-        void discardReplaceManuscript();
-      }
+      discardActiveStage();
     }
-  }, [open, discardReplaceManuscript]);
+  }, [open, discardActiveStage]);
 
   const runStage = useCallback(
     async (file: HeldManuscript, nextOptions: ReplaceManuscriptStageOptions) => {
       const seq = ++stageSeqRef.current;
       const genAtStart = projectGenRef.current;
-      stageRequestedRef.current = true;
-      appliedRef.current = false;
+      // Discard any previously accepted stage strictly by its stage_id (never unscoped).
+      discardActiveStage();
       setStaging(true);
       try {
         const res = await stageReplaceManuscript(file.filename, file.bytes, nextOptions);
-        const closedOrStaleGen =
-          !mountedRef.current || !openRef.current || projectGenRef.current !== genAtStart;
-        if (closedOrStaleGen) {
+        const stale =
+          !mountedRef.current ||
+          !openRef.current ||
+          stageSeqRef.current !== seq ||
+          projectGenRef.current !== genAtStart;
+        if (stale) {
           if (res) {
-            stageRequestedRef.current = false;
-            void discardReplaceManuscript();
+            void discardReplaceManuscript(res.stage_id);
           }
           return;
         }
-        if (seq !== stageSeqRef.current) return;
         if (res) {
+          activeStageIdRef.current = res.stage_id;
           setReportEntry({ gen: genAtStart, report: res });
         } else {
-          stageRequestedRef.current = false;
           setReportEntry(null);
         }
       } finally {
@@ -120,7 +121,7 @@ export function ReplaceSourceDialog() {
         }
       }
     },
-    [discardReplaceManuscript, stageReplaceManuscript],
+    [discardActiveStage, discardReplaceManuscript, stageReplaceManuscript],
   );
 
   if (!open || !structure || !canTypeset) return null;
@@ -132,10 +133,7 @@ export function ReplaceSourceDialog() {
     if (applying) return;
     openRef.current = false;
     stageSeqRef.current += 1;
-    if (stageRequestedRef.current && !appliedRef.current) {
-      stageRequestedRef.current = false;
-      void discardReplaceManuscript();
-    }
+    discardActiveStage();
     setHeldFile(null);
     setReportEntry(null);
     setStaleNotice(false);
@@ -145,6 +143,7 @@ export function ReplaceSourceDialog() {
   const handleSelectFile = (file: File) => {
     if (applying) return;
     const seq = ++stageSeqRef.current;
+    discardActiveStage();
     setStaleNotice(false);
     setStaging(true);
     void file
@@ -179,6 +178,9 @@ export function ReplaceSourceDialog() {
     const optionsSnapshot = options;
     setApplying(true);
     setStaleNotice(false);
+    // Core consumes the staged plan on apply; clear ref before awaiting so unmount on close
+    // never sends a redundant post-apply discard.
+    activeStageIdRef.current = null;
     try {
       const res = await applyReplaceManuscript(buildApplyReplaceArgs(activeReport));
       if (!res.ok) {
@@ -190,15 +192,16 @@ export function ReplaceSourceDialog() {
         ) {
           setStaleNotice(true);
           void runStage(fileSnapshot, optionsSnapshot);
-        } else if (mountedRef.current) {
-          // Core consumes the staged plan on apply; disarm the stale Apply button (`L1`).
-          stageRequestedRef.current = false;
-          setReportEntry(null);
+        } else {
+          // If apply rejected before consuming (e.g. validation/stale when closed), discard
+          // this stage_id explicitly so parsed manuscript bytes are not orphaned (`W5-10`).
+          void discardReplaceManuscript(activeReport.stage_id);
+          if (mountedRef.current) {
+            setReportEntry(null);
+          }
         }
         return;
       }
-      appliedRef.current = true;
-      stageRequestedRef.current = false;
       setHeldFile(null);
       setReportEntry(null);
       setStaleNotice(false);

@@ -124,8 +124,9 @@ impl FileStore {
             ))));
         }
 
-        // Check admission BEFORE evicting any live artifact so a refused upload never wipes
-        // committed tokens.
+        // Check admission and reserve `inflight_bytes` BEFORE streaming, without evicting any
+        // live committed files upfront. Eviction runs strictly at commit time (`commit_entry`) so
+        // an aborted or truncated upload never wipes another session's live artifacts (`P5-08`).
         let mut evicted_paths = Vec::new();
         {
             let mut inner = self
@@ -143,23 +144,6 @@ impl FileStore {
                 return Err(StreamStoreError::Busy(
                     "server busy: temporary upload storage budget is full; retry shortly".into(),
                 ));
-            }
-
-            while inner
-                .total_bytes
-                .saturating_add(inner.inflight_bytes)
-                .saturating_add(declared_len)
-                > self.max_total_bytes
-            {
-                let Some(victim_idx) = select_eviction_victim(&inner, session_id) else {
-                    break;
-                };
-                if let Some(victim_tok) = inner.order.remove(victim_idx)
-                    && let Some(removed) = inner.entries.remove(&victim_tok)
-                {
-                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size);
-                    evicted_paths.push(removed.path);
-                }
             }
             inner.inflight_bytes = inner.inflight_bytes.saturating_add(declared_len);
         }
@@ -336,11 +320,7 @@ impl FileStore {
             inner.inflight_bytes = inner.inflight_bytes.saturating_sub(inflight_reserved);
             evict_expired(&mut inner, now, &mut removed_paths);
             while inner.entries.len() >= self.max_files
-                || inner
-                    .total_bytes
-                    .saturating_add(inner.inflight_bytes)
-                    .saturating_add(entry.size)
-                    > self.max_total_bytes
+                || inner.total_bytes.saturating_add(entry.size) > self.max_total_bytes
             {
                 let Some(victim_idx) = select_eviction_victim(&inner, session_id) else {
                     break;
@@ -920,14 +900,19 @@ mod tests {
                     Ok::<usize, String>(20)
                 },
             )
-            .expect("20-byte upload passes admission (70 + 20 <= 100) after evicting tok_a");
+            .expect("20-byte upload passes admission (70 + 20 <= 100) without evicting tok_a");
         assert!(
-            store.get_for_session(&tok_a, "sid-a").is_none(),
-            "evicted tok_a is no longer retrievable"
+            store.get_for_session(&tok_a, "sid-a").is_some(),
+            "tok_a must NOT be evicted while bg's 70-byte upload is still unproven/in-flight (W5-02)"
         );
         assert!(store.get_for_session(&tok_c, "sid-c").is_some());
         release.wait();
         let (tok_b, _) = bg.join().unwrap().expect("in-flight upload finishes");
+        assert!(
+            store.get_for_session(&tok_a, "sid-a").is_none(),
+            "once bg actually commits (40 + 20 + 70 > 100), oldest tok_a is evicted"
+        );
+        assert!(store.get_for_session(&tok_c, "sid-c").is_some());
         assert!(store.get_for_session(&tok_b, "sid-b").is_some());
         assert_eq!(store.inflight_bytes(), 0);
 
@@ -975,6 +960,70 @@ mod tests {
             files_before,
             "TempFileGuard must delete file on declared-vs-written mismatch"
         );
+
+        // 4. P5-08: An aborted/truncated upload from Session A declaring > remaining capacity
+        //    must NEVER evict Session B's live committed artifacts.
+        let iso_store = FileStore::with_limits(16, 768).expect("isolated store");
+        let (tok_b0, _) = iso_store
+            .put("sid-b", "b0.bin", "application/octet-stream", &[b'0'; 250])
+            .expect("b0");
+        let (tok_b1, _) = iso_store
+            .put("sid-b", "b1.bin", "application/octet-stream", &[b'1'; 250])
+            .expect("b1");
+        let aborted = iso_store.put_from_writer(
+            "sid-a",
+            "aborted.bin",
+            "application/octet-stream",
+            272,
+            |file| {
+                let _ = file.write_all(b"0123456789");
+                Err("truncated")
+            },
+        );
+        assert!(matches!(
+            aborted,
+            Err(StreamStoreError::Source("truncated"))
+        ));
+        assert_eq!(iso_store.inflight_bytes(), 0);
+        assert!(
+            iso_store.get_for_session(&tok_b0, "sid-b").is_some(),
+            "Session B's first live file must survive Session A's aborted upload"
+        );
+        assert!(
+            iso_store.get_for_session(&tok_b1, "sid-b").is_some(),
+            "Session B's second live file must survive Session A's aborted upload"
+        );
+
+        // W5-02: Even while Session A holds a stalled inflight reservation, a concurrent
+        // small commit must NOT evict Session B's live committed files.
+        let stalled_commit = iso_store.put_from_writer(
+            "sid-a",
+            "stalled.bin",
+            "application/octet-stream",
+            268,
+            |_file| {
+                // While sid-a's 268 B reservation is in flight, a 10 B commit lands:
+                // total_bytes (500) + 10 = 510 <= 768, so sid-b's files stay intact!
+                let (tok_c, _) = iso_store
+                    .put("sid-c", "c.bin", "application/octet-stream", &[b'c'; 10])
+                    .expect("small concurrent commit");
+                assert!(iso_store.get_for_session(&tok_c, "sid-c").is_some());
+                Err::<usize, _>("aborted after stall")
+            },
+        );
+        assert!(matches!(
+            stalled_commit,
+            Err(StreamStoreError::Source("aborted after stall"))
+        ));
+        assert!(
+            iso_store.get_for_session(&tok_b0, "sid-b").is_some(),
+            "Session B's first live file must survive stalled reservation + third-party commit"
+        );
+        assert!(
+            iso_store.get_for_session(&tok_b1, "sid-b").is_some(),
+            "Session B's second live file must survive stalled reservation + third-party commit"
+        );
+        iso_store.cleanup();
 
         store.cleanup();
     }

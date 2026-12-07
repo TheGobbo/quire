@@ -271,7 +271,11 @@ export function StatusBar() {
                         {tp('status.shortEnds', shortEnds)}
                       </button>
                     )}
-                    {shortEnds > 0 && widows > 0 && <span className={styles.statusSep}>·</span>}
+                    {shortEnds > 0 && widows > 0 && (
+                      <span className={styles.statusSep} aria-hidden="true">
+                        ·
+                      </span>
+                    )}
                     {widows > 0 && (
                       <button
                         type="button"

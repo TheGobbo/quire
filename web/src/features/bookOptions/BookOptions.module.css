@@ -118,6 +118,40 @@
   }
 }
 
+@media (max-width: 900px) {
+  .bookOptPreviewStage {
+    gap: 6px;
+  }
+
+  .bookOptPreviewStage > svg {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* Match ImposePreview's narrow corner grammar: beside the figure, never crowding the mode switch. */
+  .bookOptPreviewStage > [data-q-slot='preview-corner'] {
+    position: static;
+    flex: none;
+    align-self: flex-start;
+    flex-direction: column;
+    align-items: flex-end;
+    max-width: 88px;
+  }
+
+  .bookOptPreviewStage .notToScaleChip {
+    pointer-events: auto;
+    height: auto;
+    min-height: 26px;
+    padding: 3px 6px;
+    font-size: 11px;
+    line-height: 1.2;
+    white-space: normal;
+    text-align: center;
+    hyphens: auto;
+    overflow-wrap: anywhere;
+  }
+}
+
 @media (pointer: coarse) {
   .fieldReason {
     min-height: 36px;

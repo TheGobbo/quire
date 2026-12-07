@@ -1950,3 +1950,40 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
     };
     assert_eq!(caption.as_deref(), Some("  Caption bar text  "));
 }
+
+#[test]
+fn plain_edit_wholly_deleting_formatted_span_with_adjacent_space_does_not_warn() {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Text("When Mr. Hiram B. Otis, ".into()),
+                Inline::Strong(vec![Inline::Text("REMOVE ME".into())]),
+                Inline::Text(" the American Minister, bought Canterville Chase.".into()),
+            ])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+
+    // Deleting the entire Strong span plus its trailing space must not emit a crossed-span warning.
+    let res = edit_block_text(
+        &mut work,
+        NodeId(1),
+        0,
+        "When Mr. Hiram B. Otis, the American Minister, bought Canterville Chase.".into(),
+    )
+    .unwrap();
+    assert!(res.changed);
+    assert!(
+        res.warnings.is_empty(),
+        "wholly deleting a formatted span with adjacent space must not warn: {:?}",
+        res.warnings
+    );
+    assert_eq!(
+        work.tree[0].blocks[0].plain_text(),
+        "When Mr. Hiram B. Otis, the American Minister, bought Canterville Chase."
+    );
+}

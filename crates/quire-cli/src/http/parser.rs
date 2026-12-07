@@ -306,42 +306,67 @@ pub(super) fn read_request_head(
 }
 
 /// Reads a single header line while enforcing an aggregate `MAX_HEADER_BYTES` cap and an overall
-/// wall-clock deadline (`header_deadline`) across all header reads.
+/// wall-clock deadline (`header_deadline`) across every underlying socket read inside the line
+/// so a client trickling 1 byte every 2 seconds cannot defeat the 10 s header timeout (`P5-07`).
 /// Returns `Ok(None)` if the byte cap is exceeded.
 fn read_bounded_line(
     reader: &mut BufReader<TcpStream>,
     total_bytes: &mut usize,
     header_deadline: Instant,
 ) -> Result<Option<String>, ReadLineError> {
-    let remaining_time = header_deadline.saturating_duration_since(Instant::now());
-    if remaining_time.is_zero() {
-        return Err(ReadLineError::Timeout);
-    }
-    let _ = reader.get_ref().set_read_timeout(Some(remaining_time));
-
     let remaining = MAX_HEADER_BYTES.saturating_sub(*total_bytes);
     if remaining == 0 {
         return Ok(None);
     }
     let mut buf = Vec::new();
-    let mut limited = reader.take(remaining.saturating_add(1) as u64);
-    let n = limited.read_until(b'\n', &mut buf).map_err(|e| {
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-        ) {
-            ReadLineError::Timeout
-        } else {
-            ReadLineError::Io(e.to_string())
+    loop {
+        let remaining_time = header_deadline.saturating_duration_since(Instant::now());
+        if remaining_time.is_zero() {
+            return Err(ReadLineError::Timeout);
         }
-    })?;
+        let _ = reader.get_ref().set_read_timeout(Some(remaining_time));
+
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err(ReadLineError::Timeout);
+            }
+            Err(e) => return Err(ReadLineError::Io(e.to_string())),
+        };
+        if available.is_empty() {
+            break;
+        }
+        let available_len = available.len();
+        let newline_pos = available.iter().position(|&b| b == b'\n');
+        let take_len = match newline_pos {
+            Some(pos) => pos + 1,
+            None => available_len,
+        };
+        let room = remaining.saturating_sub(buf.len());
+        if take_len > room {
+            let consume_len = room.min(available_len);
+            reader.consume(consume_len);
+            return Ok(None);
+        }
+        buf.extend_from_slice(&available[..take_len]);
+        reader.consume(take_len);
+        if newline_pos.is_some() {
+            break;
+        }
+        if Instant::now() >= header_deadline {
+            return Err(ReadLineError::Timeout);
+        }
+    }
     if Instant::now() > header_deadline {
         return Err(ReadLineError::Timeout);
     }
-    if n > remaining {
-        return Ok(None);
-    }
-    *total_bytes = total_bytes.saturating_add(n);
+    *total_bytes = total_bytes.saturating_add(buf.len());
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 

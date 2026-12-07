@@ -1655,13 +1655,23 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
     assert_eq!(staged["after_chapters"], 3);
     assert_eq!(staged["matched_chapters"], 2);
 
+    let staged_id = staged["stage_id"].as_str().unwrap().to_string();
+    let stale_discard = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({ "action": "discard", "stage_id": "stale-stage-id" }),
+            Some(&http_ctx),
+        )
+        .expect("stale stage_id discard must succeed with discarded: false");
+    assert_eq!(stale_discard["discarded"], false);
+
     let discarded = srv
         .dispatch_tool(
             "replace_manuscript_source",
-            &json!({ "action": "discard" }),
+            &json!({ "action": "discard", "stage_id": staged_id }),
             Some(&http_ctx),
         )
-        .expect("discard staged replace");
+        .expect("discard staged replace by stage_id");
     assert_eq!(discarded["discarded"], true);
 
     // Re-stage over stdio via `path`.

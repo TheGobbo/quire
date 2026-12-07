@@ -56,6 +56,7 @@ pub(crate) struct DocxStats {
     pub(crate) floating_images_inlined: usize,
     pub(crate) unsupported_media_formats: BTreeSet<String>,
     pub(crate) unsupported_media_count: usize,
+    pub(crate) corrupt_media_count: usize,
     pub(crate) complex_tables_simplified: usize,
     pub(crate) nested_lists_flattened: usize,
     pub(crate) strikethrough_flattened: usize,
@@ -244,7 +245,17 @@ fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
 enum CachedMedia {
     Loaded(AssetId),
     Unsupported(String),
+    Corrupt,
     Missing,
+}
+
+struct PendingDeletedMarkPara {
+    inlines: Vec<Inline>,
+    images: Vec<Block>,
+    align: Option<TextAlign>,
+    align_explicit: bool,
+    quire_style: Option<QuireStyle>,
+    is_quote: bool,
 }
 
 pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
@@ -266,6 +277,7 @@ pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
     heading_tracker: HeadingNumberingTracker,
     field_stack: Vec<ActiveField>,
     pending_drop_cap: Option<Vec<Inline>>,
+    pending_deleted_mark_para: Option<PendingDeletedMarkPara>,
 }
 
 impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
@@ -305,6 +317,7 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             heading_tracker: HeadingNumberingTracker::default(),
             field_stack: Vec::new(),
             pending_drop_cap: None,
+            pending_deleted_mark_para: None,
         }
     }
 
@@ -387,6 +400,7 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
                     }
                     Ok(None)
                 }
+                CachedMedia::Corrupt => Ok(None),
                 CachedMedia::Missing => Ok(None),
             };
         }
@@ -412,43 +426,99 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             &mut raw,
             self.zip_budget,
         )?;
-        if raw.len() > MAX_IMAGE_ASSET_BYTES {
-            let fmt =
-                unsupported_format_label(&target_path, self.content_types.mime_for(&target_path));
-            if emit_warnings {
-                self.stats.unsupported_media_formats.insert(fmt.clone());
-                self.stats.unsupported_media_count =
-                    self.stats.unsupported_media_count.saturating_add(1);
-            }
-            self.media_cache
-                .insert(target_path, CachedMedia::Unsupported(fmt));
-            return Ok(None);
-        }
-
         let hint = self
             .content_types
             .mime_for(&target_path)
             .unwrap_or_else(|| guess_mime(&target_path));
         let clean_mime = sanitize_mime_type(hint, &raw);
+        let guessed_mime = guess_mime(&target_path);
         let is_supported_mime = matches!(
             clean_mime.as_str(),
             "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml"
         );
-        if is_supported_mime && let Ok(dims) = validate_image_intrinsic_dims(&clean_mime, &raw) {
-            let aid = self
-                .assets
-                .insert_with_dims(target_path.clone(), clean_mime, raw, Ok(dims));
-            self.media_cache
-                .insert(target_path, CachedMedia::Loaded(aid.clone()));
-            if is_floating {
-                self.stats.floating_images_inlined =
-                    self.stats.floating_images_inlined.saturating_add(1);
+        let has_supported_hint = is_supported_mime
+            || matches!(
+                guessed_mime,
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/svg+xml"
+            );
+
+        if raw.len() > MAX_IMAGE_ASSET_BYTES {
+            if has_supported_hint {
+                if emit_warnings {
+                    let path_s = short_path(self.part_path).into_owned();
+                    let img_s = short_path(&target_path).into_owned();
+                    self.warnings.push_with(|| {
+                        format!(
+                            "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
+                        )
+                    });
+                    self.stats.corrupt_media_count =
+                        self.stats.corrupt_media_count.saturating_add(1);
+                }
+                self.media_cache.insert(target_path, CachedMedia::Corrupt);
+            } else {
+                let fmt = unsupported_format_label(&target_path, Some(hint));
+                if emit_warnings {
+                    self.stats.unsupported_media_formats.insert(fmt.clone());
+                    self.stats.unsupported_media_count =
+                        self.stats.unsupported_media_count.saturating_add(1);
+                }
+                self.media_cache
+                    .insert(target_path, CachedMedia::Unsupported(fmt));
             }
-            return Ok(Some(Block::Image {
-                asset_id: aid,
-                alt,
-                caption: None,
-            }));
+            return Ok(None);
+        }
+
+        if is_supported_mime {
+            match validate_image_intrinsic_dims(&clean_mime, &raw) {
+                Ok(dims) => {
+                    let aid = self.assets.insert_with_dims(
+                        target_path.clone(),
+                        clean_mime,
+                        raw,
+                        Ok(dims),
+                    );
+                    self.media_cache
+                        .insert(target_path, CachedMedia::Loaded(aid.clone()));
+                    if is_floating {
+                        self.stats.floating_images_inlined =
+                            self.stats.floating_images_inlined.saturating_add(1);
+                    }
+                    return Ok(Some(Block::Image {
+                        asset_id: aid,
+                        alt,
+                        caption: None,
+                    }));
+                }
+                Err(reason) => {
+                    if emit_warnings {
+                        let path_s = short_path(self.part_path).into_owned();
+                        let img_s = short_path(&target_path).into_owned();
+                        self.warnings.push_with(|| {
+                            format!(
+                                "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
+                            )
+                        });
+                        self.stats.corrupt_media_count =
+                            self.stats.corrupt_media_count.saturating_add(1);
+                    }
+                    self.media_cache.insert(target_path, CachedMedia::Corrupt);
+                    return Ok(None);
+                }
+            }
+        }
+
+        if has_supported_hint {
+            if emit_warnings {
+                let path_s = short_path(self.part_path).into_owned();
+                let img_s = short_path(&target_path).into_owned();
+                self.warnings.push_with(|| {
+                    format!("{path_s}: corrupt or unreadable image '{img_s}' was omitted")
+                });
+                self.stats.corrupt_media_count = self.stats.corrupt_media_count.saturating_add(1);
+            }
+            self.media_cache.insert(target_path, CachedMedia::Corrupt);
+            return Ok(None);
         }
 
         let fmt = unsupported_format_label(&target_path, Some(hint));
@@ -527,6 +597,7 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
     let mut items: Vec<ParsedItem> = Vec::new();
     let mut depth = 0usize;
     let mut in_body = false;
+    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -551,6 +622,7 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                         parse_body_paragraph(&mut reader, &mut depth, ctx, &mut items)?;
                     }
                     b"tbl" => {
+                        flush_pending_deleted_mark_para(ctx, &mut items)?;
                         flush_pending_drop_cap(ctx, &mut items);
                         let mut tbl_images = Vec::new();
                         if let Some(tbl) =
@@ -562,6 +634,26 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                             ctx.content_budget.add_blocks(1)?;
                             items.push(ParsedItem::Image(img));
                         }
+                    }
+                    b"AlternateContent" => {
+                        alt_stack.push(AltContentFrame {
+                            in_choice: false,
+                            choice_start_images: items.len(),
+                            choice_start_inlines: items.len(),
+                            choice_start_handled: handled_alt_counter(ctx.stats),
+                            choice_yielded: false,
+                        });
+                    }
+                    b"Choice" => {
+                        if let Some(frame) = alt_stack.last_mut() {
+                            frame.in_choice = true;
+                            frame.choice_start_images = items.len();
+                            frame.choice_start_inlines = items.len();
+                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
+                        }
+                    }
+                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                        skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
                     }
                     b"del" | b"moveFrom" => {
                         ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
@@ -600,8 +692,24 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
             }
             Ok(Event::End(e)) => {
                 depth = depth.saturating_sub(1);
-                if in_body && local_name(e.name().into_inner()) == b"body" {
-                    in_body = false;
+                if in_body {
+                    match local_name(e.name().into_inner()) {
+                        b"body" => in_body = false,
+                        b"Choice" => {
+                            if let Some(frame) = alt_stack.last_mut() {
+                                frame.in_choice = false;
+                                if items.len() > frame.choice_start_inlines
+                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
+                                {
+                                    frame.choice_yielded = true;
+                                }
+                            }
+                        }
+                        b"AlternateContent" => {
+                            alt_stack.pop();
+                        }
+                        _ => {}
+                    }
                 }
             }
             Ok(Event::Eof) => break,
@@ -616,8 +724,46 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
     }
 
     flush_unterminated_fields(&mut ctx.field_stack, ctx.stats, ctx.part_path, ctx.warnings);
+    flush_pending_deleted_mark_para(ctx, &mut items)?;
     flush_pending_drop_cap(ctx, &mut items);
     Ok(items)
+}
+
+fn flush_pending_deleted_mark_para<R: Read + std::io::Seek>(
+    ctx: &mut DocxParseContext<'_, R>,
+    items: &mut Vec<ParsedItem>,
+) -> Result<(), ImportError> {
+    let Some(pending) = ctx.pending_deleted_mark_para.take() else {
+        return Ok(());
+    };
+    let inlines = trim_inlines(merge_inlines(pending.inlines));
+    let plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+    if !inlines.is_empty() {
+        ctx.content_budget.add_blocks(1)?;
+        ctx.content_budget
+            .add_inlines(count_non_footnote_inline_nodes(&inlines))?;
+        if !plain.is_empty() {
+            ctx.content_budget.add_text_words(&plain)?;
+        }
+        items.push(ParsedItem::Paragraph(ParsedParagraph {
+            inlines,
+            plain,
+            align: pending.align,
+            align_explicit: pending.align_explicit,
+            quire_style: pending.quire_style,
+            direct_outline_lvl: None,
+            heading_level: None,
+            is_title: false,
+            is_subtitle: false,
+            is_quote: pending.is_quote,
+            list_info: None,
+        }));
+    }
+    for img in pending.images {
+        ctx.content_budget.add_blocks(1)?;
+        items.push(ParsedItem::Image(img));
+    }
+    Ok(())
 }
 
 fn flush_pending_drop_cap<R: Read + std::io::Seek>(
@@ -701,6 +847,7 @@ fn parse_sect_pr(
 struct AltContentFrame {
     in_choice: bool,
     choice_start_images: usize,
+    choice_start_inlines: usize,
     choice_start_handled: usize,
     choice_yielded: bool,
 }
@@ -710,6 +857,7 @@ fn handled_alt_counter(stats: &DocxStats) -> usize {
         .text_boxes_dropped
         .saturating_add(stats.shapes_omitted)
         .saturating_add(stats.unsupported_media_count)
+        .saturating_add(stats.corrupt_media_count)
         .saturating_add(stats.equations_flattened)
 }
 
@@ -719,6 +867,7 @@ struct ParsedParaRaw {
     direct_p_pr: RawParagraphProps,
     is_drop_cap: bool,
     has_vml_hr: bool,
+    para_mark_deleted: bool,
     inlines: Vec<Inline>,
     images: Vec<Block>,
 }
@@ -730,7 +879,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     items: &mut Vec<ParsedItem>,
 ) -> Result<(), ImportError> {
     let started_suppressed = field_suppresses_output(&ctx.field_stack);
-    let raw = parse_raw_paragraph(reader, depth, ctx)?;
+    let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
     if (started_suppressed || field_suppresses_output(&ctx.field_stack))
         && raw.inlines.is_empty()
         && raw.images.is_empty()
@@ -755,6 +904,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     let is_bidi = eff_p_pr.bidi.unwrap_or(false);
     let quire_style = resolved.quire_style;
     if matches!(quire_style, Some(QuireStyle::SceneBreak)) && raw.images.is_empty() {
+        flush_pending_deleted_mark_para(ctx, items)?;
         flush_pending_drop_cap(ctx, items);
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
@@ -812,16 +962,77 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
     };
 
-    let mut inlines = trim_inlines(merge_inlines(raw.inlines));
-    let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
-
-    // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
     let active_num_id = eff_p_pr
         .num_id
         .as_deref()
         .filter(|id| !id.is_empty() && *id != "0");
     let ilvl = eff_p_pr.ilvl.unwrap_or(0);
+    let is_list = !is_structural_heading && active_num_id.is_some();
+    let is_quote = !is_structural_heading
+        && !is_list
+        && (resolved.is_quote
+            || (eff_p_pr.ind_left.unwrap_or(0) >= 540
+                && (eff_p_pr.ind_right.unwrap_or(0) >= 360
+                    || eff_p_pr.has_left_border == Some(true))));
 
+    // Tracked deletion of paragraph mark (`<w:pPr><w:rPr><w:del/>`, P5-17): join this plain
+    // paragraph with the immediately following plain paragraph while preserving inter-paragraph spaces.
+    let is_mergeable_plain_para = !is_structural_heading
+        && !is_list
+        && !resolved.is_title
+        && !resolved.is_subtitle
+        && !resolved.is_caption
+        && !raw.is_drop_cap
+        && !(raw.inlines.is_empty() && raw.images.is_empty());
+
+    let mut effective_align = align;
+    let mut effective_align_explicit = align_explicit;
+    let mut effective_quire_style = quire_style;
+    let mut effective_is_quote = is_quote;
+
+    if is_mergeable_plain_para {
+        if let Some(mut pending) = ctx.pending_deleted_mark_para.take() {
+            pending.inlines.extend(std::mem::take(&mut raw.inlines));
+            pending.images.extend(std::mem::take(&mut raw.images));
+            if raw.para_mark_deleted {
+                ctx.pending_deleted_mark_para = Some(pending);
+                return Ok(());
+            }
+            raw.inlines = pending.inlines;
+            raw.images = pending.images;
+            if effective_align.is_none() {
+                effective_align = pending.align;
+                effective_align_explicit = pending.align_explicit;
+            }
+            if effective_quire_style.is_none() {
+                effective_quire_style = pending.quire_style;
+            }
+            effective_is_quote = effective_is_quote || pending.is_quote;
+        } else if raw.para_mark_deleted {
+            // Merge any held drop-cap into raw inlines before deferring for paragraph join.
+            if let Some(mut dc) = ctx.pending_drop_cap.take() {
+                ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
+                dc.extend(std::mem::take(&mut raw.inlines));
+                raw.inlines = dc;
+            }
+            ctx.pending_deleted_mark_para = Some(PendingDeletedMarkPara {
+                inlines: raw.inlines,
+                images: raw.images,
+                align: effective_align,
+                align_explicit: effective_align_explicit,
+                quire_style: effective_quire_style,
+                is_quote: effective_is_quote,
+            });
+            return Ok(());
+        }
+    } else if !(raw.inlines.is_empty() && raw.images.is_empty() && raw.para_mark_deleted) {
+        flush_pending_deleted_mark_para(ctx, items)?;
+    }
+
+    let mut inlines = trim_inlines(merge_inlines(raw.inlines));
+    let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+
+    // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
     if is_structural_heading
         && let Some(num_id) = active_num_id
         && let Some(prefix) =
@@ -855,6 +1066,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     // Horizontal-rule scene break (`w:pBdr/w:bottom` or `w:pBdr/w:top` or `<v:rect o:hr="t"/>`) on empty paragraph.
     if inlines.is_empty() && raw.images.is_empty() {
         if raw.has_vml_hr || eff_p_pr.has_horiz_border == Some(true) {
+            flush_pending_deleted_mark_para(ctx, items)?;
             flush_pending_drop_cap(ctx, items);
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::SceneBreak);
@@ -890,14 +1102,6 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
     }
 
-    let is_list = !is_structural_heading && active_num_id.is_some();
-    let is_quote = !is_structural_heading
-        && !is_list
-        && (resolved.is_quote
-            || (eff_p_pr.ind_left.unwrap_or(0) >= 540
-                && (eff_p_pr.ind_right.unwrap_or(0) >= 360
-                    || eff_p_pr.has_left_border == Some(true))));
-
     // Merge held drop-cap frame runs onto the start of this regular prose paragraph.
     let can_accept_drop_cap =
         !is_structural_heading && !is_list && !resolved.is_title && !resolved.is_subtitle;
@@ -913,11 +1117,11 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     // Standalone typographic scene-break paragraph (e.g. `* * *`, `***`).
     if !is_structural_heading
         && !is_list
-        && !is_quote
+        && !effective_is_quote
         && !resolved.is_title
         && !resolved.is_subtitle
         && !resolved.is_caption
-        && !matches!(quire_style, Some(QuireStyle::LiteralParagraph))
+        && !matches!(effective_quire_style, Some(QuireStyle::LiteralParagraph))
         && raw.images.is_empty()
         && !inlines_have_footnotes(&inlines)
         && is_text_scene_break(&plain)
@@ -941,7 +1145,7 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
         if ilvl > 0 {
             ctx.stats.nested_lists_flattened = ctx.stats.nested_lists_flattened.saturating_add(1);
         }
-        if !matches!(quire_style, Some(QuireStyle::LiteralListItem)) {
+        if !matches!(effective_quire_style, Some(QuireStyle::LiteralListItem)) {
             strip_leading_list_bullet(&mut inlines);
         }
         plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
@@ -963,14 +1167,14 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     items.push(ParsedItem::Paragraph(ParsedParagraph {
         inlines,
         plain,
-        align,
-        align_explicit,
-        quire_style,
+        align: effective_align,
+        align_explicit: effective_align_explicit,
+        quire_style: effective_quire_style,
         direct_outline_lvl,
         heading_level,
         is_title: resolved.is_title,
         is_subtitle: resolved.is_subtitle,
-        is_quote,
+        is_quote: effective_is_quote,
         list_info,
     }));
 
@@ -1015,6 +1219,11 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                         b"rPr" => in_p_pr_r_pr = true,
+                        b"del" if in_p_pr_r_pr => {
+                            out.para_mark_deleted = true;
+                            ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                            skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        }
                         b"numPr" => in_num_pr = true,
                         b"pBdr" => in_p_bdr = true,
                         b"sectPr" => {
@@ -1143,6 +1352,7 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         alt_stack.push(AltContentFrame {
                             in_choice: false,
                             choice_start_images: out.images.len(),
+                            choice_start_inlines: out.inlines.len(),
                             choice_start_handled: handled_alt_counter(ctx.stats),
                             choice_yielded: false,
                         });
@@ -1151,6 +1361,7 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         if let Some(frame) = alt_stack.last_mut() {
                             frame.in_choice = true;
                             frame.choice_start_images = out.images.len();
+                            frame.choice_start_inlines = out.inlines.len();
                             frame.choice_start_handled = handled_alt_counter(ctx.stats);
                         }
                     }
@@ -1169,7 +1380,10 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                     )));
                 }
                 ctx.content_budget.add_xml_element()?;
-                if in_p_pr && !in_p_pr_r_pr {
+                if in_p_pr && in_p_pr_r_pr && local_name(e.name().into_inner()) == b"del" {
+                    out.para_mark_deleted = true;
+                    ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                } else if in_p_pr && !in_p_pr_r_pr {
                     apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
                 } else if !in_p_pr && local_name(e.name().into_inner()) == b"fldSimple" {
                     let instr = attr_value(&e, b"instr")?.unwrap_or_default();
@@ -1198,6 +1412,7 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             if let Some(frame) = alt_stack.last_mut() {
                                 frame.in_choice = false;
                                 if out.images.len() > frame.choice_start_images
+                                    || out.inlines.len() > frame.choice_start_inlines
                                     || handled_alt_counter(ctx.stats) > frame.choice_start_handled
                                 {
                                     frame.choice_yielded = true;
@@ -1337,6 +1552,7 @@ fn parse_run<R: Read + std::io::Seek>(
                         alt_stack.push(AltContentFrame {
                             in_choice: false,
                             choice_start_images: out_images.len(),
+                            choice_start_inlines: raw_pieces.len(),
                             choice_start_handled: handled_alt_counter(ctx.stats),
                             choice_yielded: false,
                         });
@@ -1345,6 +1561,7 @@ fn parse_run<R: Read + std::io::Seek>(
                         if let Some(frame) = alt_stack.last_mut() {
                             frame.in_choice = true;
                             frame.choice_start_images = out_images.len();
+                            frame.choice_start_inlines = raw_pieces.len();
                             frame.choice_start_handled = handled_alt_counter(ctx.stats);
                         }
                     }
@@ -1496,6 +1713,7 @@ fn parse_run<R: Read + std::io::Seek>(
                             if let Some(frame) = alt_stack.last_mut() {
                                 frame.in_choice = false;
                                 if out_images.len() > frame.choice_start_images
+                                    || raw_pieces.len() > frame.choice_start_inlines
                                     || handled_alt_counter(ctx.stats) > frame.choice_start_handled
                                 {
                                     frame.choice_yielded = true;

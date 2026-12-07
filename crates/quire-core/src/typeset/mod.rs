@@ -60,12 +60,16 @@ pub enum PreviewPageKind {
 pub const MAX_COMPILE_WORDS: usize = 450_000;
 /// Default pre-compile estimated single-volume page ceiling for Balanced / Fast profiles.
 pub const MAX_COMPILE_EST_PAGES: usize = 1_500;
+/// Default pre-compile single-volume table-cell ceiling protecting Native and 4 GiB wasm32
+/// against Typst's super-linear memory usage on giant multi-thousand-cell tables (`P5-04`).
+pub const MAX_COMPILE_TABLE_CELLS: usize = 12_000;
 /// Hard post-layout page cap protecting both native servers and the 4 GiB wasm32 heap
 /// against pathological layout combinations that bypass pre-compile heuristics.
 pub const MAX_ACTUAL_COMPILE_PAGES: usize = 2_200;
 const LOW_MEMORY_MAX_ACTUAL_COMPILE_PAGES: usize = 750;
 const MAX_PREVIEW_WORDS: usize = 25_000;
 const MAX_PREVIEW_BLOCKS: usize = 500;
+const MAX_PREVIEW_TABLE_CELLS: usize = 2_000;
 /// Character and estimated-page ceilings for single-shot chapter preview so a tiny crafted EPUB
 /// with giant whitespace-free words cannot bypass `MAX_PREVIEW_WORDS` and exhaust RAM/CPU.
 const MAX_PREVIEW_CHARS: usize = 200_000;
@@ -111,6 +115,13 @@ impl MemoryProfile {
         match self {
             Self::LowMemory => 500,
             Self::Balanced | Self::Fast => MAX_COMPILE_EST_PAGES,
+        }
+    }
+
+    pub fn max_compile_table_cells(self) -> usize {
+        match self {
+            Self::LowMemory => 4_000,
+            Self::Balanced | Self::Fast => MAX_COMPILE_TABLE_CELLS,
         }
     }
 
@@ -299,9 +310,15 @@ pub fn preview_chapter_window(
     let end_target = page_offset.saturating_add(target_pages_clamped);
     let est_full_pages = crate::structure::estimate_node_raw_pages(node, &preview_book.layout);
     let chapter_chars: usize = node.blocks.iter().map(block_text_bytes).sum();
+    let chapter_table_cells: usize = node
+        .blocks
+        .iter()
+        .map(crate::structure::count_block_table_cells)
+        .fold(0usize, usize::saturating_add);
     let exceeds_single_shot_budget = node.blocks.len() > MAX_PREVIEW_BLOCKS
         || node.word_count() > MAX_PREVIEW_WORDS
         || chapter_chars > MAX_PREVIEW_CHARS
+        || chapter_table_cells > MAX_PREVIEW_TABLE_CELLS
         || est_full_pages > MAX_PREVIEW_EST_PAGES;
     let (sliced_node_owned, was_truncated, slice_start_idx, approx_page_base, stable_total_est) =
         if exceeds_single_shot_budget {
@@ -353,18 +370,22 @@ pub fn preview_chapter_window(
             let mut acc_lines = 0.0f64;
             let mut acc_words = 0usize;
             let mut acc_chars = 0usize;
+            let mut acc_table_cells = 0usize;
             let mut clipped_block = false;
             for blk in &node.blocks[start_idx..] {
                 let blk_chars = block_text_bytes(blk);
+                let blk_table_cells = crate::structure::count_block_table_cells(blk);
                 if !kept_blocks.is_empty()
                     && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
                         || acc_words >= MAX_PREVIEW_WORDS
                         || acc_chars.saturating_add(blk_chars) > window_char_budget
+                        || acc_table_cells.saturating_add(blk_table_cells)
+                            > MAX_PREVIEW_TABLE_CELLS
                         || (kept_blocks.len() >= 12 && acc_lines >= window_line_budget))
                 {
                     break;
                 }
-                if blk_chars > window_char_budget {
+                if blk_chars > window_char_budget || blk_table_cells > MAX_PREVIEW_TABLE_CELLS {
                     let remaining = window_char_budget.saturating_sub(acc_chars).max(4_096);
                     kept_blocks.push(truncate_block_for_preview(blk, remaining));
                     clipped_block = true;
@@ -373,6 +394,7 @@ pub fn preview_chapter_window(
                 acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
                 acc_words = acc_words.saturating_add(blk.word_count());
                 acc_chars = acc_chars.saturating_add(blk_chars);
+                acc_table_cells = acc_table_cells.saturating_add(blk_table_cells);
                 kept_blocks.push(blk.clone());
             }
             let truncated = clipped_block || start_idx > 0 || kept_blocks.len() < node.blocks.len();
