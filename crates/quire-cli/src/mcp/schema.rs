@@ -9,10 +9,11 @@ use quire_core::command::{
 };
 
 use super::args::{
-    AppendManuscriptMcpArgs, BookshelfMcpArgs, CompileBookMcpArgs, ExportBookAssetsZipMcpArgs,
-    ExportManuscriptMcpArgs, ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs,
-    ImportSourceMcpArgs, ImposePdfMcpArgs, LocalAssetsMcpArgs, PreviewChapterMcpArgs,
-    ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
+    AppendManuscriptMcpArgs, BookshelfMcpArgs, CompileBookMcpArgs, CraftPresetMcpArgs,
+    ExportBookAssetsZipMcpArgs, ExportManuscriptMcpArgs, ExportTestPrintMcpArgs,
+    GenerateCalibrationSheetMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs, LocalAssetsMcpArgs,
+    PreviewChapterMcpArgs, ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs,
+    ReplaceManuscriptSourceMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
 
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
@@ -267,6 +268,10 @@ pub(super) fn tool_definitions() -> Value {
             "append_manuscript",
             "Append a literary manuscript file (.epub, .docx, .html/.xhtml, .md, or .txt) onto the active literary project without renumbering any pre-existing NodeId or layout binding, in one undoable step. Optionally target a physical volume via `target_volume_id` or create a new physical volume via `new_volume_title`. Unsupported on pre-typeset PDF projects.",
         ),
+        tool_def::<ReplaceManuscriptSourceMcpArgs>(
+            "replace_manuscript_source",
+            "Two-phase staged replacement of the open literary manuscript (.epub, .docx, .html/.xhtml, .md, or .txt) while preserving typography, imposition, custom assets, fonts, and binder inserts. Call `action: 'stage'` with the replacement file and migration options (`preserve_nudges`, `image_conflict_policy`, `chrome_asset_policy`) to inspect the exact dry-run plan, then commit with `action: 'apply'` passing ONLY `stage_id`, `expected_state_version`, and `source_digest` (or cancel with `action: 'discard'`). Over HTTP, pass `upload_id` or `base64_data`; host `path` is stdio-only. Unsupported on pre-typeset PDF projects.",
+        ),
         tool_def::<InspectStructureArgs>(
             "inspect_structure",
             "Inspect the active project's literary tree, capabilities, physical volume splits, layout-aware page & spine estimates, undo depth, loaded fonts, and boilerplate candidates.",
@@ -347,6 +352,10 @@ pub(super) fn tool_definitions() -> Value {
         tool_def::<ExportManuscriptMcpArgs>(
             "export_manuscript",
             "Export the active literary manuscript as a clean EPUB 3.3 (`epub`), styled Word/Affinity `.docx` (`docx`), clean Markdown (`.md` or `.zip` with `images/*`, `markdown`), or a self-contained Typst source bundle `.zip` (`typst_bundle`, always targeting one physical volume). Honors image caption overrides and omits hidden illustrations by default (`include_hidden_images: false`). Over HTTP (`quire serve`), omit `output_path` and use the returned `download_url`. Unsupported on pre-typeset PDF projects.",
+        ),
+        tool_def::<CraftPresetMcpArgs>(
+            "craft_preset",
+            "Export or apply a portable `.quire-preset.json` craft recipe (trim, margins, typography, TOC, content-verified custom ornaments/drop caps via SHA-256, imposition, and paper caliper) scrubbed of book-specific node IDs and excluding text/page direction unless opted in. Works on both literary and pre-typeset PDF projects (on PDF, apply updates imposition and paper caliper only). Over HTTP, `export` returns `preset_json` + `download_url` and `apply` accepts `preset_json` or `upload_id`; host `path`/`output_path` are stdio-only.",
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             "generate_calibration_sheet",

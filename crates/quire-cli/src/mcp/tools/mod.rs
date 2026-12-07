@@ -22,6 +22,7 @@ impl McpServer {
         match name {
             "import_source" => self.tool_import_source(args, http_ctx),
             "append_manuscript" => self.tool_append_manuscript(args, http_ctx),
+            "replace_manuscript_source" => self.tool_replace_manuscript_source(args, http_ctx),
             "inspect_structure" => self.tool_inspect_structure(args),
             "get_volume_settings" => self.tool_get_volume_settings(args),
             "organize_literary" => self.tool_organize_literary(args),
@@ -43,6 +44,7 @@ impl McpServer {
             "impose_pdf" => self.tool_impose_pdf(args, http_ctx),
             "export_test_print" => self.tool_export_test_print(args, http_ctx),
             "export_manuscript" => self.tool_export_manuscript(args, http_ctx),
+            "craft_preset" => self.tool_craft_preset(args, http_ctx),
             "generate_calibration_sheet" => self.tool_generate_calibration_sheet(args, http_ctx),
             "set_memory_profile" => self.tool_set_memory_profile(args),
             "set_compile_limit" => self.tool_set_compile_limit(args),

@@ -54,7 +54,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
         .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
         .expect("tools/list response");
     let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 30, "expected 30 unified MCP tools");
+    assert_eq!(tools.len(), 32, "expected 32 unified MCP tools");
 
     let files = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
@@ -119,6 +119,12 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             }
             "export_manuscript" => {
                 null_args.insert("format".into(), json!("epub"));
+            }
+            "craft_preset" => {
+                null_args.insert("action".into(), json!("export"));
+            }
+            "replace_manuscript_source" => {
+                null_args.insert("action".into(), json!("discard"));
             }
             _ => {}
         }
@@ -200,6 +206,8 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
         ("edit_text", "action"),
         ("bookshelf", "action"),
         ("local_assets", "action"),
+        ("craft_preset", "action"),
+        ("replace_manuscript_source", "action"),
     ] {
         let schema = by_name[tool_name];
         let required = schema["required"]

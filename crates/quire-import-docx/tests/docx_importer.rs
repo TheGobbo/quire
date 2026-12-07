@@ -2139,6 +2139,8 @@ fn wave4e_docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: None,
+        replaced_asset_ids: Default::default(),
+        replaced_asset_source_hashes: Default::default(),
     };
 
     let mut project = Project::from_work(work.clone());

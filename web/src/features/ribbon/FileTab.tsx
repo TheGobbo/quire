@@ -6,7 +6,9 @@ import {
   GraduationCap,
   Package,
   Palette,
+  Replace,
   Save,
+  SlidersHorizontal,
   Upload,
   X,
 } from '@/ui/icons';
@@ -116,6 +118,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
     textDraftCount,
     exportArchive,
     setExportManuscriptOpen,
+    setPresetDialogOpen,
+    setReplaceSourceOpen,
     setBookshelfOpen,
     setAssetsOpen,
     requestExportPdf,
@@ -128,6 +132,8 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
     textDraftCount: Object.keys(s.textDrafts).length,
     exportArchive: s.exportArchive,
     setExportManuscriptOpen: s.setExportManuscriptOpen,
+    setPresetDialogOpen: s.setPresetDialogOpen,
+    setReplaceSourceOpen: s.setReplaceSourceOpen,
     setBookshelfOpen: s.setBookshelfOpen,
     setAssetsOpen: s.setAssetsOpen,
     requestExportPdf: s.requestExportPdf,
@@ -199,6 +205,30 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           onClick={exportArchive}
         >
           {t('file.exportArchive')}
+        </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<Replace />}
+          title={
+            !canTypeset && hasProject
+              ? t('tip.replaceSourceDisabledPdf')
+              : t('tip.replaceSource')
+          }
+          disabled={!hasProject || !canTypeset}
+          testId="ribbon-replace-source"
+          onClick={() => setReplaceSourceOpen(true)}
+        >
+          {t('file.replaceSource')}
+        </QButton>
+        <QButton
+          variant="ribbon"
+          icon={<SlidersHorizontal />}
+          title={t('tip.stylePresets')}
+          disabled={!hasProject}
+          testId="ribbon-style-presets"
+          onClick={() => setPresetDialogOpen(true)}
+        >
+          {t('file.stylePresets')}
         </QButton>
         <QButton
           variant="ribbon"

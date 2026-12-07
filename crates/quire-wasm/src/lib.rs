@@ -6,7 +6,7 @@ use quire_core::edit::{
     ChangeOccurrence, ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat,
 };
 use quire_core::error::{SessionError, format_error_chain};
-use quire_core::export::ExportManuscriptArgs;
+use quire_core::export::{ApplyPresetArgs, ExportManuscriptArgs, ExportPresetArgs};
 use quire_core::images::{
     AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
 };
@@ -15,7 +15,10 @@ use quire_core::importer::{
 };
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
-use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch};
+use quire_core::session::{
+    ApplyReplaceManuscriptArgs, ImpositionPatch, QuireSession, ReplaceManuscriptStageOptions,
+    TypographyPatch,
+};
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{
     MemoryProfile, PreviewFormat, extract_fonts_from_zip as core_extract_fonts_from_zip,
@@ -1055,6 +1058,80 @@ impl WasmQuireSession {
         let report_json =
             serde_json::to_string(&res.report()).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(create_manuscript_export_result(&report_json, &res.bytes))
+    }
+
+    /// Exports a portable `.quire-preset.json` craft recipe (`Wave 4F`).
+    pub fn export_preset(&mut self, options_json: &str) -> Result<String, JsValue> {
+        let args: ExportPresetArgs = parse_json_with_path(options_json)?;
+        let res = self.inner.export_preset(&args).map_err(session_err)?;
+        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Validates and applies a portable `.quire-preset.json` onto one or all volumes (`Wave 4F`).
+    pub fn apply_preset(
+        &mut self,
+        preset_json: &str,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(deny_unknown_fields)]
+        struct ApplyPresetOptions {
+            #[serde(default)]
+            volume_id: Option<u32>,
+            #[serde(default)]
+            apply_direction: bool,
+        }
+        // Enforce size cap BEFORE parsing options, copying buffers, or clearing `last_imposed` (`W4F-14`).
+        if preset_json.len() > quire_core::export::MAX_PRESET_JSON_BYTES {
+            return Err(session_err(SessionError::InvalidInput(format!(
+                "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
+                quire_core::export::MAX_PRESET_JSON_BYTES / 1024,
+                preset_json.len()
+            ))));
+        }
+        let opts: ApplyPresetOptions = parse_json_with_path(options_json)?;
+        let res = self
+            .inner
+            .apply_preset(&ApplyPresetArgs {
+                preset_json: preset_json.to_string(),
+                volume_id: opts.volume_id,
+                apply_direction: opts.apply_direction,
+            })
+            .map_err(session_err)?;
+        self.last_imposed = None;
+        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Stages a literary manuscript replacement and returns the exact dry-run report (`Wave 4F`).
+    pub fn stage_replace_manuscript(
+        &mut self,
+        filename: &str,
+        bytes: Vec<u8>,
+        options_json: &str,
+    ) -> Result<String, JsValue> {
+        let options: ReplaceManuscriptStageOptions = parse_json_with_path(options_json)?;
+        let registry = full_importer_registry();
+        let report = self
+            .inner
+            .stage_replace_manuscript(&registry, Some(filename), bytes, options)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Commits the staged manuscript replacement atomically (`Wave 4F`).
+    pub fn apply_replace_manuscript(&mut self, args_json: &str) -> Result<String, JsValue> {
+        let args: ApplyReplaceManuscriptArgs = parse_json_with_path(args_json)?;
+        let report = self
+            .inner
+            .apply_replace_manuscript(args)
+            .map_err(session_err)?;
+        self.last_imposed = None;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Discards any currently staged manuscript replacement and frees its memory (`Wave 4F`).
+    pub fn discard_replace_manuscript(&mut self) -> bool {
+        self.inner.discard_replace_manuscript()
     }
 
     pub fn load_project_archive(&mut self, archive_bytes: &[u8]) -> Result<String, JsValue> {

@@ -15,6 +15,8 @@ import { ExportManuscriptDialog } from '@/features/exportManuscript';
 import { IllustrationsDialog } from '@/features/illustrations';
 import { CombineImportDialog } from '@/features/importCombine';
 import { CraftInspectorDock } from '@/features/inspector';
+import { PresetDialog } from '@/features/presets';
+import { ReplaceSourceDialog } from '@/features/replaceSource';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
 import { CommandPalette } from '@/features/panels/CommandPalette';
@@ -465,6 +467,8 @@ function StudioOverlays() {
     pageDesignOpen,
     bookshelfOpen,
     exportManuscriptOpen,
+    presetDialogOpen,
+    replaceSourceOpen,
     assetsOpen,
     settingsOpen,
     splitDialogOpen,
@@ -484,6 +488,8 @@ function StudioOverlays() {
     pageDesignOpen: s.pageDesignTarget !== null,
     bookshelfOpen: s.bookshelfOpen,
     exportManuscriptOpen: s.exportManuscriptOpen,
+    presetDialogOpen: s.presetDialogOpen,
+    replaceSourceOpen: s.replaceSourceOpen,
     assetsOpen: s.assetsOpen,
     settingsOpen: s.settingsOpen,
     splitDialogOpen: s.splitEditorRequest !== null,
@@ -519,6 +525,8 @@ function StudioOverlays() {
       {pageDesignOpen && <BookPagesDialog />}
       {bookshelfOpen && <BookshelfDialog />}
       {exportManuscriptOpen && <ExportManuscriptDialog />}
+      {presetDialogOpen && <PresetDialog />}
+      {replaceSourceOpen && <ReplaceSourceDialog />}
       {assetsOpen && <AssetsDialog />}
       {settingsOpen && <SettingsDialog />}
       {splitDialogOpen && <SplitBooksDialog />}

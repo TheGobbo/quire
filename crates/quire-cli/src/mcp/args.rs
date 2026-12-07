@@ -5,7 +5,9 @@ use quire_core::command::{default_one_usize, default_preview_max_pages, default_
 use quire_core::export::{ExportManuscriptFormat, ExportScope};
 use quire_core::importer::CombineMode;
 use quire_core::model::{AssetId, NodeId};
-use quire_core::session::{ImpositionPatch, TypographyPatch};
+use quire_core::session::{
+    ChromeAssetPolicy, ImpositionPatch, ReplaceImageConflictPolicy, TypographyPatch,
+};
 use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -421,4 +423,91 @@ pub(super) struct LocalAssetsMcpArgs {
     pub(super) base64_data: Option<String>,
     #[serde(default)]
     pub(super) filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CraftPresetAction {
+    Export,
+    Apply,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CraftPresetMcpArgs {
+    /// Action to perform: `export` a reusable `.quire-preset.json` or `apply` one to this project.
+    pub(super) action: CraftPresetAction,
+    /// Optional 1-based physical volume ID (on `export`, defaults to volume 1; on `apply`, omitted applies to all volumes in one undo step).
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub(super) volume_id: Option<u32>,
+    /// Export only: display name stored inside the preset JSON.
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    /// Export only: optional short description stored inside the preset JSON.
+    #[serde(default)]
+    pub(super) description: Option<String>,
+    /// Export only: opt-in to include `text_direction` and `page_direction` (default: `false`).
+    #[serde(default)]
+    pub(super) include_direction: Option<bool>,
+    /// Apply only: opt-in to apply `preset.direction` when present (default: `false`).
+    #[serde(default)]
+    pub(super) apply_direction: Option<bool>,
+    /// Apply only: inline `.quire-preset.json` content (<= 256 KiB; mutually exclusive with `path`/`upload_id`).
+    #[serde(default)]
+    pub(super) preset_json: Option<String>,
+    /// Apply only: local preset file path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    /// Apply only: HTTP upload token (`POST /api/upload`) containing a `.quire-preset.json` file.
+    #[serde(default)]
+    pub(super) upload_id: Option<String>,
+    /// Export only: optional local `.quire-preset.json` output path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReplaceManuscriptAction {
+    Stage,
+    Apply,
+    Discard,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplaceManuscriptSourceMcpArgs {
+    /// Lifecycle step: `stage` (dry-run and stage), `apply` (commit exact staged plan), or `discard` (free staged memory).
+    pub(super) action: ReplaceManuscriptAction,
+    /// Stage only: keep per-chapter leading/tracking nudges on matched chapters (default: `false`).
+    #[serde(default)]
+    pub(super) preserve_nudges: Option<bool>,
+    /// Stage only: conflict policy for illustrations previously replaced in Quire (`preserve_quire_replaced` or `overwrite_with_incoming`).
+    #[serde(default)]
+    pub(super) image_conflict_policy: Option<ReplaceImageConflictPolicy>,
+    /// Stage only: policy for layout chrome slots pointing to unmatched old book assets (`promote_to_custom` or `clear_unmatched`).
+    #[serde(default)]
+    pub(super) chrome_asset_policy: Option<ChromeAssetPolicy>,
+    /// Stage only: local manuscript path (stdio mode only; disabled over HTTP).
+    #[serde(default)]
+    pub(super) path: Option<String>,
+    /// Stage only: HTTP upload token (`POST /api/upload`).
+    #[serde(default)]
+    pub(super) upload_id: Option<String>,
+    /// Stage only: base64-encoded replacement manuscript bytes.
+    #[serde(default)]
+    pub(super) base64_data: Option<String>,
+    /// Stage only: filename hint (e.g. `'manuscript-v2.docx'` or `'draft.md'`).
+    #[serde(default)]
+    pub(super) filename: Option<String>,
+    /// Apply only: staged identifier returned by `action: "stage"`.
+    #[serde(default)]
+    pub(super) stage_id: Option<String>,
+    /// Apply only: project `state_version` returned by `action: "stage"` (`stale_preview` on mismatch).
+    #[serde(default)]
+    pub(super) expected_state_version: Option<u64>,
+    /// Apply only: SHA-256 `source_digest` returned by `action: "stage"`.
+    #[serde(default)]
+    pub(super) source_digest: Option<String>,
 }

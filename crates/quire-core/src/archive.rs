@@ -127,6 +127,8 @@ pub(crate) fn export_project_archive_with_stores(
                 import_warnings: pdf.import_warnings.clone(),
                 structured_import_warnings: Vec::new(),
                 next_node_id: None,
+                replaced_asset_ids: std::collections::BTreeSet::new(),
+                replaced_asset_source_hashes: std::collections::BTreeMap::new(),
             };
             (
                 &pdf_compat_work,

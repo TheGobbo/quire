@@ -7,12 +7,14 @@ use quire_core::error::SessionError;
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
 };
+use quire_core::session::{ApplyReplaceManuscriptArgs, ReplaceManuscriptStageOptions};
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
 
 use crate::mcp::args::{
     AppendManuscriptMcpArgs, BookshelfAction, BookshelfMcpArgs, ImportSourceMcpArgs,
-    ProjectArchiveAction, ProjectArchiveMcpArgs,
+    ProjectArchiveAction, ProjectArchiveMcpArgs, ReplaceManuscriptAction,
+    ReplaceManuscriptSourceMcpArgs,
 };
 use crate::mcp::io::{ensure_parent_dir, resolve_input_bytes, resolve_input_bytes_opt};
 use crate::mcp::validate::parse_args;
@@ -201,6 +203,110 @@ impl McpServer {
             },
         )?;
         to_json(report)
+    }
+
+    pub(super) fn tool_replace_manuscript_source(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ReplaceManuscriptSourceMcpArgs = parse_args(args)?;
+        match parsed.action {
+            ReplaceManuscriptAction::Stage => {
+                reject_some(
+                    "action 'stage'",
+                    &[
+                        ("stage_id", parsed.stage_id.is_some()),
+                        (
+                            "expected_state_version",
+                            parsed.expected_state_version.is_some(),
+                        ),
+                        ("source_digest", parsed.source_digest.is_some()),
+                    ],
+                )?;
+                let (filename_opt, bytes) = resolve_input_bytes_opt(
+                    parsed.path.as_deref(),
+                    parsed.upload_id.as_deref(),
+                    parsed.base64_data.as_deref(),
+                    parsed.filename.as_deref(),
+                    http_ctx,
+                    None,
+                )?;
+                let registry = full_importer_registry();
+                let report = self.session.stage_replace_manuscript(
+                    &registry,
+                    filename_opt.as_deref(),
+                    bytes,
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: parsed.preserve_nudges.unwrap_or(false),
+                        image_conflict_policy: parsed.image_conflict_policy.unwrap_or_default(),
+                        chrome_asset_policy: parsed.chrome_asset_policy.unwrap_or_default(),
+                    },
+                )?;
+                to_json(report)
+            }
+            ReplaceManuscriptAction::Apply => {
+                reject_some(
+                    "action 'apply'",
+                    &[
+                        ("preserve_nudges", parsed.preserve_nudges.is_some()),
+                        (
+                            "image_conflict_policy",
+                            parsed.image_conflict_policy.is_some(),
+                        ),
+                        ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
+                        ("path", parsed.path.is_some()),
+                        ("upload_id", parsed.upload_id.is_some()),
+                        ("base64_data", parsed.base64_data.is_some()),
+                        ("filename", parsed.filename.is_some()),
+                    ],
+                )?;
+                let stage_id = parsed.stage_id.ok_or_else(|| {
+                    McpToolError::invalid_input("missing required string field 'stage_id'")
+                })?;
+                let expected_state_version = parsed.expected_state_version.ok_or_else(|| {
+                    McpToolError::invalid_input(
+                        "missing required integer field 'expected_state_version'",
+                    )
+                })?;
+                let source_digest = parsed.source_digest.ok_or_else(|| {
+                    McpToolError::invalid_input("missing required string field 'source_digest'")
+                })?;
+                let report = self
+                    .session
+                    .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                        stage_id,
+                        expected_state_version,
+                        source_digest,
+                    })?;
+                to_json(report)
+            }
+            ReplaceManuscriptAction::Discard => {
+                reject_some(
+                    "action 'discard'",
+                    &[
+                        ("preserve_nudges", parsed.preserve_nudges.is_some()),
+                        (
+                            "image_conflict_policy",
+                            parsed.image_conflict_policy.is_some(),
+                        ),
+                        ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
+                        ("path", parsed.path.is_some()),
+                        ("upload_id", parsed.upload_id.is_some()),
+                        ("base64_data", parsed.base64_data.is_some()),
+                        ("filename", parsed.filename.is_some()),
+                        ("stage_id", parsed.stage_id.is_some()),
+                        (
+                            "expected_state_version",
+                            parsed.expected_state_version.is_some(),
+                        ),
+                        ("source_digest", parsed.source_digest.is_some()),
+                    ],
+                )?;
+                let discarded = self.session.discard_replace_manuscript();
+                Ok(json!({ "discarded": discarded }))
+            }
+        }
     }
 
     pub(super) fn tool_project_archive(

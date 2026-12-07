@@ -623,6 +623,8 @@ pub fn merge_works_fallible(
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: Some(next_id),
+        replaced_asset_ids: std::collections::BTreeSet::new(),
+        replaced_asset_source_hashes: std::collections::BTreeMap::new(),
     };
     work.attach_import_warnings(combined_warnings);
     Ok(work)

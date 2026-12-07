@@ -793,6 +793,29 @@ async function handleCall(
       };
       return { value: result, transfer: [result.bytes.buffer] };
     }
+    case 'exportPreset': {
+      const [options] = args as [Record<string, unknown>];
+      return { value: JSON.parse(s.export_preset(JSON.stringify(options ?? {}))) };
+    }
+    case 'applyPreset': {
+      const [presetJson, options] = args as [string, Record<string, unknown>];
+      return { value: JSON.parse(s.apply_preset(presetJson, JSON.stringify(options ?? {}))) };
+    }
+    case 'stageReplaceManuscript': {
+      const [filename, bytes, options] = args as [string, Uint8Array, Record<string, unknown>];
+      return {
+        value: JSON.parse(
+          s.stage_replace_manuscript(filename, bytes, JSON.stringify(options ?? {})),
+        ),
+      };
+    }
+    case 'applyReplaceManuscript': {
+      const [applyArgs] = args as [Record<string, unknown>];
+      return { value: JSON.parse(s.apply_replace_manuscript(JSON.stringify(applyArgs))) };
+    }
+    case 'discardReplaceManuscript': {
+      return { value: s.discard_replace_manuscript() };
+    }
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];
       const report = JSON.parse(s.load_project_archive(bytes));

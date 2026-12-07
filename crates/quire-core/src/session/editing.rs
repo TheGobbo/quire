@@ -56,6 +56,15 @@ impl QuireSession {
         tree_limit: usize,
     ) -> Result<StructureReport, SessionError> {
         let project = self.project()?;
+        Ok(self.inspect_structure_for_project(project, tree_offset, tree_limit))
+    }
+
+    pub(super) fn inspect_structure_for_project(
+        &self,
+        project: &crate::model::Project,
+        tree_offset: usize,
+        tree_limit: usize,
+    ) -> StructureReport {
         let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
         let any_vol_is_ltr_cjk = project.volumes.iter().any(|v| {
             v.layout.page_direction == PageDirection::Ltr
@@ -69,7 +78,7 @@ impl QuireSession {
                     .iter()
                     .map(|w| w.message.clone())
                     .collect();
-                Ok(StructureReport {
+                StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Pdf,
                     source_format: None,
@@ -99,7 +108,7 @@ impl QuireSession {
                     tree: Vec::new(),
                     state_version: self.state_version,
                     bounds: ContractBounds::current(),
-                })
+                }
             }
             ProjectSource::Literary(work) => {
                 let total_top = work.tree.len();
@@ -176,7 +185,7 @@ impl QuireSession {
                     .map(|w| w.message.clone())
                     .collect();
 
-                Ok(StructureReport {
+                StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Epub,
                     source_format: work.source_format,
@@ -206,7 +215,7 @@ impl QuireSession {
                     tree: slice.iter().map(summarize_node).collect(),
                     state_version: self.state_version,
                     bounds: ContractBounds::current(),
-                })
+                }
             }
         }
     }
@@ -602,6 +611,7 @@ impl QuireSession {
                     image_overrides: before_images,
                     work_meta: None,
                     asset_delta: super::AssetDeltaSnapshot::default(),
+                    replaced_asset_ids_delta: Vec::new(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -939,6 +949,7 @@ impl QuireSession {
                     image_overrides: before_images,
                     work_meta: None,
                     asset_delta: super::AssetDeltaSnapshot::default(),
+                    replaced_asset_ids_delta: Vec::new(),
                 });
                 self.invalidate_compiled_all();
             }
@@ -1456,19 +1467,27 @@ impl QuireSession {
                     .get_mut(asset_id)
                     .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
                 if slot.mime != canonical_mime || slot.bytes != bytes {
-                    Some(std::mem::replace(
+                    let prev = std::mem::replace(
                         slot,
                         Asset::with_intrinsic_dims(
                             canonical_mime.to_string(),
                             bytes,
                             Ok(decoded_dims),
                         ),
-                    ))
+                    );
+                    let was_replaced = work.replaced_asset_ids.contains(asset_id);
+                    let prev_source_hash = work.replaced_asset_source_hashes.get(asset_id).cloned();
+                    work.replaced_asset_ids.insert(asset_id.clone());
+                    if !was_replaced && prev_source_hash.is_none() {
+                        work.replaced_asset_source_hashes
+                            .insert(asset_id.clone(), crate::sha256::sha256_hex(&prev.bytes));
+                    }
+                    Some((prev, was_replaced, prev_source_hash))
                 } else {
                     None
                 }
             };
-            if let Some(prev) = prev_asset {
+            if let Some((prev, was_replaced, prev_source_hash)) = prev_asset {
                 snap = Some(super::ProjectSnapshot {
                     action: "replace_book_asset".into(),
                     tree: super::TreeSnapshot::Unchanged,
@@ -1479,6 +1498,11 @@ impl QuireSession {
                         asset_id.clone(),
                         prev,
                     )]),
+                    replaced_asset_ids_delta: vec![super::ReplacedAssetMetaDelta {
+                        asset_id: asset_id.clone(),
+                        was_replaced,
+                        prev_source_hash,
+                    }],
                 });
                 self.invalidate_compiled_all();
                 changed = true;
@@ -2109,6 +2133,8 @@ impl QuireSession {
 
             let mut replaced_prevs: Vec<(AssetId, Asset)> = Vec::with_capacity(selected_set.len());
             let mut replaced_ids: Vec<AssetId> = Vec::with_capacity(selected_set.len());
+            let mut replaced_flag_delta: Vec<super::ReplacedAssetMetaDelta> =
+                Vec::with_capacity(selected_set.len());
             {
                 let project = self.project_mut()?;
                 let volumes_snap = project.volumes.clone();
@@ -2125,6 +2151,23 @@ impl QuireSession {
                             slot,
                             Asset::with_intrinsic_dims(rep.canonical_mime, rep.bytes, Ok(rep.dims)),
                         );
+                        let was_replaced = work.replaced_asset_ids.contains(&rep.asset_id);
+                        let prev_source_hash = work
+                            .replaced_asset_source_hashes
+                            .get(&rep.asset_id)
+                            .cloned();
+                        work.replaced_asset_ids.insert(rep.asset_id.clone());
+                        if !was_replaced && prev_source_hash.is_none() {
+                            work.replaced_asset_source_hashes.insert(
+                                rep.asset_id.clone(),
+                                crate::sha256::sha256_hex(&prev.bytes),
+                            );
+                        }
+                        replaced_flag_delta.push(super::ReplacedAssetMetaDelta {
+                            asset_id: rep.asset_id.clone(),
+                            was_replaced,
+                            prev_source_hash,
+                        });
                         replaced_ids.push(rep.asset_id.clone());
                         replaced_prevs.push((rep.asset_id, prev));
                     }
@@ -2139,6 +2182,7 @@ impl QuireSession {
                         asset_delta: super::AssetDeltaSnapshot::from_replaced_book_assets(
                             replaced_prevs,
                         ),
+                        replaced_asset_ids_delta: replaced_flag_delta,
                     });
                     changed = true;
                 }
@@ -2228,6 +2272,7 @@ impl QuireSession {
                     image_overrides: project.image_overrides.clone(),
                     work_meta: None,
                     asset_delta: super::AssetDeltaSnapshot::default(),
+                    replaced_asset_ids_delta: Vec::new(),
                 });
                 project.image_overrides.insert(asset_id, merged.clone());
                 self.invalidate_compiled_all();

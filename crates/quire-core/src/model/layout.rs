@@ -1134,6 +1134,20 @@ impl LayoutSpec {
         work_assets: Option<&AssetStore>,
         custom_assets: Option<&AssetStore>,
     ) -> Result<(), String> {
+        let check_assets = work_assets.is_some() || custom_assets.is_some();
+        self.validate_with_asset_lookup(check_assets, |aid| {
+            work_assets.is_some_and(|s| s.get(aid).is_some())
+                || custom_assets.is_some_and(|s| s.get(aid).is_some())
+        })
+    }
+
+    /// Validates all layout invariants using a caller-supplied asset-existence predicate (zero
+    /// asset-byte cloning for staged dry-run validation).
+    pub(crate) fn validate_with_asset_lookup(
+        &self,
+        check_assets: bool,
+        asset_exists: impl Fn(&AssetId) -> bool,
+    ) -> Result<(), String> {
         if !self.trim_width_mm.is_finite() || !(50.0..=500.0).contains(&self.trim_width_mm) {
             return Err(format!(
                 "trim_width_mm must be between 50 and 500 mm (got {})",
@@ -1254,9 +1268,8 @@ impl LayoutSpec {
                 return Err(format!("duplicate added_pages id '{}'", page.id));
             }
             if let Some(ref aid) = page.asset_id
-                && (work_assets.is_some() || custom_assets.is_some())
-                && !(work_assets.is_some_and(|s| s.get(aid).is_some())
-                    || custom_assets.is_some_and(|s| s.get(aid).is_some()))
+                && check_assets
+                && !asset_exists(aid)
             {
                 return Err(format!(
                     "added_pages[{idx}].asset_id '{}' not found in project",
@@ -1264,12 +1277,8 @@ impl LayoutSpec {
                 ));
             }
         }
-        let asset_exists = |aid: &AssetId| -> bool {
-            work_assets.is_some_and(|s| s.get(aid).is_some())
-                || custom_assets.is_some_and(|s| s.get(aid).is_some())
-        };
         if let Some(ref aid) = self.chapter_heading_ornament_asset
-            && (work_assets.is_some() || custom_assets.is_some())
+            && check_assets
             && !asset_exists(aid)
         {
             return Err(format!(
@@ -1278,7 +1287,7 @@ impl LayoutSpec {
             ));
         }
         if let Some(ref aid) = self.scene_break_asset
-            && (work_assets.is_some() || custom_assets.is_some())
+            && check_assets
             && !asset_exists(aid)
         {
             return Err(format!(
@@ -1287,18 +1296,18 @@ impl LayoutSpec {
             ));
         }
         if let Some(ref aid) = self.title_page_asset
-            && (work_assets.is_some() || custom_assets.is_some())
+            && check_assets
             && !asset_exists(aid)
         {
             return Err(format!("title_page_asset '{}' not found in project", aid.0));
         }
         if let Some(ref aid) = self.end_page_asset
-            && (work_assets.is_some() || custom_assets.is_some())
+            && check_assets
             && !asset_exists(aid)
         {
             return Err(format!("end_page_asset '{}' not found in project", aid.0));
         }
-        if work_assets.is_some() || custom_assets.is_some() {
+        if check_assets {
             for (nid, aid) in &self.divider_page_assets {
                 if !asset_exists(aid) {
                     return Err(format!(
@@ -1355,7 +1364,7 @@ impl LayoutSpec {
                         format_f64_compact(*gap_mm)
                     ));
                 }
-                if work_assets.is_some() || custom_assets.is_some() {
+                if check_assets {
                     for (ch, aid) in assets_by_letter {
                         if !asset_exists(aid) {
                             return Err(format!(
@@ -1389,7 +1398,7 @@ impl LayoutSpec {
                 ));
             }
             if let Some(ref aid) = ov.drop_cap_asset
-                && (work_assets.is_some() || custom_assets.is_some())
+                && check_assets
                 && !asset_exists(aid)
             {
                 return Err(format!(

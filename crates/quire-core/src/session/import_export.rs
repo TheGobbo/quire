@@ -16,8 +16,12 @@ use crate::export::typst_bundle::{
     TypstBundleFonts, pack_typst_bundle, prepare_typst_volume, resolve_typst_volume,
 };
 use crate::export::{
-    ExportManuscriptArgs, ExportManuscriptFormat, ManuscriptExportResult, docx::export_docx,
-    epub::export_epub, markdown::export_markdown,
+    ApplyPresetArgs, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
+    ManuscriptExportResult, PresetApplied, PresetExported,
+    docx::export_docx,
+    epub::export_epub,
+    markdown::export_markdown,
+    preset::{build_craft_preset, prepare_preset_application},
 };
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
@@ -1626,6 +1630,82 @@ impl QuireSession {
             format!(
                 "vol={volume_id} node={node_id:?} page={page_1based} imposed_sheet={imposed_sheet} bytes={}",
                 b.len()
+            )
+        })
+    }
+
+    /// Exports a portable `.quire-preset.json` craft recipe from the selected volume (works on
+    /// both literary and pre-typeset PDF projects; scrubs book-specific fields and excludes
+    /// direction unless `args.include_direction` is `true`).
+    pub fn export_preset(
+        &mut self,
+        args: &ExportPresetArgs,
+    ) -> Result<PresetExported, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let project = self.project()?;
+            build_craft_preset(project, args)
+        })();
+        self.record_result("export_preset", &sw, res, |r| {
+            format!("bytes={} warnings={}", r.byte_length, r.warnings.len())
+        })
+    }
+
+    /// Validates and applies a portable `.quire-preset.json` onto one or all physical volumes in
+    /// one undoable step. On pre-typeset PDF projects, updates imposition and paper caliper only.
+    pub fn apply_preset(&mut self, args: &ApplyPresetArgs) -> Result<PresetApplied, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let prepared = {
+                let project = self.project()?;
+                let fonts = &self.fonts;
+                prepare_preset_application(project, args, |fam| fonts.has_family(fam))?
+            };
+
+            let image_overrides_snap = self.project()?.image_overrides.clone();
+            let old_volumes = {
+                let project = self.project_mut()?;
+                let prev = std::mem::replace(&mut project.volumes, prepared.next_volumes);
+                if let Err(err) = project.validate() {
+                    project.volumes = prev;
+                    return Err(SessionError::InvalidInput(err));
+                }
+                prev
+            };
+
+            let snap = super::ProjectSnapshot {
+                action: "apply_preset".into(),
+                tree: super::TreeSnapshot::Unchanged,
+                volumes: old_volumes,
+                image_overrides: image_overrides_snap,
+                work_meta: None,
+                asset_delta: super::AssetDeltaSnapshot::default(),
+                replaced_asset_ids_delta: Vec::new(),
+            };
+            self.invalidate_compiled_all();
+            let _ = self.push_snapshot(snap);
+
+            let warnings: Vec<String> = prepared
+                .structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
+            Ok(PresetApplied {
+                preset_name: prepared.preset_name,
+                volumes_updated: prepared.volumes_updated,
+                direction_applied: prepared.direction_applied,
+                pdf_imposition_only: prepared.pdf_imposition_only,
+                state_version: self.state_version,
+                warnings,
+                structured_warnings: prepared.structured_warnings,
+            })
+        })();
+        self.record_result("apply_preset", &sw, res, |r| {
+            format!(
+                "vols={} pdf_only={} warnings={}",
+                r.volumes_updated.len(),
+                r.pdf_imposition_only,
+                r.warnings.len()
             )
         })
     }

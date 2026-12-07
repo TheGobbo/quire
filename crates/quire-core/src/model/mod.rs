@@ -479,7 +479,148 @@ impl Project {
         fams
     }
 
+    /// Validates every literary [`Project::validate`] invariant against a candidate staged plan
+    /// without cloning any `work.assets` or `custom_assets` byte buffers (`Wave 4F`).
+    pub(crate) fn validate_literary_plan(
+        version: &str,
+        work: &Work,
+        volumes: &[PhysicalBook],
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        asset_exists: impl Fn(&AssetId) -> bool,
+    ) -> Result<(), String> {
+        if !is_supported_archive_version(version) {
+            return Err(format!(
+                "unsupported or invalid project archive version '{version}' (expected CalVer YYYY.MM.DD)"
+            ));
+        }
+        if volumes.is_empty() {
+            return Err("project must contain at least one physical volume".into());
+        }
+        work.validate()?;
+        let node_map = work.node_map();
+
+        for (aid, spec) in image_overrides {
+            if !asset_exists(aid) {
+                return Err(format!(
+                    "image_overrides references unknown asset '{}'",
+                    aid.0
+                ));
+            }
+            spec.validate()?;
+        }
+
+        let mut seen_vol_ids = HashSet::with_capacity(volumes.len());
+        let mut seen_across_books = HashSet::new();
+        for vol in volumes {
+            if !seen_vol_ids.insert(vol.id) {
+                return Err(format!("duplicate physical volume id {}", vol.id));
+            }
+            if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+                return Err(format!(
+                    "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                    vol.id,
+                    format_f64_compact(vol.paper_caliper_mm)
+                ));
+            }
+            vol.toc.validate()?;
+            vol.layout.validate_with_asset_lookup(true, &asset_exists)?;
+            vol.imposition.validate()?;
+            for &nid in vol.layout.chapter_overrides.keys() {
+                if !node_map.contains_key(&nid) {
+                    return Err(format!(
+                        "volume {} chapter_overrides references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+            }
+            for &nid in vol.layout.divider_page_assets.keys() {
+                if !node_map.contains_key(&nid) {
+                    return Err(format!(
+                        "volume {} divider_page_assets references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+            }
+            for &nid in vol.layout.divider_page_framings.keys() {
+                if !node_map.contains_key(&nid) {
+                    return Err(format!(
+                        "volume {} divider_page_framings references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+            }
+            for page in &vol.layout.added_pages {
+                if let AddedPagePosition::AfterDivider { node_id } = page.position {
+                    let Some(&node) = node_map.get(&node_id) else {
+                        return Err(format!(
+                            "volume {} added_pages '{}' references unknown divider node_id {}",
+                            vol.id, page.id, node_id.0
+                        ));
+                    };
+                    if node.children.is_empty() {
+                        return Err(format!(
+                            "volume {} added_pages '{}' references non-container node_id {}",
+                            vol.id, page.id, node_id.0
+                        ));
+                    }
+                }
+            }
+            for (&nid, indices) in &vol.layout.keep_with_next_blocks {
+                let Some(&node) = node_map.get(&nid) else {
+                    return Err(format!(
+                        "volume {} keep_with_next_blocks references unknown node_id {}",
+                        vol.id, nid.0
+                    ));
+                };
+                for &idx in indices {
+                    if idx >= node.blocks.len() {
+                        return Err(format!(
+                            "volume {} keep_with_next_blocks node {} block index {} out of bounds (len {})",
+                            vol.id,
+                            nid.0,
+                            idx,
+                            node.blocks.len()
+                        ));
+                    }
+                }
+            }
+            if vol.node_ids.is_empty() {
+                return Err(format!("volume {} has empty node_ids", vol.id));
+            }
+            let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)?;
+            if expanded.is_empty() {
+                return Err(format!("volume {} resolved to zero content nodes", vol.id));
+            }
+            let mut seen_in_vol = HashSet::with_capacity(expanded.len());
+            for nid in expanded {
+                if !seen_in_vol.insert(nid) {
+                    return Err(format!(
+                        "volume {} contains duplicate node_id {}",
+                        vol.id, nid.0
+                    ));
+                }
+                if !seen_across_books.insert(nid) {
+                    return Err(format!(
+                        "node_id {} appears in more than one physical volume (overlapping splits)",
+                        nid.0
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if let ProjectSource::Literary(work) = &self.source {
+            return Self::validate_literary_plan(
+                &self.version,
+                work,
+                &self.volumes,
+                &self.image_overrides,
+                |aid| work.assets.get(aid).is_some() || self.custom_assets.get(aid).is_some(),
+            );
+        }
+
         if !is_supported_archive_version(&self.version) {
             return Err(format!(
                 "unsupported or invalid project archive version '{}' (expected CalVer YYYY.MM.DD)",
@@ -490,49 +631,41 @@ impl Project {
             return Err("project must contain at least one physical volume".into());
         }
 
-        let work_assets = self.work().map(|w| &w.assets);
-        let work_node_map: Option<HashMap<NodeId, &LiteraryNode>> = match &self.source {
-            ProjectSource::PreTypesetPdf(pdf) => {
-                if self.volumes.len() != 1 {
-                    return Err(format!(
-                        "PDF project must contain exactly one physical volume (got {})",
-                        self.volumes.len()
-                    ));
-                }
-                let info = &pdf.info;
-                if info.page_count == 0 || info.page_count > MAX_PAGE_RANGE_PAGES {
-                    return Err(format!(
-                        "PDF project page_count must be between 1 and {MAX_PAGE_RANGE_PAGES} (got {})",
-                        info.page_count
-                    ));
-                }
-                if !info.page_width_mm.is_finite()
-                    || info.page_width_mm <= 0.0
-                    || !info.page_height_mm.is_finite()
-                    || info.page_height_mm <= 0.0
-                    || info
-                        .max_page_width_mm
-                        .is_some_and(|v| !v.is_finite() || v <= 0.0)
-                    || info
-                        .max_page_height_mm
-                        .is_some_and(|v| !v.is_finite() || v <= 0.0)
-                {
-                    return Err("PDF project page dimensions must be finite and positive".into());
-                }
-                if pdf.bytes.is_empty() {
-                    return Err("PDF project is missing source PDF bytes".into());
-                }
-                None
-            }
-            ProjectSource::Literary(work) => {
-                work.validate()?;
-                Some(work.node_map())
-            }
+        let ProjectSource::PreTypesetPdf(pdf) = &self.source else {
+            unreachable!("literary handled above");
         };
+        if self.volumes.len() != 1 {
+            return Err(format!(
+                "PDF project must contain exactly one physical volume (got {})",
+                self.volumes.len()
+            ));
+        }
+        let info = &pdf.info;
+        if info.page_count == 0 || info.page_count > MAX_PAGE_RANGE_PAGES {
+            return Err(format!(
+                "PDF project page_count must be between 1 and {MAX_PAGE_RANGE_PAGES} (got {})",
+                info.page_count
+            ));
+        }
+        if !info.page_width_mm.is_finite()
+            || info.page_width_mm <= 0.0
+            || !info.page_height_mm.is_finite()
+            || info.page_height_mm <= 0.0
+            || info
+                .max_page_width_mm
+                .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            || info
+                .max_page_height_mm
+                .is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
+            return Err("PDF project page dimensions must be finite and positive".into());
+        }
+        if pdf.bytes.is_empty() {
+            return Err("PDF project is missing source PDF bytes".into());
+        }
 
         for (aid, spec) in &self.image_overrides {
-            let in_work = work_assets.is_some_and(|a| a.get(aid).is_some());
-            if !in_work && self.custom_assets.get(aid).is_none() {
+            if self.custom_assets.get(aid).is_none() {
                 return Err(format!(
                     "image_overrides references unknown asset '{}'",
                     aid.0
@@ -542,7 +675,6 @@ impl Project {
         }
 
         let mut seen_vol_ids = HashSet::with_capacity(self.volumes.len());
-        let mut seen_across_books = HashSet::new();
         for vol in &self.volumes {
             if !seen_vol_ids.insert(vol.id) {
                 return Err(format!("duplicate physical volume id {}", vol.id));
@@ -555,134 +687,43 @@ impl Project {
                 ));
             }
             vol.toc.validate()?;
-            vol.layout
-                .validate(work_assets, Some(&self.custom_assets))?;
+            vol.layout.validate(None, Some(&self.custom_assets))?;
             vol.imposition.validate()?;
-            match &self.source {
-                ProjectSource::PreTypesetPdf(_) => {
-                    if let Some(&nid) = vol.layout.chapter_overrides.keys().next() {
-                        return Err(format!(
-                            "volume {} chapter_overrides references unknown node_id {}",
-                            vol.id, nid.0
-                        ));
-                    }
-                    if let Some(&nid) = vol.layout.divider_page_assets.keys().next() {
-                        return Err(format!(
-                            "volume {} divider_page_assets references unknown node_id {}",
-                            vol.id, nid.0
-                        ));
-                    }
-                    if let Some(&nid) = vol.layout.divider_page_framings.keys().next() {
-                        return Err(format!(
-                            "volume {} divider_page_framings references unknown node_id {}",
-                            vol.id, nid.0
-                        ));
-                    }
-                    if let Some(&nid) = vol.layout.keep_with_next_blocks.keys().next() {
-                        return Err(format!(
-                            "volume {} keep_with_next_blocks references unknown node_id {}",
-                            vol.id, nid.0
-                        ));
-                    }
-                    if !vol.layout.added_pages.is_empty() {
-                        return Err(format!(
-                            "PDF volume {} must not contain added_pages",
-                            vol.id
-                        ));
-                    }
-                    if !vol.node_ids.is_empty() {
-                        return Err(format!(
-                            "PDF volume {} must not reference literary node_ids",
-                            vol.id
-                        ));
-                    }
-                }
-                ProjectSource::Literary(_) => {
-                    let node_map = work_node_map
-                        .as_ref()
-                        .expect("literary source always builds work_node_map");
-                    for &nid in vol.layout.chapter_overrides.keys() {
-                        if !node_map.contains_key(&nid) {
-                            return Err(format!(
-                                "volume {} chapter_overrides references unknown node_id {}",
-                                vol.id, nid.0
-                            ));
-                        }
-                    }
-                    for &nid in vol.layout.divider_page_assets.keys() {
-                        if !node_map.contains_key(&nid) {
-                            return Err(format!(
-                                "volume {} divider_page_assets references unknown node_id {}",
-                                vol.id, nid.0
-                            ));
-                        }
-                    }
-                    for &nid in vol.layout.divider_page_framings.keys() {
-                        if !node_map.contains_key(&nid) {
-                            return Err(format!(
-                                "volume {} divider_page_framings references unknown node_id {}",
-                                vol.id, nid.0
-                            ));
-                        }
-                    }
-                    for page in &vol.layout.added_pages {
-                        if let AddedPagePosition::AfterDivider { node_id } = page.position {
-                            let Some(&node) = node_map.get(&node_id) else {
-                                return Err(format!(
-                                    "volume {} added_pages '{}' references unknown divider node_id {}",
-                                    vol.id, page.id, node_id.0
-                                ));
-                            };
-                            if node.children.is_empty() {
-                                return Err(format!(
-                                    "volume {} added_pages '{}' references non-container node_id {}",
-                                    vol.id, page.id, node_id.0
-                                ));
-                            }
-                        }
-                    }
-                    for (&nid, indices) in &vol.layout.keep_with_next_blocks {
-                        let Some(&node) = node_map.get(&nid) else {
-                            return Err(format!(
-                                "volume {} keep_with_next_blocks references unknown node_id {}",
-                                vol.id, nid.0
-                            ));
-                        };
-                        for &idx in indices {
-                            if idx >= node.blocks.len() {
-                                return Err(format!(
-                                    "volume {} keep_with_next_blocks node {} block index {} out of bounds (len {})",
-                                    vol.id,
-                                    nid.0,
-                                    idx,
-                                    node.blocks.len()
-                                ));
-                            }
-                        }
-                    }
-                    if vol.node_ids.is_empty() {
-                        return Err(format!("volume {} has empty node_ids", vol.id));
-                    }
-                    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)?;
-                    if expanded.is_empty() {
-                        return Err(format!("volume {} resolved to zero content nodes", vol.id));
-                    }
-                    let mut seen_in_vol = HashSet::with_capacity(expanded.len());
-                    for nid in expanded {
-                        if !seen_in_vol.insert(nid) {
-                            return Err(format!(
-                                "volume {} contains duplicate node_id {}",
-                                vol.id, nid.0
-                            ));
-                        }
-                        if !seen_across_books.insert(nid) {
-                            return Err(format!(
-                                "node_id {} appears in more than one physical volume (overlapping splits)",
-                                nid.0
-                            ));
-                        }
-                    }
-                }
+            if let Some(&nid) = vol.layout.chapter_overrides.keys().next() {
+                return Err(format!(
+                    "volume {} chapter_overrides references unknown node_id {}",
+                    vol.id, nid.0
+                ));
+            }
+            if let Some(&nid) = vol.layout.divider_page_assets.keys().next() {
+                return Err(format!(
+                    "volume {} divider_page_assets references unknown node_id {}",
+                    vol.id, nid.0
+                ));
+            }
+            if let Some(&nid) = vol.layout.divider_page_framings.keys().next() {
+                return Err(format!(
+                    "volume {} divider_page_framings references unknown node_id {}",
+                    vol.id, nid.0
+                ));
+            }
+            if let Some(&nid) = vol.layout.keep_with_next_blocks.keys().next() {
+                return Err(format!(
+                    "volume {} keep_with_next_blocks references unknown node_id {}",
+                    vol.id, nid.0
+                ));
+            }
+            if !vol.layout.added_pages.is_empty() {
+                return Err(format!(
+                    "PDF volume {} must not contain added_pages",
+                    vol.id
+                ));
+            }
+            if !vol.node_ids.is_empty() {
+                return Err(format!(
+                    "PDF volume {} must not reference literary node_ids",
+                    vol.id
+                ));
             }
         }
         Ok(())
@@ -718,7 +759,7 @@ impl Project {
             .collect()
     }
 
-    fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
+    pub(crate) fn included_leaf_set(&self, work: &Work) -> HashSet<NodeId> {
         let node_map = work.node_map();
         self.included_leaf_set_with_map(&node_map)
     }

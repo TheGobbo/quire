@@ -18,7 +18,10 @@ use quire_core::edit::{
 };
 use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
 use quire_core::export::{
-    ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, ManuscriptExportReport,
+    ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
+    ExportScope, ManuscriptExportReport, PresetApplied, PresetAssetRef, PresetDirectionSpec,
+    PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetLayoutSpec,
+    PresetPageArtworkFraming, PresetTocConfig,
 };
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
@@ -44,9 +47,11 @@ use quire_core::model::{
     TextDirection, TocConfig, TocStyle,
 };
 use quire_core::session::{
-    ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
-    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
-    UndoReport, VolumeSettingsView,
+    ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
+    ChromeAssetPolicy, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
+    ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions,
+    ReplaceManuscriptStageReport, SewingMarksPatch, SplitsMigrationStatus, StructureReport,
+    TocPatch, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, LeafSplitEstimate,
@@ -235,6 +240,27 @@ fn render_core_ts() -> String {
     export_decl::<ExportScope>(&cfg, &mut out);
     export_decl::<ExportManuscriptArgs>(&cfg, &mut out);
     export_decl::<ManuscriptExportReport>(&cfg, &mut out);
+    export_decl::<PresetAssetRef>(&cfg, &mut out);
+    export_decl::<PresetDirectionSpec>(&cfg, &mut out);
+    export_decl::<PresetTocConfig>(&cfg, &mut out);
+    export_decl::<PresetPageArtworkFraming>(&cfg, &mut out);
+    export_decl::<PresetDropCapSpec>(&cfg, &mut out);
+    export_decl::<PresetLayoutSpec>(&cfg, &mut out);
+    export_decl::<PresetImpositionSpec>(&cfg, &mut out);
+    export_decl::<CraftPreset>(&cfg, &mut out);
+    export_decl::<ExportPresetArgs>(&cfg, &mut out);
+    export_decl::<ApplyPresetArgs>(&cfg, &mut out);
+    export_decl::<PresetExported>(&cfg, &mut out);
+    export_decl::<PresetApplied>(&cfg, &mut out);
+    export_decl::<ReplaceImageConflictPolicy>(&cfg, &mut out);
+    export_decl::<ChromeAssetPolicy>(&cfg, &mut out);
+    export_decl::<ReplaceManuscriptStageOptions>(&cfg, &mut out);
+    export_decl::<ApplyReplaceManuscriptArgs>(&cfg, &mut out);
+    export_decl::<SplitsMigrationStatus>(&cfg, &mut out);
+    export_decl::<ReplaceImageConflict>(&cfg, &mut out);
+    export_decl::<ChromeAssetAction>(&cfg, &mut out);
+    export_decl::<ChromeAssetMigrationItem>(&cfg, &mut out);
+    export_decl::<ReplaceManuscriptStageReport>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);

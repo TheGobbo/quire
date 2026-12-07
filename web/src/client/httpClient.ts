@@ -2,6 +2,7 @@ import {
   extractOversizeErrorDetails,
   QuireError,
   type AppendOptions,
+  type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
   type AssetBinary,
@@ -15,6 +16,7 @@ import {
   type ExportedManuscript,
   type ExportManuscriptFormat,
   type ExportManuscriptInput,
+  type ExportPresetArgs,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -28,9 +30,13 @@ import {
   type NodeKind,
   type NudgeReport,
   type PhysicalSplitSpec,
+  type PresetApplied,
+  type PresetExported,
   type PreviewPageKind,
   type QuireClient,
   type RedoReport,
+  type ReplaceManuscriptStageOptions,
+  type ReplaceManuscriptStageReport,
   type ReplaceReport,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
@@ -1426,6 +1432,92 @@ export class LocalHttpQuireClient implements QuireClient {
       structured_warnings: res.structured_warnings ?? [],
       bytes,
     };
+  }
+
+  async exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
+    const payload: Record<string, unknown> = { action: 'export' };
+    if (args?.volume_id !== undefined && args.volume_id !== null) {
+      payload.volume_id = args.volume_id;
+    }
+    if (args?.name !== undefined && args.name !== null) {
+      payload.name = args.name;
+    }
+    if (args?.description !== undefined && args.description !== null) {
+      payload.description = args.description;
+    }
+    if (args?.include_direction !== undefined) {
+      payload.include_direction = args.include_direction;
+    }
+    const res = await this.callTool<{
+      name: string;
+      preset_json: string;
+      byte_length?: number;
+      warnings?: string[];
+      structured_warnings?: StructuredWarning[];
+    }>('craft_preset', payload);
+    return {
+      name: res.name,
+      preset_json: res.preset_json,
+      byte_length: res.byte_length ?? new TextEncoder().encode(res.preset_json).byteLength,
+      warnings: res.warnings ?? [],
+      structured_warnings: res.structured_warnings ?? [],
+    };
+  }
+
+  async applyPreset(
+    presetJson: string,
+    opts?: { volumeId?: number | null; applyDirection?: boolean },
+  ): Promise<PresetApplied> {
+    const payload: Record<string, unknown> = {
+      action: 'apply',
+      preset_json: presetJson,
+    };
+    if (opts?.volumeId !== undefined && opts.volumeId !== null) {
+      payload.volume_id = opts.volumeId;
+    }
+    if (opts?.applyDirection !== undefined) {
+      payload.apply_direction = opts.applyDirection;
+    }
+    return this.callTool<PresetApplied>('craft_preset', payload);
+  }
+
+  async stageReplaceManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: Partial<ReplaceManuscriptStageOptions>,
+  ): Promise<ReplaceManuscriptStageReport> {
+    const uploadId = await this.uploadFile(filename, bytes);
+    const payload: Record<string, unknown> = {
+      action: 'stage',
+      upload_id: uploadId,
+      filename,
+    };
+    if (options?.preserve_nudges !== undefined) {
+      payload.preserve_nudges = options.preserve_nudges;
+    }
+    if (options?.image_conflict_policy !== undefined) {
+      payload.image_conflict_policy = options.image_conflict_policy;
+    }
+    if (options?.chrome_asset_policy !== undefined) {
+      payload.chrome_asset_policy = options.chrome_asset_policy;
+    }
+    return this.callTool<ReplaceManuscriptStageReport>('replace_manuscript_source', payload);
+  }
+
+  async applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport> {
+    return this.callTool<StructureReport>('replace_manuscript_source', {
+      action: 'apply',
+      stage_id: args.stage_id,
+      expected_state_version: args.expected_state_version,
+      source_digest: args.source_digest,
+    });
+  }
+
+  async discardReplaceManuscript(): Promise<boolean> {
+    const res = await this.callTool<{ discarded?: boolean }>('replace_manuscript_source', {
+      action: 'discard',
+    });
+    return Boolean(res.discarded);
   }
 
   async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {

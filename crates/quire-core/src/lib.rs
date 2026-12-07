@@ -11,6 +11,7 @@ pub mod impose;
 pub mod model;
 pub mod pdf;
 pub mod session;
+pub mod sha256;
 pub mod structure;
 pub mod trace;
 pub mod typeset;

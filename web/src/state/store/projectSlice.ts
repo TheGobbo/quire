@@ -7,12 +7,18 @@ import {
 } from '@/client/humanizeError';
 import {
   type AppendOptions,
+  type ApplyReplaceManuscriptArgs,
   type CombineOptions,
   type ExportManuscriptInput,
+  type ExportPresetArgs,
   type FontRegisterResult,
   type ManuscriptExportReport,
+  type PresetApplied,
+  type PresetExported,
   type QuireClient,
   QuireError,
+  type ReplaceManuscriptStageOptions,
+  type ReplaceManuscriptStageReport,
   type StructureReport,
 } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
@@ -28,6 +34,7 @@ import {
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  ApplyReplaceManuscriptResult,
   CompileState,
   RegisterFontOutcome,
   StoreGet,
@@ -58,6 +65,11 @@ export type ProjectSliceActions = Pick<
   | 'importDroppedFiles'
   | 'exportArchive'
   | 'exportManuscript'
+  | 'exportPreset'
+  | 'applyPreset'
+  | 'stageReplaceManuscript'
+  | 'applyReplaceManuscript'
+  | 'discardReplaceManuscript'
   | 'restoreDraft'
   | 'discardDraft'
   | 'loadMoreTreeNodes'
@@ -164,6 +176,8 @@ export function createProjectSlice(
     assetsReturnToBookOptions: false,
     bookshelfOpen: false,
     exportManuscriptOpen: false,
+    presetDialogOpen: false,
+    replaceSourceOpen: false,
     commandPaletteOpen: false,
     splitEditorRequest: null,
     exportPreflight: null,
@@ -918,6 +932,205 @@ export function createProjectSlice(
         'structural',
       );
       return exportedReport;
+    },
+
+    exportPreset: async (args?: Partial<ExportPresetArgs>): Promise<PresetExported | null> => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      if (get().projectGen !== genAtStart || !get().structure) return null;
+      let exported: PresetExported | null = null;
+      await h.runAction(
+        async (client) => {
+          const res = await client.exportPreset(args);
+          if (get().projectGen !== genAtStart) return;
+          const bytes = new TextEncoder().encode(res.preset_json);
+          const fname = slugFile(
+            res.name || get().structure?.title || 'craft-preset',
+            'quire-preset.json',
+          ).replace(/-quire-preset\.json$/, '.quire-preset.json');
+          deps.triggerDownload(bytes, fname, 'application/json');
+          exported = res;
+          h.pushToast('ok', deps.i18n.t('toast.exportedPreset', { filename: fname }));
+        },
+        deps.i18n.t('busy.exportPreset'),
+        'structural',
+      );
+      return exported;
+    },
+
+    applyPreset: async (
+      presetJson: string,
+      opts?: { volumeId?: number | null; applyDirection?: boolean },
+    ): Promise<PresetApplied | null> => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      if (get().projectGen !== genAtStart || !get().structure) return null;
+      let applied: PresetApplied | null = null;
+      await h.runAction(
+        async (client) => {
+          const res = await client.applyPreset(presetJson, opts);
+          if (get().projectGen !== genAtStart) return;
+          h.recordUndoScope('apply_preset', []);
+          const targetVol = opts?.volumeId ?? get().activeVolumeId;
+          const refreshed = await internals.refreshStructureAndSettings(targetVol);
+          if (!refreshed || get().projectGen !== genAtStart) return;
+          h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
+          if (get().capabilities.can_typeset) {
+            await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          } else {
+            rt.compiledByVol.clear();
+            const out = await client.compileBook(refreshed.volumeId);
+            if (get().projectGen !== genAtStart) return;
+            set({
+              diagnostics: out.diagnostics,
+              compiledPdfBytes: out.pdfBytes,
+              imposedOutput: null,
+              compileState: 'ready',
+            });
+          }
+          applied = res;
+          const noteCount =
+            res.structured_warnings.length > 0
+              ? res.structured_warnings.length
+              : res.warnings.length;
+          if (noteCount > 0) {
+            h.pushToast(
+              'warn',
+              deps.i18n.tp('toast.appliedPresetWithNotes', noteCount, {
+                name: res.preset_name,
+                count: deps.i18n.formatNumber?.(noteCount, 0) ?? String(noteCount),
+              }),
+            );
+          } else {
+            h.pushToast('ok', deps.i18n.t('toast.appliedPreset', { name: res.preset_name }));
+          }
+        },
+        deps.i18n.t('busy.applyPreset'),
+        'structural',
+      );
+      return applied;
+    },
+
+    stageReplaceManuscript: async (
+      filename: string,
+      bytes: Uint8Array,
+      options?: Partial<ReplaceManuscriptStageOptions>,
+    ): Promise<ReplaceManuscriptStageReport | null> => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      const s = get();
+      if (s.projectGen !== genAtStart || !s.structure || !s.capabilities.can_typeset) {
+        return null;
+      }
+      return h.runAction(
+        async (client) => {
+          const report = await client.stageReplaceManuscript(filename, bytes, options);
+          if (get().projectGen !== genAtStart) {
+            void client.discardReplaceManuscript().catch(() => {});
+            return null;
+          }
+          return report;
+        },
+        deps.i18n.t('busy.stageReplaceSource', { name: filename }),
+        'structural',
+      );
+    },
+
+    applyReplaceManuscript: async (
+      args: ApplyReplaceManuscriptArgs,
+    ): Promise<ApplyReplaceManuscriptResult> => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      const startState = get();
+      if (
+        startState.projectGen !== genAtStart ||
+        !startState.structure ||
+        !startState.capabilities.can_typeset
+      ) {
+        return { ok: false };
+      }
+      const prevUndoDepth = startState.structure.undo_depth;
+      let errorCode: string | undefined;
+      const ok = await h.runAction(
+        async (client) => {
+          let report: StructureReport;
+          try {
+            report = await client.applyReplaceManuscript(args);
+          } catch (err) {
+            if (err instanceof QuireError) {
+              errorCode = err.code;
+              // Stale preview auto-restages cleanly in ReplaceSourceDialog with an inline notice (`L2`).
+              if (err.code === 'stale_preview') return false;
+            }
+            throw err;
+          }
+          if (get().projectGen !== genAtStart) return false;
+          if (report.undo_depth !== prevUndoDepth + 1) {
+            rt.savedUndoDepth = null;
+          }
+          if (report.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
+            h.recordUndoScope('replace_manuscript_source', null);
+          } else {
+            rt.undoScopes.length = 0;
+            rt.redoScopes.length = 0;
+          }
+          h.clearTextDrafts();
+          set((s) => ({
+            assetVersion: s.assetVersion + 1,
+            replaceSourceOpen: false,
+            textBlockErrors: {},
+            textSelection: null,
+            inspectorOverrideDrafts: {},
+            inspectorSeedOverride: null,
+            editTool: {
+              ...s.editTool,
+              skippedKeys: [],
+              skipsResetChapter: null,
+              currentOccurrenceKey: null,
+              nodeMatchCounts: {},
+              activeChapterMarks: {},
+              peekItems: [],
+              peeking: false,
+              rescanToken: s.editTool.rescanToken + 1,
+              rescanNodeId: null,
+            },
+          }));
+          const refreshed = await internals.refreshStructureAndSettings(
+            get().activeVolumeId,
+            Math.max(get().treeLimit, report.tree.length),
+          );
+          if (!refreshed || get().projectGen !== genAtStart) return false;
+          h.scheduleDraftSnapshot(refreshed.report.title, refreshed.report.asset_bytes);
+          await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
+          h.pushToast(
+            'ok',
+            deps.i18n.tp('toast.replacedManuscriptSource', refreshed.report.chapter_count, {
+              count:
+                deps.i18n.formatNumber?.(refreshed.report.chapter_count, 0) ??
+                String(refreshed.report.chapter_count),
+            }),
+          );
+          for (const warn of report.structured_warnings ?? []) {
+            if (warn.detail?.kind === 'undo_budget_exceeded') {
+              h.pushToast('warn', formatStructuredWarning(warn, deps.i18n));
+            }
+          }
+          return true;
+        },
+        deps.i18n.t('busy.applyReplaceSource'),
+        'structural',
+      );
+      return ok === true ? { ok: true } : { ok: false, code: errorCode };
+    },
+
+    discardReplaceManuscript: async (): Promise<void> => {
+      const client = get().client;
+      if (!client) return;
+      try {
+        await client.discardReplaceManuscript();
+      } catch {
+        // Best-effort cleanup when closing the dialog or switching projects.
+      }
     },
 
     restoreDraft: async () => {

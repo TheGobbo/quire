@@ -54,6 +54,8 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: None,
+        replaced_asset_ids: Default::default(),
+        replaced_asset_source_hashes: Default::default(),
     };
 
     let ar_proj = Project::from_work(ar_work.clone());

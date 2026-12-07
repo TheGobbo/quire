@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QuireError, type ChapterView, type VolumeEstimate } from '@/client/types';
+import {
+  QuireError,
+  type ChapterView,
+  type ReplaceManuscriptStageReport,
+  type VolumeEstimate,
+} from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
@@ -839,6 +844,170 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(toast?.tone).toBe('warn');
     expect(toast?.message).toContain('Locked Serif');
     expect(toast?.message).toContain('restricted embedding permissions');
+    handle.dispose();
+  });
+
+  it('returns cleanly to saved state after undoing applyPreset or applyReplaceManuscript (W4F-06)', async () => {
+    let undoDepth = 0;
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => {
+        undoDepth = 0;
+        return makeEpubReport({ undo_depth: 0 });
+      }),
+      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
+      applyPreset: vi.fn(async () => {
+        undoDepth += 1;
+        return {
+          preset_name: 'House Style',
+          volumes_updated: [1],
+          direction_applied: false,
+          pdf_imposition_only: false,
+          state_version: 2,
+          warnings: [],
+          structured_warnings: [],
+        };
+      }),
+      applyReplaceManuscript: vi.fn(async () => {
+        undoDepth += 1;
+        return makeEpubReport({ undo_depth: undoDepth });
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        return {
+          reverted_action: 'edit',
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+          warnings: [],
+          structured_warnings: [],
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // 1. Apply preset -> dirty; undo -> clean saved state (`hasUnsavedChanges === false`).
+    const presetRes = await store.getState().applyPreset('{"schema_version":1,"name":"House"}');
+    expect(presetRes).not.toBeNull();
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    // 2. Seed stale node-keyed UI state (W4F-02), apply replace -> clears drafts/skips & marks dirty;
+    //    undo -> returns cleanly to saved state (`hasUnsavedChanges === false`)!
+    store.getState().setInspectorOverrideDraft(1, { leading: -0.3, tracking: -0.01, dropCapAsset: '' });
+    store.getState().patchEditTool({ skippedKeys: ['1:0:0', '2:1:0'] });
+    const replaceRes = await store.getState().applyReplaceManuscript({
+      stage_id: 'replace-1',
+      expected_state_version: 1,
+      source_digest: 'a'.repeat(64),
+    });
+    expect(replaceRes).toEqual({ ok: true });
+    expect(store.getState().inspectorOverrideDrafts).toEqual({});
+    expect(store.getState().editTool.skippedKeys).toEqual([]);
+    expect(store.getState().hasUnsavedChanges).toBe(true);
+    await store.getState().undo();
+    expect(store.getState().hasUnsavedChanges).toBe(false);
+
+    handle.dispose();
+  });
+
+  it('discards stale stageReplaceManuscript when projectGen changes mid-flight and returns typed stale_preview code (W4F-07, W4F-14)', async () => {
+    let releaseStage!: () => void;
+    const discardSpy = vi.fn(async () => true);
+    const mockClient = createMockClient({
+      stageReplaceManuscript: vi.fn(
+        () =>
+          new Promise<ReplaceManuscriptStageReport>((resolve) => {
+            releaseStage = () =>
+              resolve({
+                stage_id: 'replace-stale',
+                state_version: 1,
+                source_digest: 'b'.repeat(64),
+                options: {
+                  preserve_nudges: false,
+                  image_conflict_policy: 'preserve_quire_replaced' as const,
+                  chrome_asset_policy: 'promote_to_custom' as const,
+                },
+                before_chapters: 2,
+                after_chapters: 2,
+                matched_chapters: 2,
+                matched_by_position_fallback: 0,
+                added_chapters: [],
+                added_chapters_omitted: 0,
+                removed_chapters: [],
+                removed_chapters_omitted: 0,
+                splits_status: 'preserved' as const,
+                replaced_image_conflicts: [],
+                replaced_image_conflicts_omitted: 0,
+                lost_containers: [],
+                lost_containers_omitted: 0,
+                lost_user_renames_or_exclusions: [],
+                lost_user_renames_or_exclusions_omitted: 0,
+                chrome_assets: [],
+                chrome_assets_omitted: 0,
+                images_preserved_overrides: 0,
+                images_dropped_overrides: 0,
+                chapter_overrides_migrated: 0,
+                chapter_overrides_dropped: 0,
+                divider_overrides_migrated: 0,
+                divider_overrides_dropped: 0,
+                added_pages_preserved: 0,
+                added_pages_dropped: [],
+                added_pages_dropped_omitted: 0,
+                keep_with_next_cleared: 0,
+                undo_available: true,
+                undo_warning: null,
+                import_warnings: [],
+                structured_import_warnings: [],
+              });
+          }),
+      ),
+      discardReplaceManuscript: discardSpy,
+      applyReplaceManuscript: vi.fn(async () => {
+        throw new QuireError('Project state changed', 'stale_preview');
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    // 1. Typed stale_preview return from applyReplaceManuscript (W4F-14).
+    const staleApply = await store.getState().applyReplaceManuscript({
+      stage_id: 'replace-1',
+      expected_state_version: 1,
+      source_digest: 'a'.repeat(64),
+    });
+    expect(staleApply).toEqual({ ok: false, code: 'stale_preview' });
+
+    // 2. Stage starts, then project closes (bumping projectGen) before stage resolves (W4F-07).
+    const stagePromise = store
+      .getState()
+      .stageReplaceManuscript('v2.md', new Uint8Array([0x23, 0x20, 0x41]));
+    await vi.waitFor(() => {
+      expect(mockClient.stageReplaceManuscript).toHaveBeenCalledTimes(1);
+    });
+    await store.getState().closeProject();
+    releaseStage();
+    const res = await stagePromise;
+    expect(res).toBeNull();
+    expect(discardSpy).toHaveBeenCalledTimes(1);
+
     handle.dispose();
   });
 });

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -830,6 +830,10 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
             Family,
             Reason,
             AssetId,
+            Role,
+            FontFamily,
+            SchemaVersion,
+            SupportedVersion,
             Other,
         }
 
@@ -871,6 +875,10 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             "family" => Field::Family,
                             "reason" => Field::Reason,
                             "asset_id" => Field::AssetId,
+                            "role" => Field::Role,
+                            "font_family" => Field::FontFamily,
+                            "schema_version" => Field::SchemaVersion,
+                            "supported_version" => Field::SupportedVersion,
                             _ => Field::Other,
                         })
                     }
@@ -917,6 +925,10 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                 let mut family: Option<String> = None;
                 let mut reason: Option<TypstFontSkipReason> = None;
                 let mut asset_id: Option<String> = None;
+                let mut role: Option<String> = None;
+                let mut font_family: Option<String> = None;
+                let mut schema_version: Option<u32> = None;
+                let mut supported_version: Option<u32> = None;
 
                 while let Some(field) = map.next_key::<Field>()? {
                     match field {
@@ -981,6 +993,20 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             });
                         }
                         Field::AssetId => asset_id = map.next_value::<LenientOptString>()?.0,
+                        Field::Role => role = map.next_value::<LenientOptString>()?.0,
+                        Field::FontFamily => font_family = map.next_value::<LenientOptString>()?.0,
+                        Field::SchemaVersion => {
+                            schema_version = map
+                                .next_value::<LenientOptUsize>()?
+                                .0
+                                .and_then(|v| u32::try_from(v).ok());
+                        }
+                        Field::SupportedVersion => {
+                            supported_version = map
+                                .next_value::<LenientOptUsize>()?
+                                .0
+                                .and_then(|v| u32::try_from(v).ok());
+                        }
                         Field::Other => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -1150,6 +1176,35 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                         family.zip(reason).map(|(family, reason)| {
                             WarningDetail::TypstBundleFontSkipped { family, reason }
                         })
+                    }
+                    Some("preset_asset_not_loaded") => {
+                        asset_id.zip(role).map(|(asset_id, role)| {
+                            WarningDetail::PresetAssetNotLoaded { asset_id, role }
+                        })
+                    }
+                    Some("preset_asset_hash_mismatch") => {
+                        asset_id.zip(role).map(|(asset_id, role)| {
+                            WarningDetail::PresetAssetHashMismatch { asset_id, role }
+                        })
+                    }
+                    Some("preset_asset_shadowed_by_book") => {
+                        asset_id.zip(role).map(|(asset_id, role)| {
+                            WarningDetail::PresetAssetShadowedByBook { asset_id, role }
+                        })
+                    }
+                    Some("preset_font_not_loaded") => font_family
+                        .map(|font_family| WarningDetail::PresetFontNotLoaded { font_family }),
+                    Some("preset_newer_version") => schema_version.zip(supported_version).map(
+                        |(schema_version, supported_version)| WarningDetail::PresetNewerVersion {
+                            schema_version,
+                            supported_version,
+                        },
+                    ),
+                    Some("preset_pdf_typography_skipped") => {
+                        Some(WarningDetail::PresetPdfTypographySkipped)
+                    }
+                    Some("preset_warnings_omitted") => {
+                        count.map(|count| WarningDetail::PresetWarningsOmitted { count })
                     }
                     Some("combine_language_mismatch") => {
                         primary_lang
@@ -1474,6 +1529,16 @@ pub struct Work {
     /// never reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_node_id: Option<u32>,
+    /// Book illustration `AssetId`s explicitly replaced in Quire (single or batch Replace All),
+    /// persisted in `.quire` archives so staged Replace Manuscript Source protects upgraded print
+    /// artwork by default (`OD-11`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_asset_ids: BTreeSet<AssetId>,
+    /// Original pre-replacement manuscript SHA-256 (lowercase hex) for book illustrations upgraded
+    /// in Quire, enabling shift-proof Tier 1 content matching during Replace Manuscript Source
+    /// even when Word/EPUB renumbers media filenames (`W4F-04`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replaced_asset_source_hashes: BTreeMap<AssetId, String>,
 }
 
 impl Work {

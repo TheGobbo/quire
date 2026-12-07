@@ -184,6 +184,7 @@ impl Importer for EpubImporter {
             import_warnings: Vec::new(),
             structured_import_warnings: Vec::new(),
             next_node_id: None,
+            ..Work::default()
         };
 
         let css_styles = scan_css_styles(

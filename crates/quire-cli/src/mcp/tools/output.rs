@@ -5,19 +5,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use quire_core::command::{
-    CompileBookArgs, CoreCommand, CoreOutput, ExportTestPrintArgs, GenerateCalibrationSheetArgs,
-    ImposePdfArgs, NudgeTrailingPagesArgs, PreviewChapterArgs, SetImpositionArgs,
-    SetTypographyArgs, default_volume_id,
+    ApplyPresetArgs, CompileBookArgs, CoreCommand, CoreOutput, ExportPresetArgs,
+    ExportTestPrintArgs, GenerateCalibrationSheetArgs, ImposePdfArgs, NudgeTrailingPagesArgs,
+    PreviewChapterArgs, SetImpositionArgs, SetTypographyArgs, default_volume_id, reject_some,
 };
-use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
+use quire_core::export::{
+    ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
+};
+use quire_core::slugify_ascii;
 use quire_core::typeset::PreviewFormat;
 
 use crate::mcp::args::{
-    CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportTestPrintMcpArgs,
-    GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs, PreviewChapterMcpArgs, SetImpositionMcpArgs,
-    SetTypographyMcpArgs,
+    CompileBookMcpArgs, CraftPresetAction, CraftPresetMcpArgs, ExportManuscriptMcpArgs,
+    ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
+    PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
-use crate::mcp::io::{ensure_parent_dir, trim_size_slug};
+use crate::mcp::io::{ensure_parent_dir, resolve_input_bytes_opt, trim_size_slug};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -566,6 +569,142 @@ impl McpServer {
             "warnings": warnings,
             "structured_warnings": structured_warnings
         }))
+    }
+
+    pub(super) fn tool_craft_preset(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: CraftPresetMcpArgs = parse_args(args)?;
+        match parsed.action {
+            CraftPresetAction::Export => {
+                reject_some(
+                    "action 'export'",
+                    &[
+                        ("apply_direction", parsed.apply_direction.is_some()),
+                        ("preset_json", parsed.preset_json.is_some()),
+                        ("path", parsed.path.is_some()),
+                        ("upload_id", parsed.upload_id.is_some()),
+                    ],
+                )?;
+                let output_path = parsed.output_path.as_deref();
+                if output_path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url or read preset_json",
+                    ));
+                }
+                let exported =
+                    match self
+                        .session
+                        .execute(CoreCommand::ExportPreset(ExportPresetArgs {
+                            volume_id: parsed.volume_id,
+                            name: parsed.name,
+                            description: parsed.description,
+                            include_direction: parsed.include_direction.unwrap_or(false),
+                        }))? {
+                        CoreOutput::PresetExported(res) => res,
+                        _ => unreachable!(),
+                    };
+                if let Some(path) = output_path {
+                    ensure_parent_dir(path)?;
+                    fs::write(path, exported.preset_json.as_bytes())
+                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+                }
+                let slug = slugify_ascii(&exported.name, 64);
+                let filename = if slug.is_empty() {
+                    "craft-preset.quire-preset.json".to_string()
+                } else {
+                    format!("{slug}.quire-preset.json")
+                };
+                let download_url = if let Some(ctx) = http_ctx {
+                    let (token, _) = ctx.files.put(
+                        &ctx.session_id,
+                        &filename,
+                        "application/json",
+                        exported.preset_json.as_bytes(),
+                    )?;
+                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "name": exported.name,
+                    "filename": filename,
+                    "preset_json": exported.preset_json,
+                    "byte_length": exported.byte_length,
+                    "output_path": output_path,
+                    "download_url": download_url,
+                    "warnings": exported.warnings,
+                    "structured_warnings": exported.structured_warnings
+                }))
+            }
+            CraftPresetAction::Apply => {
+                reject_some(
+                    "action 'apply'",
+                    &[
+                        ("name", parsed.name.is_some()),
+                        ("description", parsed.description.is_some()),
+                        ("include_direction", parsed.include_direction.is_some()),
+                        ("output_path", parsed.output_path.is_some()),
+                    ],
+                )?;
+                if parsed.path.is_some() && http_ctx.is_some() {
+                    return Err(McpToolError::invalid_input(
+                        "server filesystem 'path' is disabled over HTTP for security; pass inline 'preset_json' (<= 256 KiB) or 'upload_id' from POST /api/upload",
+                    ));
+                }
+                let sources = usize::from(parsed.preset_json.is_some())
+                    + usize::from(parsed.path.is_some())
+                    + usize::from(parsed.upload_id.is_some());
+                if sources == 0 {
+                    return Err(McpToolError::invalid_input(
+                        "action 'apply' requires one of 'preset_json', 'upload_id', or 'path' (stdio only)",
+                    ));
+                }
+                if sources > 1 {
+                    return Err(McpToolError::invalid_input(
+                        "conflicting preset sources; pass exactly one of 'preset_json', 'upload_id', or 'path'",
+                    ));
+                }
+                let preset_json = if let Some(inline) = parsed.preset_json {
+                    inline
+                } else {
+                    let (_, raw_bytes) = resolve_input_bytes_opt(
+                        parsed.path.as_deref(),
+                        parsed.upload_id.as_deref(),
+                        None,
+                        Some("preset.quire-preset.json"),
+                        http_ctx,
+                        Some("preset.quire-preset.json"),
+                    )?;
+                    if raw_bytes.len() > MAX_PRESET_JSON_BYTES {
+                        return Err(McpToolError::invalid_input(format!(
+                            "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
+                            MAX_PRESET_JSON_BYTES / 1024,
+                            raw_bytes.len()
+                        )));
+                    }
+                    String::from_utf8(raw_bytes).map_err(|_| {
+                        McpToolError::invalid_input(
+                            "craft preset file must be valid UTF-8 JSON".to_string(),
+                        )
+                    })?
+                };
+                let applied =
+                    match self
+                        .session
+                        .execute(CoreCommand::ApplyPreset(ApplyPresetArgs {
+                            preset_json,
+                            volume_id: parsed.volume_id,
+                            apply_direction: parsed.apply_direction.unwrap_or(false),
+                        }))? {
+                        CoreOutput::PresetApplied(res) => res,
+                        _ => unreachable!(),
+                    };
+                to_json(applied)
+            }
+        }
     }
 
     pub(super) fn tool_generate_calibration_sheet(

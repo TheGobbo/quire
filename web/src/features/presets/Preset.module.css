@@ -1,0 +1,227 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fieldGrid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.optionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+.optionItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.45;
+}
+
+.transparencyNote {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+.pdfNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-warn-border);
+  background: var(--q-warn-surface);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+.pdfNoticeIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--q-warn);
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 14px;
+  border-radius: var(--q-radius-sm);
+  border: 1.5px dashed var(--q-border-strong);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+  text-align: center;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.dropzoneActive {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+}
+
+.dropzoneTitle {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.dropzoneSub {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.summaryCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  min-width: 0;
+}
+
+.summaryHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summaryTitleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.summaryName {
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+  word-break: break-word;
+}
+
+.summaryDesc {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.4;
+}
+
+.summaryFacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.scopeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.scopeVolume {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.errorBanner {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-danger);
+  background: var(--q-danger-subtle);
+  color: var(--q-danger);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+.reportCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-warn-border);
+  background: var(--q-warn-surface);
+  color: var(--q-ink-primary);
+}
+
+.reportHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reportTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-warn);
+}
+
+.reportList {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-primary);
+  line-height: 1.45;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.footerActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}

@@ -81,6 +81,8 @@ const HISTORY_ACTION_MAP = {
   replace_book_asset: 'toast.action.replace_book_asset',
   replace_book_asset_batch: 'toast.action.replace_book_asset_batch',
   append_manuscript: 'toast.action.append_manuscript',
+  replace_manuscript_source: 'toast.action.replace_manuscript_source',
+  apply_preset: 'toast.action.apply_preset',
   configure_image: 'toast.action.configure_image',
 } as const satisfies Record<string, MessageKey>;
 
@@ -96,6 +98,7 @@ const TEXT_MUTATING_HISTORY_ACTIONS: ReadonlySet<string> = new Set<HistoryAction
   'apply_smart_typography',
   'group_literary',
   'ungroup_literary',
+  'replace_manuscript_source',
 ]);
 
 export function formatHistoryAction(actionName: string, t: Translate): string {
@@ -361,7 +364,8 @@ export function createEditorSlice(
         if (
           actionName === 'replace_book_asset' ||
           actionName === 'replace_book_asset_batch' ||
-          actionName === 'append_manuscript'
+          actionName === 'append_manuscript' ||
+          actionName === 'replace_manuscript_source'
         ) {
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
         }

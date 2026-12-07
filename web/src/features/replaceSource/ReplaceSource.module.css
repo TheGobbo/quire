@@ -1,0 +1,234 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 14px;
+  border-radius: var(--q-radius-sm);
+  border: 1.5px dashed var(--q-border-strong);
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-secondary);
+  text-align: center;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.dropzoneActive {
+  border-color: var(--q-accent);
+  background: var(--q-accent-subtle);
+}
+
+.dropzoneTitle {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+  word-break: break-word;
+}
+
+.dropzoneSub {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.optionsList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+.optionItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.policyGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hint {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.45;
+}
+
+.previewCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  min-width: 0;
+  transition: opacity 120ms ease;
+}
+
+.previewStaging {
+  opacity: 0.65;
+}
+
+.previewHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chapterHeadline {
+  font-size: var(--q-text-sm);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.badgeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.subBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--q-border-subtle);
+}
+
+.subBlockTitle {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+}
+
+.itemList {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.4;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.detailRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-bg-surface-subtle);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-primary);
+}
+
+.monoId {
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  word-break: break-all;
+}
+
+.warnBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-warn-border);
+  background: var(--q-warn-surface);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+.warnIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--q-warn);
+}
+
+.infoBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-strong);
+  background: var(--q-accent-subtle);
+  color: var(--q-ink-primary);
+  font-size: var(--q-text-xs);
+  line-height: 1.45;
+}
+
+.infoIcon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--q-accent);
+}
+
+.warnCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-warn-border);
+  background: var(--q-warn-surface);
+  color: var(--q-ink-primary);
+}
+
+.warnCardTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-warn);
+}
+
+.footerActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+@media (max-width: 560px) {
+  .policyGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

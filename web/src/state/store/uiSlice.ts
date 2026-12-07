@@ -59,6 +59,8 @@ export type UiSliceActions = Pick<
   | 'setSettingsOpen'
   | 'setBookshelfOpen'
   | 'setExportManuscriptOpen'
+  | 'setPresetDialogOpen'
+  | 'setReplaceSourceOpen'
   | 'setAssetsOpen'
   | 'setImagesModalOpen'
   | 'setBookOptionsOpen'
@@ -426,6 +428,22 @@ export function createUiSlice(
         if (open && (!s.structure || !s.capabilities.can_typeset)) return s;
         return {
           exportManuscriptOpen: open,
+          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
+        };
+      }),
+    setPresetDialogOpen: (open: boolean) =>
+      set((s) => {
+        if (open && !s.structure) return s;
+        return {
+          presetDialogOpen: open,
+          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
+        };
+      }),
+    setReplaceSourceOpen: (open: boolean) =>
+      set((s) => {
+        if (open && (!s.structure || !s.capabilities.can_typeset)) return s;
+        return {
+          replaceSourceOpen: open,
           ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
         };
       }),

@@ -2,6 +2,7 @@ pub mod editing;
 pub mod import_export;
 pub mod layout_ops;
 pub mod patches;
+pub mod replace_source;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -26,6 +27,11 @@ pub use patches::{
     ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
     SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
     UndoReport, VolumeSettingsView,
+};
+pub use replace_source::{
+    ApplyReplaceManuscriptArgs, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
+    ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions,
+    ReplaceManuscriptStageReport, SplitsMigrationStatus,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
@@ -56,6 +62,8 @@ pub(super) struct WorkMetadataSnapshot {
     pub(super) detected_language: Option<String>,
     pub(super) import_warnings: Vec<String>,
     pub(super) structured_import_warnings: Vec<StructuredWarning>,
+    pub(super) replaced_asset_ids: BTreeSet<AssetId>,
+    pub(super) replaced_asset_source_hashes: BTreeMap<AssetId, String>,
 }
 
 /// Reversible delta for book and custom assets (`OD-12`).
@@ -90,6 +98,13 @@ impl AssetDeltaSnapshot {
     }
 }
 
+/// Symmetric Undo/Redo delta for `Work.replaced_asset_ids` and `Work.replaced_asset_source_hashes`.
+pub(super) struct ReplacedAssetMetaDelta {
+    pub(super) asset_id: AssetId,
+    pub(super) was_replaced: bool,
+    pub(super) prev_source_hash: Option<String>,
+}
+
 /// Lightweight project state snapshot for undo (omits unchanged text and only stores the
 /// swapped binary assets or added-asset removal keys).
 pub(super) struct ProjectSnapshot {
@@ -99,6 +114,7 @@ pub(super) struct ProjectSnapshot {
     pub(super) image_overrides: BTreeMap<AssetId, ImageSpec>,
     pub(super) work_meta: Option<WorkMetadataSnapshot>,
     pub(super) asset_delta: AssetDeltaSnapshot,
+    pub(super) replaced_asset_ids_delta: Vec<ReplacedAssetMetaDelta>,
 }
 
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
@@ -161,6 +177,7 @@ pub struct QuireSession {
     state_version: u64,
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
+    staged_replace: Option<replace_source::StagedReplaceManuscript>,
     nudge_cache: Option<CachedNudgePreview>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
@@ -185,6 +202,7 @@ impl Drop for QuireSession {
             !self.compiled_cache.is_empty() || self.nudge_cache.is_some() || self.project.is_some();
         self.compiled_cache.clear();
         self.staged_asset_batch = None;
+        self.staged_replace = None;
         self.nudge_cache = None;
         self.leaf_estimate_cache = None;
         if had_state {
@@ -206,6 +224,7 @@ impl QuireSession {
             state_version: 0,
             next_batch_seq: 0,
             staged_asset_batch: None,
+            staged_replace: None,
             nudge_cache: None,
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
@@ -267,6 +286,7 @@ impl QuireSession {
     pub(super) fn bump_state_version(&mut self) {
         self.state_version = self.state_version.wrapping_add(1);
         self.leaf_estimate_cache = None;
+        self.staged_replace = None;
     }
 
     pub(super) fn invalidate_nudge_volume(&mut self, volume_id: u32) {
@@ -283,6 +303,7 @@ impl QuireSession {
     pub(super) fn invalidate_compiled_all(&mut self) {
         self.compiled_cache.clear();
         self.staged_asset_batch = None;
+        self.staged_replace = None;
         self.nudge_cache = None;
         self.bump_state_version();
     }
@@ -367,6 +388,7 @@ impl QuireSession {
             self.project.is_some() || !self.compiled_cache.is_empty() || self.nudge_cache.is_some();
         let had_project = self.project.take().is_some();
         self.staged_asset_batch = None;
+        self.staged_replace = None;
         self.invalidate_compiled_all();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -624,6 +646,7 @@ impl QuireSession {
     fn replace_project(&mut self, project: Project, embedded_fonts: AssetStore) {
         self.project = Some(project);
         self.staged_asset_batch = None;
+        self.staged_replace = None;
         self.invalidate_compiled_all();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -743,6 +766,7 @@ impl QuireSession {
             image_overrides: p.image_overrides.clone(),
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
+            replaced_asset_ids_delta: Vec::new(),
         })
     }
 
@@ -763,6 +787,7 @@ impl QuireSession {
             image_overrides: p.image_overrides.clone(),
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
+            replaced_asset_ids_delta: Vec::new(),
         })
     }
 
@@ -802,6 +827,7 @@ impl QuireSession {
                     image_overrides: p.image_overrides.clone(),
                     work_meta: None,
                     asset_delta: AssetDeltaSnapshot::default(),
+                    replaced_asset_ids_delta: Vec::new(),
                 });
             }
         }
@@ -821,6 +847,7 @@ impl QuireSession {
             image_overrides: p.image_overrides.clone(),
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
+            replaced_asset_ids_delta: Vec::new(),
         })
     }
 
@@ -834,6 +861,8 @@ impl QuireSession {
             detected_language: work.detected_language.clone(),
             import_warnings: work.import_warnings.clone(),
             structured_import_warnings: work.structured_import_warnings.clone(),
+            replaced_asset_ids: work.replaced_asset_ids.clone(),
+            replaced_asset_source_hashes: work.replaced_asset_source_hashes.clone(),
         })
     }
 
@@ -968,7 +997,23 @@ impl QuireSession {
                 TreeSnapshot::Nodes(inv)
             }
             TreeSnapshot::Full(saved_tree) => match project.work_mut() {
-                Some(work) => TreeSnapshot::Full(std::mem::replace(&mut work.tree, saved_tree)),
+                Some(work) => {
+                    let prev = std::mem::replace(&mut work.tree, saved_tree);
+                    // Preserve monotonic `next_node_id` high-water mark (never revert downward).
+                    fn max_id(nodes: &[LiteraryNode]) -> u32 {
+                        nodes
+                            .iter()
+                            .map(|n| n.id.0.max(max_id(&n.children)))
+                            .max()
+                            .unwrap_or(0)
+                    }
+                    let needed = max_id(&work.tree).saturating_add(1);
+                    let cur = work.next_node_id.unwrap_or(0);
+                    if needed > cur {
+                        work.next_node_id = Some(needed);
+                    }
+                    TreeSnapshot::Full(prev)
+                }
                 None => TreeSnapshot::Unchanged,
             },
         };
@@ -1025,9 +1070,47 @@ impl QuireSession {
                     &mut work.structured_import_warnings,
                     saved_meta.structured_import_warnings,
                 ),
+                replaced_asset_ids: std::mem::replace(
+                    &mut work.replaced_asset_ids,
+                    saved_meta.replaced_asset_ids,
+                ),
+                replaced_asset_source_hashes: std::mem::replace(
+                    &mut work.replaced_asset_source_hashes,
+                    saved_meta.replaced_asset_source_hashes,
+                ),
             }),
             _ => None,
         };
+        // 5. Symmetrically swap lightweight `replaced_asset_ids` + original source-hash deltas (`OD-11`, `W4F-04`).
+        let mut inverse_replaced_delta = Vec::with_capacity(snap.replaced_asset_ids_delta.len());
+        if let Some(work) = project.work_mut() {
+            for delta in snap.replaced_asset_ids_delta {
+                let cur_present = work.replaced_asset_ids.contains(&delta.asset_id);
+                let cur_hash = work
+                    .replaced_asset_source_hashes
+                    .get(&delta.asset_id)
+                    .cloned();
+                if delta.was_replaced {
+                    work.replaced_asset_ids.insert(delta.asset_id.clone());
+                } else {
+                    work.replaced_asset_ids.remove(&delta.asset_id);
+                }
+                match delta.prev_source_hash {
+                    Some(h) => {
+                        work.replaced_asset_source_hashes
+                            .insert(delta.asset_id.clone(), h);
+                    }
+                    None => {
+                        work.replaced_asset_source_hashes.remove(&delta.asset_id);
+                    }
+                }
+                inverse_replaced_delta.push(ReplacedAssetMetaDelta {
+                    asset_id: delta.asset_id,
+                    was_replaced: cur_present,
+                    prev_source_hash: cur_hash,
+                });
+            }
+        }
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
         Ok((
@@ -1039,6 +1122,7 @@ impl QuireSession {
                 image_overrides: inverse_images,
                 work_meta: inverse_work_meta,
                 asset_delta: inverse_delta,
+                replaced_asset_ids_delta: inverse_replaced_delta,
             },
         ))
     }
@@ -2004,6 +2088,7 @@ mod tests {
                 remove_asset_ids: append_delta.added_asset_ids.clone(),
                 ..AssetDeltaSnapshot::default()
             },
+            replaced_asset_ids_delta: Vec::new(),
         });
         assert!(!dropped_push);
         assert_eq!(session_budget.total_history_asset_bytes(), 0);

@@ -8,6 +8,7 @@ import {
   extractOversizeErrorDetails,
   QuireError,
   type AppendOptions,
+  type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
   type AssetBinary,
@@ -20,6 +21,7 @@ import {
   type ExportedArchive,
   type ExportedManuscript,
   type ExportManuscriptInput,
+  type ExportPresetArgs,
   type FontRegisterResult,
   type ImageDiagnostic,
   type ImageSpecPatch,
@@ -34,9 +36,13 @@ import {
   type NudgeReport,
   type OversizeErrorDetails,
   type PhysicalSplitSpec,
+  type PresetApplied,
+  type PresetExported,
   type PreviewPageKind,
   type QuireClient,
   type RedoReport,
+  type ReplaceManuscriptStageOptions,
+  type ReplaceManuscriptStageReport,
   type ReplaceReport,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
@@ -704,6 +710,41 @@ export class WasmWorkerQuireClient implements QuireClient {
         modified_utc: modifiedUtc,
       },
     ]);
+  }
+
+  exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
+    return this.call('exportPreset', [args ?? {}]);
+  }
+
+  applyPreset(
+    presetJson: string,
+    opts?: { volumeId?: number | null; applyDirection?: boolean },
+  ): Promise<PresetApplied> {
+    const payload: Record<string, unknown> = {};
+    if (opts?.volumeId !== undefined && opts.volumeId !== null) {
+      payload.volume_id = opts.volumeId;
+    }
+    if (opts?.applyDirection !== undefined) {
+      payload.apply_direction = opts.applyDirection;
+    }
+    return this.call('applyPreset', [presetJson, payload]);
+  }
+
+  stageReplaceManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: Partial<ReplaceManuscriptStageOptions>,
+  ): Promise<ReplaceManuscriptStageReport> {
+    const copy = new Uint8Array(bytes);
+    return this.call('stageReplaceManuscript', [filename, copy, options ?? {}], [copy.buffer]);
+  }
+
+  applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport> {
+    return this.call('applyReplaceManuscript', [args]);
+  }
+
+  discardReplaceManuscript(): Promise<boolean> {
+    return this.call('discardReplaceManuscript');
   }
 
   loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {

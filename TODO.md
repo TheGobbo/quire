@@ -4,9 +4,7 @@ Remove an item when it is done. Do not keep a record of completed work here.
 
 ## Active Pre-Release Work
 
-- **Wave 4 Pre-Release Bridges (approved RFC in `quire-wip/wave4-bridges-rfc.md`, Waves `4C`..`4F` + Wave 5 Fuzz Blitz):**
-  - External bridges built on existing `zip` + `quick-xml` (zero heavy WASM deps, per `DA-09` & Zero Invisible Magic / User Autonomy invariant): book-subset `.docx` import/export (Google Docs, Word, LibreOffice, Pages, Affinity Publisher), `.md` / `.txt` / standalone AO3 `.html` import & `.md` export, multi-file / series combine on import, Clean EPUB 3.3 export (round-trip verified with local semantic guards), Typst source (`.typ` + assets `.zip`) export, Style & Imposition Presets (`.quire-preset.json`), and staged Replace Manuscript Source.
-  - Positive Welcome/File framing for both first-class doors (manuscript typesetting + Pre-Typeset PDF imposition) plus actionable Import/Export autonomy reports and compact format guide.
+- **Wave 5 Pre-Release Adversarial Fuzzing Blitz:** Live Browser WASM & Local Native Studio UI (`window.__quireAgent`), live `quire serve` HTTP + `POST /mcp` / `quire mcp` stdio, and adversarial manuscript/preset/archive fuzzing across Waves `0`..`4F`, followed by hardening fixes and final sign-off.
 
 ## Deferred Ideas & Enhancements
 

@@ -1,5 +1,6 @@
 import type {
   AppendOptions,
+  ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchStageReport,
   BlockAlignPatch,
@@ -10,6 +11,7 @@ import type {
   ErrorCode,
   ExportManuscriptArgs,
   ExportManuscriptFormat,
+  ExportPresetArgs,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
@@ -22,8 +24,12 @@ import type {
   NudgeReport,
   OversizeErrorDetails,
   PhysicalSplitSpec,
+  PresetApplied,
+  PresetExported,
   PreviewPageKind,
   RedoReport,
+  ReplaceManuscriptStageOptions,
+  ReplaceManuscriptStageReport,
   ReplaceReport,
   SampleWindow,
   SignaturePlan,
@@ -49,6 +55,8 @@ export type {
   AddedPagePosition,
   AddedPageStart,
   AppendOptions,
+  ApplyPresetArgs,
+  ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchRow,
   AssetBatchRowStatus,
@@ -71,9 +79,13 @@ export type {
   ChapterOverridePatch,
   ChapterStart,
   ChapterView,
+  ChromeAssetAction,
+  ChromeAssetMigrationItem,
+  ChromeAssetPolicy,
   CombineMode,
   CombineOptions,
   ContractBounds,
+  CraftPreset,
   CreepMode,
   DiffMark,
   DiffSegment,
@@ -86,6 +98,7 @@ export type {
   ErrorCode,
   ExportManuscriptArgs,
   ExportManuscriptFormat,
+  ExportPresetArgs,
   ExportScope,
   FlipEdge,
   PageArtworkBounds,
@@ -145,11 +158,24 @@ export type {
   PlacedCellGeometry,
   PlainInlineSpan,
   PlainSpanKind,
+  PresetApplied,
+  PresetAssetRef,
+  PresetDirectionSpec,
+  PresetDropCapSpec,
+  PresetExported,
+  PresetImpositionSpec,
+  PresetLayoutSpec,
+  PresetPageArtworkFraming,
+  PresetTocConfig,
   PreviewFormat,
   PreviewPageKind,
   ProjectCapabilities,
   ReadableBlock,
   RedoReport,
+  ReplaceImageConflict,
+  ReplaceImageConflictPolicy,
+  ReplaceManuscriptStageOptions,
+  ReplaceManuscriptStageReport,
   ReplaceReport,
   RuleSamplePair,
   SampleLocationKind,
@@ -174,6 +200,7 @@ export type {
   SplitPreviewReport,
   SplitSuggestion,
   SplitSuggestionVolume,
+  SplitsMigrationStatus,
   StructureReport,
   StructuredError,
   StructuredWarning,
@@ -541,6 +568,18 @@ export interface QuireClient {
   exportProjectArchive(): Promise<Uint8Array>;
   exportProjectArchiveWithReport(): Promise<ExportedArchive>;
   exportManuscript(args: ExportManuscriptInput): Promise<ExportedManuscript>;
+  exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported>;
+  applyPreset(
+    presetJson: string,
+    opts?: { volumeId?: number | null; applyDirection?: boolean },
+  ): Promise<PresetApplied>;
+  stageReplaceManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    options?: Partial<ReplaceManuscriptStageOptions>,
+  ): Promise<ReplaceManuscriptStageReport>;
+  applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport>;
+  discardReplaceManuscript(): Promise<boolean>;
   loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport>;
 
   registerUserFont(

@@ -419,6 +419,8 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: None,
+        replaced_asset_ids: Default::default(),
+        replaced_asset_source_hashes: Default::default(),
     };
 
     let mut project = Project::from_work(work.clone());
@@ -566,6 +568,8 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: None,
+        replaced_asset_ids: Default::default(),
+        replaced_asset_source_hashes: Default::default(),
     };
     let (bytes, _, _) = export_epub_from_project(
         Project::from_work(single_work.clone()),
@@ -619,6 +623,8 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
         import_warnings: Vec::new(),
         structured_import_warnings: Vec::new(),
         next_node_id: None,
+        replaced_asset_ids: Default::default(),
+        replaced_asset_source_hashes: Default::default(),
     };
     // Verify single-Part round-trip first.
     let (single_part_epub, _, _) = export_epub_from_project(

@@ -3,6 +3,7 @@ import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
   AppendOptions,
+  ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchStageReport,
   BookDiagnostics,
@@ -14,6 +15,7 @@ import type {
   EditBlockOptions,
   EditBlockResult,
   ExportManuscriptInput,
+  ExportPresetArgs,
   FontRegisterResult,
   ImageDiagnostic,
   ImageSpecPatch,
@@ -25,8 +27,12 @@ import type {
   NodeKind,
   NudgeReport,
   PhysicalSplitSpec,
+  PresetApplied,
+  PresetExported,
   ProjectCapabilities,
   QuireClient,
+  ReplaceManuscriptStageOptions,
+  ReplaceManuscriptStageReport,
   ReplaceReport,
   ReplaceTextOptions,
   RuleSamplePair,
@@ -145,6 +151,8 @@ export interface InspectorPeekState {
 export type ApplyBookAssetBatchResult =
   | { ok: true; report: AssetBatchApplyReport }
   | { ok: false; code?: string };
+
+export type ApplyReplaceManuscriptResult = { ok: true } | { ok: false; code?: string };
 
 export type CompileState = 'idle' | 'compiling' | 'imposing' | 'ready' | 'error';
 
@@ -266,6 +274,8 @@ export interface StudioState {
   settingsOpen: boolean;
   bookshelfOpen: boolean;
   exportManuscriptOpen: boolean;
+  presetDialogOpen: boolean;
+  replaceSourceOpen: boolean;
   assetsOpen: boolean;
   /** Reopens Book Options when the Assets dialog closes. */
   assetsReturnToBookOptions: boolean;
@@ -438,6 +448,8 @@ export interface StudioActions {
   setSettingsOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setExportManuscriptOpen: (open: boolean) => void;
+  setPresetDialogOpen: (open: boolean) => void;
+  setReplaceSourceOpen: (open: boolean) => void;
   setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => void;
@@ -502,6 +514,23 @@ export interface StudioActions {
   exportArchive: () => Promise<void>;
   /** Exports the active literary manuscript (EPUB 3, DOCX, Markdown, or Typst bundle); returns report or null on error/abort. */
   exportManuscript: (args: ExportManuscriptInput) => Promise<ManuscriptExportReport | null>;
+  /** Exports a portable `.quire-preset.json` craft recipe and triggers a file download. */
+  exportPreset: (args?: Partial<ExportPresetArgs>) => Promise<PresetExported | null>;
+  /** Validates and applies a `.quire-preset.json` onto one or all physical volumes in one undo step. */
+  applyPreset: (
+    presetJson: string,
+    opts?: { volumeId?: number | null; applyDirection?: boolean },
+  ) => Promise<PresetApplied | null>;
+  /** Stages a literary manuscript replacement and returns the exact dry-run migration report. */
+  stageReplaceManuscript: (
+    filename: string,
+    bytes: Uint8Array,
+    options?: Partial<ReplaceManuscriptStageOptions>,
+  ) => Promise<ReplaceManuscriptStageReport | null>;
+  /** Commits the staged manuscript replacement atomically and refreshes structure, settings, and preview. */
+  applyReplaceManuscript: (args: ApplyReplaceManuscriptArgs) => Promise<ApplyReplaceManuscriptResult>;
+  /** Discards any currently staged manuscript replacement. */
+  discardReplaceManuscript: () => Promise<void>;
   restoreDraft: () => Promise<void>;
   discardDraft: () => Promise<void>;
 

@@ -13,8 +13,8 @@ use crate::edit::{
 };
 use crate::error::SessionError;
 pub use crate::export::{
-    ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, ManuscriptExportReport,
-    ManuscriptExportResult,
+    ApplyPresetArgs, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs, ExportScope,
+    ManuscriptExportReport, ManuscriptExportResult, PresetApplied, PresetExported,
 };
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchStageReport, ImageDiagnostic,
@@ -908,6 +908,8 @@ pub enum CoreCommand {
     DiscardBookAssetBatch(DiscardBookAssetBatchCommand),
     ExportBookAssetsZip,
     ExportManuscript(ExportManuscriptArgs),
+    ExportPreset(ExportPresetArgs),
+    ApplyPreset(ApplyPresetArgs),
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
@@ -974,6 +976,8 @@ pub enum CoreOutput {
         warnings: Vec<String>,
         structured_warnings: Vec<StructuredWarning>,
     },
+    PresetExported(PresetExported),
+    PresetApplied(PresetApplied),
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
     BookCompiled(BookDiagnostics),
@@ -1232,6 +1236,12 @@ impl QuireSession {
                     warnings: res.warnings,
                     structured_warnings: res.structured_warnings,
                 })
+            }
+            CoreCommand::ExportPreset(args) => {
+                Ok(CoreOutput::PresetExported(self.export_preset(&args)?))
+            }
+            CoreCommand::ApplyPreset(args) => {
+                Ok(CoreOutput::PresetApplied(self.apply_preset(&args)?))
             }
             CoreCommand::SetTypography(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;

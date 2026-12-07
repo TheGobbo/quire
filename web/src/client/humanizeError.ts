@@ -1039,6 +1039,23 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         return t('warn.typstBundleFontSkippedSystem', { font: detail.family });
       }
       return t('warn.typstBundleFontSkippedTooLarge', { font: detail.family });
+    case 'preset_asset_not_loaded':
+      return t('warn.presetAssetNotLoaded', { asset: detail.asset_id, role: detail.role });
+    case 'preset_asset_hash_mismatch':
+      return t('warn.presetAssetHashMismatch', { asset: detail.asset_id, role: detail.role });
+    case 'preset_asset_shadowed_by_book':
+      return t('warn.presetAssetShadowedByBook', { asset: detail.asset_id, role: detail.role });
+    case 'preset_font_not_loaded':
+      return t('warn.presetFontNotLoaded', { font: detail.font_family });
+    case 'preset_newer_version':
+      return t('warn.presetNewerVersion', {
+        version: fi(detail.schema_version),
+        supported: fi(detail.supported_version),
+      });
+    case 'preset_pdf_typography_skipped':
+      return t('warn.presetPdfTypographySkipped');
+    case 'preset_warnings_omitted':
+      return tp('warn.presetWarningsOmitted', detail.count, { count: fi(detail.count) });
     case 'combine_language_mismatch':
       return t('warn.combineLanguageMismatch', {
         primary: detail.primary_lang,

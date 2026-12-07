@@ -1406,3 +1406,365 @@ fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_craft_preset_http_stdio_and_pdf_parity() {
+    use super::encode_base64;
+    let (tmp, host) = temp_mcp_host("craft-preset");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+    };
+
+    // Load a small Markdown book over HTTP via base64.
+    let md_src = b"# Opening\n\nFirst chapter prose for preset export.\n";
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(md_src),
+            "filename": "book.md"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import markdown");
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({ "volume_id": 1, "patch": { "trim_width_mm": 135.0, "font_size_pt": 11.5 } }),
+        Some(&http_ctx),
+    )
+    .expect("tweak typography");
+    srv.dispatch_tool(
+        "set_imposition",
+        &json!({ "volume_id": 1, "patch": { "format": "quarto", "sheets_per_signature": 3, "paper_caliper_mm": 0.14 } }),
+        Some(&http_ctx),
+    )
+    .expect("tweak imposition");
+
+    // 1. Over HTTP, both `output_path` (export) and `path` (apply) MUST be rejected with `_meta.quire_error`.
+    let http_export_path_err = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"craft_preset","arguments":{"action":"export","output_path":"/tmp/blocked.quire-preset.json"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(http_export_path_err["result"]["isError"], true);
+    assert_eq!(
+        http_export_path_err["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    let http_apply_path_err = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":802,"method":"tools/call","params":{"name":"craft_preset","arguments":{"action":"apply","path":"/tmp/blocked.quire-preset.json"}}}"#,
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(http_apply_path_err["result"]["isError"], true);
+    assert_eq!(
+        http_apply_path_err["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    // 2. HTTP export returns preset JSON and a `/api/files/` download_url.
+    let exported_http = srv
+        .dispatch_tool(
+            "craft_preset",
+            &json!({ "action": "export", "name": "House A5 Quarto" }),
+            Some(&http_ctx),
+        )
+        .expect("export preset over HTTP");
+    let preset_json = exported_http["preset_json"]
+        .as_str()
+        .expect("preset_json string")
+        .to_string();
+    assert!(
+        exported_http["download_url"]
+            .as_str()
+            .unwrap()
+            .contains("/api/files/")
+    );
+
+    // 3. Stdio export writes `.quire-preset.json` to disk, and stdio apply reads it via `path`.
+    let preset_file = tmp.join("house.quire-preset.json");
+    srv.dispatch_tool(
+        "craft_preset",
+        &json!({
+            "action": "export",
+            "name": "Stdio House",
+            "output_path": preset_file.to_string_lossy()
+        }),
+        None,
+    )
+    .expect("stdio export preset");
+    assert!(preset_file.exists());
+
+    // Open a fresh book and apply via `path` over stdio.
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(b"# Fresh Book\n\nDefault settings.\n"),
+            "filename": "fresh.md"
+        }),
+        None,
+    )
+    .expect("import fresh book");
+    let applied_stdio = srv
+        .dispatch_tool(
+            "craft_preset",
+            &json!({
+                "action": "apply",
+                "path": preset_file.to_string_lossy()
+            }),
+            None,
+        )
+        .expect("stdio apply preset by path");
+    assert_eq!(applied_stdio["preset_name"], "Stdio House");
+    assert_eq!(applied_stdio["pdf_imposition_only"], false);
+    let view = srv.session.get_volume_settings(1).unwrap();
+    assert_eq!(view.layout.trim_width_mm, 135.0);
+    assert_eq!(
+        view.imposition.format,
+        quire_core::model::ImpositionFormat::Quarto
+    );
+
+    // 4. Apply over HTTP via `upload_id` and `preset_json`, including PDF imposition-only parity.
+    let (upload_id, _) = files
+        .put(
+            "quire-test",
+            "house.quire-preset.json",
+            "application/json",
+            preset_json.as_bytes(),
+        )
+        .expect("stage preset upload");
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(&pdf_bytes),
+            "filename": "press.pdf"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import pdf");
+    let applied_pdf = srv
+        .dispatch_tool(
+            "craft_preset",
+            &json!({ "action": "apply", "upload_id": upload_id }),
+            Some(&http_ctx),
+        )
+        .expect("apply preset via upload_id on PDF");
+    assert_eq!(applied_pdf["pdf_imposition_only"], true);
+    let pdf_view = srv.session.get_volume_settings(1).unwrap();
+    assert_eq!(
+        pdf_view.imposition.format,
+        quire_core::model::ImpositionFormat::Quarto
+    );
+    assert_eq!(pdf_view.paper_caliper_mm, 0.14);
+
+    // Inline `preset_json` works over HTTP too.
+    let applied_inline = srv
+        .dispatch_tool(
+            "craft_preset",
+            &json!({ "action": "apply", "preset_json": preset_json }),
+            Some(&http_ctx),
+        )
+        .expect("apply preset inline on PDF");
+    assert_eq!(applied_inline["pdf_imposition_only"], true);
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
+    use super::encode_base64;
+    let (tmp, host) = temp_mcp_host("replace-source");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+    };
+
+    let v1_md = b"# Chapter One\n\nOriginal prose.\n\n# Chapter Two\n\nSecond prose.\n";
+    let v2_md = b"# Chapter One\n\nRevised prose.\n\n# Chapter Two\n\nUpdated second prose.\n\n# Chapter Three\n\nBrand new chapter.\n";
+    let v2_path = tmp.join("v2.md");
+    fs::write(&v2_path, v2_md).unwrap();
+
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(v1_md),
+            "filename": "v1.md"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import v1");
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({ "volume_id": 1, "patch": { "trim_width_mm": 132.0 } }),
+        Some(&http_ctx),
+    )
+    .expect("set custom trim");
+
+    // 1. Over HTTP, `path` is blocked with `_meta.quire_error.code == "invalid_input"`.
+    let http_path_err = srv
+        .handle_message(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 901,
+                "method": "tools/call",
+                "params": {
+                    "name": "replace_manuscript_source",
+                    "arguments": { "action": "stage", "path": v2_path.to_string_lossy() }
+                }
+            }))
+            .unwrap(),
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(http_path_err["result"]["isError"], true);
+    assert_eq!(
+        http_path_err["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+
+    // 2. Stage via HTTP `upload_id`, test `discard`, then re-stage and test stale version guard!
+    let (upload_id, _) = files
+        .put("quire-test", "v2.md", "text/markdown", v2_md)
+        .expect("stage upload");
+    let staged = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({ "action": "stage", "upload_id": upload_id }),
+            Some(&http_ctx),
+        )
+        .expect("stage replace over HTTP");
+    assert_eq!(staged["before_chapters"], 2);
+    assert_eq!(staged["after_chapters"], 3);
+    assert_eq!(staged["matched_chapters"], 2);
+
+    let discarded = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({ "action": "discard" }),
+            Some(&http_ctx),
+        )
+        .expect("discard staged replace");
+    assert_eq!(discarded["discarded"], true);
+
+    // Re-stage over stdio via `path`.
+    let staged_stdio = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({ "action": "stage", "path": v2_path.to_string_lossy() }),
+            None,
+        )
+        .expect("stage replace over stdio");
+    let stage_id = staged_stdio["stage_id"].as_str().unwrap().to_string();
+    let state_version = staged_stdio["state_version"].as_u64().unwrap();
+    let source_digest = staged_stdio["source_digest"].as_str().unwrap().to_string();
+
+    // Wrong expected_state_version -> `_meta.quire_error.code == "stale_preview"`.
+    let stale_err = srv
+        .handle_message(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 902,
+                "method": "tools/call",
+                "params": {
+                    "name": "replace_manuscript_source",
+                    "arguments": {
+                        "action": "apply",
+                        "stage_id": stage_id,
+                        "expected_state_version": state_version + 10,
+                        "source_digest": source_digest
+                    }
+                }
+            }))
+            .unwrap(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(stale_err["result"]["isError"], true);
+    assert_eq!(
+        stale_err["result"]["_meta"]["quire_error"]["code"],
+        "stale_preview"
+    );
+
+    // Exact apply commits v2 while preserving trim_width_mm == 132.0!
+    let applied = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({
+                "action": "apply",
+                "stage_id": stage_id,
+                "expected_state_version": state_version,
+                "source_digest": source_digest
+            }),
+            None,
+        )
+        .expect("apply replace over stdio");
+    assert_eq!(applied["chapter_count"], 3);
+    assert_eq!(
+        srv.session
+            .get_volume_settings(1)
+            .unwrap()
+            .layout
+            .trim_width_mm,
+        132.0
+    );
+
+    // 3. On a PDF project, `replace_manuscript_source` returns `unsupported_for_pdf`.
+    let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
+        &quire_core::impose::ImpositionSpec::default(),
+    )
+    .unwrap();
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(&pdf_bytes),
+            "filename": "press.pdf"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import pdf");
+    let pdf_err = srv
+        .handle_message(
+            &serde_json::to_string(&json!({
+                "jsonrpc": "2.0",
+                "id": 903,
+                "method": "tools/call",
+                "params": {
+                    "name": "replace_manuscript_source",
+                    "arguments": {
+                        "action": "stage",
+                        "base64_data": encode_base64(v2_md),
+                        "filename": "v2.md"
+                    }
+                }
+            }))
+            .unwrap(),
+            Some(&http_ctx),
+        )
+        .unwrap();
+    assert_eq!(pdf_err["result"]["isError"], true);
+    assert_eq!(
+        pdf_err["result"]["_meta"]["quire_error"]["code"],
+        "unsupported_for_pdf"
+    );
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

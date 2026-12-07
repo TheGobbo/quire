@@ -490,6 +490,7 @@ impl QuireSession {
                         image_overrides: project.image_overrides.clone(),
                         work_meta: None,
                         asset_delta: super::AssetDeltaSnapshot::default(),
+                        replaced_asset_ids_delta: Vec::new(),
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)
@@ -755,6 +756,7 @@ impl QuireSession {
                         image_overrides: project.image_overrides.clone(),
                         work_meta: None,
                         asset_delta: super::AssetDeltaSnapshot::default(),
+                        replaced_asset_ids_delta: Vec::new(),
                     });
                     let vol_mut = project
                         .volume_mut(volume_id)

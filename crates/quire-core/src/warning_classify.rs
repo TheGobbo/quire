@@ -379,6 +379,29 @@ pub enum WarningDetail {
         family: String,
         reason: TypstFontSkipReason,
     },
+    PresetAssetNotLoaded {
+        asset_id: String,
+        role: String,
+    },
+    PresetAssetHashMismatch {
+        asset_id: String,
+        role: String,
+    },
+    PresetAssetShadowedByBook {
+        asset_id: String,
+        role: String,
+    },
+    PresetFontNotLoaded {
+        font_family: String,
+    },
+    PresetNewerVersion {
+        schema_version: u32,
+        supported_version: u32,
+    },
+    PresetPdfTypographySkipped,
+    PresetWarningsOmitted {
+        count: usize,
+    },
     CombineLanguageMismatch {
         primary_lang: String,
         other_lang: String,
@@ -1718,6 +1741,82 @@ impl StructuredWarning {
             code: WarningCode::General,
             message,
             detail: Some(WarningDetail::TypstBundleFontSkipped { family, reason }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_asset_not_loaded(asset_id: String, role: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "preset artwork '{asset_id}' ({role}) is not loaded in this project's custom assets; cleared to typographic fallback"
+            ),
+            detail: Some(WarningDetail::PresetAssetNotLoaded { asset_id, role }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_asset_hash_mismatch(asset_id: String, role: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "preset artwork '{asset_id}' ({role}) did not match the loaded asset's SHA-256 digest; skipped to avoid binding wrong artwork"
+            ),
+            detail: Some(WarningDetail::PresetAssetHashMismatch { asset_id, role }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_asset_shadowed_by_book(asset_id: String, role: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "preset artwork '{asset_id}' ({role}) matched a custom asset shadowed by a book asset with the same ID; skipped to avoid binding book artwork"
+            ),
+            detail: Some(WarningDetail::PresetAssetShadowedByBook { asset_id, role }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_font_not_loaded(font_family: String) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "preset font '{font_family}' is not currently loaded; add it in Assets or choose another font"
+            ),
+            detail: Some(WarningDetail::PresetFontNotLoaded { font_family }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_newer_version(schema_version: u32, supported_version: u32) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!(
+                "preset targets schema version {schema_version} (newer than supported version {supported_version}); unknown fields were ignored"
+            ),
+            detail: Some(WarningDetail::PresetNewerVersion {
+                schema_version,
+                supported_version,
+            }),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_pdf_typography_skipped() -> Self {
+        Self {
+            code: WarningCode::General,
+            message: "pre-typeset PDF project: applied imposition and paper caliper settings only; typography and layout fields were skipped".into(),
+            detail: Some(WarningDetail::PresetPdfTypographySkipped),
+            source_file: None,
+        }
+    }
+
+    pub(crate) fn preset_warnings_omitted(count: usize) -> Self {
+        Self {
+            code: WarningCode::General,
+            message: format!("... and {count} additional preset warning(s) omitted"),
+            detail: Some(WarningDetail::PresetWarningsOmitted { count }),
             source_file: None,
         }
     }
@@ -3238,6 +3337,27 @@ mod tests {
                 family: "Sample Display".into(),
                 reason: TypstFontSkipReason::LicenseNotEditable,
             },
+            WarningDetail::PresetAssetNotLoaded {
+                asset_id: "ornaments/fleur.svg".into(),
+                role: "scene_break".into(),
+            },
+            WarningDetail::PresetAssetHashMismatch {
+                asset_id: "ornaments/fleur.svg".into(),
+                role: "chapter_heading_ornament".into(),
+            },
+            WarningDetail::PresetAssetShadowedByBook {
+                asset_id: "ornaments/fleur.svg".into(),
+                role: "scene_break".into(),
+            },
+            WarningDetail::PresetFontNotLoaded {
+                font_family: "EB Garamond".into(),
+            },
+            WarningDetail::PresetNewerVersion {
+                schema_version: 99,
+                supported_version: 1,
+            },
+            WarningDetail::PresetPdfTypographySkipped,
+            WarningDetail::PresetWarningsOmitted { count: 7 },
             WarningDetail::CombineLanguageMismatch {
                 primary_lang: "en".into(),
                 other_lang: "fr".into(),
