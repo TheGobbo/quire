@@ -302,24 +302,47 @@ async function handleCall(
 
   switch (method) {
     case 'hydrateBrowserAssets': {
-      const items = args[0] as Array<{
-        category: 'fonts' | 'initials' | 'ornaments' | 'pages';
-        id: string;
-        mime: string;
-        bytes: Uint8Array;
-      }>;
-      for (const item of items) {
+      const items = args[0];
+      if (!Array.isArray(items)) {
+        return { value: undefined };
+      }
+      for (const raw of items) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = raw as {
+          category?: unknown;
+          id?: unknown;
+          mime?: unknown;
+          bytes?: unknown;
+        };
+        if (
+          typeof item.id !== 'string' ||
+          item.id.trim().length === 0 ||
+          typeof item.mime !== 'string'
+        ) {
+          continue;
+        }
+        const bytes =
+          item.bytes instanceof Uint8Array
+            ? item.bytes
+            : item.bytes instanceof ArrayBuffer
+              ? new Uint8Array(item.bytes)
+              : null;
+        if (!bytes || bytes.byteLength === 0) continue;
         try {
           if (item.category === 'fonts') {
-            const faces = s.add_user_font_bytes(item.id, item.bytes);
+            const faces = s.add_user_font_bytes(item.id, bytes);
             if (faces > 0) {
-              registeredUserFonts.set(item.id, parseFontFamilies(item.bytes));
+              registeredUserFonts.set(item.id, parseFontFamilies(bytes));
             }
-          } else {
-            s.validate_image_asset(item.mime, item.bytes);
+          } else if (
+            item.category === 'initials' ||
+            item.category === 'ornaments' ||
+            item.category === 'pages'
+          ) {
+            s.validate_image_asset(item.mime, bytes);
             registeredCustomAssets[item.category].set(item.id, {
               mime: item.mime,
-              bytes: item.bytes,
+              bytes,
             });
           }
         } catch {

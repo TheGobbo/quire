@@ -1,13 +1,18 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::{Cursor, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, OnceLock};
 
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, FontFlags, FontStyle, FontVariant};
 use typst::utils::LazyHash;
-use typst::{Library, World};
+use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
+use typst_pdf::PdfOptions;
 use zip::ZipArchive;
 
 use crate::diagnostics::{StructuredWarning, classify_warning};
@@ -18,6 +23,7 @@ use crate::model::{
     TextDirection, Work, image_source_caption, is_cjk_traditionally_vertical_language,
     is_rtl_language, primary_lang_subtag,
 };
+use crate::sha256::sha256_bytes;
 
 use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
 
@@ -280,6 +286,540 @@ pub fn validate_font_container_bytes(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_VALIDATED_FONT_CACHE_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct FaceProbeSignature {
+    glyf: Option<(u32, u32)>,
+    loca: Option<(u32, u32)>,
+    cff: Option<(u32, u32)>,
+    cff2: Option<(u32, u32)>,
+    cmap: Option<(u32, u32)>,
+    hmtx: Option<(u32, u32)>,
+    vmtx: Option<(u32, u32)>,
+    gsub: Option<(u32, u32)>,
+    gpos: Option<(u32, u32)>,
+    gdef: Option<(u32, u32)>,
+    kern: Option<(u32, u32)>,
+    morx: Option<(u32, u32)>,
+    mort: Option<(u32, u32)>,
+}
+
+impl FaceProbeSignature {
+    fn has_outlines(&self) -> bool {
+        self.glyf.is_some() || self.cff.is_some() || self.cff2.is_some()
+    }
+}
+
+/// Fast structural SFNT table check run on every face before Typst subsetting (`R3A-02`, `R3B-08`):
+/// 1. Every table record satisfies `offset + length <= bytes.len()`.
+/// 2. For TrueType (`glyf`/`loca`), `head.indexToLocFormat` (0 short / 1 long) and `maxp.numGlyphs`
+///    are valid, `loca` covers all `numGlyphs + 1` entries, offsets are monotonic, and
+///    `loca[numGlyphs] <= glyf.len()` with non-empty `glyf`.
+/// 3. For CFF / CFF2, table bounds and header size lie within the table.
+/// 4. Returns the face's full outline + cmap + metrics + shaping signature so `.ttc` dedup never
+///    collapses faces with differing shaping, metrics, or cmap tables.
+fn validate_sfnt_face_tables(bytes: &[u8], face_index: u32) -> Result<FaceProbeSignature, String> {
+    let dir_offset = if bytes.starts_with(b"ttcf") {
+        let Some(count_bytes) = bytes.get(8..12) else {
+            return Err("font collection header is truncated".into());
+        };
+        let num_fonts = u32::from_be_bytes([
+            count_bytes[0],
+            count_bytes[1],
+            count_bytes[2],
+            count_bytes[3],
+        ]);
+        if face_index >= num_fonts {
+            return Err(format!(
+                "font collection face index {face_index} out of range ({num_fonts})"
+            ));
+        }
+        let pos = (face_index as usize)
+            .checked_mul(4)
+            .and_then(|o| o.checked_add(12))
+            .ok_or_else(|| "font collection offset overflows".to_string())?;
+        let off_bytes = bytes
+            .get(pos..pos + 4)
+            .ok_or_else(|| "font collection offset table is truncated".to_string())?;
+        u32::from_be_bytes([off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3]]) as usize
+    } else if face_index == 0 {
+        0
+    } else {
+        return Err(format!(
+            "single-face font cannot address face index {face_index}"
+        ));
+    };
+
+    let header = dir_offset
+        .checked_add(12)
+        .and_then(|end| bytes.get(dir_offset..end))
+        .ok_or_else(|| format!("font face {face_index} SFNT header is truncated"))?;
+    if !matches!(
+        &header[..4],
+        b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1"
+    ) {
+        return Err(format!(
+            "font face {face_index} has unrecognized SFNT signature"
+        ));
+    }
+    let num_tables = u16::from_be_bytes([header[4], header[5]]) as usize;
+    if num_tables == 0 {
+        return Err(format!("font face {face_index} table directory is empty"));
+    }
+    let records_start = dir_offset
+        .checked_add(12)
+        .ok_or_else(|| format!("font face {face_index} table directory offset overflows"))?;
+    let records_end = num_tables
+        .checked_mul(16)
+        .and_then(|n| records_start.checked_add(n))
+        .ok_or_else(|| format!("font face {face_index} table directory overflows"))?;
+    let records = bytes
+        .get(records_start..records_end)
+        .ok_or_else(|| format!("font face {face_index} table directory is truncated"))?;
+
+    let mut glyf: Option<(u32, u32)> = None;
+    let mut loca: Option<(u32, u32)> = None;
+    let mut head: Option<(u32, u32)> = None;
+    let mut maxp: Option<(u32, u32)> = None;
+    let mut cff: Option<(u32, u32)> = None;
+    let mut cff2: Option<(u32, u32)> = None;
+    let mut cmap: Option<(u32, u32)> = None;
+    let mut hmtx: Option<(u32, u32)> = None;
+    let mut vmtx: Option<(u32, u32)> = None;
+    let mut gsub: Option<(u32, u32)> = None;
+    let mut gpos: Option<(u32, u32)> = None;
+    let mut gdef: Option<(u32, u32)> = None;
+    let mut kern: Option<(u32, u32)> = None;
+    let mut morx: Option<(u32, u32)> = None;
+    let mut mort: Option<(u32, u32)> = None;
+
+    for rec in records.as_chunks::<16>().0 {
+        let tag = &rec[0..4];
+        let raw_off = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]);
+        let raw_len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]);
+        let off = raw_off as usize;
+        let len = raw_len as usize;
+        let end = off
+            .checked_add(len)
+            .filter(|&end| end <= bytes.len())
+            .ok_or_else(|| {
+                format!(
+                    "font face {face_index} table '{}' exceeds file bounds",
+                    String::from_utf8_lossy(tag)
+                )
+            })?;
+        let _ = end;
+        match tag {
+            b"glyf" => glyf = Some((raw_off, raw_len)),
+            b"loca" => loca = Some((raw_off, raw_len)),
+            b"head" => head = Some((raw_off, raw_len)),
+            b"maxp" => maxp = Some((raw_off, raw_len)),
+            b"CFF " => cff = Some((raw_off, raw_len)),
+            b"CFF2" => cff2 = Some((raw_off, raw_len)),
+            b"cmap" => cmap = Some((raw_off, raw_len)),
+            b"hmtx" => hmtx = Some((raw_off, raw_len)),
+            b"vmtx" => vmtx = Some((raw_off, raw_len)),
+            b"GSUB" => gsub = Some((raw_off, raw_len)),
+            b"GPOS" => gpos = Some((raw_off, raw_len)),
+            b"GDEF" => gdef = Some((raw_off, raw_len)),
+            b"kern" => kern = Some((raw_off, raw_len)),
+            b"morx" => morx = Some((raw_off, raw_len)),
+            b"mort" => mort = Some((raw_off, raw_len)),
+            _ => {}
+        }
+    }
+
+    if glyf.is_some() || loca.is_some() {
+        let (_, glyf_len_u32) =
+            glyf.ok_or_else(|| format!("font face {face_index} is missing glyf table"))?;
+        let (loca_off_u32, loca_len_u32) =
+            loca.ok_or_else(|| format!("font face {face_index} is missing loca table"))?;
+        let (head_off_u32, head_len_u32) = head
+            .filter(|&(_, len)| len >= 54)
+            .ok_or_else(|| format!("font face {face_index} is missing or truncated head table"))?;
+        let (maxp_off_u32, maxp_len_u32) = maxp
+            .filter(|&(_, len)| len >= 6)
+            .ok_or_else(|| format!("font face {face_index} is missing or truncated maxp table"))?;
+
+        let head_start = head_off_u32 as usize;
+        let head_slice = &bytes[head_start..head_start + head_len_u32 as usize];
+        let index_to_loc_format = i16::from_be_bytes([head_slice[50], head_slice[51]]);
+        let entry_size: usize = match index_to_loc_format {
+            0 => 2,
+            1 => 4,
+            other => {
+                return Err(format!(
+                    "font face {face_index} has invalid head.indexToLocFormat ({other})"
+                ));
+            }
+        };
+
+        let maxp_start = maxp_off_u32 as usize;
+        let maxp_slice = &bytes[maxp_start..maxp_start + maxp_len_u32 as usize];
+        let num_glyphs = u16::from_be_bytes([maxp_slice[4], maxp_slice[5]]) as usize;
+        let entry_count = num_glyphs + 1;
+        let required_loca_len = entry_count * entry_size;
+        let loca_start = loca_off_u32 as usize;
+        let loca_len = loca_len_u32 as usize;
+        if loca_len < required_loca_len {
+            return Err(format!(
+                "font face {face_index} loca table is truncated ({loca_len} < {required_loca_len} bytes for {num_glyphs} glyphs)"
+            ));
+        }
+        let loca_slice = &bytes[loca_start..loca_start + loca_len];
+        let glyf_len = glyf_len_u32 as usize;
+        let mut prev_off = 0usize;
+        for i in 0..entry_count {
+            let cur_off = if index_to_loc_format == 0 {
+                (u16::from_be_bytes([loca_slice[i * 2], loca_slice[i * 2 + 1]]) as usize) * 2
+            } else {
+                u32::from_be_bytes([
+                    loca_slice[i * 4],
+                    loca_slice[i * 4 + 1],
+                    loca_slice[i * 4 + 2],
+                    loca_slice[i * 4 + 3],
+                ]) as usize
+            };
+            if i > 0 && cur_off < prev_off {
+                return Err(format!(
+                    "font face {face_index} loca table is non-monotonic at glyph {i} ({cur_off} < {prev_off})"
+                ));
+            }
+            prev_off = cur_off;
+        }
+        if prev_off > glyf_len {
+            return Err(format!(
+                "font face {face_index} loca end offset {prev_off} exceeds glyf table length {glyf_len}"
+            ));
+        }
+        if glyf_len == 0 {
+            return Err(format!("font face {face_index} has an empty glyf table"));
+        }
+    }
+
+    if let Some((cff_off_u32, cff_len_u32)) = cff {
+        let cff_len = cff_len_u32 as usize;
+        if cff_len < 4 {
+            return Err(format!("font face {face_index} CFF table is truncated"));
+        }
+        let cff_start = cff_off_u32 as usize;
+        let cff_slice = &bytes[cff_start..cff_start + cff_len];
+        let hdr_size = cff_slice[2] as usize;
+        if cff_slice[0] != 1
+            || hdr_size < 4
+            || hdr_size > cff_len
+            || !(1..=4).contains(&cff_slice[3])
+        {
+            return Err(format!("font face {face_index} has invalid CFF header"));
+        }
+    }
+
+    if let Some((cff2_off_u32, cff2_len_u32)) = cff2 {
+        let cff2_len = cff2_len_u32 as usize;
+        if cff2_len < 5 {
+            return Err(format!("font face {face_index} CFF2 table is truncated"));
+        }
+        let cff2_start = cff2_off_u32 as usize;
+        let cff2_slice = &bytes[cff2_start..cff2_start + cff2_len];
+        let hdr_size = cff2_slice[2] as usize;
+        if cff2_slice[0] != 2 || hdr_size < 5 || hdr_size > cff2_len {
+            return Err(format!("font face {face_index} has invalid CFF2 header"));
+        }
+    }
+
+    Ok(FaceProbeSignature {
+        glyf,
+        loca,
+        cff,
+        cff2,
+        cmap,
+        hmtx,
+        vmtx,
+        gsub,
+        gpos,
+        gdef,
+        kern,
+        morx,
+        mort,
+    })
+}
+
+/// Exact SHA-256 digests of the 4 static bundled `LiberationSerif-*.ttf` faces shipped in
+/// `web/public/fonts/` (and embedded into `quire-cli`). Checked in unit tests against
+/// `validate_font_for_typst_uncached` so WASM/Native boot never runs redundant Typst/PDF probes or
+/// global `comemo::evict(0)` calls on compile-time trusted bundled fonts (`R3B-10`).
+const TRUSTED_BUNDLED_FONT_DIGESTS: &[[u8; 32]] = &[
+    // LiberationSerif-Regular.ttf
+    [
+        0x70, 0x59, 0x03, 0xae, 0x13, 0x82, 0xf0, 0x15, 0x0f, 0x11, 0x5d, 0x6f, 0x10, 0xa3, 0x0f,
+        0x5b, 0x2f, 0x3d, 0x6a, 0xde, 0x64, 0x9c, 0x47, 0x4a, 0xfe, 0x63, 0x66, 0xc3, 0x91, 0x74,
+        0xfb, 0x65,
+    ],
+    // LiberationSerif-Italic.ttf
+    [
+        0xea, 0xea, 0xf7, 0xf2, 0xb1, 0x25, 0x44, 0xec, 0xde, 0x64, 0x29, 0x0c, 0x1f, 0xa7, 0xec,
+        0x40, 0x3f, 0xf7, 0x0f, 0xd5, 0x8b, 0x31, 0x36, 0x37, 0xb2, 0x65, 0x40, 0x0b, 0x20, 0x24,
+        0x92, 0x42,
+    ],
+    // LiberationSerif-Bold.ttf
+    [
+        0x9e, 0x66, 0xc2, 0x5e, 0x20, 0x86, 0x87, 0x56, 0xbf, 0x12, 0xeb, 0x24, 0xa5, 0x20, 0xa4,
+        0x55, 0x27, 0x27, 0xc9, 0xcd, 0x10, 0x8f, 0x57, 0x7f, 0x7a, 0xe3, 0x3e, 0x3c, 0x01, 0x10,
+        0xe3, 0x9c,
+    ],
+    // LiberationSerif-BoldItalic.ttf
+    [
+        0x37, 0x90, 0x10, 0xe8, 0x74, 0x21, 0xa8, 0x83, 0xf7, 0xbb, 0xfa, 0x79, 0x36, 0xd2, 0x3d,
+        0xfe, 0x02, 0x57, 0xa5, 0x4c, 0xe8, 0x50, 0x81, 0x9b, 0x74, 0x55, 0x6e, 0x9f, 0x2c, 0x61,
+        0x5a, 0x8a,
+    ],
+];
+
+fn is_trusted_bundled_font_digest(digest: &[u8; 32]) -> bool {
+    TRUSTED_BUNDLED_FONT_DIGESTS.contains(digest)
+}
+
+fn font_probe_library() -> &'static LazyHash<Library> {
+    static LIB: OnceLock<LazyHash<Library>> = OnceLock::new();
+    LIB.get_or_init(|| LazyHash::new(Library::default()))
+}
+
+fn font_probe_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+type ValidatedFontCache = HashMap<[u8; 32], Result<usize, String>>;
+
+fn validated_font_cache() -> &'static Mutex<ValidatedFontCache> {
+    static CACHE: OnceLock<Mutex<ValidatedFontCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_font_validation(digest: &[u8; 32]) -> Option<Result<usize, String>> {
+    if is_trusted_bundled_font_digest(digest) {
+        return Some(Ok(1));
+    }
+    validated_font_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(digest)
+        .cloned()
+}
+
+fn record_font_validation(digest: [u8; 32], result: Result<usize, String>) {
+    let mut cache = validated_font_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if cache.len() >= MAX_VALIDATED_FONT_CACHE_ENTRIES && !cache.contains_key(&digest) {
+        cache.clear();
+    }
+    cache.insert(digest, result);
+}
+
+fn collect_probe_sample_chars(ttf_face: &ttf_parser::Face<'_>) -> Vec<char> {
+    let mut samples = Vec::with_capacity(4);
+    for ch in ['H', 'a', 'e', 'o', '0', '1'] {
+        if samples.len() >= 4 {
+            break;
+        }
+        if let Some(gid) = ttf_face.glyph_index(ch)
+            && gid.0 != 0
+        {
+            samples.push(ch);
+        }
+    }
+    if samples.len() < 4
+        && let Some(cmap) = ttf_face.tables().cmap
+    {
+        for subtable in cmap.subtables {
+            if !subtable.is_unicode() {
+                continue;
+            }
+            subtable.codepoints(|cp| {
+                if samples.len() >= 4 {
+                    return;
+                }
+                if let Some(ch) = char::from_u32(cp)
+                    && !ch.is_control()
+                    && !ch.is_whitespace()
+                    && !samples.contains(&ch)
+                    && let Some(gid) = subtable.glyph_index(cp)
+                    && gid.0 != 0
+                {
+                    samples.push(ch);
+                }
+            });
+            if samples.len() >= 4 {
+                break;
+            }
+        }
+    }
+    samples
+}
+
+fn validate_single_font_face(
+    face: &Font,
+    file_digest_hex: &str,
+    run_typst_probe: bool,
+) -> Result<(), String> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let info = face.info();
+        if info.family.trim().is_empty() {
+            return Err("font face declares an empty family name".into());
+        }
+        let ttf_face = ttf_parser::Face::parse(face.data().as_slice(), face.index())
+            .map_err(|e| format!("font face {} failed OpenType parse: {e}", face.index()))?;
+
+        if !run_typst_probe {
+            return Ok(());
+        }
+
+        let samples = collect_probe_sample_chars(&ttf_face);
+        let mut body = String::new();
+        if samples.is_empty() {
+            body.push('A');
+        } else {
+            for ch in &samples {
+                let _ = write!(&mut body, "#str.from-unicode({})", *ch as u32);
+            }
+        }
+        let family_escaped = escape_typst_string(&info.family);
+        let markup = format!(
+            "// probe:{file_digest_hex}:{}\n#set page(width: 100mm, height: 100mm)\n#set text(font: \"{family_escaped}\", fallback: false)\n{body}\n",
+            face.index()
+        );
+
+        let mut single = FontRegistry::new();
+        single.push_face(face.clone(), info.family.to_lowercase());
+        let world = QuireWorld::new(font_probe_library(), markup, &single, HashMap::new());
+        // Serialize and evict comemo around probing so `krilla`'s memoized `subset_font` (which
+        // keys on `FontInfo` rather than full file bytes) never returns a cached subset from a
+        // sibling font with identical header metrics (`R3-03`).
+        let _probe_guard = font_probe_lock().lock().unwrap_or_else(|p| p.into_inner());
+        comemo::evict(0);
+        let compiled = typst::compile::<PagedDocument>(&world);
+        let doc = compiled.output.map_err(|diags| {
+            let msg = diags
+                .first()
+                .map(|d| d.message.as_str())
+                .unwrap_or("typeset failed");
+            format!(
+                "font face '{}' failed shaping/typesetting: {msg}",
+                info.family
+            )
+        })?;
+        let pdf_res = typst_pdf::pdf(&doc, &PdfOptions::default()).map_err(|diags| {
+            let msg = diags
+                .first()
+                .map(|d| d.message.as_str())
+                .unwrap_or("PDF subsetting failed");
+            format!(
+                "font face '{}' cannot be subset for PDF export: {msg}",
+                info.family
+            )
+        });
+        comemo::evict(0);
+        pdf_res?;
+        Ok(())
+    }));
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("font triggered an internal parser, shaper, or subsetter panic".into()),
+    }
+}
+
+/// Lightweight panic-safe structural + outline check for OS system font faces loaded during
+/// process startup (`add_system_font_bytes`). Avoids running full `typst_pdf` subsetting across
+/// dozens of multi-megabyte system CJK `.ttc` faces on every CLI/MCP boot while still skipping
+/// truncated `glyf` tables, unparsable OpenType faces, or panicking faces (`R3-03`, `R3-12`, `L8`).
+fn validate_system_font_face_fast(face: &Font) -> Result<(), String> {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let info = face.info();
+        if info.family.trim().is_empty() {
+            return Err("font face declares an empty family name".into());
+        }
+        let ttf_face = ttf_parser::Face::parse(face.data().as_slice(), face.index())
+            .map_err(|e| format!("font face {} failed OpenType parse: {e}", face.index()))?;
+        let raw = ttf_face.raw_face();
+        let has_loca = raw.table(ttf_parser::Tag::from_bytes(b"loca")).is_some();
+        let glyf = raw.table(ttf_parser::Tag::from_bytes(b"glyf"));
+        if has_loca && glyf.is_none_or(<[u8]>::is_empty) {
+            return Err("font face has an empty or missing glyf table".into());
+        }
+        if let Some(ch) = collect_probe_sample_chars(&ttf_face).into_iter().next()
+            && let Some(gid) = ttf_face.glyph_index(ch)
+            && has_loca
+            && ttf_face.glyph_bounding_box(gid).is_none()
+            && ttf_face.glyph_hor_advance(gid).is_none()
+        {
+            return Err("font face has unreadable glyph metrics".into());
+        }
+        Ok(())
+    }));
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err("font triggered an internal parser panic".into()),
+    }
+}
+
+fn validate_font_for_typst_uncached(bytes: &[u8], file_digest_hex: &str) -> Result<usize, String> {
+    let declared_faces = if bytes.starts_with(b"ttcf") {
+        u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
+    } else {
+        1
+    };
+    let mut face_sigs = Vec::with_capacity(declared_faces as usize);
+    for face_idx in 0..declared_faces {
+        face_sigs.push(validate_sfnt_face_tables(bytes, face_idx)?);
+    }
+
+    let data = Bytes::new(bytes.to_vec());
+    let faces = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>()))
+        .map_err(|_| "font triggered an internal parser panic".to_string())?;
+    if faces.is_empty() {
+        return Err("no valid TTF/OTF/TTC font faces found in file".into());
+    }
+    let mut probed_sigs: HashSet<FaceProbeSignature> = HashSet::new();
+    for face in &faces {
+        let sig = face_sigs.get(face.index() as usize).copied();
+        let run_probe = match sig {
+            Some(s) if s.has_outlines() => !probed_sigs.contains(&s),
+            _ => true,
+        };
+        validate_single_font_face(face, file_digest_hex, run_probe)?;
+        if let Some(s) = sig
+            && s.has_outlines()
+        {
+            probed_sigs.insert(s);
+        }
+    }
+    Ok(faces.len())
+}
+
+/// Validates an untrusted font file (`.ttf`, `.otf`, `.ttc`) end-to-end before accepting it into
+/// a user library, `.quire` archive, or session (`R3-03`, `R3-12`, `R3A-02`, `R3A-04`):
+/// 1. Checks SFNT/TTC container bounds via [`validate_font_container_bytes`].
+/// 2. Hashes the file once and checks the bounded SHA-256 cache (caching both successes and
+///    failures).
+/// 3. Checks SFNT table directory bounds, TrueType `glyf`/`loca` monotonicity and end offsets,
+///    and CFF table bounds for every declared face.
+/// 4. Parses every face inside `catch_unwind` and runs a minimal Typst shaping + `typst_pdf`
+///    subsetting probe once per distinct outline-table signature so malformed or unsubsettable
+///    fonts are rejected upfront without redundantly probing shared CJK `.ttc` outline tables.
+pub fn validate_font_for_typst(bytes: &[u8]) -> Result<usize, String> {
+    validate_font_container_bytes(bytes)?;
+    let digest = sha256_bytes(bytes);
+    if let Some(cached) = cached_font_validation(&digest) {
+        return cached;
+    }
+    let digest_hex = crate::sha256::format_sha256_hex(&digest);
+    let result = validate_font_for_typst_uncached(bytes, &digest_hex);
+    record_font_validation(digest, result.clone());
+    result
+}
+
 /// Evaluates the most restrictive OpenType `OS/2.fsType` embedding policy across EVERY face in a
 /// font file (`.ttf`, `.otf`, or `.ttc`). Fails closed to [`Os2EmbedPolicy::Restricted`] on
 /// truncated headers, unreadable `OS/2` tables, bit `0x0200` (bitmap-only), or unparsable faces.
@@ -449,6 +989,11 @@ impl FontRegistry {
         }
         let name = name.into();
         let data = Bytes::new(bytes);
+        let Ok(faces) = catch_unwind(AssertUnwindSafe(|| {
+            Font::iter(data.clone()).collect::<Vec<_>>()
+        })) else {
+            return 0;
+        };
         let mut added = 0;
         let mut families_lower = Vec::new();
         let mut families_display = Vec::new();
@@ -456,7 +1001,10 @@ impl FontRegistry {
         // Check EVERY face in the file (including collection entries Typst could not parse) so
         // an unparsable or restricted face in a `.ttc` can never be embedded as part of the file.
         let mut embed_policy = font_file_embed_policy(data.as_slice());
-        for font in Font::iter(data.clone()) {
+        for font in faces {
+            if validate_system_font_face_fast(&font).is_err() {
+                continue;
+            }
             let info = font.info().clone();
             let fam_lower = info.family.to_lowercase();
             let is_variable = info.flags.contains(FontFlags::VARIABLE);
@@ -513,20 +1061,74 @@ impl FontRegistry {
 
     /// Loads all faces from a `.ttf`, `.otf`, or `.ttc` byte buffer and returns
     /// `(faces_added, distinct_lowercase_family_names)`.
+    ///
+    /// Any individual face that fails shaping or PDF subsetting validation (or panics inside the
+    /// OpenType parser/shaper) is skipped cleanly so one corrupt font can never break compiles for
+    /// unrelated books (`R3-03`, `R3-12`).
     pub fn add_font_bytes_with_families(&mut self, bytes: Vec<u8>) -> (usize, Vec<String>) {
         if validate_font_container_bytes(&bytes).is_err() {
             return (0, Vec::new());
         }
+        let declared_faces = if bytes.starts_with(b"ttcf") {
+            u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize
+        } else {
+            1
+        };
+        let digest = sha256_bytes(&bytes);
+        let cached = cached_font_validation(&digest);
+        let prevalidated = matches!(cached, Some(Ok(_)));
+        if matches!(cached, Some(Err(_))) && !bytes.starts_with(b"ttcf") {
+            return (0, Vec::new());
+        }
+        let digest_hex = if prevalidated {
+            String::new()
+        } else {
+            crate::sha256::format_sha256_hex(&digest)
+        };
         let data = Bytes::new(bytes);
+        let Ok(faces) = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>()))
+        else {
+            return (0, Vec::new());
+        };
         let mut added = 0;
+        // Strict cache parity (`R3B-09`): only write `Ok` into the strict `validate_font_for_typst`
+        // cache when EVERY declared face in the container was parsed and strictly validated with
+        // zero faces dropped by `Font::iter` or skipped below.
+        let mut all_valid = !faces.is_empty() && faces.len() == declared_faces;
+        let mut validated_indices: HashSet<u32> = HashSet::with_capacity(faces.len());
         let mut families = Vec::new();
-        for font in Font::iter(data) {
+        let mut probed_sigs: HashSet<FaceProbeSignature> = HashSet::new();
+        for font in faces {
+            if !prevalidated {
+                let Ok(sig) = validate_sfnt_face_tables(font.data().as_slice(), font.index())
+                else {
+                    all_valid = false;
+                    continue;
+                };
+                let run_probe = !sig.has_outlines() || !probed_sigs.contains(&sig);
+                if validate_single_font_face(&font, &digest_hex, run_probe).is_err() {
+                    all_valid = false;
+                    continue;
+                }
+                if sig.has_outlines() {
+                    probed_sigs.insert(sig);
+                }
+                validated_indices.insert(font.index());
+            }
             let fam_lower = font.info().family.to_lowercase();
             if !families.contains(&fam_lower) {
                 families.push(fam_lower.clone());
             }
             self.push_face(font, fam_lower);
             added += 1;
+        }
+        if all_valid
+            && added == declared_faces
+            && validated_indices.len() == declared_faces
+            && added > 0
+            && !prevalidated
+        {
+            record_font_validation(digest, Ok(added));
         }
         (added, families)
     }
@@ -2192,8 +2794,11 @@ pub fn font_family_names(bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     }
     let data = Bytes::new(bytes.to_vec());
+    let Ok(faces) = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>())) else {
+        return Vec::new();
+    };
     let mut families = Vec::new();
-    for font in Font::iter(data) {
+    for font in faces {
         let fam = font.info().family.clone();
         if !families
             .iter()
@@ -2446,9 +3051,7 @@ pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, Str
         remaining_total = remaining_total.saturating_sub(raw_bytes.len());
 
         let data = Bytes::new(raw_bytes);
-        if validate_font_container_bytes(data.as_slice()).is_err()
-            || Font::iter(data.clone()).next().is_none()
-        {
+        if validate_font_for_typst(data.as_slice()).is_err() {
             skipped_corrupt += 1;
             continue;
         }
@@ -2677,5 +3280,399 @@ mod tests {
             elapsed_multi.as_secs_f64() < 0.5,
             "multi-block uncovered scan exceeded budget: {elapsed_multi:?}"
         );
+    }
+
+    #[test]
+    fn r3_03_and_r3_12_validate_font_rejects_unsubsettable_and_corrupt_gsub_without_panic() {
+        use super::validate_font_for_typst;
+
+        let base = load_bundled_font("LiberationSerif-Regular.ttf");
+        assert_eq!(
+            validate_font_for_typst(&base).expect("bundled Liberation Serif must validate"),
+            1
+        );
+
+        // R3-03 / T3-06: set `glyf` table length to 0 in the SFNT table directory.
+        let mut zero_glyf = base.clone();
+        let num_tables = u16::from_be_bytes([zero_glyf[4], zero_glyf[5]]) as usize;
+        let mut patched_glyf = false;
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            if &zero_glyf[o..o + 4] == b"glyf" {
+                zero_glyf[o + 12..o + 16].copy_from_slice(&0u32.to_be_bytes());
+                patched_glyf = true;
+                break;
+            }
+        }
+        assert!(patched_glyf, "expected glyf table in bundled test font");
+        assert!(
+            validate_font_for_typst(&zero_glyf).is_err(),
+            "font with zero-length glyf must fail PDF subset validation"
+        );
+        let mut reg = FontRegistry::new();
+        assert_eq!(
+            reg.add_font_bytes(zero_glyf),
+            0,
+            "FontRegistry must skip unsubsettable face"
+        );
+
+        // R3-12 / T3-07: corrupt GSUB coverage count byte so rustybuzz encounters a reversed
+        // Format-2 glyph range; validation must catch any debug overflow panic instead of
+        // crashing the process or session.
+        let mut bad_gsub = base;
+        assert_eq!(
+            bad_gsub[373507], 7,
+            "expected LiberationSerif GSUB coverage count byte at 373507"
+        );
+        bad_gsub[373507] = 76;
+        let gsub_res = validate_font_for_typst(&bad_gsub);
+        if cfg!(debug_assertions) {
+            assert!(
+                gsub_res.is_err(),
+                "corrupt GSUB triggering rustybuzz debug panic must be rejected cleanly"
+            );
+            assert_eq!(
+                reg.add_font_bytes(bad_gsub),
+                0,
+                "FontRegistry must skip face that panics during shaping"
+            );
+        } else {
+            let _ = gsub_res;
+        }
+    }
+
+    #[test]
+    fn r3a_02_and_r3a_04_rejects_half_truncated_glyf_caches_errors_and_dedups_ttc_outlines() {
+        use super::{cached_font_validation, sha256_bytes, validate_font_for_typst};
+
+        let base = load_bundled_font("LiberationSerif-Regular.ttf");
+
+        // R3A-02: cut `glyf` length in half so low glyph IDs (used by the 4-glyph probe) still
+        // exist while high glyph IDs overflow `glyf`. Structural SFNT `loca` check must reject it.
+        let mut half_glyf = base.clone();
+        let num_tables = u16::from_be_bytes([half_glyf[4], half_glyf[5]]) as usize;
+        let mut patched = false;
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            if &half_glyf[o..o + 4] == b"glyf" {
+                let orig_len = u32::from_be_bytes([
+                    half_glyf[o + 12],
+                    half_glyf[o + 13],
+                    half_glyf[o + 14],
+                    half_glyf[o + 15],
+                ]);
+                assert!(orig_len > 1024, "expected non-trivial glyf table");
+                half_glyf[o + 12..o + 16].copy_from_slice(&(orig_len / 2).to_be_bytes());
+                patched = true;
+                break;
+            }
+        }
+        assert!(patched, "expected glyf table in bundled test font");
+        let err = validate_font_for_typst(&half_glyf)
+            .expect_err("half-truncated glyf must fail structural SFNT loca check");
+        assert!(
+            err.contains("loca") && err.contains("glyf"),
+            "expected loca/glyf structural error, got: {err}"
+        );
+
+        // R3A-04: failure must be cached in the SHA-256 cache and returned identically on retry.
+        let half_digest = sha256_bytes(&half_glyf);
+        assert_eq!(
+            cached_font_validation(&half_digest),
+            Some(Err(err.clone())),
+            "failed validation must be cached by SHA-256 digest"
+        );
+        assert_eq!(validate_font_for_typst(&half_glyf), Err(err));
+
+        // R3A-02: out-of-bounds table record must also be rejected cleanly.
+        let mut oob_table = base.clone();
+        oob_table[12 + 12..12 + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(
+            validate_font_for_typst(&oob_table).is_err(),
+            "table record overflowing file length must be rejected"
+        );
+
+        // R3A-04: build a 4-face `.ttc` whose faces share the exact same SFNT table data (and
+        // outline-table signature) at shifted offsets; all 4 faces validate and dedup cleanly.
+        let face_count: u32 = 4;
+        let ttc_hdr_len = 12 + (face_count as usize) * 4;
+        let dir_size = 12 + num_tables * 16;
+        let payload_start = ttc_hdr_len + (face_count as usize) * dir_size;
+        let shift = (payload_start - dir_size) as u32;
+
+        let mut ttc = Vec::with_capacity(payload_start + base.len() - dir_size);
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&face_count.to_be_bytes());
+        for f in 0..face_count as usize {
+            let face_off = (ttc_hdr_len + f * dir_size) as u32;
+            ttc.extend_from_slice(&face_off.to_be_bytes());
+        }
+        let mut shifted_dir = base[..dir_size].to_vec();
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            let orig_off = u32::from_be_bytes([
+                shifted_dir[o + 8],
+                shifted_dir[o + 9],
+                shifted_dir[o + 10],
+                shifted_dir[o + 11],
+            ]);
+            shifted_dir[o + 8..o + 12].copy_from_slice(&(orig_off + shift).to_be_bytes());
+        }
+        for _ in 0..face_count {
+            ttc.extend_from_slice(&shifted_dir);
+        }
+        ttc.extend_from_slice(&base[dir_size..]);
+
+        assert_eq!(
+            validate_font_for_typst(&ttc).expect("shared-outline multi-face .ttc must validate"),
+            face_count as usize
+        );
+    }
+
+    #[test]
+    fn r3b_08_ttc_dedup_key_distinguishes_shaping_cmap_and_metrics_tables() {
+        use super::{validate_font_for_typst, validate_sfnt_face_tables};
+
+        let base = load_bundled_font("LiberationSerif-Regular.ttf");
+        let num_tables = u16::from_be_bytes([base[4], base[5]]) as usize;
+        let dir_size = 12 + num_tables * 16;
+
+        // Locate GSUB and cmap in the base font.
+        let mut gsub_rec: Option<(usize, usize, usize)> = None;
+        let mut cmap_rec: Option<(usize, usize, usize)> = None;
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            let off =
+                u32::from_be_bytes([base[o + 8], base[o + 9], base[o + 10], base[o + 11]]) as usize;
+            let len = u32::from_be_bytes([base[o + 12], base[o + 13], base[o + 14], base[o + 15]])
+                as usize;
+            if &base[o..o + 4] == b"GSUB" {
+                gsub_rec = Some((i, off, len));
+            } else if &base[o..o + 4] == b"cmap" {
+                cmap_rec = Some((i, off, len));
+            }
+        }
+        let (gsub_idx, gsub_off, gsub_len) = gsub_rec.expect("expected GSUB table");
+        let (cmap_idx, cmap_off, cmap_len) = cmap_rec.expect("expected cmap table");
+
+        // Build a 2-face `.ttc` whose faces share the EXACT same `glyf`/`loca` tables, while
+        // face 1 points `GSUB` and `cmap` to distinct table copies appended at the end of the file.
+        let face_count: u32 = 2;
+        let ttc_hdr_len = 12 + (face_count as usize) * 4;
+        let payload_start = ttc_hdr_len + (face_count as usize) * dir_size;
+        let shift = (payload_start - dir_size) as u32;
+
+        let mut dir0 = base[..dir_size].to_vec();
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            let orig_off =
+                u32::from_be_bytes([dir0[o + 8], dir0[o + 9], dir0[o + 10], dir0[o + 11]]);
+            dir0[o + 8..o + 12].copy_from_slice(&(orig_off + shift).to_be_bytes());
+        }
+
+        let mut dir1 = dir0.clone();
+        let extra_gsub_off = (payload_start + base.len() - dir_size) as u32;
+        let extra_cmap_off = extra_gsub_off + gsub_len as u32;
+        let gsub_dir_pos = 12 + 16 * gsub_idx;
+        dir1[gsub_dir_pos + 8..gsub_dir_pos + 12].copy_from_slice(&extra_gsub_off.to_be_bytes());
+        let cmap_dir_pos = 12 + 16 * cmap_idx;
+        dir1[cmap_dir_pos + 8..cmap_dir_pos + 12].copy_from_slice(&extra_cmap_off.to_be_bytes());
+
+        let mut gsub_copy = base[gsub_off..gsub_off + gsub_len].to_vec();
+        // Reuse the known R3-12 corrupt GSUB coverage byte inside the GSUB table copy.
+        assert!(
+            373507 >= gsub_off && 373507 < gsub_off + gsub_len,
+            "expected R3-12 offset 373507 inside GSUB table"
+        );
+        let rel_gsub_byte = 373507 - gsub_off;
+        assert_eq!(gsub_copy[rel_gsub_byte], 7);
+        gsub_copy[rel_gsub_byte] = 76;
+        let cmap_copy = base[cmap_off..cmap_off + cmap_len].to_vec();
+
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&face_count.to_be_bytes());
+        ttc.extend_from_slice(&(ttc_hdr_len as u32).to_be_bytes());
+        ttc.extend_from_slice(&((ttc_hdr_len + dir_size) as u32).to_be_bytes());
+        ttc.extend_from_slice(&dir0);
+        ttc.extend_from_slice(&dir1);
+        ttc.extend_from_slice(&base[dir_size..]);
+        ttc.extend_from_slice(&gsub_copy);
+        ttc.extend_from_slice(&cmap_copy);
+
+        let sig0 = validate_sfnt_face_tables(&ttc, 0).expect("face 0 structural tables valid");
+        let sig1 = validate_sfnt_face_tables(&ttc, 1).expect("face 1 structural tables valid");
+        assert_eq!(sig0.glyf, sig1.glyf, "both faces share glyf");
+        assert_eq!(sig0.loca, sig1.loca, "both faces share loca");
+        assert_ne!(
+            sig0, sig1,
+            "R3B-08: differing GSUB/cmap tables must yield distinct TTC probe signatures"
+        );
+
+        if cfg!(debug_assertions) {
+            assert!(
+                validate_font_for_typst(&ttc).is_err(),
+                "R3B-08: face 1 corrupt GSUB must be probed and rejected despite shared outlines"
+            );
+        }
+    }
+
+    #[test]
+    fn r3b_09_and_r3b_10_lenient_loader_never_poisons_strict_cache_and_bundled_fonts_verify() {
+        use super::{
+            cached_font_validation, is_trusted_bundled_font_digest, sha256_bytes,
+            validate_font_for_typst, validate_font_for_typst_uncached,
+        };
+
+        let base = load_bundled_font("LiberationSerif-Regular.ttf");
+        let num_tables = u16::from_be_bytes([base[4], base[5]]) as usize;
+        let dir_size = 12 + num_tables * 16;
+
+        let build_two_face_ttc = |mutate_dir1: &dyn Fn(&mut [u8])| -> Vec<u8> {
+            let ttc_hdr_len = 12 + 2 * 4;
+            let payload_start = ttc_hdr_len + 2 * dir_size;
+            let shift = (payload_start - dir_size) as u32;
+            let mut dir0 = base[..dir_size].to_vec();
+            for i in 0..num_tables {
+                let o = 12 + 16 * i;
+                let orig_off =
+                    u32::from_be_bytes([dir0[o + 8], dir0[o + 9], dir0[o + 10], dir0[o + 11]]);
+                dir0[o + 8..o + 12].copy_from_slice(&(orig_off + shift).to_be_bytes());
+            }
+            let mut dir1 = dir0.clone();
+            mutate_dir1(&mut dir1);
+            let mut ttc = Vec::with_capacity(payload_start + base.len() - dir_size);
+            ttc.extend_from_slice(b"ttcf");
+            ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            ttc.extend_from_slice(&2u32.to_be_bytes());
+            ttc.extend_from_slice(&(ttc_hdr_len as u32).to_be_bytes());
+            ttc.extend_from_slice(&((ttc_hdr_len + dir_size) as u32).to_be_bytes());
+            ttc.extend_from_slice(&dir0);
+            ttc.extend_from_slice(&dir1);
+            ttc.extend_from_slice(&base[dir_size..]);
+            ttc
+        };
+
+        // Case A: face 1 has a corrupt SFNT signature so `Font::iter` silently drops face 1.
+        // Calling lenient `add_font_bytes_with_families` first MUST NOT poison the strict cache!
+        let ttc_dropped_face = build_two_face_ttc(&|dir1| {
+            dir1[0..4].copy_from_slice(b"BAD!");
+        });
+        let mut reg_a = FontRegistry::new();
+        let (added_a, _) = reg_a.add_font_bytes_with_families(ttc_dropped_face.clone());
+        assert_eq!(added_a, 1, "lenient loader keeps valid face 0");
+        assert!(
+            cached_font_validation(&sha256_bytes(&ttc_dropped_face)).is_none(),
+            "R3B-09: lenient loader must not cache Ok when Font::iter dropped a declared face"
+        );
+        assert!(
+            validate_font_for_typst(&ttc_dropped_face).is_err(),
+            "R3B-09: strict validator must still reject TTC with corrupt face 1"
+        );
+
+        // Case B: face 1 parses in `Font::iter` but has half-truncated `glyf`.
+        let ttc_bad_glyf_face = build_two_face_ttc(&|dir1| {
+            for i in 0..num_tables {
+                let o = 12 + 16 * i;
+                if &dir1[o..o + 4] == b"glyf" {
+                    let orig_len = u32::from_be_bytes([
+                        dir1[o + 12],
+                        dir1[o + 13],
+                        dir1[o + 14],
+                        dir1[o + 15],
+                    ]);
+                    dir1[o + 12..o + 16].copy_from_slice(&(orig_len / 2).to_be_bytes());
+                    break;
+                }
+            }
+        });
+        let mut reg_b = FontRegistry::new();
+        let (added_b, _) = reg_b.add_font_bytes_with_families(ttc_bad_glyf_face.clone());
+        assert_eq!(added_b, 1, "lenient loader skips only bad face 1");
+        assert!(
+            cached_font_validation(&sha256_bytes(&ttc_bad_glyf_face)).is_none(),
+            "R3B-09: lenient loader must not cache Ok when any face failed validation"
+        );
+        assert!(
+            validate_font_for_typst(&ttc_bad_glyf_face).is_err(),
+            "R3B-09: strict validator must reject TTC with truncated glyf on face 1"
+        );
+
+        // R3B-10: all 4 bundled Liberation Serif fonts must match the compile-time trusted digest
+        // table and pass full uncached Typst shaping + PDF subsetting validation.
+        for filename in [
+            "LiberationSerif-Regular.ttf",
+            "LiberationSerif-Italic.ttf",
+            "LiberationSerif-Bold.ttf",
+            "LiberationSerif-BoldItalic.ttf",
+        ] {
+            let bytes = load_bundled_font(filename);
+            let digest = sha256_bytes(&bytes);
+            assert!(
+                is_trusted_bundled_font_digest(&digest),
+                "bundled font {filename} digest must match TRUSTED_BUNDLED_FONT_DIGESTS"
+            );
+            let hex = crate::sha256::format_sha256_hex(&digest);
+            assert_eq!(
+                validate_font_for_typst_uncached(&bytes, &hex)
+                    .expect("bundled font must pass full uncached Typst/PDF probe"),
+                1
+            );
+        }
+        // Any mutation must immediately break bundled trust.
+        let mut mutated = base.clone();
+        mutated[0] ^= 0xFF;
+        assert!(!is_trusted_bundled_font_digest(&sha256_bytes(&mutated)));
+
+        // R3C-04: in the lenient loader, when face 0 passes structural SFNT checks but fails
+        // `validate_single_font_face` (corrupt GSUB coverage byte at 373507), face 0's signature
+        // must NOT be recorded in `probed_sigs`, so sibling face 1 sharing the exact same tables
+        // is also probed and rejected rather than accepted unprobed.
+        if cfg!(debug_assertions) {
+            let mut broken_ttf = base;
+            assert_eq!(
+                broken_ttf[373507], 7,
+                "expected LiberationSerif GSUB coverage count byte at 373507"
+            );
+            broken_ttf[373507] = 76;
+
+            let mut single_reg = FontRegistry::new();
+            let (single_added, _) = single_reg.add_font_bytes_with_families(broken_ttf.clone());
+            assert_eq!(
+                single_added, 0,
+                "single-TTF baseline with corrupt GSUB must fail validation"
+            );
+
+            let ttc_hdr_len = 12 + 2 * 4;
+            let payload_start = ttc_hdr_len + 2 * dir_size;
+            let shift = (payload_start - dir_size) as u32;
+            let mut dir0 = broken_ttf[..dir_size].to_vec();
+            for i in 0..num_tables {
+                let o = 12 + 16 * i;
+                let orig_off =
+                    u32::from_be_bytes([dir0[o + 8], dir0[o + 9], dir0[o + 10], dir0[o + 11]]);
+                dir0[o + 8..o + 12].copy_from_slice(&(orig_off + shift).to_be_bytes());
+            }
+            let dir1 = dir0.clone();
+            let mut ttc_shared_bad =
+                Vec::with_capacity(payload_start + broken_ttf.len() - dir_size);
+            ttc_shared_bad.extend_from_slice(b"ttcf");
+            ttc_shared_bad.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            ttc_shared_bad.extend_from_slice(&2u32.to_be_bytes());
+            ttc_shared_bad.extend_from_slice(&(ttc_hdr_len as u32).to_be_bytes());
+            ttc_shared_bad.extend_from_slice(&((ttc_hdr_len + dir_size) as u32).to_be_bytes());
+            ttc_shared_bad.extend_from_slice(&dir0);
+            ttc_shared_bad.extend_from_slice(&dir1);
+            ttc_shared_bad.extend_from_slice(&broken_ttf[dir_size..]);
+
+            let mut ttc_reg = FontRegistry::new();
+            let (ttc_added, _) = ttc_reg.add_font_bytes_with_families(ttc_shared_bad);
+            assert_eq!(
+                ttc_added, 0,
+                "R3C-04: failed face 0 must never whitelist sibling face 1 with shared bad tables"
+            );
+        }
     }
 }

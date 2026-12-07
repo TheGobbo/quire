@@ -22,6 +22,7 @@ export function WelcomeDropzone() {
   const {
     runtime,
     recoveredDraft,
+    recoveredDrafts,
     bookshelf,
     importDroppedFile,
     importDroppedFiles,
@@ -35,6 +36,7 @@ export function WelcomeDropzone() {
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     recoveredDraft: s.recoveredDraft,
+    recoveredDrafts: s.recoveredDrafts,
     bookshelf: s.bookshelf,
     importDroppedFile: s.importDroppedFile,
     importDroppedFiles: s.importDroppedFiles,
@@ -46,6 +48,8 @@ export function WelcomeDropzone() {
     requestTutorial: s.requestTutorial,
     busyLabel: s.busyLabel,
   }));
+  const draftsToShow =
+    recoveredDrafts.length > 0 ? recoveredDrafts : recoveredDraft ? [recoveredDraft] : [];
   const [dragging, setDragging] = useState(false);
   const [formatGuideOpen, setFormatGuideOpen] = useState(false);
   const formatGuideId = useId();
@@ -82,24 +86,38 @@ export function WelcomeDropzone() {
           {t('canvas.backToOverview')}
         </a>
       )}
-      {recoveredDraft && (
-        <div className={`${styles.banner} ${styles.bannerAccent}`} data-testid="draft-recovery-banner">
+      {draftsToShow.map((draft, idx) => (
+        <div
+          key={draft.id}
+          className={`${styles.banner} ${styles.bannerAccent}`}
+          data-testid={idx === 0 ? 'draft-recovery-banner' : `draft-recovery-banner-${idx}`}
+        >
           <span>
-            {t(recoveredDraft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
-              title: recoveredDraft.title,
-              date: formatDate(recoveredDraft.savedAtUnix),
+            {t(draft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
+              title: draft.title,
+              date: formatDate(draft.savedAtUnix),
             })}
           </span>
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-            <QButton variant="primary" size="xs" testId="btn-restore-draft" onClick={restoreDraft}>
+            <QButton
+              variant="primary"
+              size="xs"
+              testId={idx === 0 ? 'btn-restore-draft' : `btn-restore-draft-${idx}`}
+              onClick={() => void restoreDraft(draft.id)}
+            >
               {t('canvas.restoreDraft')}
             </QButton>
-            <QButton variant="ghost" size="xs" testId="btn-discard-draft" onClick={discardDraft}>
+            <QButton
+              variant="ghost"
+              size="xs"
+              testId={idx === 0 ? 'btn-discard-draft' : `btn-discard-draft-${idx}`}
+              onClick={() => void discardDraft(draft.id)}
+            >
               {t('canvas.discardDraft')}
             </QButton>
           </div>
         </div>
-      )}
+      ))}
 
       <div className={styles.welcomeGrid}>
         <div

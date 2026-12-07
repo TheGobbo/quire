@@ -4,9 +4,39 @@
  * uploaded before opening a book or removed later, matching Local Native Mode.
  */
 
-const DB_NAME = 'quire-browser-assets';
+export const BROWSER_ASSETS_DB_NAME = 'quire-browser-assets';
 const DB_VERSION = 1;
 const STORE_NAME = 'assets';
+const VALID_CATEGORIES: ReadonlySet<string> = new Set([
+  'fonts',
+  'initials',
+  'ornaments',
+  'pages',
+]);
+
+export function toNonEmptyUint8Array(raw: unknown): Uint8Array | null {
+  if (raw instanceof Uint8Array) return raw.byteLength > 0 ? raw : null;
+  if (raw instanceof ArrayBuffer) return raw.byteLength > 0 ? new Uint8Array(raw) : null;
+  return null;
+}
+
+function parseValidBrowserAsset(raw: unknown): StoredBrowserAsset | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.key !== 'string' || obj.key.length === 0) return null;
+  if (typeof obj.category !== 'string' || !VALID_CATEGORIES.has(obj.category)) return null;
+  if (typeof obj.id !== 'string' || obj.id.trim().length === 0) return null;
+  if (typeof obj.mime !== 'string') return null;
+  const bytes = toNonEmptyUint8Array(obj.bytes);
+  if (!bytes) return null;
+  return {
+    key: obj.key,
+    category: obj.category as BrowserAssetCategory,
+    id: obj.id,
+    mime: obj.mime,
+    bytes,
+  };
+}
 
 export type BrowserAssetCategory = 'fonts' | 'initials' | 'ornaments' | 'pages';
 
@@ -29,7 +59,7 @@ function openDb(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(BROWSER_ASSETS_DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -50,16 +80,19 @@ export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
   try {
     const db = await openDb();
     try {
-      const rows = await new Promise<StoredBrowserAsset[]>((resolve, reject) => {
+      const rows = await new Promise<unknown[]>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).getAll();
-        req.onsuccess = () => resolve((req.result as StoredBrowserAsset[]) ?? []);
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
         req.onerror = () => reject(req.error ?? new Error('Failed to load browser assets'));
         tx.onabort = () => reject(tx.error ?? new Error('Asset load aborted'));
       });
-      return rows.filter(
-        (r) => r && r.bytes instanceof Uint8Array && r.bytes.byteLength > 0 && Boolean(r.id),
-      );
+      const valid: StoredBrowserAsset[] = [];
+      for (const row of rows) {
+        const parsed = parseValidBrowserAsset(row);
+        if (parsed) valid.push(parsed);
+      }
+      return valid;
     } finally {
       db.close();
     }

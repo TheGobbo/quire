@@ -16,7 +16,10 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::importer::postprocess::is_text_scene_break;
-use crate::model::{AssetId, Inline, LayoutSpec, NodeKind, Project, TextAlign, Work};
+use crate::model::{
+    AssetId, Inline, LayoutSpec, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign,
+    Work, is_cjk_traditionally_vertical_language,
+};
 
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
@@ -1251,7 +1254,12 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 
 const DOCUMENT_XML_FOOTER: &str = "</w:body>\n</w:document>\n";
 
-fn build_sect_pr_xml(layout: &LayoutSpec, is_rtl: bool) -> String {
+fn build_sect_pr_xml(
+    layout: &LayoutSpec,
+    is_rtl: bool,
+    is_vertical_rl: bool,
+    is_rtl_page_dir: bool,
+) -> String {
     let pg_w =
         ((layout.trim_width_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
     let pg_h =
@@ -1266,13 +1274,26 @@ fn build_sect_pr_xml(layout: &LayoutSpec, is_rtl: bool) -> String {
         ((layout.margin_inner_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
     let mar_right =
         ((layout.margin_outer_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
+    // Strict ECMA-376 CT_SectPr child order: pgSz -> pgMar -> textDirection -> bidi -> rtlGutter.
+    let text_dir_xml = if is_vertical_rl {
+        "<w:textDirection w:val=\"tbRl\"/>"
+    } else {
+        ""
+    };
     let bidi_xml = if is_rtl { "<w:bidi/>" } else { "" };
+    let rtl_gutter_xml = if is_rtl_page_dir {
+        "<w:rtlGutter/>"
+    } else {
+        ""
+    };
 
     format!(
         "<w:sectPr>\
            <w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
            <w:pgMar w:top=\"{mar_top}\" w:right=\"{mar_right}\" w:bottom=\"{mar_bottom}\" w:left=\"{mar_left}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+           {text_dir_xml}\
            {bidi_xml}\
+           {rtl_gutter_xml}\
          </w:sectPr>\n"
     )
 }
@@ -1306,6 +1327,15 @@ fn export_docx_with_budget(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let is_rtl = is_export_horizontal_rtl(work, selection.layout, lang);
+    let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl)
+        || ((work.source_page_direction == Some(PageDirection::Rtl)
+            || selection.layout.page_direction == PageDirection::Rtl)
+            && !is_rtl
+            && lang.is_some_and(is_cjk_traditionally_vertical_language));
+    let is_rtl_page_dir = is_rtl
+        || is_vertical_rl
+        || work.source_page_direction == Some(PageDirection::Rtl)
+        || selection.layout.page_direction == PageDirection::Rtl;
     let ruby_lid = lang.unwrap_or("ja-JP").to_string();
     let body_w_mm = (selection.layout.trim_width_mm
         - selection.layout.margin_inner_mm
@@ -1359,7 +1389,7 @@ fn export_docx_with_budget(
         ctx.svg_placeholder_rel_id.as_deref(),
         has_footnotes,
     );
-    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl);
+    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl, is_vertical_rl, is_rtl_page_dir);
 
     let mut zip = BoundedZipWriter::with_limit(max_total_bytes);
     zip.write_deflated("[Content_Types].xml", content_types.as_bytes())?;

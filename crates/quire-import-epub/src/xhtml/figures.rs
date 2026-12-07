@@ -113,6 +113,7 @@ pub(super) fn is_figure_caption(tag: &str, e: &BytesStart<'_>) -> bool {
 pub(super) struct FigureState {
     pub(super) depth: usize,
     pub(super) section_count: usize,
+    pub(super) notes_chunk_count: usize,
     pub(super) first_block: usize,
     pub(super) caption: Option<FigureCaption>,
 }

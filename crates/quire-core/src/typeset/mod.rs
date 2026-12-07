@@ -26,7 +26,7 @@ pub use fonts::{
     ExtractedFontFile, FontRegistry, FontZipExtraction, MAX_TTC_FACES, Os2EmbedPolicy,
     SystemFontEntry, extract_fonts_from_zip, font_face_embed_policy, font_face_embedding_permitted,
     font_family_names, font_file_embed_policy, has_sfnt_fvar_table, is_zip_bytes,
-    validate_font_container_bytes,
+    validate_font_container_bytes, validate_font_for_typst,
 };
 use fonts::{
     QuireWorld, collect_content_warnings, collect_divider_warnings, is_cursive_joining_char,

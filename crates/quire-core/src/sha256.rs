@@ -79,16 +79,21 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Computes the lowercase 64-character hexadecimal SHA-256 digest of `data`.
-pub fn sha256_hex(data: &[u8]) -> String {
+/// Formats a 32-byte SHA-256 digest as a lowercase 64-character hexadecimal string.
+pub fn format_sha256_hex(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = sha256_bytes(data);
     let mut out = String::with_capacity(64);
-    for b in digest {
+    for &b in digest {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
+}
+
+/// Computes the lowercase 64-character hexadecimal SHA-256 digest of `data`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha256_bytes(data);
+    format_sha256_hex(&digest)
 }
 
 #[cfg(test)]

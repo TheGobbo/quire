@@ -11,7 +11,7 @@ use crate::model::{
     AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
     Project, ProjectSource, SourceKind, Work, WorkMetadata,
 };
-use crate::typeset::validate_font_container_bytes;
+use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
 /// Per-entry decompressed byte limit for manifest and asset entries in `.quire` archives (64 MiB).
 pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
@@ -252,13 +252,49 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         asset.mime = sanitize_mime_type(&asset.mime, &asset.bytes);
     }
 
+    let mut dropped_font_warnings: Vec<String> = Vec::new();
+    let mut invalid_font_ids: Vec<AssetId> = Vec::new();
     for (id, font) in &mut manifest.custom_fonts.items {
         let bytes = read_archive_asset(&mut archive, "custom_fonts", id, &mut remaining_total)?;
+        // Keep the fast container/TTC bomb guard as a hard archive error (`R3A-03`), while
+        // dropping unsubsettable or glyf-corrupted embedded fonts with a clear warning so one
+        // damaged font never locks the user out of their entire `.quire` project/draft.
         validate_font_container_bytes(&bytes).map_err(|reason| {
             ArchiveError::InvalidProject(format!("invalid embedded font '{}': {reason}", id.0))
         })?;
+        if let Err(reason) = validate_font_for_typst(&bytes) {
+            dropped_font_warnings.push(format!(
+                "skipped unreadable embedded font '{}': {reason}",
+                id.0
+            ));
+            invalid_font_ids.push(id.clone());
+            continue;
+        }
         font.set_bytes(bytes);
         font.mime = sanitize_mime_type(&font.mime, &font.bytes);
+    }
+    for id in invalid_font_ids {
+        manifest.custom_fonts.items.remove(&id);
+    }
+    if !dropped_font_warnings.is_empty() {
+        if manifest.work.structured_import_warnings.is_empty()
+            && !manifest.work.import_warnings.is_empty()
+        {
+            manifest.work.structured_import_warnings =
+                crate::diagnostics::classify_warnings(&manifest.work.import_warnings);
+        }
+        for msg in dropped_font_warnings {
+            if !manifest.work.import_warnings.contains(&msg) {
+                manifest.work.import_warnings.push(msg.clone());
+                manifest.work.structured_import_warnings.push(
+                    crate::diagnostics::StructuredWarning::new(
+                        crate::diagnostics::WarningCode::DroppedContent,
+                        msg,
+                        None,
+                    ),
+                );
+            }
+        }
     }
 
     let source = match manifest.source_kind {
@@ -550,5 +586,111 @@ mod tests {
             .unwrap();
         assert_eq!(orn_svg.mime, "image/svg+xml");
         assert!(!orn_svg.mime.contains('\r') && !orn_svg.mime.contains('\n'));
+    }
+
+    #[test]
+    fn r3a_03_archive_drops_unsubsettable_embedded_font_with_warning_and_keeps_project() {
+        let font_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf");
+        let mut zero_glyf = std::fs::read(&font_path).expect("read bundled test font");
+        let num_tables = u16::from_be_bytes([zero_glyf[4], zero_glyf[5]]) as usize;
+        let mut patched = false;
+        for i in 0..num_tables {
+            let o = 12 + 16 * i;
+            if &zero_glyf[o..o + 4] == b"glyf" {
+                zero_glyf[o + 12..o + 16].copy_from_slice(&0u32.to_be_bytes());
+                patched = true;
+                break;
+            }
+        }
+        assert!(patched, "expected glyf table in bundled test font");
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Recoverable Archive".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Important user prose that must stay recoverable.".into(),
+                )])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut project = Project::from_work(work);
+        project
+            .custom_fonts
+            .insert("BrokenFont.ttf", "font/ttf", zero_glyf);
+
+        let archive_bytes = export_project_archive(&project).expect("export archive with bad font");
+        let restored = import_project_archive(&archive_bytes)
+            .expect("archive with one unsubsettable embedded font must still open cleanly");
+        assert!(
+            restored.custom_fonts.is_empty(),
+            "unsubsettable embedded font must be dropped on load"
+        );
+        let rw = restored.work().expect("literary work");
+        assert!(
+            rw.import_warnings
+                .iter()
+                .any(|w| w.contains("BrokenFont.ttf")
+                    && w.contains("skipped unreadable embedded font")),
+            "expected clear warning about dropped font, got: {:?}",
+            rw.import_warnings
+        );
+        assert!(
+            rw.structured_import_warnings
+                .iter()
+                .any(|w| w.message.contains("BrokenFont.ttf")),
+            "expected structured warning about dropped font, got: {:?}",
+            rw.structured_import_warnings
+        );
+
+        // Session-level load must also succeed cleanly and surface the warning in StructureReport.
+        let mut session = crate::session::QuireSession::new();
+        let report = session
+            .load_project_archive(&archive_bytes)
+            .expect("session load_project_archive must recover project");
+        assert_eq!(report.title, "Recoverable Archive");
+        assert!(
+            report
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("BrokenFont.ttf")),
+            "StructureReport must carry the dropped-font warning: {:?}",
+            report.import_warnings
+        );
+
+        // Hard container/TTC bomb guard must STILL reject the archive.
+        let mut bomb_project = Project::from_work(Work {
+            metadata: WorkMetadata {
+                title: "TTC Bomb".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        let mut ttc_bomb = Vec::new();
+        ttc_bomb.extend_from_slice(b"ttcf");
+        ttc_bomb.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc_bomb.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+        bomb_project
+            .custom_fonts
+            .insert("Bomb.ttc", "font/collection", ttc_bomb);
+        let bomb_zip = export_project_archive(&bomb_project).expect("export bomb archive");
+        assert!(
+            import_project_archive(&bomb_zip).is_err(),
+            "TTC container bomb must remain a hard archive error"
+        );
     }
 }

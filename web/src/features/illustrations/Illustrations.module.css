@@ -1396,15 +1396,21 @@
 }
 
 .phonePickerFooter {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   width: 100%;
 }
 
 .phonePickerFooter > button {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 32px;
+  padding-block: 5px;
   justify-content: center;
+  white-space: normal;
+  text-align: center;
 }
 
 .phoneReadoutStrip {
@@ -1490,5 +1496,31 @@
   :global(:root[data-kb-open='true']) .controlsCol {
     flex: none;
     overflow: visible;
+  }
+}
+
+/* Short-landscape viewports (e.g. 844x390 phone landscape, 1024x500): turn the controls column
+   into one vertical scrolling stack so the tab panel never collapses into a 10px scroller or
+   paints over the Width/Resolution block (R3-10). */
+@media (max-height: 500px) {
+  .controlsCol {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 8px 10px;
+  }
+
+  .identityRow {
+    flex-shrink: 0;
+  }
+
+  .controlsTabs {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .tabPanelScroll {
+    overflow: visible;
+    flex: 0 0 auto;
   }
 }

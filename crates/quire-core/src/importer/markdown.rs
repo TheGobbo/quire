@@ -758,8 +758,32 @@ enum MdBlock {
         source_level: u8,
         inlines: Vec<Inline>,
         plain: String,
+        explicit_kind: Option<NodeKind>,
     },
     Block(Block),
+}
+
+fn is_standalone_html_comment(line: &str) -> bool {
+    let trimmed = line.trim();
+    let Some(rest) = trimmed.strip_prefix("<!--") else {
+        return false;
+    };
+    let Some(close_pos) = rest.find("-->") else {
+        return false;
+    };
+    close_pos + 3 == rest.len()
+}
+
+fn parse_quire_kind_comment(line: &str) -> Option<NodeKind> {
+    let trimmed = line.trim();
+    let inner = trimmed.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
+    let val = inner.strip_prefix("quire:kind=")?.trim();
+    match val {
+        "front_matter" => Some(NodeKind::FrontMatter),
+        "back_matter" => Some(NodeKind::BackMatter),
+        "chapter" => Some(NodeKind::Chapter),
+        _ => None,
+    }
 }
 
 struct CachedFootnote {
@@ -831,6 +855,18 @@ impl<'a> MdParseState<'a> {
                 continue;
             }
 
+            // 1b. Standalone HTML comment (`<!-- quire:kind=... -->` or editorial note, `R3-11`).
+            if depth == 0 && is_standalone_html_comment(line) {
+                if let Some(kind) = parse_quire_kind_comment(line)
+                    && let Some(MdBlock::Heading { explicit_kind, .. }) = out.last_mut()
+                    && explicit_kind.is_none()
+                {
+                    *explicit_kind = Some(kind);
+                }
+                i += 1;
+                continue;
+            }
+
             // 2. ATX Heading (#..######).
             if let Some((level, raw_text)) = parse_atx_heading(line) {
                 let mut pending_imgs = Vec::new();
@@ -850,6 +886,7 @@ impl<'a> MdParseState<'a> {
                         source_level: level,
                         inlines,
                         plain,
+                        explicit_kind: None,
                     });
                 }
                 i += 1;
@@ -1079,6 +1116,7 @@ impl<'a> MdParseState<'a> {
                     break;
                 }
                 if parse_opening_fence(cur).is_some()
+                    || (depth == 0 && is_standalone_html_comment(cur))
                     || parse_atx_heading(cur).is_some()
                     || is_thematic_break(cur)
                     || parse_blockquote_line(cur).is_some()
@@ -1119,6 +1157,7 @@ impl<'a> MdParseState<'a> {
                         source_level: lvl,
                         inlines,
                         plain,
+                        explicit_kind: None,
                     });
                 }
                 continue;
@@ -1998,12 +2037,13 @@ fn build_tree_from_md_blocks(
         let remaining: Vec<MdBlock> = iter.collect();
         let mut pos = 0usize;
         while pos < remaining.len() {
-            let part_title = match &remaining[pos] {
+            let (part_title, part_explicit_kind) = match &remaining[pos] {
                 MdBlock::Heading {
                     source_level: 1,
                     plain,
+                    explicit_kind,
                     ..
-                } => plain.clone(),
+                } => (plain.clone(), *explicit_kind),
                 _ => {
                     pos += 1;
                     continue;
@@ -2040,7 +2080,8 @@ fn build_tree_from_md_blocks(
                     .map(|b| md_block_ref_to_block(b, 2))
                     .collect();
                 ctx.content_budget.add_nodes(1)?;
-                let kind = classify_node("", &part_title, tree.is_empty());
+                let kind = part_explicit_kind
+                    .unwrap_or_else(|| classify_node("", &part_title, tree.is_empty()));
                 tree.push(LiteraryNode {
                     id: NodeId(next_id),
                     kind,
@@ -2061,17 +2102,21 @@ fn build_tree_from_md_blocks(
             let mut part_blocks: Vec<Block> = Vec::new();
             let mut children: Vec<LiteraryNode> = Vec::new();
             let mut cur_ch_title: Option<String> = None;
+            let mut cur_ch_explicit_kind: Option<NodeKind> = None;
             let mut cur_ch_blocks: Vec<Block> = Vec::new();
             for mb in section_slice {
                 match mb {
                     MdBlock::Heading {
                         source_level: 2,
                         plain,
+                        explicit_kind,
                         ..
                     } => {
                         if let Some(prev_title) = cur_ch_title.take() {
                             ctx.content_budget.add_nodes(1)?;
-                            let kind = classify_node("", &prev_title, false);
+                            let kind = cur_ch_explicit_kind
+                                .take()
+                                .unwrap_or_else(|| classify_node("", &prev_title, false));
                             children.push(LiteraryNode {
                                 id: NodeId(next_id),
                                 kind,
@@ -2087,6 +2132,7 @@ fn build_tree_from_md_blocks(
                             part_blocks.append(&mut cur_ch_blocks);
                         }
                         cur_ch_title = Some(plain.clone());
+                        cur_ch_explicit_kind = *explicit_kind;
                     }
                     other => {
                         cur_ch_blocks.push(md_block_ref_to_block(other, 2));
@@ -2095,7 +2141,8 @@ fn build_tree_from_md_blocks(
             }
             if let Some(last_title) = cur_ch_title {
                 ctx.content_budget.add_nodes(1)?;
-                let kind = classify_node("", &last_title, false);
+                let kind =
+                    cur_ch_explicit_kind.unwrap_or_else(|| classify_node("", &last_title, false));
                 children.push(LiteraryNode {
                     id: NodeId(next_id),
                     kind,
@@ -2199,6 +2246,7 @@ fn split_flat_by_level(
     ctx: &mut ImportContext<'_>,
 ) -> Result<usize, ImportError> {
     let mut cur_title: Option<String> = None;
+    let mut cur_explicit_kind: Option<NodeKind> = None;
     let mut cur_blocks: Vec<Block> = Vec::new();
     let mut count = 0usize;
 
@@ -2207,11 +2255,14 @@ fn split_flat_by_level(
             MdBlock::Heading {
                 source_level,
                 plain,
+                explicit_kind,
                 ..
             } if source_level == chapter_level => {
                 if let Some(prev_title) = cur_title.take() {
                     ctx.content_budget.add_nodes(1)?;
-                    let kind = classify_node("", &prev_title, tree.is_empty());
+                    let kind = cur_explicit_kind
+                        .take()
+                        .unwrap_or_else(|| classify_node("", &prev_title, tree.is_empty()));
                     tree.push(LiteraryNode {
                         id: NodeId(*next_id),
                         kind,
@@ -2240,6 +2291,7 @@ fn split_flat_by_level(
                     count += 1;
                 }
                 cur_title = Some(plain);
+                cur_explicit_kind = explicit_kind;
             }
             other => {
                 cur_blocks.push(md_block_into_block(other, chapter_level));
@@ -2248,7 +2300,8 @@ fn split_flat_by_level(
     }
     if let Some(last_title) = cur_title {
         ctx.content_budget.add_nodes(1)?;
-        let kind = classify_node("", &last_title, tree.is_empty());
+        let kind =
+            cur_explicit_kind.unwrap_or_else(|| classify_node("", &last_title, tree.is_empty()));
         tree.push(LiteraryNode {
             id: NodeId(*next_id),
             kind,
@@ -4902,5 +4955,34 @@ Chapter 4 also starts straight with a subheading.
             base: "X&Y".into(),
             annotation: "p<q".into(),
         }));
+    }
+
+    #[test]
+    fn r3a_10_inline_html_comments_flanking_prose_are_never_dropped() {
+        assert!(is_standalone_html_comment("<!-- editorial note -->"));
+        assert!(is_standalone_html_comment("  <!---->  "));
+        assert!(!is_standalone_html_comment("<!-->"));
+        assert!(!is_standalone_html_comment(
+            "<!-- a --> Real sentence. <!-- b -->"
+        ));
+
+        let md =
+            "# Chapter 1\n\n<!-- standalone comment -->\n\n<!-- a --> Real sentence. <!-- b -->\n";
+        let work = import_md(Some("comments.md"), md).expect("import markdown with comments");
+        let all_text: String = work
+            .tree
+            .iter()
+            .flat_map(|n| n.blocks.iter())
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_text.contains("Real sentence."),
+            "prose between two HTML comments on one line must never be dropped: {all_text:?}"
+        );
+        assert!(
+            !all_text.contains("standalone comment"),
+            "standalone HTML comment line should still be omitted: {all_text:?}"
+        );
     }
 }

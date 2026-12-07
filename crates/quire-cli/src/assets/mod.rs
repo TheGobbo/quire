@@ -15,8 +15,7 @@ use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
 use quire_core::typeset::{
-    FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes,
-    validate_font_container_bytes,
+    FontRegistry, extract_fonts_from_zip, font_family_names, is_zip_bytes, validate_font_for_typst,
 };
 
 use crate::files::sanitize_filename;
@@ -386,14 +385,8 @@ impl AssetLibrary {
                         n += 1;
                     }
                 }
-                validate_font_container_bytes(&font.bytes).map_err(HostOpError::invalid_input)?;
-                let mut probe = FontRegistry::new();
-                let faces = probe.add_font_bytes(font.bytes.clone());
-                if faces == 0 {
-                    return Err(HostOpError::invalid_input(
-                        "no valid TTF/OTF/TTC font faces found in file",
-                    ));
-                }
+                let faces =
+                    validate_font_for_typst(&font.bytes).map_err(HostOpError::invalid_input)?;
                 faces_added = faces_added.saturating_add(faces);
                 prepared.push((safe_name, font.bytes));
             }
@@ -509,15 +502,9 @@ impl AssetLibrary {
     ) -> Result<(String, usize, u64), HostOpError> {
         let safe_name = normalize_font_filename(raw_filename, &bytes)?;
 
-        // Validate font container and faces upfront before locking or touching disk/session state.
-        validate_font_container_bytes(&bytes).map_err(HostOpError::invalid_input)?;
-        let mut probe = FontRegistry::new();
-        let faces = probe.add_font_bytes(bytes.clone());
-        if faces == 0 {
-            return Err(HostOpError::invalid_input(
-                "no valid TTF/OTF/TTC font faces found in file",
-            ));
-        }
+        // Validate font container, shaping, and PDF subsetting upfront before locking or touching
+        // disk/session state (`R3-03`, `R3-12`).
+        let faces = validate_font_for_typst(&bytes).map_err(HostOpError::invalid_input)?;
 
         let mut st = self.write_state();
         let dst_dir = self.root.join("fonts");

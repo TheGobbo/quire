@@ -1145,3 +1145,724 @@ fn same_file_heading_with_noteref_preserves_part_divider_section() {
         part.blocks
     );
 }
+
+#[test]
+fn r3_02_notes_container_flushes_before_toc_fragment_splits() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // (A) Malformed unclosed `<div epub:type="footnotes">` inside Chapter 1 must not swallow
+    // TOC splits for Chapters 2..4.
+    let mut buf_a = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf_a);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Unclosed Notes Container</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Ch1</a></li><li><a href="c1.xhtml#c2">Ch2</a></li><li><a href="c1.xhtml#c3">Ch3</a></li><li><a href="c1.xhtml#c4">Ch4</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body><section id="c1"><h1>Ch1</h1><p>T.</p><div epub:type="footnotes"><aside epub:type="footnote" id="n1"><p>N1 note from chapter one.</p></aside></section><section id="c2"><h1>Ch2</h1><p>Chapter two prose.</p></section><section id="c3"><h1>Ch3</h1><p>Chapter three prose.</p></section><section id="c4"><h1>Ch4</h1><p>Chapter four prose.</p></section></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+    let work_a = EpubImporter
+        .import(&buf_a.into_inner())
+        .expect("import malformed notes container epub");
+    let titles_a: Vec<&str> = work_a.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles_a, vec!["Ch1", "Ch2", "Ch3", "Ch4"]);
+    assert!(
+        work_a.tree[0]
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().contains("N1 note from chapter one.")),
+        "unconsumed note from Ch1 must stay in Ch1: {:?}",
+        work_a.tree[0].blocks
+    );
+
+    // (B) Well-formed `<section epub:type="backmatter endnotes" id="notes">` with nested TOC
+    // sub-sections `#nc1` and `#nc2` must preserve every sub-section node.
+    let mut buf_b = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf_b);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Nested Endnotes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="notes"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Chapter 1</a></li><li><a href="notes.xhtml#notes">Notes</a><ol><li><a href="notes.xhtml#nc1">Notes to Chapter 1</a></li><li><a href="notes.xhtml#nc2">Notes to Chapter 2</a></li></ol></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter 1</title></head><body><h1>Chapter 1</h1><p>One<a href="notes.xhtml#e1">1</a>.</p></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/notes.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Notes</title></head><body><section epub:type="backmatter endnotes" id="notes"><h1>Notes</h1><section id="nc1"><h2>Notes to Chapter 1</h2><ol><li id="e1"><p>Endnote for one.</p></li></ol></section><section id="nc2"><h2>Notes to Chapter 2</h2><ol><li id="e2"><p>Endnote for two.</p></li></ol></section></section></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+    let work_b = EpubImporter
+        .import(&buf_b.into_inner())
+        .expect("import nested endnotes epub");
+    fn collect_titles<'a>(nodes: &'a [quire_core::model::LiteraryNode], out: &mut Vec<&'a str>) {
+        for n in nodes {
+            out.push(&n.title);
+            collect_titles(&n.children, out);
+        }
+    }
+    let mut titles_b = Vec::new();
+    collect_titles(&work_b.tree, &mut titles_b);
+    assert!(
+        titles_b.contains(&"Notes to Chapter 1") && titles_b.contains(&"Notes to Chapter 2"),
+        "nested endnote sub-sections must survive TOC splitting: {titles_b:?}"
+    );
+}
+
+#[test]
+fn r3_04_multiblock_minified_footnotes_emit_line_breaks() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Minified Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Ch</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1><p>Para<a epub:type="noteref" href="#n1">1</a>.</p><p>Q<a epub:type="noteref" href="#n2">2</a>.</p><section epub:type="endnotes"><ol><li epub:type="endnote" id="n1"><p>First para.</p><p>Second para.</p></li><li epub:type="endnote" id="n2"><p>Alpha</p><blockquote><p>quoted</p></blockquote><ul><li>x</li><li>y</li></ul></li></ol></section></body></html>"##,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import minified footnotes epub");
+    let blocks = &work.tree[0].blocks;
+    let fn_texts: Vec<String> = blocks
+        .iter()
+        .flat_map(|b| match b {
+            Block::Paragraph { content, .. } => content.iter().filter_map(|i| match i {
+                Inline::Footnote(inner) => {
+                    assert!(
+                        inner.iter().any(|c| matches!(c, Inline::LineBreak)),
+                        "multi-block minified footnote must separate blocks with Inline::LineBreak: {inner:?}"
+                    );
+                    assert!(
+                        !matches!(inner.first(), Some(Inline::LineBreak))
+                            && !matches!(inner.last(), Some(Inline::LineBreak)),
+                        "footnote must not have leading or trailing LineBreak: {inner:?}"
+                    );
+                    let mut s = String::new();
+                    for c in inner {
+                        c.plain_text(&mut s);
+                    }
+                    Some(s)
+                }
+                _ => None,
+            }).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        fn_texts,
+        vec!["First para. Second para.", "Alpha quoted x y"]
+    );
+}
+
+#[test]
+fn r3_05_unreferenced_notes_and_sidebars_stay_in_place_in_document_order() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Sidebars</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Ch1</a></li><li><a href="c1.xhtml#c2">Ch2</a></li><li><a href="c1.xhtml#c3">Ch3</a></li><li><a href="c2.xhtml">Sidebars</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body><section id="c1"><h1>Ch1</h1><p>One, see <a href="#n1">[Note]</a>.</p><aside epub:type="footnote" id="n1"><p>Note that belongs to chapter one.</p></aside><p>One more.</p></section><section id="c2"><h1>Ch2</h1><p>Two.</p></section><section id="c3"><h1>Ch3</h1><p>Three.</p></section></body></html>"##,
+        )
+        .unwrap();
+        let mut sidebars = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Sidebars</title></head><body><h1>Sidebars</h1>"#,
+        );
+        for i in 1..=12 {
+            sidebars.push_str(&format!(
+                r#"<aside epub:type="note" id="n{i}"><p>Sidebar {i}.</p></aside><p>Para after sidebar {i}.</p>"#
+            ));
+        }
+        sidebars.push_str("</body></html>");
+        zw.start_file("OEBPS/c2.xhtml", opts).unwrap();
+        zw.write_all(sidebars.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import unreferenced notes & sidebars");
+    assert_eq!(work.tree.len(), 4);
+    let ch1_texts: Vec<String> = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+    let ch3_texts: Vec<String> = work.tree[2].blocks.iter().map(Block::plain_text).collect();
+    assert!(
+        ch1_texts
+            .iter()
+            .any(|t| t == "Note that belongs to chapter one."),
+        "unconsumed note must stay in Ch1: {ch1_texts:?}"
+    );
+    assert!(
+        !ch3_texts
+            .iter()
+            .any(|t| t == "Note that belongs to chapter one."),
+        "unconsumed note must not move to Ch3: {ch3_texts:?}"
+    );
+    let sb_texts: Vec<String> = work.tree[3]
+        .blocks
+        .iter()
+        .map(Block::plain_text)
+        .filter(|t| t.starts_with("Sidebar "))
+        .collect();
+    let expected_sb: Vec<String> = (1..=12).map(|i| format!("Sidebar {i}.")).collect();
+    assert_eq!(
+        sb_texts, expected_sb,
+        "sidebars must preserve exact document order 1..12"
+    );
+}
+
+#[test]
+fn r3a_07_toc_anchor_inside_heading_in_notes_container_preserves_heading_block() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // Case 1a: `<h2><a id="notes"/>Notes</h2>` inside `<section epub:type="endnotes">` with TOC
+    // title `"Notes"` must be parsed as `Block::Heading` (so leading-heading dedup strips it
+    // cleanly rather than leaving a stray `Block::Paragraph("Notes")`).
+    // Case 1b: `<h2><a id="notes2"/>Author Commentary</h2>` inside `<section epub:type="endnotes">`
+    // with TOC title `"Commentary"` must remain a `Block::Heading { level: 2 }` in `blocks`.
+    // Case 2: `<h2><a id="ch2"/>Chapter Two: The Return</h2>` after an unclosed
+    // `<div epub:type="footnotes">` must likewise stay a `Block::Heading { level: 2 }`.
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Heading Split Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Chapter One</a></li><li><a href="c1.xhtml#notes">Notes</a></li><li><a href="c1.xhtml#notes2">Commentary</a></li><li><a href="c2.xhtml#c2a">Part A</a></li><li><a href="c2.xhtml#ch2">Chapter Two</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C1</title></head><body><section id="c1"><h1>Chapter One</h1><p>Opening prose.</p></section><section epub:type="endnotes"><h2><a id="notes"/>Notes</h2><p>General endnote body.</p></section><section epub:type="endnotes"><h2><a id="notes2"/>Author Commentary</h2><p>Detailed commentary.</p></section></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c2.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C2</title></head><body><section id="c2a"><h1>Part A</h1><p>Before notes.</p><div epub:type="footnotes"><aside epub:type="footnote" id="fn1"><p>Unconsumed note.</p></aside></section><h2><a id="ch2"/>Chapter Two: The Return</h2><p>Second chapter prose.</p></body></html>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import heading-split notes epub");
+    let notes_node = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Notes")
+        .expect("expected Notes node");
+    assert!(
+        !notes_node
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph { .. }) && b.plain_text() == "Notes"),
+        "Notes heading inside <section epub:type=\"endnotes\"> must never be flattened to a paragraph: {:?}",
+        notes_node.blocks
+    );
+    let commentary_node = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Commentary")
+        .expect("expected Commentary node");
+    assert!(
+        commentary_node.blocks.iter().any(
+            |b| matches!(b, Block::Heading { level: 2, .. } if b.plain_text() == "Author Commentary")
+        ),
+        "Author Commentary heading inside <section epub:type=\"endnotes\"> must stay Block::Heading: {:?}",
+        commentary_node.blocks
+    );
+    let ch2_node = work
+        .tree
+        .iter()
+        .find(|n| n.title == "Chapter Two")
+        .expect("expected Chapter Two node");
+    assert!(
+        ch2_node.blocks.iter().any(
+            |b| matches!(b, Block::Heading { level: 2, .. } if b.plain_text() == "Chapter Two: The Return")
+        ),
+        "Chapter Two heading after unclosed <div epub:type=\"footnotes\"> must stay Block::Heading: {:?}",
+        ch2_node.blocks
+    );
+}
+
+#[test]
+fn r3a_09_prescan_matches_whitespace_padded_anchor_and_nested_refs_inside_unreferenced_note() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let pad = " ".repeat(72);
+    let c1_xhtml = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1><p>Body with padded marker<a href="#fn1">{pad}1</a>.</p><aside epub:type="footnote" id="fn1"><p>Padded footnote text.</p></aside><aside epub:type="footnote" id="noteB"><p>Nested target note B.</p></aside><aside epub:type="note" id="noteA"><p>Unreferenced sidebar citing<a href="#noteB">[2]</a> in place.</p></aside></body></html>"##
+    );
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Prescan Parity</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Ch</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(c1_xhtml.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import prescan parity epub");
+    let blocks = &work.tree[0].blocks;
+    let plain_blocks: Vec<String> = blocks.iter().map(Block::plain_text).collect();
+
+    // 1. Whitespace-padded plain marker `<a href="#fn1">   ...72 spaces...1</a>` must be
+    // recognized by prescan AND body parser so `fn1` is inlined once and NOT duplicated in place.
+    let fn1_block_occurrences = plain_blocks
+        .iter()
+        .filter(|t| t.contains("Padded footnote text."))
+        .count();
+    assert_eq!(
+        fn1_block_occurrences, 1,
+        "fn1 must appear only as inline footnote, never duplicated as standalone block: {plain_blocks:?}"
+    );
+
+    // 2. Unreferenced noteA citing noteB marks noteB as referenced during prescan so noteB is
+    // inlined inside noteA and NOT duplicated as a standalone paragraph.
+    let note_b_block_occurrences = plain_blocks
+        .iter()
+        .filter(|t| t.contains("Nested target note B."))
+        .count();
+    assert_eq!(
+        note_b_block_occurrences, 1,
+        "noteB cited by unreferenced noteA must not be duplicated: {plain_blocks:?}"
+    );
+    assert!(
+        plain_blocks
+            .iter()
+            .any(|t| t.contains("Unreferenced sidebar citing")
+                && t.contains("Nested target note B.")),
+        "unreferenced noteA should carry noteB inline: {plain_blocks:?}"
+    );
+}
+
+#[test]
+fn r3b_01_anchor_wrapping_sup_marker_inlines_once_without_duplicating_note_body() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Anchor Wrapped Sup</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Ch</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>Ch</title></head><body><h1>Ch</h1><p>Letter ref<a href="#n1"><sup>a</sup></a> and circled ref<a href="#n2"><sup>①</sup></a>. Plain prose <a href="#n3">read note</a>.</p><aside epub:type="footnote" id="n1"><p>NOTE-A body.</p></aside><aside epub:type="footnote" id="n2"><p>NOTE-CIRCLED body.</p></aside><aside epub:type="footnote" id="n3"><p>NOTE-PROSE body.</p></aside><aside epub:type="note" id="n4"><p>Sidebar with nested<a href="#n5"><sup>b</sup></a>.</p></aside><aside epub:type="footnote" id="n5"><p>NOTE-NESTED body.</p></aside></body></html>"##
+                .as_bytes(),
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let work = EpubImporter
+        .import(&buf.into_inner())
+        .expect("import anchor-wrapping-sup epub");
+    let plain_blocks: Vec<String> = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+
+    assert_eq!(
+        plain_blocks
+            .iter()
+            .filter(|t| t.contains("NOTE-A body."))
+            .count(),
+        1,
+        "<a href=\"#n1\"><sup>a</sup></a> must inline once without leaving a duplicate block: {plain_blocks:?}"
+    );
+    assert_eq!(
+        plain_blocks
+            .iter()
+            .filter(|t| t.contains("NOTE-CIRCLED body."))
+            .count(),
+        1,
+        "<a href=\"#n2\"><sup>①</sup></a> must inline once without leaving a duplicate block: {plain_blocks:?}"
+    );
+    assert_eq!(
+        plain_blocks
+            .iter()
+            .filter(|t| t.contains("NOTE-NESTED body."))
+            .count(),
+        1,
+        "nested <a href=\"#n5\"><sup>b</sup></a> inside unreferenced sidebar must inline once: {plain_blocks:?}"
+    );
+    // Control: non-superscript prose link `<a href="#n3">read note</a>` is NOT a marker, so n3
+    // stays in place as a standalone block.
+    assert!(
+        plain_blocks.iter().any(|t| t == "NOTE-PROSE body."),
+        "control unconsumed prose-linked note must remain in body: {plain_blocks:?}"
+    );
+}
+
+#[test]
+fn r3b_02_toc_fragment_heading_inside_endnotes_discards_when_empty_and_keeps_when_nonempty() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // (a) TOC fragment targeting `<h2 id="notes">Notes</h2>` inside `<section epub:type="endnotes">`
+    // where ALL notes are consumed as footnotes -> empty "Notes" node must NOT be emitted.
+    let mut buf_empty = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf_empty);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Empty Notes Split</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#ch1">Chapter 1</a></li><li><a href="c1.xhtml#notes">Notes</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>Ch 1</title></head><body><section id="ch1"><h1>Chapter 1</h1><p>Body text<a epub:type="noteref" href="#n1">1</a>.</p></section><section epub:type="endnotes"><h2 id="notes">Notes</h2><aside epub:type="endnote" id="n1"><p>Consumed note one.</p></aside></section></body></html>"##,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+    let work_empty = EpubImporter
+        .import(&buf_empty.into_inner())
+        .expect("import consumed endnotes split epub");
+    assert_eq!(
+        work_empty.tree.len(),
+        1,
+        "all-consumed endnotes container with heading TOC fragment must not emit empty Notes node: {:?}",
+        work_empty.tree.iter().map(|n| &n.title).collect::<Vec<_>>()
+    );
+    assert_eq!(work_empty.tree[0].title, "Chapter 1");
+    assert!(
+        work_empty.tree[0]
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().contains("Consumed note one.")),
+        "consumed note must be inlined in Chapter 1"
+    );
+
+    // (b) TOC fragment targeting `<h2 id="notes">Notes</h2>` inside `<section epub:type="endnotes">`
+    // where an unreferenced note remains -> heading + remaining content must be preserved cleanly.
+    let mut buf_nonempty = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf_nonempty);
+        let opts = SimpleFileOptions::default();
+        zw.start_file("META-INF/container.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/content.opf", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Partial Notes Split</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#ch1">Chapter 1</a></li><li><a href="c1.xhtml#notes">Notes</a></li></ol></nav></body></html>"#,
+        )
+        .unwrap();
+        zw.start_file("OEBPS/c1.xhtml", opts).unwrap();
+        zw.write_all(
+            br##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops"><head><title>Ch 1</title></head><body><section id="ch1"><h1>Chapter 1</h1><p>Body text<a epub:type="noteref" href="#n1">1</a>.</p></section><section epub:type="endnotes"><h2 id="notes">Author Notes</h2><aside epub:type="endnote" id="n1"><p>Consumed note one.</p></aside><aside epub:type="endnote" id="n2"><p>Unreferenced note two.</p></aside></section></body></html>"##,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+    let work_nonempty = EpubImporter
+        .import(&buf_nonempty.into_inner())
+        .expect("import partial endnotes split epub");
+    assert_eq!(
+        work_nonempty.tree.len(),
+        2,
+        "endnotes container with remaining unreferenced note must keep Notes node: {:?}",
+        work_nonempty
+            .tree
+            .iter()
+            .map(|n| &n.title)
+            .collect::<Vec<_>>()
+    );
+    let notes_node = &work_nonempty.tree[1];
+    assert_eq!(notes_node.title, "Notes");
+    assert!(
+        notes_node.blocks.iter().any(
+            |b| matches!(b, Block::Heading { level: 2, .. } if b.plain_text() == "Author Notes")
+        ),
+        "Author Notes heading must remain Block::Heading: {:?}",
+        notes_node.blocks
+    );
+    assert!(
+        notes_node
+            .blocks
+            .iter()
+            .any(|b| b.plain_text() == "Unreferenced note two."),
+        "unreferenced note must remain in Notes node: {:?}",
+        notes_node.blocks
+    );
+    assert!(
+        !notes_node
+            .blocks
+            .iter()
+            .any(|b| b.plain_text().contains("Consumed note one.")),
+        "consumed note must not appear in Notes node: {:?}",
+        notes_node.blocks
+    );
+}
+
+#[test]
+fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_stays_intact() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let build_epub = |files: &[(&str, &str)]| -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default();
+            for (path, body) in files {
+                zw.start_file(*path, opts).unwrap();
+                zw.write_all(body.as_bytes()).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    };
+
+    let container_xml = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+    let single_opf = r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Multi Split Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+
+    // Shape 1 (`R3C-01`): `<h1 id="notes">` followed by `<h2 id="nch1">`, both in TOC, all notes consumed.
+    let epub_s1 = build_epub(&[
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", single_opf),
+        (
+            "OEBPS/nav.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Ch1</a></li><li><a href="c1.xhtml#notes">Notes</a><ol><li><a href="c1.xhtml#nch1">Ch1 Notes</a></li></ol></li></ol></nav></body></html>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C1</title></head><body><section id="c1"><h1>Ch1</h1><p>Body<a epub:type="noteref" href="#n1">1</a>.</p></section><section epub:type="endnotes"><h1 id="notes">Notes</h1><h2 id="nch1">Ch1 Notes</h2><aside epub:type="endnote" id="n1"><p>Consumed endnote one.</p></aside></section></body></html>"##,
+        ),
+    ]);
+    let work_s1 = EpubImporter.import(&epub_s1).expect("import shape 1");
+    assert_eq!(
+        work_s1
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Ch1"],
+        "R3C-01 shape 1: multi-split all-consumed endnotes container must leave no empty Notes node"
+    );
+
+    // Shape 2 (`R3C-01`): `<section epub:type="endnotes" id="notes"><h1>Notes</h1><section id="nc1">...`
+    let epub_s2 = build_epub(&[
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", single_opf),
+        (
+            "OEBPS/nav.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Ch1</a></li><li><a href="c1.xhtml#notes">Notes</a><ol><li><a href="c1.xhtml#nc1">Notes 1</a></li></ol></li></ol></nav></body></html>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C1</title></head><body><section id="c1"><h1>Ch1</h1><p>Body<a epub:type="noteref" href="#n1">1</a>.</p></section><section epub:type="endnotes" id="notes"><h1>Notes</h1><section id="nc1"><h2>Notes 1</h2><aside epub:type="endnote" id="n1"><p>Consumed nested endnote.</p></aside></section></section></body></html>"##,
+        ),
+    ]);
+    let work_s2 = EpubImporter.import(&epub_s2).expect("import shape 2");
+    assert_eq!(
+        work_s2
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Ch1"],
+        "R3C-01 shape 2: nested section endnotes container must leave no empty Notes node"
+    );
+
+    // Shape 3 (`R3C-01`): Cross-file `notes.xhtml` with `#notes` > `#nc1`, `#nc2`, all typed endnotes consumed.
+    let multi_opf = r#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="u"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="u">id</dc:identifier><dc:title>Cross File Multi Split</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="notes"/></spine></package>"#;
+    let epub_s3 = build_epub(&[
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", multi_opf),
+        (
+            "OEBPS/nav.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Chapter 1</a></li><li><a href="notes.xhtml#notes">Notes</a><ol><li><a href="notes.xhtml#nc1">Notes 1</a></li><li><a href="notes.xhtml#nc2">Notes 2</a></li></ol></li></ol></nav></body></html>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Chapter 1</title></head><body><h1>Chapter 1</h1><p>First<a epub:type="noteref" href="notes.xhtml#e1">1</a> and second<a epub:type="noteref" href="notes.xhtml#e2">2</a>.</p></body></html>"#,
+        ),
+        (
+            "OEBPS/notes.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Notes</title></head><body><section epub:type="backmatter endnotes" id="notes"><h1>Notes</h1><section id="nc1"><h2>Notes 1</h2><aside epub:type="endnote" id="e1"><p>Endnote one.</p></aside></section><section id="nc2"><h2>Notes 2</h2><aside epub:type="endnote" id="e2"><p>Endnote two.</p></aside></section></section></body></html>"#,
+        ),
+    ]);
+    let work_s3 = EpubImporter.import(&epub_s3).expect("import shape 3");
+    assert_eq!(
+        work_s3
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Chapter 1"],
+        "R3C-01 shape 3: cross-file all-consumed multi-split endnotes must emit no Notes node"
+    );
+
+    // `R3C-02`: TOC anchor inside a `<blockquote>` inside an endnotes container must not tear the quote.
+    let epub_bq = build_epub(&[
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", single_opf),
+        (
+            "OEBPS/nav.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml#c1">Ch1</a></li><li><a href="c1.xhtml#notes">Notes</a></li><li><a href="c1.xhtml#qmid">Quote Mid</a></li></ol></nav></body></html>"#,
+        ),
+        (
+            "OEBPS/c1.xhtml",
+            r#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>C1</title></head><body><section id="c1"><h1>Ch1</h1><p>Opening prose.</p></section><section epub:type="endnotes" id="notes"><h2>Notes</h2><blockquote><p>First quote paragraph.</p><p id="qmid">Second quote paragraph.</p></blockquote></section></body></html>"#,
+        ),
+    ]);
+    let work_bq = EpubImporter
+        .import(&epub_bq)
+        .expect("import blockquote in endnotes");
+    let quote_blocks: Vec<&Vec<Block>> = work_bq
+        .tree
+        .iter()
+        .flat_map(|n| n.blocks.iter())
+        .filter_map(|b| match b {
+            Block::BlockQuote(inner) => Some(inner),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        quote_blocks.len(),
+        1,
+        "R3C-02: blockquote spanning a TOC anchor inside endnotes must stay one intact BlockQuote: {:?}",
+        work_bq.tree
+    );
+    let quote_texts: Vec<String> = quote_blocks[0].iter().map(Block::plain_text).collect();
+    assert_eq!(
+        quote_texts,
+        vec!["First quote paragraph.", "Second quote paragraph."],
+        "R3C-02: both paragraphs must stay inside the intact BlockQuote"
+    );
+}

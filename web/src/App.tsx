@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
 import { BareTopBar } from '@/components/TopBar';
@@ -38,6 +39,8 @@ import {
   modalDialogOpen,
   QButton,
   QDialog,
+  QErrorBoundary,
+  type QErrorBoundaryLabels,
   QSplitHandle,
   QSplitPane,
   QSplitPanel,
@@ -1041,6 +1044,28 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
   return <QUiLabelsProvider value={uiLabels}>{children}</QUiLabelsProvider>;
 }
 
+function StudioErrorBoundary({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
+  const labels = useMemo<QErrorBoundaryLabels>(
+    () => ({
+      title: t('errorBoundary.title'),
+      body: t('errorBoundary.body'),
+      reload: t('errorBoundary.reload'),
+      resetStorage: t('errorBoundary.resetStorage'),
+      resetConfirmTitle: t('errorBoundary.resetConfirmTitle'),
+      resetConfirmBody: t('errorBoundary.resetConfirmBody'),
+      resetConfirmAction: t('errorBoundary.resetConfirmAction'),
+      cancel: t('common.cancel'),
+    }),
+    [t],
+  );
+  return (
+    <QErrorBoundary labels={labels} onResetStorage={resetQuireBrowserStorage}>
+      {children}
+    </QErrorBoundary>
+  );
+}
+
 export function App({
   initialLocale,
   initialMessages,
@@ -1051,11 +1076,13 @@ export function App({
   return (
     <ThemeProvider>
       <I18nProvider initialLocale={initialLocale} initialMessages={initialMessages}>
-        <UiLabelsBridge>
-          <StudioProvider>
-            <StudioShell />
-          </StudioProvider>
-        </UiLabelsBridge>
+        <StudioErrorBoundary>
+          <UiLabelsBridge>
+            <StudioProvider>
+              <StudioShell />
+            </StudioProvider>
+          </UiLabelsBridge>
+        </StudioErrorBoundary>
       </I18nProvider>
     </ThemeProvider>
   );

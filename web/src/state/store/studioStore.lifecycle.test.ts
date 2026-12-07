@@ -3,6 +3,7 @@ import {
   QuireError,
   type ChapterView,
   type ReplaceManuscriptStageReport,
+  type StructureReport,
   type VolumeEstimate,
 } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
@@ -407,7 +408,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       createClient: async () => mockClient,
       draftStore: {
         loadDraftMeta: vi.fn(async () => null),
-        loadDraft: vi.fn(async () => null),
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
         saveDraft,
         clearDraft: vi.fn(async () => undefined),
       },
@@ -501,7 +502,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       createClient: async () => mockClient,
       draftStore: {
         loadDraftMeta: vi.fn(async () => null),
-        loadDraft: vi.fn(async () => null),
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
         saveDraft,
         clearDraft: vi.fn(async () => undefined),
       },
@@ -581,7 +582,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       createClient: async () => mockClient,
       draftStore: {
         loadDraftMeta,
-        loadDraft: vi.fn(async () => null),
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
         saveDraft: vi.fn(async () => undefined),
         clearDraft: vi.fn(async () => undefined),
       },
@@ -785,7 +786,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       triggerDownload: vi.fn(),
       draftStore: {
         loadDraftMeta,
-        loadDraft: vi.fn(async () => null),
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
         saveDraft: vi.fn(async () => undefined),
         clearDraft: vi.fn(async () => undefined),
       },
@@ -1013,6 +1014,299 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await store.getState().discardReplaceManuscript('replace-99');
     expect(discardSpy).toHaveBeenCalledTimes(2);
     expect(discardSpy).toHaveBeenLastCalledWith('replace-99');
+
+    handle.dispose();
+  });
+
+  it('allocates a fresh draft slot on new import with recoverable drafts and warns/clears on missing draft bytes (R3-06, R3-13)', async () => {
+    const mockClient = createMockClient();
+    mockClient.info.capabilities.draftRecovery = true;
+    const clearDraft = vi.fn(async () => undefined);
+    const allocateFreshSlot = vi.fn();
+    const loadDraftsMeta = vi.fn(async () => [
+      { id: 'tab-a:0', title: 'Ghost Draft', savedAtUnix: 1_700_000_000, sizeBytes: 4096 },
+      { id: 'tab-b:0', title: 'Second Book', savedAtUnix: 1_700_000_050, sizeBytes: 2048 },
+    ]);
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMeta,
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
+        saveDraft: vi.fn(async () => undefined),
+        clearDraft,
+        allocateFreshSlot,
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    expect(store.getState().recoveredDrafts).toHaveLength(2);
+    expect(store.getState().recoveredDraft?.id).toBe('tab-a:0');
+
+    // R3-13: restoring a draft whose bytes row is missing clears that slot and shows a toast.
+    await store.getState().restoreDraft('tab-a:0');
+    expect(clearDraft).toHaveBeenCalledWith('tab-a:0');
+    expect(store.getState().recoveredDrafts.map((d) => d.id)).toEqual(['tab-b:0']);
+    expect(store.getState().recoveredDraft?.id).toBe('tab-b:0');
+    expect(store.getState().lastToast).toContain('Ghost Draft');
+
+    // R3-06: opening a different file while an un-discarded draft banner remains allocates a fresh slot.
+    await store.getState().importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(allocateFreshSlot).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+  });
+
+  it('keeps draft slot and banner intact on wasm_oom or transient IndexedDB failure and allocates a fresh slot when restoring a foreign/legacy draft (R3A-01, R3A-08)', async () => {
+    const draftBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const loadProjectArchive = vi.fn(async (): Promise<StructureReport> => {
+      throw new QuireError('WASM memory exhausted', 'wasm_oom');
+    });
+    const mockClient = createMockClient({ loadProjectArchive });
+    mockClient.info.capabilities.draftRecovery = true;
+
+    const clearDraft = vi.fn(async () => undefined);
+    const allocateFreshSlot = vi.fn();
+    const getActiveSlot = vi.fn(() => 'tab-mine:0');
+    const loadDraft = vi.fn(async (id?: string) => ({
+      kind: 'ok' as const,
+      record: {
+        id: id ?? 'tab-other:0',
+        title: 'Foreign Book',
+        savedAtUnix: 1_700_000_000,
+        bytes: draftBytes,
+      },
+    }));
+    const loadDraftsMeta = vi.fn(async () => [
+      { id: 'tab-other:0', title: 'Foreign Book', savedAtUnix: 1_700_000_000, sizeBytes: 4096 },
+      { id: 'active-project', title: 'Legacy Book', savedAtUnix: 1_699_999_000, sizeBytes: 2048 },
+      { id: 'tab-mine:0', title: 'Own Book', savedAtUnix: 1_699_998_000, sizeBytes: 1024 },
+    ]);
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMeta,
+        loadDraft,
+        saveDraft: vi.fn(async () => undefined),
+        clearDraft,
+        allocateFreshSlot,
+        getActiveSlot,
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    expect(store.getState().recoveredDrafts).toHaveLength(3);
+
+    // 1. R3A-01: wasm_oom MUST NOT delete the draft or dismiss the recovery banner.
+    await store.getState().restoreDraft('tab-other:0');
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(store.getState().recoveredDrafts).toHaveLength(3);
+    expect(store.getState().recoveredDraft?.id).toBe('tab-other:0');
+    expect(store.getState().lastError).toContain('WASM memory exhausted');
+
+    // 2. R3A-01: transient IndexedDB error MUST NOT delete the draft or dismiss the banner.
+    loadDraft.mockResolvedValueOnce({
+      kind: 'transient_error',
+      error: new Error('IndexedDB temporarily blocked'),
+    } as never);
+    await store.getState().restoreDraft('tab-other:0');
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(store.getState().recoveredDrafts).toHaveLength(3);
+    expect(store.getState().lastError).toContain('IndexedDB temporarily blocked');
+
+    // 3. R3A-01: positive archive_failed error DOES delete that corrupt draft slot cleanly.
+    loadProjectArchive.mockRejectedValueOnce(new QuireError('corrupt zip archive', 'archive_failed'));
+    await store.getState().restoreDraft('active-project');
+    expect(clearDraft).toHaveBeenCalledTimes(1);
+    expect(clearDraft).toHaveBeenCalledWith('active-project');
+    expect(store.getState().recoveredDrafts.map((d) => d.id)).toEqual([
+      'tab-other:0',
+      'tab-mine:0',
+    ]);
+
+    // 4. R3A-08: restoring a foreign tab's slot allocates a fresh own-tab slot instead of adopting it.
+    loadProjectArchive.mockResolvedValueOnce(makeEpubReport({ title: 'Foreign Book' }));
+    await store.getState().restoreDraft('tab-other:0');
+    expect(allocateFreshSlot).toHaveBeenCalledTimes(1);
+    expect(store.getState().structure?.title).toBe('Foreign Book');
+
+    handle.dispose();
+  });
+
+  it('retires unlocked foreign/legacy draft on restore so Discard & Close does not resurrect it on reload (R3B-04)', async () => {
+    const draftBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    // Simulate an in-memory IndexedDB backing store shared across reloads.
+    const persistedSlots = new Map<string, { title: string; bytes: Uint8Array; savedAtUnix: number }>([
+      ['tab-prev:0', { title: 'Previous Tab Book', bytes: draftBytes, savedAtUnix: 1_700_000_000 }],
+      ['tab-unrelated:0', { title: 'Unrelated Book', bytes: draftBytes, savedAtUnix: 1_699_999_000 }],
+    ]);
+    let activeSlot = 'tab-cur:0';
+    let slotSeq = 0;
+
+    const makeDraftStore = () => ({
+      loadDraftMeta: vi.fn(async () => null),
+      loadDraftsMeta: vi.fn(async () =>
+        Array.from(persistedSlots.entries()).map(([id, entry]) => ({
+          id,
+          title: entry.title,
+          savedAtUnix: entry.savedAtUnix,
+          sizeBytes: entry.bytes.byteLength,
+        })),
+      ),
+      loadDraft: vi.fn(async (id?: string) => {
+        const key = id ?? activeSlot;
+        const entry = persistedSlots.get(key);
+        if (!entry) return { kind: 'missing' as const };
+        return {
+          kind: 'ok' as const,
+          record: { id: key, title: entry.title, savedAtUnix: entry.savedAtUnix, bytes: entry.bytes },
+        };
+      }),
+      saveDraft: vi.fn(async (title: string, bytes: Uint8Array, retireSlotId?: string) => {
+        if (retireSlotId && retireSlotId !== activeSlot) {
+          persistedSlots.delete(retireSlotId);
+        }
+        persistedSlots.set(activeSlot, { title, bytes, savedAtUnix: 1_700_000_100 });
+        return true;
+      }),
+      clearDraft: vi.fn(async (id?: string) => {
+        persistedSlots.delete(id ?? activeSlot);
+      }),
+      allocateFreshSlot: vi.fn(() => {
+        slotSeq += 1;
+        activeSlot = `tab-cur:${slotSeq}`;
+      }),
+      getActiveSlot: vi.fn(() => activeSlot),
+      isSlotLockedByAnotherTab: vi.fn(async () => false),
+    });
+
+    const mockClient = createMockClient({
+      loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Previous Tab Book' })),
+    });
+    mockClient.info.capabilities.draftRecovery = true;
+
+    const handle1 = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: makeDraftStore(),
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    await handle1.store.getState().connectClient();
+    expect(handle1.store.getState().recoveredDrafts.map((d) => d.id)).toEqual([
+      'tab-prev:0',
+      'tab-unrelated:0',
+    ]);
+
+    // Restore dead-tab slot -> hands off to own fresh slot `tab-cur:1` and retires `tab-prev:0`,
+    // while keeping unrelated slot `tab-unrelated:0` intact in both IDB and store state.
+    await handle1.store.getState().restoreDraft('tab-prev:0');
+    expect(activeSlot).toBe('tab-cur:1');
+    expect(persistedSlots.has('tab-prev:0')).toBe(false);
+    expect(persistedSlots.has('tab-cur:1')).toBe(true);
+    expect(persistedSlots.has('tab-unrelated:0')).toBe(true);
+    expect(handle1.store.getState().recoveredDrafts.map((d) => d.id)).toEqual(['tab-unrelated:0']);
+
+    // Discard & Close deletes own slot `tab-cur:1`; reloading must NOT resurrect `tab-prev:0`.
+    handle1.store.getState().requestCloseProject();
+    expect(handle1.store.getState().pendingReplace?.kind).toBe('close');
+    await handle1.store.getState().confirmPendingReplace();
+    expect(persistedSlots.has('tab-cur:1')).toBe(false);
+    expect(persistedSlots.has('tab-prev:0')).toBe(false);
+    handle1.dispose();
+
+    // Simulate reload in a fresh store instance reading the same IndexedDB state.
+    const handle2 = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: makeDraftStore(),
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    await handle2.store.getState().connectClient();
+    expect(handle2.store.getState().recoveredDrafts.map((d) => d.id)).toEqual(['tab-unrelated:0']);
+    handle2.dispose();
+  });
+
+  it('keeps draft intact on invalid_input and never deletes a locked foreign slot on archive_failed (R3B-06, R3B-07)', async () => {
+    const draftBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const loadProjectArchive = vi.fn(async (): Promise<StructureReport> => {
+      throw new QuireError('Upload token expired', 'invalid_input');
+    });
+    const mockClient = createMockClient({ loadProjectArchive });
+    mockClient.info.capabilities.draftRecovery = true;
+
+    const clearDraft = vi.fn(async () => undefined);
+    const isSlotLockedByAnotherTab = vi.fn(async (slotKey: string) => slotKey === 'tab-live:0');
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMeta: vi.fn(async () => [
+          { id: 'tab-dead:0', title: 'Dead Tab Draft', savedAtUnix: 1_700_000_000, sizeBytes: 1024 },
+          { id: 'tab-live:0', title: 'Live Tab Draft', savedAtUnix: 1_700_000_010, sizeBytes: 1024 },
+        ]),
+        loadDraft: vi.fn(async (id?: string) => ({
+          kind: 'ok' as const,
+          record: {
+            id: id ?? 'tab-dead:0',
+            title: id === 'tab-live:0' ? 'Live Tab Draft' : 'Dead Tab Draft',
+            savedAtUnix: 1_700_000_000,
+            bytes: draftBytes,
+          },
+        })),
+        saveDraft: vi.fn(async () => true),
+        clearDraft,
+        allocateFreshSlot: vi.fn(),
+        getActiveSlot: vi.fn(() => 'tab-cur:0'),
+        isSlotLockedByAnotherTab,
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+
+    // R3B-06: `invalid_input` must NOT classify as positive draft corruption or delete the draft.
+    await store.getState().restoreDraft('tab-dead:0');
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(store.getState().recoveredDrafts.map((d) => d.id)).toEqual([
+      'tab-dead:0',
+      'tab-live:0',
+    ]);
+
+    // R3B-07: even on positive `archive_failed`, a foreign slot locked by another live tab MUST NOT be deleted.
+    loadProjectArchive.mockRejectedValueOnce(new QuireError('corrupt archive', 'archive_failed'));
+    await store.getState().restoreDraft('tab-live:0');
+    expect(isSlotLockedByAnotherTab).toHaveBeenCalledWith('tab-live:0', undefined);
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(store.getState().recoveredDrafts.map((d) => d.id)).toEqual([
+      'tab-dead:0',
+      'tab-live:0',
+    ]);
+
+    // R3B-04 live-tab protection: restoring a locked live tab's slot does NOT delete the peer's slot either.
+    loadProjectArchive.mockResolvedValueOnce(makeEpubReport({ title: 'Live Tab Draft' }));
+    await store.getState().restoreDraft('tab-live:0');
+    expect(clearDraft).not.toHaveBeenCalled();
+
+    // Discarding a slot locked by another live tab must also leave the peer's draft intact.
+    await store.getState().discardDraft('tab-live:0');
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(store.getState().recoveredDrafts.map((d) => d.id)).toEqual([
+      'tab-dead:0',
+      'tab-live:0',
+    ]);
 
     handle.dispose();
   });

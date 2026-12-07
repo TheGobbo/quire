@@ -480,6 +480,27 @@ impl Project {
         fams
     }
 
+    fn validate_volume_common(
+        vol: &PhysicalBook,
+        seen_vol_ids: &mut HashSet<u32>,
+    ) -> Result<(), String> {
+        if vol.id == 0 {
+            return Err("volume id must be >= 1".into());
+        }
+        if !seen_vol_ids.insert(vol.id) {
+            return Err(format!("duplicate physical volume id {}", vol.id));
+        }
+        if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+            return Err(format!(
+                "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                vol.id,
+                format_f64_compact(vol.paper_caliper_mm)
+            ));
+        }
+        vol.toc.validate()?;
+        Ok(())
+    }
+
     /// Validates every literary [`Project::validate`] invariant against a candidate staged plan
     /// without cloning any `work.assets` or `custom_assets` byte buffers (`Wave 4F`).
     pub(crate) fn validate_literary_plan(
@@ -513,17 +534,7 @@ impl Project {
         let mut seen_vol_ids = HashSet::with_capacity(volumes.len());
         let mut seen_across_books = HashSet::new();
         for vol in volumes {
-            if !seen_vol_ids.insert(vol.id) {
-                return Err(format!("duplicate physical volume id {}", vol.id));
-            }
-            if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
-                return Err(format!(
-                    "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
-                    vol.id,
-                    format_f64_compact(vol.paper_caliper_mm)
-                ));
-            }
-            vol.toc.validate()?;
+            Self::validate_volume_common(vol, &mut seen_vol_ids)?;
             vol.layout.validate_with_asset_lookup(true, &asset_exists)?;
             vol.imposition.validate()?;
             for &nid in vol.layout.chapter_overrides.keys() {
@@ -711,17 +722,7 @@ impl Project {
 
         let mut seen_vol_ids = HashSet::with_capacity(self.volumes.len());
         for vol in &self.volumes {
-            if !seen_vol_ids.insert(vol.id) {
-                return Err(format!("duplicate physical volume id {}", vol.id));
-            }
-            if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
-                return Err(format!(
-                    "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
-                    vol.id,
-                    format_f64_compact(vol.paper_caliper_mm)
-                ));
-            }
-            vol.toc.validate()?;
+            Self::validate_volume_common(vol, &mut seen_vol_ids)?;
             vol.layout.validate(None, Some(&self.custom_assets))?;
             vol.imposition.validate()?;
             if let Some(&nid) = vol.layout.chapter_overrides.keys().next() {
@@ -996,5 +997,64 @@ mod tests {
         assert!(make_project(Some(0)).validate().is_err());
         assert!(make_project(Some(u32::MAX - 1023)).validate().is_err());
         assert!(make_project(Some(u32::MAX)).validate().is_err());
+    }
+
+    #[test]
+    fn r3_07_project_validate_rejects_volume_id_zero() {
+        use super::{
+            Block, Inline, LiteraryNode, NodeId, NodeKind, PdfSourceInfo, Project, Work,
+            WorkMetadata,
+        };
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Vol Zero".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(work);
+        assert!(proj.validate().is_ok());
+        proj.volumes[0].id = 0;
+        let err = proj
+            .validate()
+            .expect_err("volume id 0 must be rejected by Project::validate");
+        assert!(
+            err.contains(">= 1"),
+            "unexpected validation message for volume id 0: {err}"
+        );
+
+        // R3A-06: Pre-Typeset PDF projects must also reject volume id 0 via the shared validator.
+        let mut pdf_proj = Project::from_pdf(
+            "PDF Vol Zero".into(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            PdfSourceInfo {
+                page_count: 2,
+                page_width_mm: 148.0,
+                page_height_mm: 210.0,
+                mixed_page_sizes: false,
+                max_page_width_mm: None,
+                max_page_height_mm: None,
+            },
+            b"%PDF-1.4\n%%EOF\n".to_vec(),
+        );
+        assert!(pdf_proj.validate().is_ok());
+        pdf_proj.volumes[0].id = 0;
+        let pdf_err = pdf_proj
+            .validate()
+            .expect_err("Pre-Typeset PDF volume id 0 must be rejected by Project::validate");
+        assert!(
+            pdf_err.contains(">= 1"),
+            "unexpected validation message for PDF volume id 0: {pdf_err}"
+        );
     }
 }

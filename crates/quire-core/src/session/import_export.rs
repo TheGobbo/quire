@@ -510,10 +510,13 @@ impl QuireSession {
                 // Keep previously recorded damaged-source notices when the embedded PDF was
                 // already repaired before saving (pages whose content streams were missing still
                 // render blank even after cross-reference repair).
-                let prior_damage_warnings: Vec<String> = pdf
+                let prior_preserved_warnings: Vec<String> = pdf
                     .import_warnings
                     .iter()
-                    .filter(|w| w.starts_with("source PDF appears damaged or truncated:"))
+                    .filter(|w| {
+                        w.starts_with("source PDF appears damaged or truncated:")
+                            || w.starts_with("skipped unreadable embedded font '")
+                    })
                     .cloned()
                     .collect();
                 let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(|e| {
@@ -526,11 +529,15 @@ impl QuireSession {
                 }
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
-                if !merged_warnings
-                    .iter()
-                    .any(|w| w.starts_with("source PDF appears damaged or truncated:"))
-                {
-                    merged_warnings.extend(prior_damage_warnings);
+                for warn in prior_preserved_warnings {
+                    let is_damage_dup = warn
+                        .starts_with("source PDF appears damaged or truncated:")
+                        && merged_warnings
+                            .iter()
+                            .any(|w| w.starts_with("source PDF appears damaged or truncated:"));
+                    if !is_damage_dup && !merged_warnings.contains(&warn) {
+                        merged_warnings.push(warn);
+                    }
                 }
                 pdf.import_warnings = merged_warnings;
                 if let Some(vol) = project.volumes.first()

@@ -64,6 +64,8 @@ pub(crate) struct DocxStats {
     pub(crate) rtl_paragraphs: usize,
     pub(crate) ltr_paragraphs: usize,
     pub(crate) sect_bidi: bool,
+    pub(crate) sect_vertical_rl: bool,
+    pub(crate) sect_rtl_gutter: bool,
     pub(crate) dir_rtl_seen: bool,
 }
 
@@ -792,6 +794,13 @@ fn flush_pending_drop_cap<R: Read + std::io::Seek>(
     }
 }
 
+fn is_vertical_rl_text_direction(val: &str) -> bool {
+    val.eq_ignore_ascii_case("tbRl")
+        || val.eq_ignore_ascii_case("tbRlV")
+        || val.eq_ignore_ascii_case("rl")
+        || val.eq_ignore_ascii_case("rlV")
+}
+
 fn parse_sect_pr(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
@@ -815,6 +824,16 @@ fn parse_sect_pr(
                     skip_subtree(reader, depth, part_path, content_budget)?;
                 } else if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
                     stats.sect_bidi = true;
+                } else if loc == b"rtlGutter"
+                    && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
+                {
+                    stats.sect_rtl_gutter = true;
+                } else if loc == b"textDirection"
+                    && attr_value(&e, b"val")?
+                        .as_deref()
+                        .is_some_and(is_vertical_rl_text_direction)
+                {
+                    stats.sect_vertical_rl = true;
                 }
             }
             Ok(Event::Empty(e)) => {
@@ -824,10 +843,19 @@ fn parse_sect_pr(
                     )));
                 }
                 content_budget.add_xml_element()?;
-                if local_name(e.name().into_inner()) == b"bidi"
+                let loc = local_name(e.name().into_inner());
+                if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
+                    stats.sect_bidi = true;
+                } else if loc == b"rtlGutter"
                     && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
                 {
-                    stats.sect_bidi = true;
+                    stats.sect_rtl_gutter = true;
+                } else if loc == b"textDirection"
+                    && attr_value(&e, b"val")?
+                        .as_deref()
+                        .is_some_and(is_vertical_rl_text_direction)
+                {
+                    stats.sect_vertical_rl = true;
                 }
             }
             Ok(Event::End(_)) => {

@@ -2813,3 +2813,94 @@ fn docx_p5_altcontent_text_deleted_paragraph_mark_and_corrupt_png_warning() {
         work_png.import_warnings
     );
 }
+
+#[test]
+fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{
+        Block, Inline, LiteraryNode, NodeId, NodeKind, PageDirection, Project, SourceWritingMode,
+        Work, WorkMetadata,
+    };
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "猫".into(),
+            language: Some("ja".into()),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "第一章".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "吾輩は猫である。".into(),
+                )])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "第二章".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "名前はまだ無い。".into(),
+                )])],
+                children: Vec::new(),
+            },
+        ],
+        source_page_direction: Some(PageDirection::Rtl),
+        source_writing_mode: Some(SourceWritingMode::VerticalRl),
+        ..Default::default()
+    };
+    let proj = Project::from_work(work);
+    assert_eq!(proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+    assert_eq!(
+        proj.volumes[0].imposition.page_direction,
+        PageDirection::Rtl
+    );
+
+    let exported = export_docx(
+        &proj,
+        &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+    )
+    .expect("export vertical-rl docx");
+    let reimported = DocxImporter
+        .import(&exported.bytes)
+        .expect("reimport vertical-rl docx");
+    assert_eq!(reimported.source_page_direction, Some(PageDirection::Rtl));
+    assert_eq!(
+        reimported.source_writing_mode,
+        Some(SourceWritingMode::VerticalRl)
+    );
+    let re_proj = Project::from_work(reimported);
+    assert_eq!(re_proj.volumes[0].layout.page_direction, PageDirection::Rtl);
+    assert_eq!(
+        re_proj.volumes[0].imposition.page_direction,
+        PageDirection::Rtl
+    );
+
+    // R3A-16: Strict OOXML `w:textDirection` values `"rl"` and `"rlV"` must also resolve to
+    // VerticalRl + PageDirection::Rtl (alongside transitional `"tbRl"` / `"tbRlV"`).
+    for strict_val in ["rl", "rlV"] {
+        let body_xml = format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第一章</w:t></w:r></w:p>
+    <w:p><w:r><w:t>吾輩は猫である。</w:t></w:r></w:p>
+    <w:sectPr><w:textDirection w:val="{strict_val}"/></w:sectPr>"#
+        );
+        let strict_docx = DocxBuilder::strict().build_with_body(&body_xml);
+        let imported = DocxImporter
+            .import(&strict_docx)
+            .expect("import Strict OOXML vertical-rl docx");
+        assert_eq!(
+            imported.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl),
+            "Strict OOXML textDirection={strict_val} must set VerticalRl"
+        );
+        assert_eq!(
+            imported.source_page_direction,
+            Some(PageDirection::Rtl),
+            "Strict OOXML textDirection={strict_val} must set PageDirection::Rtl"
+        );
+    }
+}

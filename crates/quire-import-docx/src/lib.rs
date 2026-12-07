@@ -466,6 +466,19 @@ impl Importer for DocxImporter {
             );
         }
 
+        let source_writing_mode = if stats.sect_vertical_rl {
+            Some(SourceWritingMode::VerticalRl)
+        } else if is_rtl {
+            Some(SourceWritingMode::HorizontalRtl)
+        } else {
+            None
+        };
+        let source_page_direction = if stats.sect_vertical_rl || stats.sect_rtl_gutter || is_rtl {
+            Some(PageDirection::Rtl)
+        } else {
+            None
+        };
+
         let work = Work {
             metadata: WorkMetadata {
                 title: work_title,
@@ -476,8 +489,8 @@ impl Importer for DocxImporter {
             tree: built.tree,
             assets,
             source_format: Some(SourceFormat::Docx),
-            source_page_direction: is_rtl.then_some(PageDirection::Rtl),
-            source_writing_mode: is_rtl.then_some(SourceWritingMode::HorizontalRtl),
+            source_page_direction,
+            source_writing_mode,
             ..Work::default()
         };
         Ok(work)

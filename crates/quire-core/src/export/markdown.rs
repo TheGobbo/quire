@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
+use crate::importer::postprocess::classify_node;
 use crate::model::{
-    AssetId, Inline, PageDirection, Project, SourceWritingMode, Work,
+    AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, Work,
     is_cjk_traditionally_vertical_language,
 };
 
@@ -146,8 +147,22 @@ impl<'a> MdBuildCtx<'a> {
                 } else {
                     heading
                 };
+                let kind_marker = match node.kind {
+                    NodeKind::FrontMatter => Some("front_matter"),
+                    NodeKind::BackMatter => Some("back_matter"),
+                    NodeKind::Chapter
+                        if classify_node("", node.title, true) != NodeKind::Chapter
+                            || classify_node("", node.title, false) != NodeKind::Chapter =>
+                    {
+                        Some("chapter")
+                    }
+                    _ => None,
+                };
                 let before = self.out.len();
                 let _ = writeln!(self.out, "{hashes} {heading}\n");
+                if let Some(marker) = kind_marker {
+                    let _ = writeln!(self.out, "<!-- quire:kind={marker} -->\n");
+                }
                 self.check_out_growth(before)?;
                 let resolved = resolve_export_blocks(
                     node.node_id,
@@ -1340,5 +1355,41 @@ mod tests {
             reimported.source_writing_mode,
             Some(SourceWritingMode::VerticalRl)
         );
+    }
+
+    #[test]
+    fn r3_11_markdown_roundtrip_preserves_explicit_front_back_and_chapter_kinds() {
+        use crate::importer::{Importer, MarkdownImporter};
+
+        let src = "---\ntitle: Kinds\nquire_structure: parts\n---\n\n# Note to the Reader\n\nFront prose.\n\n# Part I\n\n## Chapter 1\n\nBody 1.\n\n## Preface\n\nActually a chapter.\n\n# Sources\n\nBack prose.\n";
+        let mut work = MarkdownImporter.import(src.as_bytes()).expect("import src");
+        work.tree[0].kind = NodeKind::FrontMatter;
+        work.tree[1].children[1].kind = NodeKind::Chapter;
+        work.tree[2].kind = NodeKind::BackMatter;
+
+        let proj = Project::from_work(work.clone());
+        let exported = export_markdown(
+            &proj,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export markdown");
+        let md_str = std::str::from_utf8(&exported.bytes).expect("utf-8");
+        assert!(md_str.contains("<!-- quire:kind=front_matter -->"));
+        assert!(md_str.contains("<!-- quire:kind=back_matter -->"));
+        assert!(md_str.contains("<!-- quire:kind=chapter -->"));
+
+        // Unknown comments must be ignored cleanly without leaking prose or overriding kinds.
+        let with_unknown = format!("{md_str}\n<!-- editorial note -->\n");
+        let reimported = MarkdownImporter
+            .import(with_unknown.as_bytes())
+            .expect("reimport markdown");
+        assert_eq!(reimported.tree[0].kind, NodeKind::FrontMatter);
+        assert_eq!(reimported.tree[0].title, "Note to the Reader");
+        assert_eq!(reimported.tree[1].kind, NodeKind::Part);
+        assert_eq!(reimported.tree[1].children[0].kind, NodeKind::Chapter);
+        assert_eq!(reimported.tree[1].children[1].kind, NodeKind::Chapter);
+        assert_eq!(reimported.tree[1].children[1].title, "Preface");
+        assert_eq!(reimported.tree[2].kind, NodeKind::BackMatter);
+        assert_eq!(reimported.tree[2].title, "Sources");
     }
 }

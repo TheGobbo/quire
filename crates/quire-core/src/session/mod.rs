@@ -750,7 +750,7 @@ impl QuireSession {
     /// archive, any user font whose family is referenced by a volume's typography is embedded
     /// automatically so the archive stays self-contained across Native and Browser WASM.
     pub fn add_user_font_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> usize {
-        if crate::typeset::validate_font_container_bytes(&bytes).is_err() {
+        if crate::typeset::validate_font_for_typst(&bytes).is_err() {
             return 0;
         }
         let name = name.into();

@@ -20,7 +20,7 @@ use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, Sniff
 use crate::model::{
     AddedPagePosition, Asset, AssetId, Block, DropCapStyle, ImageSpec, LiteraryNode, NodeId,
     PageArtworkFraming, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode,
-    Work, WorkMetadata, is_auto_excluded_boilerplate,
+    Work, WorkMetadata, image_source_caption, is_auto_excluded_boilerplate,
 };
 use crate::sha256::{sha256_bytes, sha256_hex};
 use crate::trace::Stopwatch;
@@ -1635,62 +1635,202 @@ impl QuireSession {
             }
 
             // 8. Migrate `project.image_overrides` (matching `work.assets` > `custom_assets` precedence).
-            // Prune per-occurrence caption overrides whose `(node_id, block_path)` no longer points
-            // to the same image asset in `incoming` (block indices shift after manuscript edits).
-            let mut incoming_occurrences: BTreeMap<AssetId, HashSet<String>> = BTreeMap::new();
-            for node in incoming.reading_order_nodes() {
-                fn collect_keys(
-                    node_id: NodeId,
-                    path_prefix: &[usize],
-                    blocks: &[Block],
-                    out: &mut BTreeMap<AssetId, HashSet<String>>,
-                ) {
-                    for (idx, block) in blocks.iter().enumerate() {
-                        let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                        path.extend_from_slice(path_prefix);
-                        path.push(idx);
-                        match block {
-                            Block::Image { asset_id, .. } => {
-                                out.entry(asset_id.clone())
-                                    .or_default()
-                                    .insert(ImageSpec::occurrence_key_path(node_id, &path));
-                            }
-                            Block::BlockQuote(inner) => {
-                                collect_keys(node_id, &path, inner, out);
-                            }
-                            _ => {}
+            // Remap per-occurrence caption overrides semantically by (matched node, asset, source
+            // caption / occurrence rank) instead of raw `node:block_index` equality, which shifts
+            // whenever paragraphs are added or removed before a figure (`R3-01`).
+            type OccurrenceList = Vec<(String, Option<String>)>;
+            fn collect_node_occurrences(
+                node_id: NodeId,
+                path_prefix: &[usize],
+                blocks: &[Block],
+                out: &mut HashMap<(NodeId, AssetId), OccurrenceList>,
+            ) {
+                for (idx, block) in blocks.iter().enumerate() {
+                    let mut path = Vec::with_capacity(path_prefix.len() + 1);
+                    path.extend_from_slice(path_prefix);
+                    path.push(idx);
+                    match block {
+                        Block::Image { asset_id, .. } => {
+                            let norm_caption = image_source_caption(blocks, idx)
+                                .map(|c| normalize_heading_compare(&c.plain_text()))
+                                .filter(|s| !s.is_empty());
+                            out.entry((node_id, asset_id.clone())).or_default().push((
+                                ImageSpec::occurrence_key_path(node_id, &path),
+                                norm_caption,
+                            ));
+                        }
+                        Block::BlockQuote(inner) => {
+                            collect_node_occurrences(node_id, &path, inner, out);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            fn collect_tree_occurrences(
+                nodes: &[LiteraryNode],
+                out: &mut HashMap<(NodeId, AssetId), OccurrenceList>,
+            ) {
+                for node in nodes {
+                    if !node.blocks.is_empty() {
+                        collect_node_occurrences(node.id, &[], &node.blocks, out);
+                    }
+                    if !node.children.is_empty() {
+                        collect_tree_occurrences(&node.children, out);
+                    }
+                }
+            }
+            fn match_node_asset_occurrences(
+                old_uses: &[(String, Option<String>)],
+                new_uses: &[(String, Option<String>)],
+            ) -> HashMap<String, String> {
+                let mut matched_old: Vec<Option<usize>> = vec![None; old_uses.len()];
+                let mut claimed_new: Vec<bool> = vec![false; new_uses.len()];
+
+                let mut old_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
+                for (i, (_, cap)) in old_uses.iter().enumerate() {
+                    if let Some(c) = cap.as_deref() {
+                        old_by_cap.entry(c).or_default().push(i);
+                    }
+                }
+                let mut new_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
+                for (j, (_, cap)) in new_uses.iter().enumerate() {
+                    if let Some(c) = cap.as_deref() {
+                        new_by_cap.entry(c).or_default().push(j);
+                    }
+                }
+
+                // Pass 1: unique normalized source-caption matches, plus equal-cardinality
+                // duplicate-caption buckets paired in reading order.
+                for (cap, old_idxs) in &old_by_cap {
+                    if let Some(new_idxs) = new_by_cap.get(cap)
+                        && old_idxs.len() == new_idxs.len()
+                    {
+                        for (&oi, &ni) in old_idxs.iter().zip(new_idxs.iter()) {
+                            matched_old[oi] = Some(ni);
+                            claimed_new[ni] = true;
                         }
                     }
                 }
-                collect_keys(node.id, &[], &node.blocks, &mut incoming_occurrences);
-            }
-            let migrate_spec = |target_id: &AssetId, spec: &ImageSpec| -> ImageSpec {
-                let mut cloned = spec.clone();
-                if !cloned.occurrence_caption_overrides.is_empty() {
-                    if let Some(valid_keys) = incoming_occurrences.get(target_id) {
-                        cloned
-                            .occurrence_caption_overrides
-                            .retain(|k, _| valid_keys.contains(k));
-                    } else {
-                        cloned.occurrence_caption_overrides.clear();
+
+                // Pass 2: exact count parity pairs remaining unmatched occurrences in reading order
+                // (`rem_old` zipped with `rem_new`, NOT absolute index `k -> k`, `R3A-05`).
+                if old_uses.len() == new_uses.len() {
+                    let rem_old: Vec<usize> = (0..old_uses.len())
+                        .filter(|&i| matched_old[i].is_none())
+                        .collect();
+                    let rem_new: Vec<usize> =
+                        (0..new_uses.len()).filter(|&j| !claimed_new[j]).collect();
+                    for (oi, ni) in rem_old.into_iter().zip(rem_new) {
+                        matched_old[oi] = Some(ni);
+                        claimed_new[ni] = true;
+                    }
+                } else {
+                    // Pass 3: when counts differ, pair remaining unmatched uncaptioned occurrences
+                    // in reading order when their counts match unambiguously (`R3A-05`).
+                    let rem_old_none: Vec<usize> = (0..old_uses.len())
+                        .filter(|&i| matched_old[i].is_none() && old_uses[i].1.is_none())
+                        .collect();
+                    let rem_new_none: Vec<usize> = (0..new_uses.len())
+                        .filter(|&j| !claimed_new[j] && new_uses[j].1.is_none())
+                        .collect();
+                    if !rem_old_none.is_empty() && rem_old_none.len() == rem_new_none.len() {
+                        for (oi, ni) in rem_old_none.into_iter().zip(rem_new_none) {
+                            matched_old[oi] = Some(ni);
+                            claimed_new[ni] = true;
+                        }
                     }
                 }
-                cloned
+
+                let mut out = HashMap::new();
+                for (oi, maybe_ni) in matched_old.into_iter().enumerate() {
+                    if let Some(ni) = maybe_ni {
+                        out.insert(old_uses[oi].0.clone(), new_uses[ni].0.clone());
+                    }
+                }
+                out
+            }
+
+            let mut old_occurrences: HashMap<(NodeId, AssetId), OccurrenceList> = HashMap::new();
+            collect_tree_occurrences(&old_work.tree, &mut old_occurrences);
+            let mut incoming_occurrences: HashMap<(NodeId, AssetId), OccurrenceList> =
+                HashMap::new();
+            collect_tree_occurrences(&incoming.tree, &mut incoming_occurrences);
+
+            let migrate_spec = |old_id: &AssetId,
+                                target_id: &AssetId,
+                                spec: &ImageSpec|
+             -> (ImageSpec, usize) {
+                let mut cloned = spec.clone();
+                if cloned.occurrence_caption_overrides.is_empty() {
+                    return (cloned, 0);
+                }
+                let old_overrides = std::mem::take(&mut cloned.occurrence_caption_overrides);
+                let mut by_node_pair: BTreeMap<(NodeId, NodeId), Vec<(String, String)>> =
+                    BTreeMap::new();
+                let mut dropped_occ = 0usize;
+                for (old_key, caption) in old_overrides {
+                    let Some((old_node_id, _)) = ImageSpec::parse_occurrence_key(&old_key) else {
+                        dropped_occ += 1;
+                        continue;
+                    };
+                    let Some(&new_node_id) = old_to_new_leaf
+                        .get(&old_node_id)
+                        .or_else(|| old_to_new_container.get(&old_node_id))
+                    else {
+                        dropped_occ += 1;
+                        continue;
+                    };
+                    by_node_pair
+                        .entry((old_node_id, new_node_id))
+                        .or_default()
+                        .push((old_key, caption));
+                }
+                for ((old_node_id, new_node_id), entries) in by_node_pair {
+                    let Some(old_uses) = old_occurrences.get(&(old_node_id, old_id.clone())) else {
+                        dropped_occ += entries.len();
+                        continue;
+                    };
+                    let Some(new_uses) =
+                        incoming_occurrences.get(&(new_node_id, target_id.clone()))
+                    else {
+                        dropped_occ += entries.len();
+                        continue;
+                    };
+                    let key_map = match_node_asset_occurrences(old_uses, new_uses);
+                    for (old_key, caption) in entries {
+                        if let Some(new_key) = key_map.get(&old_key) {
+                            cloned
+                                .occurrence_caption_overrides
+                                .insert(new_key.clone(), caption);
+                        } else {
+                            dropped_occ += 1;
+                        }
+                    }
+                }
+                (cloned, dropped_occ)
             };
             let mut planned_image_overrides: BTreeMap<AssetId, ImageSpec> = BTreeMap::new();
             let mut images_preserved_overrides = 0usize;
             let mut images_dropped_overrides = 0usize;
             for (aid, spec) in &project.image_overrides {
-                if claimed_existing_ids.contains(aid) {
-                    planned_image_overrides.insert(aid.clone(), migrate_spec(aid, spec));
-                    images_preserved_overrides += 1;
+                let target_id = if claimed_existing_ids.contains(aid) {
+                    Some(aid.clone())
                 } else if let Some(promoted_id) = promoted_chrome_map.get(aid) {
-                    planned_image_overrides
-                        .insert(promoted_id.clone(), migrate_spec(promoted_id, spec));
-                    images_preserved_overrides += 1;
+                    Some(promoted_id.clone())
                 } else if !old_assets.contains_key(aid) && project.custom_assets.get(aid).is_some()
                 {
-                    planned_image_overrides.insert(aid.clone(), migrate_spec(aid, spec));
+                    Some(aid.clone())
+                } else {
+                    None
+                };
+                if let Some(target_id) = target_id {
+                    let had_occ = !spec.occurrence_caption_overrides.is_empty();
+                    let (migrated, dropped_occ) = migrate_spec(aid, &target_id, spec);
+                    images_dropped_overrides = images_dropped_overrides.saturating_add(dropped_occ);
+                    if had_occ && dropped_occ > 0 && migrated == ImageSpec::default() {
+                        continue;
+                    }
+                    planned_image_overrides.insert(target_id, migrated);
                     images_preserved_overrides += 1;
                 } else {
                     images_dropped_overrides += 1;
@@ -3969,5 +4109,280 @@ mod tests {
             FIG_HIRES,
             "shifted second block must preserve Quire-replaced high-res artwork"
         );
+    }
+
+    #[test]
+    fn r3_01_replace_source_remaps_and_reports_occurrence_caption_overrides() {
+        const RED_SVG: &[u8] =
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='#c02020'/></svg>";
+
+        fn make_two_plate_work(intro_paras: usize, include_east: bool) -> Work {
+            let mut blocks = Vec::new();
+            for i in 0..intro_paras {
+                blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                    "Intro paragraph {i}."
+                ))]));
+            }
+            if include_east {
+                blocks.push(Block::Image {
+                    asset_id: AssetId("OEBPS/red.svg".into()),
+                    alt: "red".into(),
+                    caption: Some("Source caption East".into()),
+                });
+            }
+            blocks.push(Block::paragraph(vec![Inline::Text(
+                "Middle paragraph.".into(),
+            )]));
+            blocks.push(Block::Image {
+                asset_id: AssetId("OEBPS/red.svg".into()),
+                alt: "red".into(),
+                caption: Some("Source caption West".into()),
+            });
+            blocks.push(Block::paragraph(vec![Inline::Text(
+                "Closing paragraph.".into(),
+            )]));
+
+            let mut assets = AssetStore::default();
+            assets.insert("OEBPS/red.svg", "image/svg+xml", RED_SVG.to_vec());
+            Work {
+                metadata: WorkMetadata {
+                    title: "Two Plates".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks,
+                    children: Vec::new(),
+                }],
+                assets,
+                next_node_id: Some(2),
+                ..Default::default()
+            }
+        }
+
+        let mut reg = ImporterRegistry::new();
+        reg.register(JsonWorkImporter);
+        let aid = AssetId("OEBPS/red.svg".into());
+
+        // (a) Removing two intro paragraphs before East & West shifts East from 1:2 -> 1:0 and
+        // West from 1:4 -> 1:2. East's edited caption must follow East to 1:0, not jump to West.
+        let mut sess = QuireSession::new();
+        sess.replace_project(
+            Project::from_work(make_two_plate_work(2, true)),
+            AssetStore::default(),
+        );
+        let mut spec = ImageSpec::default();
+        spec.occurrence_caption_overrides
+            .insert("1:2".into(), "EDITED East caption".into());
+        sess.project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec);
+
+        let stage_drop_intro = sess
+            .stage_replace_manuscript(
+                &reg,
+                Some("v2.md"),
+                encode_test_work(&make_two_plate_work(0, true)),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage drop intro");
+        assert_eq!(stage_drop_intro.images_preserved_overrides, 1);
+        assert_eq!(stage_drop_intro.images_dropped_overrides, 0);
+        sess.apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+            stage_id: stage_drop_intro.stage_id,
+            expected_state_version: stage_drop_intro.state_version,
+            source_digest: stage_drop_intro.source_digest,
+        })
+        .expect("apply drop intro");
+        let after_drop =
+            &sess.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(
+            after_drop.get("1:0").map(String::as_str),
+            Some("EDITED East caption")
+        );
+        assert!(
+            !after_drop.contains_key("1:2"),
+            "West must not inherit East's edited caption"
+        );
+
+        // (b) Adding a paragraph before East shifts East from 1:0 -> 1:1.
+        let stage_add_intro = sess
+            .stage_replace_manuscript(
+                &reg,
+                Some("v3.md"),
+                encode_test_work(&make_two_plate_work(1, true)),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage add intro");
+        assert_eq!(stage_add_intro.images_preserved_overrides, 1);
+        assert_eq!(stage_add_intro.images_dropped_overrides, 0);
+        sess.apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+            stage_id: stage_add_intro.stage_id,
+            expected_state_version: stage_add_intro.state_version,
+            source_digest: stage_add_intro.source_digest,
+        })
+        .expect("apply add intro");
+        let after_add = &sess.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(
+            after_add.get("1:1").map(String::as_str),
+            Some("EDITED East caption")
+        );
+        assert!(!after_add.contains_key("1:3"));
+
+        // (c) Removing the East figure drops East's override and reports it in images_dropped_overrides.
+        let stage_remove_east = sess
+            .stage_replace_manuscript(
+                &reg,
+                Some("v4.md"),
+                encode_test_work(&make_two_plate_work(1, false)),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage remove east");
+        assert_eq!(
+            stage_remove_east.images_dropped_overrides, 1,
+            "dropping East's edited caption must be reported honestly"
+        );
+        assert_eq!(stage_remove_east.images_preserved_overrides, 0);
+        sess.apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+            stage_id: stage_remove_east.stage_id,
+            expected_state_version: stage_remove_east.state_version,
+            source_digest: stage_remove_east.source_digest,
+        })
+        .expect("apply remove east");
+        assert!(
+            !sess.project().unwrap().image_overrides.contains_key(&aid),
+            "spec whose sole occurrence caption override was dropped should be removed cleanly"
+        );
+
+        fn make_custom_plate_work(captions: &[Option<&str>]) -> Work {
+            let mut blocks = Vec::new();
+            for (idx, cap) in captions.iter().enumerate() {
+                blocks.push(Block::Image {
+                    asset_id: AssetId("OEBPS/red.svg".into()),
+                    alt: format!("plate-{idx}"),
+                    caption: cap.map(str::to_string),
+                });
+                blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                    "Spacer paragraph {idx}."
+                ))]));
+            }
+            let mut assets = AssetStore::default();
+            assets.insert("OEBPS/red.svg", "image/svg+xml", RED_SVG.to_vec());
+            Work {
+                metadata: WorkMetadata {
+                    title: "Pass 2 and 3 Plates".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks,
+                    children: Vec::new(),
+                }],
+                assets,
+                next_node_id: Some(2),
+                ..Default::default()
+            }
+        }
+
+        // (d) R3A-05 Pass 3: old `[C("a"), U1, U2]` (indices 0, 2, 4) -> new `[U1', U2']`
+        // (indices 0, 2). Removing `C("a")` must zip remaining uncaptioned `U1 -> U1'` (1:2 -> 1:0)
+        // and `U2 -> U2'` (1:4 -> 1:2) instead of zipping by absolute index.
+        let mut sess_p3 = QuireSession::new();
+        sess_p3.replace_project(
+            Project::from_work(make_custom_plate_work(&[Some("a"), None, None])),
+            AssetStore::default(),
+        );
+        let mut spec_p3 = ImageSpec::default();
+        spec_p3
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "Override C(a)".into());
+        spec_p3
+            .occurrence_caption_overrides
+            .insert("1:2".into(), "Override U1".into());
+        spec_p3
+            .occurrence_caption_overrides
+            .insert("1:4".into(), "Override U2".into());
+        sess_p3
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_p3);
+        let stage_p3 = sess_p3
+            .stage_replace_manuscript(
+                &reg,
+                Some("p3.md"),
+                encode_test_work(&make_custom_plate_work(&[None, None])),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage Pass 3 remap");
+        assert_eq!(stage_p3.images_preserved_overrides, 1);
+        assert_eq!(stage_p3.images_dropped_overrides, 1);
+        sess_p3
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_p3.stage_id,
+                expected_state_version: stage_p3.state_version,
+                source_digest: stage_p3.source_digest,
+            })
+            .expect("apply Pass 3 remap");
+        let after_p3 =
+            &sess_p3.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(after_p3.len(), 2);
+        assert_eq!(after_p3.get("1:0").map(String::as_str), Some("Override U1"));
+        assert_eq!(after_p3.get("1:2").map(String::as_str), Some("Override U2"));
+
+        // (e) R3A-05 Pass 2: old `[U1, U2, C("a")]` (indices 0, 2, 4) -> new `[C("a"), U1', U2']`
+        // (indices 0, 2, 4). Pass 1 claims `C("a")` (`1:4 -> 1:0`), and Pass 2 must zip remaining
+        // `U1 -> U1'` (`1:0 -> 1:2`) and `U2 -> U2'` (`1:2 -> 1:4`).
+        let mut sess_p2 = QuireSession::new();
+        sess_p2.replace_project(
+            Project::from_work(make_custom_plate_work(&[None, None, Some("a")])),
+            AssetStore::default(),
+        );
+        let mut spec_p2 = ImageSpec::default();
+        spec_p2
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "Override U1".into());
+        spec_p2
+            .occurrence_caption_overrides
+            .insert("1:2".into(), "Override U2".into());
+        spec_p2
+            .occurrence_caption_overrides
+            .insert("1:4".into(), "Override C(a)".into());
+        sess_p2
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_p2);
+        let stage_p2 = sess_p2
+            .stage_replace_manuscript(
+                &reg,
+                Some("p2.md"),
+                encode_test_work(&make_custom_plate_work(&[Some("a"), None, None])),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage Pass 2 remap");
+        assert_eq!(stage_p2.images_preserved_overrides, 1);
+        assert_eq!(stage_p2.images_dropped_overrides, 0);
+        sess_p2
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_p2.stage_id,
+                expected_state_version: stage_p2.state_version,
+                source_digest: stage_p2.source_digest,
+            })
+            .expect("apply Pass 2 remap");
+        let after_p2 =
+            &sess_p2.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(after_p2.len(), 3);
+        assert_eq!(
+            after_p2.get("1:0").map(String::as_str),
+            Some("Override C(a)")
+        );
+        assert_eq!(after_p2.get("1:2").map(String::as_str), Some("Override U1"));
+        assert_eq!(after_p2.get("1:4").map(String::as_str), Some("Override U2"));
     }
 }

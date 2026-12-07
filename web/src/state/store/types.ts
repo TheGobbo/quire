@@ -1,5 +1,5 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
-import type { StoredDraft, StoredDraftMeta } from '@/client/draftStore';
+import type { LoadBrowserDraftResult, StoredDraftMeta } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
   AppendOptions,
@@ -334,6 +334,7 @@ export interface StudioState {
   activeSheetIndex: number;
 
   recoveredDraft: StoredDraftMeta | null;
+  recoveredDrafts: StoredDraftMeta[];
   toasts: ToastNotice[];
 
   /** Plain-language label of a structural/heavy operation in flight. */
@@ -531,8 +532,8 @@ export interface StudioActions {
   applyReplaceManuscript: (args: ApplyReplaceManuscriptArgs) => Promise<ApplyReplaceManuscriptResult>;
   /** Discards any currently staged manuscript replacement, or only `stageId` when provided. */
   discardReplaceManuscript: (stageId?: string) => Promise<void>;
-  restoreDraft: () => Promise<void>;
-  discardDraft: () => Promise<void>;
+  restoreDraft: (draftId?: string) => Promise<void>;
+  discardDraft: (draftId?: string) => Promise<void>;
 
   loadMoreTreeNodes: () => Promise<void>;
   /**
@@ -688,9 +689,14 @@ export interface ThemeBridge {
 
 export interface DraftStoreBridge {
   loadDraftMeta: (oomDetected?: boolean) => Promise<StoredDraftMeta | null>;
-  loadDraft: () => Promise<StoredDraft | null>;
-  saveDraft: (title: string, bytes: Uint8Array) => Promise<void>;
-  clearDraft: () => Promise<void>;
+  loadDraftsMeta?: (oomDetected?: boolean) => Promise<StoredDraftMeta[]>;
+  loadDraft: (id?: string) => Promise<LoadBrowserDraftResult>;
+  saveDraft: (title: string, bytes: Uint8Array, retireSlotId?: string) => Promise<void | boolean>;
+  clearDraft: (id?: string) => Promise<void>;
+  allocateFreshSlot?: () => void;
+  getActiveSlot?: () => string;
+  ensureTabLock?: () => Promise<void>;
+  isSlotLockedByAnotherTab?: (slotKey: string, metaTabId?: string) => Promise<boolean>;
 }
 
 export interface StorageLike {

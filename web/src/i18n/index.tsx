@@ -356,7 +356,16 @@ export function I18nProvider({
   );
 
   const formatDate = useCallback(
-    (unixSeconds: number) => dateFormat(locale).format(new Date(unixSeconds * 1000)),
+    (unixSeconds: number) => {
+      if (typeof unixSeconds !== 'number' || !Number.isFinite(unixSeconds)) {
+        return '';
+      }
+      const date = new Date(unixSeconds * 1000);
+      if (Number.isNaN(date.getTime())) {
+        return '';
+      }
+      return dateFormat(locale).format(date);
+    },
     [locale],
   );
 

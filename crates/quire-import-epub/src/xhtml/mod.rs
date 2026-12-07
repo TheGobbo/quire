@@ -249,7 +249,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
     let prescan = match precomputed_prescan {
         Some(p) => p,
-        None => prescan_xhtml(xhtml, content_budget)?,
+        None => prescan_xhtml(xhtml, source_path, file_dir, content_budget)?,
     };
     SectionParser::new(
         SectionInput {

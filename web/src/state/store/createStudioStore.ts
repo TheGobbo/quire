@@ -1,8 +1,13 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
+  allocateFreshBrowserDraftSlot,
   clearBrowserDraft,
+  ensureBrowserDraftTabLock,
+  getActiveBrowserDraftSlotId,
+  isDraftSlotLockedByAnotherTab,
   loadBrowserDraft,
   loadBrowserDraftMeta,
+  loadBrowserDraftsMeta,
   saveBrowserDraft,
 } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
@@ -59,9 +64,16 @@ function defaultStudioDeps(): StudioDeps {
     createClient: createQuireClient,
     draftStore: {
       loadDraftMeta: loadBrowserDraftMeta,
+      loadDraftsMeta: loadBrowserDraftsMeta,
       loadDraft: loadBrowserDraft,
       saveDraft: saveBrowserDraft,
       clearDraft: clearBrowserDraft,
+      allocateFreshSlot: () => {
+        allocateFreshBrowserDraftSlot();
+      },
+      getActiveSlot: getActiveBrowserDraftSlotId,
+      ensureTabLock: ensureBrowserDraftTabLock,
+      isSlotLockedByAnotherTab: isDraftSlotLockedByAnotherTab,
     },
     localStorage: hasWindow ? safeStorage(() => window.localStorage) : null,
     sessionStorage: hasWindow ? safeStorage(() => window.sessionStorage) : null,
@@ -271,6 +283,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       activeSheetIndex: 0,
 
       recoveredDraft: null,
+      recoveredDrafts: [],
       toasts: [],
 
       structuralBusyLabel: null,

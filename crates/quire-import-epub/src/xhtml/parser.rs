@@ -47,7 +47,7 @@ use super::figures::{
 };
 use super::footnotes::{
     CrossFileFootnotes, FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor,
-    prescan_xhtml, strip_leading_note_marker,
+    looks_like_plain_footnote_marker, prescan_xhtml, strip_leading_note_marker,
 };
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
@@ -87,16 +87,36 @@ struct PendingPlainNoteref {
     inlines: Vec<Inline>,
 }
 
-/// Buffered blocks and skipped note IDs collected while inside an explicit
-/// `epub:type="footnotes|endnotes"` container so consumed-note shells are discarded cleanly
-/// without splitting or mutating the enclosing chapter (`R2A-03`).
-struct NotesContainerBuffer {
-    tags: Vec<String>,
-    overflow: usize,
+/// One TOC-split chunk buffered inside an explicit `epub:type="footnotes|endnotes"` container.
+struct NotesContainerChunk {
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
     skipped_footnote_ids: Vec<String>,
     fragment_split: Option<(String, String)>,
+}
+
+/// Buffered chunks collected while inside an explicit `epub:type="footnotes|endnotes"` container
+/// so multi-split all-consumed endnotes shells are discarded cleanly as a whole on container close
+/// without mutating enclosing chapters or tearing blockquotes (`R2A-03`, `R3C-01`, `R3C-02`).
+struct NotesContainerBuffer {
+    tags: Vec<String>,
+    overflow: usize,
+    outer_depth: Option<usize>,
+    chunks: Vec<NotesContainerChunk>,
+}
+
+impl NotesContainerBuffer {
+    fn current_chunk(&self) -> &NotesContainerChunk {
+        self.chunks
+            .last()
+            .expect("NotesContainerBuffer always holds at least one chunk")
+    }
+
+    fn current_chunk_mut(&mut self) -> &mut NotesContainerChunk {
+        self.chunks
+            .last_mut()
+            .expect("NotesContainerBuffer always holds at least one chunk")
+    }
 }
 
 /// Streaming state machine that turns one XHTML document into `ParsedSection`s.
@@ -108,6 +128,8 @@ pub(super) struct SectionParser<'b, 'a> {
     content_budget: &'b mut ImportContentBudget,
     import_warnings: &'b mut ImportWarningLog,
     footnote_defs: HashMap<String, FootnoteDef>,
+    same_file_referenced_footnotes: HashSet<String>,
+    actually_skipped_footnote_ids: Vec<String>,
     unclosed_tables: HashSet<u64>,
     referenced_footnotes: HashSet<String>,
     cross_file_referenced_footnotes: HashSet<String>,
@@ -127,6 +149,8 @@ pub(super) struct SectionParser<'b, 'a> {
     cur_skipped_footnote_ids: Vec<String>,
     cur_discarded_notes_container: bool,
     notes_container: Option<NotesContainerBuffer>,
+    container_tags: Vec<&'static str>,
+    container_tags_overflow: usize,
     html_title: String,
     is_cover_page: bool,
     is_lightbox_wrapper: bool,
@@ -264,6 +288,8 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             content_budget,
             import_warnings,
             footnote_defs: prescan.footnote_defs,
+            same_file_referenced_footnotes: prescan.same_file_referenced_footnotes,
+            actually_skipped_footnote_ids: Vec::new(),
             unclosed_tables: prescan.unclosed_tables,
             referenced_footnotes,
             cross_file_referenced_footnotes,
@@ -283,6 +309,8 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             cur_skipped_footnote_ids: Vec::new(),
             cur_discarded_notes_container: false,
             notes_container: None,
+            container_tags: Vec::new(),
+            container_tags_overflow: 0,
             html_title: String::new(),
             is_cover_page,
             is_lightbox_wrapper,
@@ -526,13 +554,18 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             self.cur_explicit_node_kind = Some(kind);
         }
 
-        // Skip footnote definition containers from body flow (they are emitted inline at their noteref).
+        // Skip footnote definition containers from body flow ONLY when a same-file or cross-file
+        // note reference actually consumes them; unreferenced notes and `epub:type="note"`
+        // sidebars parse naturally in place in original chapter and document order (`R3-05`).
         if is_footnote_container(&tag, e)
             && let Some(id) = attr_value(e, "id")
             && self.footnote_defs.contains_key(&id)
+            && (self.same_file_referenced_footnotes.contains(&id)
+                || self.cross_file_referenced_footnotes.contains(&id))
         {
+            self.actually_skipped_footnote_ids.push(id.clone());
             if let Some(ref mut nc) = self.notes_container {
-                nc.skipped_footnote_ids.push(id);
+                nc.current_chunk_mut().skipped_footnote_ids.push(id);
             } else {
                 self.cur_skipped_footnote_ids.push(id);
             }
@@ -544,6 +577,9 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         // separately from the enclosing chapter instead of splitting/closing the active section.
         // On its matching close tag, if all skipped notes were consumed and only shell blocks
         // (headings or `<hr/>` scene breaks) remain, the buffer is discarded cleanly (`R2A-03`).
+        let notes_outer_depth =
+            (self.container_tags_overflow == 0).then_some(self.container_tags.len());
+        let mut opened_notes_container_here = false;
         if let Some(ref mut nc) = self.notes_container {
             if !is_void {
                 if nc.tags.len() >= MAX_ANCESTOR_DEPTH {
@@ -558,7 +594,15 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             && self.pg_boilerplate_tags.is_empty()
             && is_endnotes_container(&tag, e)
         {
-            self.open_notes_container(&tag, e)?;
+            self.open_notes_container(&tag, e, notes_outer_depth)?;
+            opened_notes_container_here = true;
+        }
+        if !is_void && let Some(norm) = notes_enclosing_container_tag(&tag) {
+            if self.container_tags.len() >= MAX_ANCESTOR_DEPTH {
+                self.container_tags_overflow += 1;
+            } else {
+                self.container_tags.push(norm);
+            }
         }
 
         // Isolate Project Gutenberg `#pg-header` and `#pg-footer` boilerplate containers
@@ -599,7 +643,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         // The table ends before the anchor splits the section, so an unclosed table stays in the
         // chapter it belongs to.
         self.track_table_scope(&tag, is_void)?;
-        self.split_at_fragment_anchor(&tag, e)?;
+        self.split_at_fragment_anchor(&tag, e, opened_notes_container_here)?;
 
         if self.link_depth > 0 && !is_void {
             self.link_depth += 1;
@@ -896,7 +940,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             return Ok(());
         }
         self.track_table_scope(&tag, true)?;
-        self.split_at_fragment_anchor(&tag, e)?;
+        self.split_at_fragment_anchor(&tag, e, false)?;
 
         match tag.as_str() {
             "th" if self.table_depth == 1 => {
@@ -1150,6 +1194,16 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
 
         self.track_figure_end()?;
+        if matches!(tag.as_str(), "body" | "html") {
+            self.container_tags.clear();
+            self.container_tags_overflow = 0;
+        } else if let Some(norm) = notes_enclosing_container_tag(&tag) {
+            if self.container_tags_overflow > 0 {
+                self.container_tags_overflow -= 1;
+            } else if let Some(pos) = self.container_tags.iter().rposition(|&t| t == norm) {
+                self.container_tags.truncate(pos);
+            }
+        }
         self.track_notes_container_end(&tag)?;
         self.track_preface_end(&tag)?;
         self.track_pg_boilerplate_end(&tag)
@@ -1348,7 +1402,12 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.push_section(section)
     }
 
-    fn open_notes_container(&mut self, tag: &str, e: &BytesStart<'_>) -> Result<(), ImportError> {
+    fn open_notes_container(
+        &mut self,
+        tag: &str,
+        e: &BytesStart<'_>,
+        outer_depth: Option<usize>,
+    ) -> Result<(), ImportError> {
         self.flush_text_block()?;
         self.flush_list()?;
         self.flush_table()?;
@@ -1360,10 +1419,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.notes_container = Some(NotesContainerBuffer {
             tags: vec![tag.to_string()],
             overflow: 0,
-            blocks: Vec::new(),
-            origins: Vec::new(),
-            skipped_footnote_ids: Vec::new(),
-            fragment_split,
+            outer_depth,
+            chunks: vec![NotesContainerChunk {
+                blocks: Vec::new(),
+                origins: Vec::new(),
+                skipped_footnote_ids: Vec::new(),
+                fragment_split,
+            }],
         });
         Ok(())
     }
@@ -1373,22 +1435,31 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             let Some(ref mut nc) = self.notes_container else {
                 return Ok(());
             };
-            if nc.overflow > 0 {
-                if matches!(tag, "body" | "html") || nc.tags.first().is_some_and(|r| r == tag) {
-                    nc.overflow = 0;
+            if nc
+                .outer_depth
+                .is_some_and(|d| self.container_tags_overflow == 0 && self.container_tags.len() < d)
+            {
+                nc.tags.clear();
+                nc.overflow = 0;
+                true
+            } else {
+                if nc.overflow > 0 {
+                    if matches!(tag, "body" | "html") || nc.tags.first().is_some_and(|r| r == tag) {
+                        nc.overflow = 0;
+                    } else {
+                        nc.overflow -= 1;
+                        return Ok(());
+                    }
+                }
+                if matches!(tag, "body" | "html") {
+                    nc.tags.clear();
+                } else if let Some(pos) = nc.tags.iter().rposition(|t| t == tag) {
+                    nc.tags.truncate(pos);
                 } else {
-                    nc.overflow -= 1;
                     return Ok(());
                 }
+                nc.tags.is_empty()
             }
-            if matches!(tag, "body" | "html") {
-                nc.tags.clear();
-            } else if let Some(pos) = nc.tags.iter().rposition(|t| t == tag) {
-                nc.tags.truncate(pos);
-            } else {
-                return Ok(());
-            }
-            nc.tags.is_empty()
         };
         if should_close {
             self.close_notes_container()?;
@@ -1417,41 +1488,65 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         let Some(nc) = self.notes_container.take() else {
             return Ok(());
         };
-        let had_consumed_note = nc
-            .skipped_footnote_ids
-            .iter()
-            .any(|id| self.referenced_footnotes.contains(id));
-        let has_unconsumed_note = nc
-            .skipped_footnote_ids
-            .iter()
-            .any(|id| !self.referenced_footnotes.contains(id));
-        let only_shell_blocks = nc
-            .blocks
-            .iter()
-            .all(|b| matches!(b, Block::Heading { .. } | Block::SceneBreak));
+        let had_consumed_note = nc.chunks.iter().any(|c| {
+            c.skipped_footnote_ids
+                .iter()
+                .any(|id| self.referenced_footnotes.contains(id))
+        });
+        let has_unconsumed_note = nc.chunks.iter().any(|c| {
+            c.skipped_footnote_ids
+                .iter()
+                .any(|id| !self.referenced_footnotes.contains(id))
+        });
+        let only_shell_blocks = nc.chunks.iter().all(|c| {
+            c.blocks
+                .iter()
+                .all(|b| matches!(b, Block::Heading { .. } | Block::SceneBreak))
+        });
         if had_consumed_note && !has_unconsumed_note && only_shell_blocks {
             self.cur_discarded_notes_container = true;
             return Ok(());
         }
-        if let Some((frag_id, frag_title)) = nc.fragment_split {
-            if !self.cur_blocks.is_empty() {
-                let title = std::mem::take(&mut self.cur_title);
-                self.close_section(title, self.cur_is_continuation)?;
+        for chunk in nc.chunks {
+            let chunk_had_consumed = chunk
+                .skipped_footnote_ids
+                .iter()
+                .any(|id| self.referenced_footnotes.contains(id));
+            let chunk_has_unconsumed = chunk
+                .skipped_footnote_ids
+                .iter()
+                .any(|id| !self.referenced_footnotes.contains(id));
+            let chunk_only_shell = chunk
+                .blocks
+                .iter()
+                .all(|b| matches!(b, Block::Heading { .. } | Block::SceneBreak));
+            if chunk.fragment_split.is_none()
+                && chunk_had_consumed
+                && !chunk_has_unconsumed
+                && chunk_only_shell
+            {
+                continue;
             }
-            self.content_budget.add_text_bytes(frag_title.len())?;
-            self.cur_title = frag_title;
-            self.cur_matched_fragment = Some(frag_id);
-            self.cur_is_continuation = false;
-            self.cur_discarded_notes_container = false;
-            self.matched_any_fragment = true;
+            if let Some((frag_id, frag_title)) = chunk.fragment_split {
+                if !self.cur_blocks.is_empty() {
+                    let title = std::mem::take(&mut self.cur_title);
+                    self.close_section(title, self.cur_is_continuation)?;
+                }
+                self.content_budget.add_text_bytes(frag_title.len())?;
+                self.cur_title = frag_title;
+                self.cur_matched_fragment = Some(frag_id);
+                self.cur_is_continuation = false;
+                self.cur_discarded_notes_container = false;
+                self.matched_any_fragment = true;
+            }
+            sync_origins(&self.cur_blocks, &mut self.cur_origins);
+            let mut chunk_origins = chunk.origins;
+            sync_origins(&chunk.blocks, &mut chunk_origins);
+            self.cur_blocks.extend(chunk.blocks);
+            self.cur_origins.extend(chunk_origins);
+            self.cur_skipped_footnote_ids
+                .extend(chunk.skipped_footnote_ids);
         }
-        sync_origins(&self.cur_blocks, &mut self.cur_origins);
-        let mut nc_origins = nc.origins;
-        sync_origins(&nc.blocks, &mut nc_origins);
-        self.cur_blocks.extend(nc.blocks);
-        self.cur_origins.extend(nc_origins);
-        self.cur_skipped_footnote_ids
-            .extend(nc.skipped_footnote_ids);
         Ok(())
     }
 
@@ -1584,6 +1679,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         &mut self,
         tag: &str,
         e: &BytesStart<'_>,
+        opened_notes_container_here: bool,
     ) -> Result<(), ImportError> {
         let Some(splits) = self.input.fragment_splits else {
             return Ok(());
@@ -1594,16 +1690,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         let Some(&new_title) = splits.get(id_val.as_str()) else {
             return Ok(());
         };
-        if let Some(ref mut nc) = self.notes_container {
-            if nc.fragment_split.is_none() {
-                nc.fragment_split = Some((id_val, new_title.to_string()));
-            }
+        if self.notes_container.is_some() && opened_notes_container_here {
             return Ok(());
         }
-        // The anchor splits the section, not the element it sits in: the stack frames of an open
-        // `<p>` or heading stay until that element ends, so text after the anchor keeps its
-        // alignment and direction. A heading with no text yet also stays open, so its text is a
-        // `Block::Heading` in the new section (`<h2><a id="ch2"/>Chapter 2</h2>`).
+        // The anchor splits the section, not the element it sits in: capture open block/heading
+        // and list state BEFORE closing any open notes container or flushing prior blocks so
+        // `<h2><a id="notes"/>Notes</h2>` inside `<section epub:type="endnotes">` or after an
+        // unclosed `<div epub:type="footnotes">` preserves `Notes` as a `Block::Heading` (`R3A-07`).
         let stack_tag = self.open_block_stack_tag.take();
         let reopen_list = if tag == "li" { self.in_list } else { None };
         let pending_heading = if self.inlines_has_visible {
@@ -1617,19 +1710,56 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 )
             })
         };
-        self.flush_text_block()?;
-        self.flush_list()?;
         // A closed table is never torn by a TOC anchor inside it; an unclosed table ends before
         // any non-table TOC anchor outside its cells/caption so the table stays in the chapter it
         // belongs to.
-        if self.cur_table_unclosed
+        let should_flush_unclosed_table = self.cur_table_unclosed
             && !self.in_cell
             && !self.in_table_caption
             && !matches!(
                 tag,
                 "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot" | "caption"
-            )
-        {
+            );
+        if self.notes_container.is_some() {
+            // Buffer TOC fragment splits as chunks inside the open notes container so container
+            // close evaluates the whole container for all-consumed shell discard (`R3C-01`)
+            // without force-closing open blockquotes (`R3C-02`), while preserving non-empty
+            // sub-sections and open heading/list state (`R3-02`, `R3A-07`).
+            self.flush_text_block()?;
+            self.flush_list()?;
+            if should_flush_unclosed_table {
+                self.flush_table()?;
+            }
+            if let Some(ref mut nc) = self.notes_container {
+                let last = nc.current_chunk_mut();
+                if last.blocks.is_empty()
+                    && last.skipped_footnote_ids.is_empty()
+                    && last.fragment_split.is_none()
+                {
+                    last.fragment_split = Some((id_val, new_title.to_string()));
+                } else {
+                    nc.chunks.push(NotesContainerChunk {
+                        blocks: Vec::new(),
+                        origins: Vec::new(),
+                        skipped_footnote_ids: Vec::new(),
+                        fragment_split: Some((id_val, new_title.to_string())),
+                    });
+                }
+            }
+            self.open_block_stack_tag = stack_tag;
+            if let Some(ordered) = reopen_list {
+                self.in_list = Some(ordered);
+            }
+            if let Some((lvl, align, lead_images)) = pending_heading {
+                self.active_heading = Some(lvl);
+                self.active_block_align = align;
+                self.pending_pre_block_images = lead_images;
+            }
+            return Ok(());
+        }
+        self.flush_text_block()?;
+        self.flush_list()?;
+        if should_flush_unclosed_table {
             self.flush_table()?;
         }
         if !self.cur_blocks.is_empty() {
@@ -1752,6 +1882,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             self.figure = Some(FigureState {
                 depth: 1,
                 section_count: self.sections.len(),
+                notes_chunk_count: self.active_notes_chunk_count(),
                 first_block: self.active_blocks_len(),
                 caption: None,
             });
@@ -1775,7 +1906,9 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
         fig.depth -= 1;
         if fig.depth == 0 {
-            if fig.section_count == self.sections.len() {
+            if fig.section_count == self.sections.len()
+                && fig.notes_chunk_count == self.active_notes_chunk_count()
+            {
                 let (blocks, origins) = self.active_blocks_and_origins_mut();
                 attach_figure_caption(blocks, origins, &fig);
             }
@@ -1913,7 +2046,14 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                             .images
                             .read_archive_xhtml(&target_path, self.import_warnings)?
                         {
-                            let target_prescan = prescan_xhtml(&target_xhtml, self.content_budget)?;
+                            let target_dir =
+                                target_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                            let target_prescan = prescan_xhtml(
+                                &target_xhtml,
+                                &target_path,
+                                target_dir,
+                                self.content_budget,
+                            )?;
                             cross.store_scanned_file(
                                 target_path.clone(),
                                 target_xhtml,
@@ -2681,9 +2821,15 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
     }
 
+    fn active_notes_chunk_count(&self) -> usize {
+        self.notes_container
+            .as_ref()
+            .map_or(0, |nc| nc.chunks.len())
+    }
+
     fn active_blocks_len(&self) -> usize {
         if let Some(ref nc) = self.notes_container {
-            nc.blocks.len()
+            nc.current_chunk().blocks.len()
         } else {
             self.cur_blocks.len()
         }
@@ -2691,7 +2837,8 @@ impl<'b, 'a> SectionParser<'b, 'a> {
 
     fn active_blocks_and_origins_mut(&mut self) -> (&mut Vec<Block>, &mut Vec<BlockAlignOrigin>) {
         if let Some(ref mut nc) = self.notes_container {
-            (&mut nc.blocks, &mut nc.origins)
+            let chunk = nc.current_chunk_mut();
+            (&mut chunk.blocks, &mut chunk.origins)
         } else {
             (&mut self.cur_blocks, &mut self.cur_origins)
         }
@@ -2798,18 +2945,19 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         Ok(())
     }
 
-    /// Preserve any unreferenced footnote definitions at chapter end so zero content is silently dropped.
+    /// Fallback recovery only for definitions that were skipped from body flow in anticipation of
+    /// a same-file reference that failed to emit (preserving original document order, never
+    /// sorting by ID string). Unreferenced notes and sidebars are never skipped (`R3-05`).
     fn append_unreferenced_footnotes(&mut self) -> Result<(), ImportError> {
-        if self.footnote_defs.len() > self.referenced_footnotes.len() {
-            let mut unref: Vec<(String, Vec<Inline>)> = std::mem::take(&mut self.footnote_defs)
-                .into_iter()
-                .filter(|(id, _)| !self.referenced_footnotes.contains(id))
-                .map(|(id, def)| (id, def.inlines))
-                .collect();
-            unref.sort_by(|(a, _), (b, _)| a.cmp(b));
-            for (_, note_inlines) in unref {
+        let skipped = std::mem::take(&mut self.actually_skipped_footnote_ids);
+        let mut seen = HashSet::new();
+        for id in skipped {
+            if !self.referenced_footnotes.contains(&id)
+                && seen.insert(id.clone())
+                && let Some(def) = self.footnote_defs.remove(&id)
+            {
                 self.content_budget.add_blocks(1)?;
-                self.push_section_block(Block::paragraph(note_inlines), BlockAlignOrigin::None);
+                self.push_section_block(Block::paragraph(def.inlines), BlockAlignOrigin::None);
             }
         }
         Ok(())
@@ -3039,6 +3187,17 @@ fn capture_doc_meta(e: &BytesStart<'_>, meta: &mut XhtmlDocMeta) {
     }
 }
 
+fn notes_enclosing_container_tag(tag: &str) -> Option<&'static str> {
+    match tag {
+        "section" => Some("section"),
+        "article" => Some("article"),
+        "main" => Some("main"),
+        "div" => Some("div"),
+        "aside" => Some("aside"),
+        _ => None,
+    }
+}
+
 fn is_endnotes_container(tag: &str, e: &BytesStart<'_>) -> bool {
     if !matches!(tag, "section" | "div" | "aside") {
         return false;
@@ -3057,72 +3216,4 @@ fn is_endnotes_container(tag: &str, e: &BytesStart<'_>) -> bool {
         .as_deref()
         .is_some_and(has_token)
         || attr_value(e, "role").as_deref().is_some_and(has_token)
-}
-
-fn looks_like_plain_footnote_marker(raw: &str, in_sup: bool) -> bool {
-    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{00A0}');
-    if trimmed.is_empty() {
-        return false;
-    }
-    let char_count = trimmed.chars().count();
-    if char_count > 12 {
-        return false;
-    }
-    if in_sup && char_count <= 10 {
-        return true;
-    }
-    let (bracketed, inner) = if let Some(s) = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .or_else(|| trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')))
-        .or_else(|| trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')))
-    {
-        (true, s.trim())
-    } else if let Some(s) = trimmed
-        .strip_suffix(')')
-        .or_else(|| trimmed.strip_suffix('.'))
-    {
-        (true, s.trim())
-    } else {
-        (false, trimmed)
-    };
-    if inner.is_empty() {
-        return false;
-    }
-    if inner.len() <= 4 && inner.bytes().all(|b| b.is_ascii_digit()) {
-        return true;
-    }
-    if inner.chars().count() <= 4
-        && inner.chars().all(|c| {
-            matches!(
-                c,
-                '*' | '†' | '‡' | '§' | '¶' | '#' | '※' | '∗' | '¹' | '²' | '³' | '\u{2070}'
-                    ..='\u{2079}'
-            )
-        })
-    {
-        return true;
-    }
-    if inner.len() <= 6
-        && inner
-            .bytes()
-            .all(|b| matches!(b.to_ascii_lowercase(), b'i' | b'v' | b'x' | b'l'))
-        && (bracketed || inner.len() > 1 || inner == "i")
-    {
-        return true;
-    }
-    if bracketed && inner.len() == 1 && inner.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return true;
-    }
-    let lower = inner.to_ascii_lowercase();
-    for prefix in ["note ", "note", "fn-", "fn ", "fn", "n-", "n", "f", "e"] {
-        if let Some(rest) = lower.strip_prefix(prefix)
-            && !rest.is_empty()
-            && rest.len() <= 4
-            && rest.bytes().all(|b| b.is_ascii_digit())
-        {
-            return true;
-        }
-    }
-    false
 }
