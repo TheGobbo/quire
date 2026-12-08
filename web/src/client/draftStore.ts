@@ -2,10 +2,11 @@
  * Best-effort Browser Mode draft recovery backed by IndexedDB storing portable `.quire` archive bytes.
  * Never promised as permanent storage (browsers can evict IndexedDB under disk pressure).
  *
- * Drafts are keyed per tab (via a tab ID persisted in `sessionStorage`) and capped at
- * `MAX_BROWSER_DRAFTS` LRU slots so sibling tabs or newly opened books never clobber an
- * un-discarded recoverable draft (`R3-06`). Every IndexedDB row is strictly validated on read so
- * corrupt or wrong-shape entries are ignored cleanly instead of crashing startup (`R3-08`).
+ * Drafts are keyed per tab (via a tab ID persisted in `sessionStorage`) up to a non-destructive
+ * ceiling of `MAX_BROWSER_DRAFTS` slots so sibling tabs or newly opened books never clobber an
+ * un-discarded recoverable draft or a live tab's draft (`R3-06`, `R4-04`, `R4-05`). Every IndexedDB
+ * row is strictly validated on read so corrupt or wrong-shape entries are ignored cleanly instead of
+ * crashing startup (`R3-08`).
  */
 
 import { toNonEmptyUint8Array } from './browserAssetStore';
@@ -18,7 +19,7 @@ const LEGACY_ACTIVE_KEY = 'active-project';
 const TAB_ID_STORAGE_KEY = 'quire.draftTabId';
 const SLOT_ID_STORAGE_KEY = 'quire.draftSlotId';
 const SLOT_SEQ_STORAGE_KEY = 'quire.draftSlotSeq';
-export const MAX_BROWSER_DRAFTS = 4;
+export const MAX_BROWSER_DRAFTS = 12;
 
 export interface StoredDraft {
   id: string;
@@ -43,9 +44,25 @@ export type LoadBrowserDraftResult =
   | { kind: 'corrupt' }
   | { kind: 'transient_error'; error?: unknown };
 
+export type LoadBrowserDraftsMetaResult =
+  | { kind: 'ok'; drafts: StoredDraftMeta[] }
+  | { kind: 'transient_error'; error?: unknown };
+
+export type SaveBrowserDraftResult =
+  | { kind: 'saved'; slotId: string }
+  | { kind: 'full'; maxDrafts: number; liveSlotCount: number }
+  | { kind: 'error'; error?: unknown };
+
 let fallbackTabId: string | null = null;
 let fallbackSlotId: string | null = null;
 let fallbackSlotSeq = 0;
+
+/**
+ * Slots written or explicitly adopted by this JS session. Any pre-existing IDB row whose slot ID is
+ * not in this set (for example, a draft surviving a transient boot error) is treated as un-adopted
+ * so `saveBrowserDraftWithStatus` rotates to a fresh slot instead of overwriting it (`R4-04`).
+ */
+const ownedSlotsThisSession = new Set<string>();
 
 let heldLockTabId: string | null = null;
 let releaseHeldLock: (() => void) | null = null;
@@ -129,6 +146,7 @@ function resetBrowserDraftTabIdentity(): { tabId: string; slotId: string } {
   fallbackTabId = tabId;
   fallbackSlotId = slotId;
   fallbackSlotSeq = 0;
+  ownedSlotsThisSession.clear();
   const ss = safeSessionStorage();
   if (ss) {
     try {
@@ -142,11 +160,21 @@ function resetBrowserDraftTabIdentity(): { tabId: string; slotId: string } {
   return { tabId, slotId };
 }
 
+/**
+ * Marks `slotId` (or this tab's active slot) as adopted by the current session after restoring this
+ * tab's own draft, so subsequent edits update that slot in place without rotating to duplicates.
+ */
+export function adoptBrowserDraftSlot(slotId?: string): void {
+  const target = slotId && slotId.length > 0 ? slotId : getActiveBrowserDraftSlotId();
+  ownedSlotsThisSession.add(target);
+}
+
 /** Releases any Web Lock currently held for this tab's draft identity (on unload or test cleanup). */
 export function releaseBrowserDraftTabLock(): void {
   const release = releaseHeldLock;
   releaseHeldLock = null;
   heldLockTabId = null;
+  ownedSlotsThisSession.clear();
   release?.();
 }
 
@@ -167,11 +195,89 @@ function installDraftTabUnloadHooks(): void {
   });
 }
 
+const TAB_LOCK_PREFIX = 'quire-draft-tab:';
+
 function slotOwnerTabId(slotKey: string, metaTabId?: string): string | null {
   if (metaTabId && metaTabId.length > 0) return metaTabId;
   if (slotKey === LEGACY_ACTIVE_KEY) return null;
   const colon = slotKey.lastIndexOf(':');
   return colon > 0 ? slotKey.slice(0, colon) : null;
+}
+
+function isOwnedByAnotherLiveTab(
+  slotKey: string,
+  metaTabId: string | undefined,
+  selfTabId: string,
+  liveLockedTabIds: ReadonlySet<string>,
+): boolean {
+  const owner = slotOwnerTabId(slotKey, metaTabId);
+  if (!owner) return false;
+  if (owner === selfTabId || owner === heldLockTabId) return false;
+  return liveLockedTabIds.has(owner);
+}
+
+/**
+ * Collects tab IDs currently holding a draft Web Lock BEFORE opening a `readwrite` IndexedDB
+ * transaction (`R4-05`). Uses `navigator.locks.query()` in one call when available, falling back
+ * to non-blocking `ifAvailable` probes over a separate readonly scan when `query()` is absent.
+ */
+async function getLiveLockedTabIds(db: IDBDatabase, selfTabId: string): Promise<Set<string>> {
+  const live = new Set<string>([selfTabId]);
+  if (heldLockTabId) live.add(heldLockTabId);
+  if (typeof navigator === 'undefined' || !navigator.locks) {
+    return live;
+  }
+  if (typeof navigator.locks.query === 'function') {
+    try {
+      const state = await navigator.locks.query();
+      for (const entry of state.held ?? []) {
+        if (entry.name && entry.name.startsWith(TAB_LOCK_PREFIX)) {
+          live.add(entry.name.slice(TAB_LOCK_PREFIX.length));
+        }
+      }
+      return live;
+    } catch {
+      // Fall through to non-blocking per-owner probes below.
+    }
+  }
+  if (typeof navigator.locks.request !== 'function') {
+    return live;
+  }
+  try {
+    const rawMetas = await new Promise<unknown[]>((resolve, reject) => {
+      const tx = db.transaction(META_STORE_NAME, 'readonly');
+      const req = tx.objectStore(META_STORE_NAME).getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => reject(req.error ?? new Error('Draft meta read failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('Draft meta read aborted'));
+    });
+    const candidateTabs = new Set<string>();
+    for (const raw of rawMetas) {
+      const parsed = parseValidDraftMeta(raw);
+      const owner = parsed
+        ? slotOwnerTabId(parsed.id, parsed.tabId)
+        : typeof (raw as { id?: unknown } | null)?.id === 'string'
+          ? slotOwnerTabId((raw as { id: string }).id)
+          : null;
+      if (owner && !live.has(owner)) {
+        candidateTabs.add(owner);
+      }
+    }
+    for (const owner of candidateTabs) {
+      try {
+        let locked = false;
+        await navigator.locks.request(`${TAB_LOCK_PREFIX}${owner}`, { ifAvailable: true }, (lock) => {
+          locked = lock === null;
+        });
+        if (locked) live.add(owner);
+      } catch {
+        // Best-effort probe only.
+      }
+    }
+  } catch {
+    // Best-effort probe only.
+  }
+  return live;
 }
 
 /**
@@ -398,27 +504,29 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveBrowserDraft(
+export async function saveBrowserDraftWithStatus(
   title: string,
   archiveBytes: Uint8Array,
   retireSlotId?: string,
-): Promise<boolean> {
+): Promise<SaveBrowserDraftResult> {
   try {
     await ensureBrowserDraftTabLock();
     const db = await openDb();
     try {
       const tabId = getBrowserDraftTabId();
-      const slotId = getActiveBrowserDraftSlotId();
+      const liveLockedTabIds = await getLiveLockedTabIds(db, tabId);
       const savedAtUnix = Math.floor(Date.now() / 1000);
-      await new Promise<void>((resolve, reject) => {
+      const outcome = await new Promise<SaveBrowserDraftResult>((resolve, reject) => {
         const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
         const draftStore = tx.objectStore(STORE_NAME);
         const metaStore = tx.objectStore(META_STORE_NAME);
+        let pendingOutcome: SaveBrowserDraftResult = { kind: 'error' };
+        let writtenSlotId: string | null = null;
         const allReq = metaStore.getAll();
         allReq.onsuccess = () => {
           const existing = (Array.isArray(allReq.result) ? allReq.result : []) as unknown[];
-          const otherValid: StoredDraftMeta[] = [];
-          const corruptKeys: IDBValidKey[] = [];
+          const validById = new Map<string, StoredDraftMeta>();
+          const corruptKeys: string[] = [];
           for (const raw of existing) {
             const parsed = parseValidDraftMeta(raw);
             if (!parsed) {
@@ -428,25 +536,66 @@ export async function saveBrowserDraft(
               }
               continue;
             }
-            if (parsed.id !== slotId && parsed.id !== retireSlotId) {
-              otherValid.push(parsed);
+            validById.set(parsed.id, parsed);
+          }
+
+          for (const badKey of corruptKeys) {
+            if (!isOwnedByAnotherLiveTab(badKey, undefined, tabId, liveLockedTabIds)) {
+              metaStore.delete(badKey);
+              draftStore.delete(badKey);
             }
           }
-          for (const badKey of corruptKeys) {
-            metaStore.delete(badKey);
-            draftStore.delete(badKey);
+
+          // Guard against overwriting an un-adopted prior-session draft or a foreign tab's slot
+          // if a caller skipped slot rotation (e.g. after a transient boot discovery failure, R4-04).
+          let slotId = getActiveBrowserDraftSlotId();
+          const existingAtTarget = validById.get(slotId);
+          const occupiedByUnadoptedOrForeign =
+            existingAtTarget !== undefined &&
+            slotId !== retireSlotId &&
+            (!ownedSlotsThisSession.has(slotId) ||
+              (existingAtTarget.tabId !== undefined && existingAtTarget.tabId !== tabId));
+          if (occupiedByUnadoptedOrForeign) {
+            do {
+              slotId = allocateFreshBrowserDraftSlot();
+            } while (validById.has(slotId));
           }
-          // Atomically retire a handed-off source slot in the same transaction BEFORE LRU eviction
-          // so restoring a draft when 4 slots already exist never evicts an unrelated slot (`R3C-03`).
-          if (retireSlotId && retireSlotId !== slotId) {
-            metaStore.delete(retireSlotId);
-            draftStore.delete(retireSlotId);
+
+          // Never retire a slot currently held by another live tab (R3B-04, R4-05).
+          const retireMeta = retireSlotId ? validById.get(retireSlotId) : undefined;
+          const effectiveRetireSlotId =
+            retireSlotId &&
+            retireSlotId !== slotId &&
+            !isOwnedByAnotherLiveTab(retireSlotId, retireMeta?.tabId, tabId, liveLockedTabIds)
+              ? retireSlotId
+              : undefined;
+
+          const otherValid: StoredDraftMeta[] = [];
+          for (const meta of validById.values()) {
+            if (meta.id !== slotId && meta.id !== effectiveRetireSlotId) {
+              otherValid.push(meta);
+            }
           }
-          // Enforce bounded LRU slot count (keep the slot being saved + up to MAX_BROWSER_DRAFTS - 1 others).
-          otherValid.sort((a, b) => b.savedAtUnix - a.savedAtUnix);
-          for (const evicted of otherValid.slice(MAX_BROWSER_DRAFTS - 1)) {
-            metaStore.delete(evicted.id);
-            draftStore.delete(evicted.id);
+
+          // Never silently delete live tabs' drafts or un-discarded recoverable drafts (R4-05).
+          // Updating an already-owned slot or handing off an unlocked source slot stays within
+          // MAX_BROWSER_DRAFTS; only adding a brand-new slot past capacity reports `full`.
+          if (otherValid.length >= MAX_BROWSER_DRAFTS) {
+            let liveSlotCount = 0;
+            for (const meta of otherValid) {
+              if (isOwnedByAnotherLiveTab(meta.id, meta.tabId, tabId, liveLockedTabIds)) {
+                liveSlotCount += 1;
+              }
+            }
+            pendingOutcome = { kind: 'full', maxDrafts: MAX_BROWSER_DRAFTS, liveSlotCount };
+            return;
+          }
+
+          // Atomically retire a handed-off source slot in the same transaction so restoring a draft
+          // at capacity never exceeds MAX_BROWSER_DRAFTS or drops an unrelated slot (`R3C-03`).
+          if (effectiveRetireSlotId) {
+            metaStore.delete(effectiveRetireSlotId);
+            draftStore.delete(effectiveRetireSlotId);
           }
 
           draftStore.put({
@@ -463,19 +612,35 @@ export async function saveBrowserDraft(
             sizeBytes: archiveBytes.byteLength,
             tabId,
           } satisfies StoredDraftMeta);
+          writtenSlotId = slotId;
+          pendingOutcome = { kind: 'saved', slotId };
         };
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => {
+          if (writtenSlotId) {
+            ownedSlotsThisSession.add(writtenSlotId);
+          }
+          resolve(pendingOutcome);
+        };
         tx.onerror = () => reject(tx.error ?? new Error('Draft save failed'));
         tx.onabort = () => reject(tx.error ?? new Error('Draft save aborted'));
       });
-      return true;
+      return outcome;
     } finally {
       db.close();
     }
-  } catch {
+  } catch (error) {
     // Best-effort only; never crash user workflows on quota/private-mode errors.
-    return false;
+    return { kind: 'error', error };
   }
+}
+
+export async function saveBrowserDraft(
+  title: string,
+  archiveBytes: Uint8Array,
+  retireSlotId?: string,
+): Promise<boolean> {
+  const res = await saveBrowserDraftWithStatus(title, archiveBytes, retireSlotId);
+  return res.kind === 'saved';
 }
 
 export async function loadBrowserDraft(id?: string): Promise<LoadBrowserDraftResult> {
@@ -513,10 +678,13 @@ export async function loadBrowserDraft(id?: string): Promise<LoadBrowserDraftRes
 }
 
 /**
- * Reads only lightweight metadata for all valid recoverable drafts so startup/recovery never loads
- * multi-MB `.quire` buffers into RAM. Drafts owned by the active tab are ordered first.
+ * Reads lightweight metadata for all valid recoverable drafts, distinguishing a genuinely empty
+ * draft store from a transient IndexedDB failure so callers do not overwrite undiscovered drafts
+ * when storage recovers (`R4-04`). Drafts owned by the active tab are ordered first.
  */
-export async function loadBrowserDraftsMeta(afterOom = false): Promise<StoredDraftMeta[]> {
+export async function loadBrowserDraftsMetaResult(
+  afterOom = false,
+): Promise<LoadBrowserDraftsMetaResult> {
   try {
     await ensureBrowserDraftTabLock();
     const db = await openDb();
@@ -547,18 +715,25 @@ export async function loadBrowserDraftsMeta(afterOom = false): Promise<StoredDra
 
       if (corruptMetaKeys.length > 0) {
         try {
-          await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
-            const draftStore = tx.objectStore(STORE_NAME);
-            const metaStore = tx.objectStore(META_STORE_NAME);
-            for (const key of corruptMetaKeys) {
-              metaStore.delete(key);
-              draftStore.delete(key);
-            }
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error ?? new Error('Corrupt draft cleanup failed'));
-            tx.onabort = () => reject(tx.error ?? new Error('Corrupt draft cleanup aborted'));
-          });
+          const selfTabId = getBrowserDraftTabId();
+          const liveLockedTabIds = await getLiveLockedTabIds(db, selfTabId);
+          const removable = corruptMetaKeys.filter(
+            (key) => !isOwnedByAnotherLiveTab(key, undefined, selfTabId, liveLockedTabIds),
+          );
+          if (removable.length > 0) {
+            await new Promise<void>((resolve, reject) => {
+              const tx = db.transaction([STORE_NAME, META_STORE_NAME], 'readwrite');
+              const draftStore = tx.objectStore(STORE_NAME);
+              const metaStore = tx.objectStore(META_STORE_NAME);
+              for (const key of removable) {
+                metaStore.delete(key);
+                draftStore.delete(key);
+              }
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => reject(tx.error ?? new Error('Corrupt draft cleanup failed'));
+              tx.onabort = () => reject(tx.error ?? new Error('Corrupt draft cleanup aborted'));
+            });
+          }
         } catch {
           // Best-effort cleanup only.
         }
@@ -625,16 +800,28 @@ export async function loadBrowserDraftsMeta(afterOom = false): Promise<StoredDra
         return b.savedAtUnix - a.savedAtUnix;
       });
 
-      return validMetas.map((meta, idx) => ({
-        ...meta,
-        afterOom: afterOom && idx === 0,
-      }));
+      return {
+        kind: 'ok',
+        drafts: validMetas.map((meta, idx) => ({
+          ...meta,
+          afterOom: afterOom && idx === 0,
+        })),
+      };
     } finally {
       db.close();
     }
-  } catch {
-    return [];
+  } catch (error) {
+    return { kind: 'transient_error', error };
   }
+}
+
+/**
+ * Reads only lightweight metadata for all valid recoverable drafts so startup/recovery never loads
+ * multi-MB `.quire` buffers into RAM. Drafts owned by the active tab are ordered first.
+ */
+export async function loadBrowserDraftsMeta(afterOom = false): Promise<StoredDraftMeta[]> {
+  const res = await loadBrowserDraftsMetaResult(afterOom);
+  return res.kind === 'ok' ? res.drafts : [];
 }
 
 /** Reads lightweight metadata for the highest-priority recoverable draft for this tab. */
@@ -656,6 +843,7 @@ export async function clearBrowserDraft(id?: string): Promise<void> {
         tx.onerror = () => reject(tx.error ?? new Error('Draft clear failed'));
         tx.onabort = () => reject(tx.error ?? new Error('Draft clear aborted'));
       });
+      ownedSlotsThisSession.delete(targetId);
     } finally {
       db.close();
     }

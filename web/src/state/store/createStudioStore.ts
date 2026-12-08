@@ -1,5 +1,6 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
+  adoptBrowserDraftSlot,
   allocateFreshBrowserDraftSlot,
   clearBrowserDraft,
   ensureBrowserDraftTabLock,
@@ -8,7 +9,9 @@ import {
   loadBrowserDraft,
   loadBrowserDraftMeta,
   loadBrowserDraftsMeta,
+  loadBrowserDraftsMetaResult,
   saveBrowserDraft,
+  saveBrowserDraftWithStatus,
 } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
 import { defaultTranslator } from '@/i18n';
@@ -65,12 +68,15 @@ function defaultStudioDeps(): StudioDeps {
     draftStore: {
       loadDraftMeta: loadBrowserDraftMeta,
       loadDraftsMeta: loadBrowserDraftsMeta,
+      loadDraftsMetaResult: loadBrowserDraftsMetaResult,
       loadDraft: loadBrowserDraft,
       saveDraft: saveBrowserDraft,
+      saveDraftWithStatus: saveBrowserDraftWithStatus,
       clearDraft: clearBrowserDraft,
       allocateFreshSlot: () => {
         allocateFreshBrowserDraftSlot();
       },
+      adoptActiveSlot: adoptBrowserDraftSlot,
       getActiveSlot: getActiveBrowserDraftSlotId,
       ensureTabLock: ensureBrowserDraftTabLock,
       isSlotLockedByAnotherTab: isDraftSlotLockedByAnotherTab,
@@ -112,6 +118,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     draftTimer: null,
     draftInFlight: false,
     draftPendingReschedule: null,
+    draftDiscoveryUncertain: false,
+    draftFullWarnedGen: null,
     imposeTimer: null,
     imposeSeq: 0,
     previewReqSeq: 0,

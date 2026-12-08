@@ -37,6 +37,14 @@ pub struct FileStore {
     inner: Mutex<StoreInner>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileRole {
+    /// User-uploaded input (`POST /api/upload`, e.g. Combine sources, fonts, artwork).
+    Upload { consumed: bool },
+    /// Generated output artifact downloadable via `GET /api/files/<token>`.
+    Output,
+}
+
 #[derive(Clone)]
 pub struct StoredFile {
     pub session_id: String,
@@ -45,6 +53,7 @@ pub struct StoredFile {
     pub path: PathBuf,
     pub size: usize,
     created_at: Instant,
+    role: FileRole,
 }
 
 #[derive(Debug)]
@@ -222,6 +231,7 @@ impl FileStore {
                     path: disk_path,
                     size: written,
                     created_at: Instant::now(),
+                    role: FileRole::Upload { consumed: false },
                 },
                 reserved,
             )
@@ -288,6 +298,7 @@ impl FileStore {
                 path: disk_path,
                 size: bytes.len(),
                 created_at: now,
+                role: FileRole::Output,
             },
         )
     }
@@ -414,6 +425,13 @@ impl FileStore {
         })?;
         let bytes =
             fs::read(&entry.path).map_err(|e| HostOpError::io(format!("read stored file: {e}")))?;
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(stored) = inner.entries.get_mut(token)
+            && stored.session_id == session_id
+            && matches!(stored.role, FileRole::Upload { consumed: false })
+        {
+            stored.role = FileRole::Upload { consumed: true };
+        }
         Ok((entry, bytes))
     }
 
@@ -458,16 +476,30 @@ impl Drop for FileStore {
 }
 
 fn select_eviction_victim(inner: &StoreInner, session_id: &str) -> Option<usize> {
-    // Prefer evicting same-session entries before touching another session's active download tokens.
-    inner
-        .order
-        .iter()
-        .position(|tok| {
-            inner
-                .entries
-                .get(tok)
-                .is_some_and(|e| e.session_id == session_id)
+    // Eviction priority (`R4-06`, `F6`):
+    // 1. Expired entries (pruned by `evict_expired` before selecting a victim).
+    // 2. Same-session generated outputs (oldest first), preserving per-session fairness.
+    // 3. Same-session already-consumed uploads (oldest first), reclaiming caller's own spent
+    //    uploads before touching another session's generated outputs.
+    // 4. Other-session generated outputs (oldest first), so stale preview/export outputs make room
+    //    before ANY session's active unread upload tokens (such as multi-file Combine inputs).
+    // 5. Other-session already-consumed uploads (oldest first).
+    // 6. Unread uploads (last resort: same-session first, then oldest remaining fallback).
+    let find_first = |pred: &dyn Fn(&StoredFile) -> bool| {
+        inner
+            .order
+            .iter()
+            .position(|tok| inner.entries.get(tok).is_some_and(pred))
+    };
+    find_first(&|e| e.session_id == session_id && e.role == FileRole::Output)
+        .or_else(|| {
+            find_first(&|e| {
+                e.session_id == session_id && e.role == FileRole::Upload { consumed: true }
+            })
         })
+        .or_else(|| find_first(&|e| e.role == FileRole::Output))
+        .or_else(|| find_first(&|e| e.role == FileRole::Upload { consumed: true }))
+        .or_else(|| find_first(&|e| e.session_id == session_id))
         .or_else(|| (!inner.order.is_empty()).then_some(0))
 }
 
@@ -1108,5 +1140,92 @@ mod tests {
             "كتاب-التجليد.epub"
         );
         assert_eq!(sanitize_download_filename("\u{202E}\u{2066}"), "file.bin");
+    }
+
+    #[test]
+    fn eviction_protects_unread_uploads_behind_other_session_outputs_and_consumed_uploads() {
+        // R4-06: Session A fills the FileStore with generated preview/export Outputs. When
+        // Session B stages two multi-file Combine uploads via `put_from_writer`, the store must
+        // evict Session A's Outputs (and already-consumed uploads) before evicting Session B's
+        // unread first upload token.
+        let store = FileStore::with_limits(4, 1024).expect("bounded store");
+        let (out_a1, _) = store
+            .put("sid-a", "preview-1.svg", "image/svg+xml", b"<svg>1</svg>")
+            .expect("output a1");
+        let (out_a2, _) = store
+            .put("sid-a", "preview-2.svg", "image/svg+xml", b"<svg>2</svg>")
+            .expect("output a2");
+        let (out_a3, _) = store
+            .put("sid-a", "preview-3.svg", "image/svg+xml", b"<svg>3</svg>")
+            .expect("output a3");
+        let (out_a4, _) = store
+            .put("sid-a", "preview-4.svg", "image/svg+xml", b"<svg>4</svg>")
+            .expect("output a4");
+
+        // Session B uploads file 1 (evicts out_a1) and file 2 (evicts out_a2, NOT up_b1!).
+        let (up_b1, _) = store
+            .put_from_writer("sid-b", "ch1.md", "text/markdown", 10, |f| {
+                f.write_all(b"# Ch1\n\nHi.").map_err(|e| e.to_string())?;
+                Ok::<usize, String>(10)
+            })
+            .expect("upload b1");
+        let (up_b2, _) = store
+            .put_from_writer("sid-b", "ch2.md", "text/markdown", 10, |f| {
+                f.write_all(b"# Ch2\n\nYo.").map_err(|e| e.to_string())?;
+                Ok::<usize, String>(10)
+            })
+            .expect("upload b2");
+
+        assert!(store.get_for_session(&out_a1, "sid-a").is_none());
+        assert!(store.get_for_session(&out_a2, "sid-a").is_none());
+        assert!(store.get_for_session(&out_a3, "sid-a").is_some());
+        assert!(store.get_for_session(&out_a4, "sid-a").is_some());
+        assert!(
+            store.get_for_session(&up_b1, "sid-b").is_some(),
+            "R4-06: first Combine upload must survive staging the second upload"
+        );
+        assert!(store.get_for_session(&up_b2, "sid-b").is_some());
+
+        // F6: Consuming up_b1 makes Session B reclaim its OWN consumed upload BEFORE evicting
+        // Session A's remaining generated Outputs (`out_a3`, `out_a4`).
+        let _ = store.read_bytes_for_session(&up_b1, "sid-b").unwrap();
+        let (up_b3, _) = store
+            .put_from_writer("sid-b", "ch3.md", "text/markdown", 10, |f| {
+                f.write_all(b"# Ch3\n\nOk.").map_err(|e| e.to_string())?;
+                Ok::<usize, String>(10)
+            })
+            .expect("upload b3");
+        assert!(
+            store.get_for_session(&up_b1, "sid-b").is_none(),
+            "F6: caller's own consumed upload must be evicted before other sessions' outputs"
+        );
+        assert!(
+            store.get_for_session(&out_a3, "sid-a").is_some(),
+            "F6: other session's output must survive when caller has a consumed upload to evict"
+        );
+        assert!(store.get_for_session(&out_a4, "sid-a").is_some());
+        assert!(store.get_for_session(&up_b2, "sid-b").is_some());
+
+        // Subsequent unread uploads from Session B still evict Session A's Outputs (`out_a3`,
+        // `out_a4`) rather than Session B's unread uploads (`up_b2`, `up_b3`).
+        let (up_b4, _) = store
+            .put_from_writer("sid-b", "ch4.md", "text/markdown", 10, |f| {
+                f.write_all(b"# Ch4\n\nOk.").map_err(|e| e.to_string())?;
+                Ok::<usize, String>(10)
+            })
+            .expect("upload b4");
+        let (up_b5, _) = store
+            .put_from_writer("sid-b", "ch5.md", "text/markdown", 10, |f| {
+                f.write_all(b"# Ch5\n\nOk.").map_err(|e| e.to_string())?;
+                Ok::<usize, String>(10)
+            })
+            .expect("upload b5");
+        assert!(store.get_for_session(&out_a3, "sid-a").is_none());
+        assert!(store.get_for_session(&out_a4, "sid-a").is_none());
+        assert!(store.get_for_session(&up_b2, "sid-b").is_some());
+        assert!(store.get_for_session(&up_b3, "sid-b").is_some());
+        assert!(store.get_for_session(&up_b4, "sid-b").is_some());
+        assert!(store.get_for_session(&up_b5, "sid-b").is_some());
+        store.cleanup();
     }
 }

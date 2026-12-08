@@ -650,11 +650,11 @@ fn golden_2_word_fields_autonum_strict_ooxml_opc_rels_and_vba_macros() {
     // Check unordered bullet list (stripped "• ") and ordered list (from w:lvlOverride).
     assert!(work.tree[0].blocks.iter().any(|blk| matches!(
         blk,
-        Block::List { ordered: false, items } if collect_plain(&items[0]) == "First bullet"
+        Block::List { ordered: false, items, .. } if collect_plain(&items[0]) == "First bullet"
     )));
     assert!(work.tree[0].blocks.iter().any(|blk| matches!(
         blk,
-        Block::List { ordered: true, items } if collect_plain(&items[0]) == "Ordered via override"
+        Block::List { ordered: true, items, .. } if collect_plain(&items[0]) == "Ordered via override"
     )));
     // Leading-slash `/word/media/pic.png` resolved cleanly under Strict OOXML!
     assert_eq!(work.assets.len(), 1);
@@ -1736,7 +1736,7 @@ fn h1_one_mib_lvl_text_and_ten_thousand_list_paragraphs_stay_fast_and_capped() {
         work.tree[0].title.len()
     );
     match &work.tree[0].blocks[0] {
-        Block::List { ordered, items } => {
+        Block::List { ordered, items, .. } => {
             assert!(*ordered);
             assert_eq!(items.len(), 10_000);
         }
@@ -2004,20 +2004,20 @@ fn wave4e_docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
                                     Block::paragraph(vec![Inline::Text("***".into())]),
                                     Block::SceneBreak,
                                     // Literal "• item" list item + ordered list
-                                    Block::List {
-                                        ordered: false,
-                                        items: vec![
+                                    Block::list(
+                                        false,
+                                        vec![
                                             vec![Inline::Text("• item literal".into())],
                                             vec![Inline::Text("Plain item".into())],
                                         ],
-                                    },
-                                    Block::List {
-                                        ordered: true,
-                                        items: vec![
+                                    ),
+                                    Block::list(
+                                        true,
+                                        vec![
                                             vec![Inline::Text("Alpha".into())],
                                             vec![Inline::Text("Beta".into())],
                                         ],
-                                    },
+                                    ),
                                     Block::BlockQuote(vec![Block::aligned_paragraph(
                                         vec![Inline::Text("Block quote line.".into())],
                                         Some(TextAlign::Right),
@@ -2903,4 +2903,295 @@ fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
             "Strict OOXML textDirection={strict_val} must set PageDirection::Rtl"
         );
     }
+}
+
+#[test]
+fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
+    use quire_core::model::OrderedListStyle;
+
+    // R4-07: empty Heading1 paragraphs split chapters into numbered "Chapter N" titles + warning,
+    // while deleted empty headings (`<w:del/>` in pPr/rPr) do not create bogus chapters.
+    let untitled_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Emma Woodhouse.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:del w:id="1" w:author="ed"/></w:rPr></w:pPr></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Mr Knightley.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Harriet Smith.</w:t></w:r></w:p>
+    "#;
+    let untitled_docx = DocxBuilder::new().build_with_body(untitled_body);
+    let untitled = DocxImporter
+        .import(&untitled_docx)
+        .expect("import untitled docx");
+    let titles: Vec<&str> = untitled.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, vec!["Chapter 1", "Chapter 2", "Chapter 3"]);
+    assert!(
+        untitled
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("empty headings")),
+        "expected empty heading warning: {:?}",
+        untitled.import_warnings
+    );
+
+    // R4-10: continuing numId after interrupting paragraph continues numbering (1, 2 -> 3),
+    // explicit `<w:start w:val="5"/>` starts at 5, and `lowerLetter` sets LowerAlpha.
+    let numbering_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="1">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="2">
+        <w:lvl w:ilvl="0"><w:start w:val="5"/><w:numFmt w:val="lowerLetter"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+    </w:numbering>"#;
+    let list_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Lists</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Step one</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Step two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Interrupting paragraph.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Step three</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Option five</w:t></w:r></w:p>
+    "#;
+    let mut list_builder = DocxBuilder::new();
+    list_builder.set_numbering(numbering_xml);
+    let list_docx = list_builder.build_with_body(list_body);
+    let list_work = DocxImporter.import(&list_docx).expect("import docx lists");
+    let blocks = &list_work.tree[0].blocks;
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert!(matches!(
+        blocks[0],
+        Block::List {
+            ordered: true,
+            start: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        blocks[2],
+        Block::List {
+            ordered: true,
+            start: Some(3),
+            list_style: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        blocks[3],
+        Block::List {
+            ordered: true,
+            start: Some(5),
+            list_style: Some(OrderedListStyle::LowerAlpha),
+            ..
+        }
+    ));
+
+    // R4-12: mid-paragraph `<w:br w:type="page"/>` and `<w:br w:type="column"/>` (self-closing
+    // and paired) insert `Inline::LineBreak` instead of fusing words, while standalone or
+    // leading/trailing page breaks do not emit stray empty paragraphs or edge line breaks.
+    let br_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Breaks</w:t></w:r></w:p>
+        <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+        <w:p><w:r><w:br w:type="page"/><w:t>Endone.</w:t><w:br w:type="page"/><w:t>Starttwo.</w:t><w:br w:type="page"/></w:r></w:p>
+        <w:p><w:r><w:t>Endthree.</w:t><w:br w:type="column"></w:br><w:t>Startfour.</w:t></w:r></w:p>
+    "#;
+    let br_docx = DocxBuilder::new().build_with_body(br_body);
+    let br_work = DocxImporter.import(&br_docx).expect("import docx breaks");
+    let br_blocks = &br_work.tree[0].blocks;
+    assert_eq!(
+        br_blocks.len(),
+        2,
+        "standalone page-break para stays omitted: {br_blocks:?}"
+    );
+    assert_eq!(
+        br_blocks[0],
+        Block::paragraph(vec![
+            Inline::Text("Endone.".into()),
+            Inline::LineBreak,
+            Inline::Text("Starttwo.".into()),
+        ])
+    );
+    assert_eq!(
+        br_blocks[1],
+        Block::paragraph(vec![
+            Inline::Text("Endthree.".into()),
+            Inline::LineBreak,
+            Inline::Text("Startfour.".into()),
+        ])
+    );
+
+    // F2 (a): stray empty Heading1 after titled `"Chapter One"` must NOT split into 0-block
+    // `"Chapter One"` + phantom `"Chapter 1"`.
+    let stray_h1_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Body of chapter one.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Body of chapter two.</w:t></w:r></w:p>
+    "#;
+    let stray_h1_docx = DocxBuilder::new().build_with_body(stray_h1_body);
+    let stray_h1_work = DocxImporter
+        .import(&stray_h1_docx)
+        .expect("import stray h1 docx");
+    assert_eq!(
+        stray_h1_work
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Chapter One", "Chapter Two"]
+    );
+    assert_eq!(stray_h1_work.tree[0].blocks.len(), 1);
+    assert!(
+        !stray_h1_work
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("empty heading")),
+        "unexpected empty heading warning: {:?}",
+        stray_h1_work.import_warnings
+    );
+
+    // F2 (b): stray empty Heading1 before intro in an H2-chaptered book must preserve front matter
+    // + all 3 chapters instead of collapsing into one `"Chapter 1"`.
+    let stray_h2_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Introductory note.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Body one.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Body two.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter Three</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Body three.</w:t></w:r></w:p>
+    "#;
+    let stray_h2_docx = DocxBuilder::new().build_with_body(stray_h2_body);
+    let stray_h2_work = DocxImporter
+        .import(&stray_h2_docx)
+        .expect("import stray h2 docx");
+    assert_eq!(stray_h2_work.tree.len(), 4, "{:?}", stray_h2_work.tree);
+    assert_eq!(stray_h2_work.tree[0].kind, NodeKind::FrontMatter);
+    assert_eq!(
+        stray_h2_work
+            .tree
+            .iter()
+            .skip(1)
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Chapter One", "Chapter Two", "Chapter Three"]
+    );
+
+    // F2 (c): all-empty chapters alongside BackMatter (`Colophon`, like T5-02) still split cleanly.
+    let colophon_untitled_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Emma Woodhouse.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Mr Knightley.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Colophon</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Set in a free typeface.</w:t></w:r></w:p>
+    "#;
+    let colophon_untitled_docx = DocxBuilder::new().build_with_body(colophon_untitled_body);
+    let colophon_untitled = DocxImporter
+        .import(&colophon_untitled_docx)
+        .expect("import untitled with colophon");
+    assert_eq!(
+        colophon_untitled
+            .tree
+            .iter()
+            .map(|n| (n.kind, n.title.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (NodeKind::Chapter, "Chapter 1"),
+            (NodeKind::Chapter, "Chapter 2"),
+            (NodeKind::BackMatter, "Colophon"),
+        ]
+    );
+
+    // F4: nested ordered lists ("One / a, b / Two / a, b") under the same `numId` must restart
+    // sub-levels (`ilvl=1`) back to `1` (`a., b.`) when the parent level (`ilvl=0`) advances,
+    // while honoring `<w:lvlRestart w:val="0"/>` when explicitly set.
+    let nested_num_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:abstractNum w:abstractNumId="10">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="11">
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:lvlRestart w:val="0"/><w:numFmt w:val="lowerLetter"/></w:lvl>
+      </w:abstractNum>
+      <w:num w:numId="10"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="11"><w:abstractNumId w:val="11"/></w:num>
+    </w:numbering>"#;
+    let nested_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Nested</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Sub A</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Sub B</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Sub A2</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Sub B2</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Separator.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="11"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="11"/></w:numPr></w:pPr><w:r><w:t>Keep A</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="11"/></w:numPr></w:pPr><w:r><w:t>Keep B</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="11"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="11"/></w:numPr></w:pPr><w:r><w:t>Keep C</w:t></w:r></w:p>
+    "#;
+    let mut nested_builder = DocxBuilder::new();
+    nested_builder.set_numbering(nested_num_xml);
+    let nested_docx = nested_builder.build_with_body(nested_body);
+    let nested_work = DocxImporter
+        .import(&nested_docx)
+        .expect("import nested lists docx");
+    let nb = &nested_work.tree[0].blocks;
+    assert_eq!(nb.len(), 9, "{nb:?}");
+    // Default OOXML restart: One (1.), a./b. (start=1/None), Two (2.), a./b. (start=1/None).
+    assert!(matches!(
+        nb[0],
+        Block::List {
+            ordered: true,
+            start: None,
+            list_style: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        nb[1],
+        Block::List {
+            ordered: true,
+            start: None,
+            list_style: Some(OrderedListStyle::LowerAlpha),
+            ..
+        }
+    ));
+    assert!(matches!(
+        nb[2],
+        Block::List {
+            ordered: true,
+            start: Some(2),
+            list_style: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        nb[3],
+        Block::List {
+            ordered: true,
+            start: None,
+            list_style: Some(OrderedListStyle::LowerAlpha),
+            ..
+        }
+    ));
+    // Explicit `<w:lvlRestart w:val="0"/>` continues sub-list at 3 (`c.`).
+    assert!(matches!(
+        nb[8],
+        Block::List {
+            ordered: true,
+            start: Some(3),
+            list_style: Some(OrderedListStyle::LowerAlpha),
+            ..
+        }
+    ));
 }

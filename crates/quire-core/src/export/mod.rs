@@ -319,6 +319,8 @@ pub(crate) enum ExportBlock<'a> {
     List {
         ordered: bool,
         items: &'a [Vec<Inline>],
+        start: Option<u32>,
+        list_style: Option<crate::model::OrderedListStyle>,
     },
     Table {
         headers: &'a [Vec<Inline>],
@@ -402,10 +404,17 @@ fn resolve_export_blocks_inner<'a>(
                 }
                 idx += 1;
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
                 out.push(ExportBlock::List {
                     ordered: *ordered,
                     items,
+                    start: *start,
+                    list_style: *list_style,
                 });
                 idx += 1;
             }

@@ -154,13 +154,13 @@ fn literary_dividers_multilevel_toc_blank_versos_and_rich_blocks() {
                                 )]),
                                 Inline::Text(" across the quay.".into()),
                             ]),
-                            Block::List {
-                                ordered: true,
-                                items: vec![
+                            Block::list(
+                                true,
+                                vec![
                                     vec![Inline::Text("Fold sheets cleanly".into())],
                                     vec![Inline::Text("Sew linen signatures".into())],
                                 ],
-                            },
+                            ),
                             Block::Table {
                                 headers: vec![
                                     vec![Inline::Text("Tool".into())],
@@ -513,14 +513,14 @@ fn chapter_start_modes_preview_chapter_nudge_and_layout_warnings() {
                 id: NodeId(2),
                 kind: NodeKind::BackMatter,
                 title: "Index".into(),
-                blocks: vec![Block::List {
-                    ordered: false,
-                    items: vec![
+                blocks: vec![Block::list(
+                    false,
+                    vec![
                         vec![Inline::Text("Binding, 14, 22".into())],
                         vec![Inline::Text("Headbands, 41-44".into())],
                         vec![Inline::Text("Linen thread, 88.".into())],
                     ],
-                }],
+                )],
                 children: Vec::new(),
             },
         ],

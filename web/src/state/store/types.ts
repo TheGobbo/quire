@@ -1,5 +1,10 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
-import type { LoadBrowserDraftResult, StoredDraftMeta } from '@/client/draftStore';
+import type {
+  LoadBrowserDraftResult,
+  LoadBrowserDraftsMetaResult,
+  SaveBrowserDraftResult,
+  StoredDraftMeta,
+} from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
   AppendOptions,
@@ -690,10 +695,17 @@ export interface ThemeBridge {
 export interface DraftStoreBridge {
   loadDraftMeta: (oomDetected?: boolean) => Promise<StoredDraftMeta | null>;
   loadDraftsMeta?: (oomDetected?: boolean) => Promise<StoredDraftMeta[]>;
+  loadDraftsMetaResult?: (oomDetected?: boolean) => Promise<LoadBrowserDraftsMetaResult>;
   loadDraft: (id?: string) => Promise<LoadBrowserDraftResult>;
   saveDraft: (title: string, bytes: Uint8Array, retireSlotId?: string) => Promise<void | boolean>;
+  saveDraftWithStatus?: (
+    title: string,
+    bytes: Uint8Array,
+    retireSlotId?: string,
+  ) => Promise<SaveBrowserDraftResult>;
   clearDraft: (id?: string) => Promise<void>;
   allocateFreshSlot?: () => void;
+  adoptActiveSlot?: (slotId?: string) => void;
   getActiveSlot?: () => string;
   ensureTabLock?: () => Promise<void>;
   isSlotLockedByAnotherTab?: (slotKey: string, metaTabId?: string) => Promise<boolean>;
@@ -739,6 +751,10 @@ export interface StudioRuntime {
   draftTimer: ReturnType<typeof setTimeout> | null;
   draftInFlight: boolean;
   draftPendingReschedule: { gen: number; title: string; assetBytes?: number } | null;
+  /** True when the latest draft discovery hit a transient storage error, forcing slot rotation on next open (`R4-04`). */
+  draftDiscoveryUncertain: boolean;
+  /** Project generation for which the draft-storage-full warning toast has already been shown (`R4-05`). */
+  draftFullWarnedGen: number | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
   previewReqSeq: number;

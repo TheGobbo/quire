@@ -14,9 +14,11 @@ use quire_core::model::Inline;
 
 use crate::opf::{attr_value, local_name};
 
+use super::align::MAX_ANCESTOR_DEPTH;
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
-    is_body_content_tag, is_hidden_element, is_html_void_tag, is_skipped_tag, is_svg_metadata_tag,
+    has_class_token, is_body_content_tag, is_hidden_element, is_html_void_tag, is_skipped_tag,
+    is_svg_metadata_tag,
 };
 use super::{push_entity_ref, push_styled_text};
 
@@ -151,7 +153,18 @@ fn is_footnote_block_tag(tag: &str) -> bool {
             | "h6"
             | "dt"
             | "dd"
+            | "td"
+            | "th"
             | "tr"
+            | "section"
+            | "header"
+            | "footer"
+            | "aside"
+            | "article"
+            | "nav"
+            | "hr"
+            | "figure"
+            | "figcaption"
             | "pre"
     )
 }
@@ -276,6 +289,8 @@ pub(super) fn prescan_xhtml(
     let mut body_skip_depth = 0usize;
     let mut body_svg_depth = 0usize;
     let mut body_sup_depth = 0usize;
+    let mut html_footnotes_tags: Vec<String> = Vec::new();
+    let mut html_footnotes_overflow = 0usize;
     let mut pending_anchor: Option<PrescanPlainAnchor> = None;
     let mut note_refs_order: Vec<(String, Vec<String>)> = Vec::new();
     let mut cur_note_refs: Vec<String> = Vec::new();
@@ -347,7 +362,8 @@ pub(super) fn prescan_xhtml(
                     if tag == "body" {
                         seen_body = true;
                     }
-                    if is_footnote_container(&tag, &e)
+                    let is_html_note_li = !html_footnotes_tags.is_empty() && tag == "li";
+                    if (is_footnote_container(&tag, &e) || is_html_note_li)
                         && let Some(id) = attr_value(&e, "id")
                         && !id.is_empty()
                     {
@@ -368,6 +384,17 @@ pub(super) fn prescan_xhtml(
                         skip_svg_meta_depth = 0;
                         ruby.reset();
                     } else {
+                        if !is_void {
+                            if !html_footnotes_tags.is_empty() {
+                                if html_footnotes_tags.len() >= MAX_ANCESTOR_DEPTH {
+                                    html_footnotes_overflow += 1;
+                                } else {
+                                    html_footnotes_tags.push(tag.clone());
+                                }
+                            } else if is_html_footnotes_container(&tag, &e) {
+                                html_footnotes_tags.push(tag.clone());
+                            }
+                        }
                         if let Some(ref mut pending) = pending_anchor {
                             if !is_void {
                                 pending.depth += 1;
@@ -514,6 +541,8 @@ pub(super) fn prescan_xhtml(
                     if tag == "br" {
                         content_budget.add_inlines(1)?;
                         buf.push(Inline::LineBreak);
+                    } else if !ruby.active && tag == "hr" {
+                        push_footnote_block_break(&mut buf, content_budget)?;
                     } else if tag == "a"
                         && is_noteref_anchor(&e)
                         && let Some(frag) =
@@ -612,6 +641,26 @@ pub(super) fn prescan_xhtml(
                     } else if tag == "body" {
                         unclosed_tables.extend(open_tables.drain(..));
                     }
+                    if !html_footnotes_tags.is_empty() {
+                        if html_footnotes_overflow > 0 {
+                            if matches!(tag.as_str(), "body" | "html")
+                                || html_footnotes_tags.first().is_some_and(|r| r == &tag)
+                            {
+                                html_footnotes_overflow = 0;
+                            } else {
+                                html_footnotes_overflow -= 1;
+                            }
+                        }
+                        if html_footnotes_overflow == 0 {
+                            if matches!(tag.as_str(), "body" | "html") {
+                                html_footnotes_tags.clear();
+                            } else if let Some(pos) =
+                                html_footnotes_tags.iter().rposition(|t| t == &tag)
+                            {
+                                html_footnotes_tags.truncate(pos);
+                            }
+                        }
+                    }
                     continue;
                 }
                 if let Some(mut pending) = note_pending_anchor.take() {
@@ -684,6 +733,9 @@ pub(super) fn prescan_xhtml(
                         || matches!(cleaned.last(), Some(Inline::Text(s)) if s.trim().is_empty())
                     {
                         cleaned.pop();
+                    }
+                    if stripped_leading_backlink {
+                        strip_leading_post_backlink_separator(&mut cleaned);
                     }
                     let cleaned = normalize_inlines(cleaned);
                     if !cleaned.is_empty() {
@@ -842,6 +894,21 @@ pub(super) fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {
         || matches!(role.as_str(), "doc-footnote" | "doc-endnote")
 }
 
+/// Recognizes HTML5/DPUB-ARIA/Pandoc footnote-list containers (`<aside role="doc-endnotes">`,
+/// `<section class="footnotes">`, etc.) whose direct `<li id="...">` items represent individual
+/// footnotes without repeating `role="doc-footnote"` on every `<li>` (`R4-17`).
+pub(super) fn is_html_footnotes_container(tag: &str, e: &BytesStart<'_>) -> bool {
+    if !matches!(tag, "aside" | "section" | "div") {
+        return false;
+    }
+    let role = attr_value(e, "role")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    role.split_whitespace()
+        .any(|t| matches!(t, "doc-endnotes" | "doc-footnotes"))
+        || has_class_token(e, |t| matches!(t, "footnotes" | "endnotes"))
+}
+
 pub(super) fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
     let etype = attr_value(e, "type")
         .or_else(|| attr_value(e, "epub:type"))
@@ -850,7 +917,9 @@ pub(super) fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
     let role = attr_value(e, "role")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    etype.split_whitespace().any(|t| t == "noteref") || role == "doc-noteref"
+    etype.split_whitespace().any(|t| t == "noteref")
+        || role.split_whitespace().any(|t| t == "doc-noteref")
+        || has_class_token(e, |t| t == "footnote-ref")
 }
 
 fn is_backlink_anchor(e: &BytesStart<'_>) -> bool {
@@ -863,6 +932,34 @@ fn is_backlink_anchor(e: &BytesStart<'_>) -> bool {
         .to_ascii_lowercase();
     etype.split_whitespace().any(|t| t == "backlink")
         || role.split_whitespace().any(|t| t == "doc-backlink")
+        || has_class_token(e, |t| matches!(t, "footnote-back" | "footnote-backref"))
+}
+
+/// Removes a separator left immediately after a stripped leading backlink anchor (such as Pandoc's
+/// `<a role="doc-backlink">1</a>. Note text`, `R4-16`), without touching leading ellipses (`...`)
+/// or notes that did not begin with a stripped backlink anchor.
+fn strip_leading_post_backlink_separator(inlines: &mut [Inline]) {
+    let has_more = inlines.len() > 1;
+    let Some(Inline::Text(first)) = inlines.first_mut() else {
+        return;
+    };
+    let trimmed = first.trim_start();
+    let Some(sep) = trimmed.chars().next() else {
+        return;
+    };
+    if !matches!(sep, '.' | ':' | ')' | ']') {
+        return;
+    }
+    let after_sep = &trimmed[sep.len_utf8()..];
+    // Preserve leading ellipses (`..` / `...`) and text that runs directly into a word.
+    if after_sep.starts_with(char::is_whitespace) || after_sep.starts_with('\u{00A0}') {
+        let rest = after_sep.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{00A0}');
+        if !rest.is_empty() || has_more {
+            *first = rest.to_string();
+        }
+    } else if after_sep.is_empty() && has_more {
+        first.clear();
+    }
 }
 
 /// Removes a marker at the start of a note when it repeats the label of the note reference.

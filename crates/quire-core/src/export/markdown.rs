@@ -227,12 +227,18 @@ impl<'a> MdBuildCtx<'a> {
                     self.check_out_growth(before)?;
                 }
             }
-            ExportBlock::List { ordered, items } => {
+            ExportBlock::List {
+                ordered,
+                items,
+                start,
+                ..
+            } => {
+                let base_start = start.unwrap_or(1);
                 for (idx, item) in items.iter().enumerate() {
                     let before = self.out.len();
                     let rendered = render_inlines(item, &mut self.footnotes, false);
                     let marker = if *ordered {
-                        format!("{}. ", idx + 1)
+                        format!("{}. ", base_start.saturating_add(idx as u32))
                     } else {
                         "- ".to_string()
                     };
@@ -982,22 +988,22 @@ mod tests {
             kind: NodeKind::Chapter,
             title: "Chapter One".into(),
             blocks: vec![
-                Block::List {
-                    ordered: false,
-                    items: vec![
+                Block::list(
+                    false,
+                    vec![
                         vec![Inline::Text("# Heading-like item".into())],
                         vec![Inline::Text("1. Ordered-like item".into())],
                         vec![Inline::Text("- Bullet-like item".into())],
                         vec![Inline::Text("> Quote-like item".into())],
                     ],
-                },
-                Block::List {
-                    ordered: true,
-                    items: vec![
+                ),
+                Block::list(
+                    true,
+                    vec![
                         vec![Inline::Text("# Second heading-like".into())],
                         vec![Inline::Text("- Second bullet-like".into())],
                     ],
-                },
+                ),
                 Block::paragraph(vec![
                     Inline::Text("Notes:".into()),
                     Inline::Footnote(vec![Inline::Text("# Heading note".into())]),
@@ -1037,25 +1043,25 @@ mod tests {
         assert_eq!(reimported.tree.len(), 1);
         assert_eq!(
             reimported.tree[0].blocks[0],
-            Block::List {
-                ordered: false,
-                items: vec![
+            Block::list(
+                false,
+                vec![
                     vec![Inline::Text("# Heading-like item".into())],
                     vec![Inline::Text("1. Ordered-like item".into())],
                     vec![Inline::Text("- Bullet-like item".into())],
                     vec![Inline::Text("> Quote-like item".into())],
                 ],
-            }
+            )
         );
         assert_eq!(
             reimported.tree[0].blocks[1],
-            Block::List {
-                ordered: true,
-                items: vec![
+            Block::list(
+                true,
+                vec![
                     vec![Inline::Text("# Second heading-like".into())],
                     vec![Inline::Text("- Second bullet-like".into())],
                 ],
-            }
+            )
         );
         let Block::Paragraph { content, .. } = &reimported.tree[0].blocks[2] else {
             panic!(

@@ -1,3 +1,4 @@
+mod font_validate;
 pub mod fonts;
 pub mod markup;
 

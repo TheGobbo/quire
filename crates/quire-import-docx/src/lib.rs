@@ -331,6 +331,21 @@ impl Importer for DocxImporter {
         }
 
         // 12. Emit explicit deduplicated dropped/flattened diagnostics (zero silent text loss).
+        if built.untitled_chapter_count > 0 {
+            let msg = if built.untitled_chapter_count == 1 {
+                "1 chapter had an empty heading and was titled 'Chapter 1'.".to_string()
+            } else {
+                format!(
+                    "{} chapters had empty headings and were assigned numbered Chapter titles.",
+                    built.untitled_chapter_count
+                )
+            };
+            ctx.warnings.push_structured_summary(StructuredWarning::new(
+                quire_core::diagnostics::WarningCode::General,
+                msg,
+                None,
+            ));
+        }
         if has_vba {
             ctx.warnings
                 .push_structured_summary(StructuredWarning::docx_macros_ignored());

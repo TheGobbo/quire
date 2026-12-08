@@ -2063,13 +2063,13 @@ fn wave4e_markdown_export_roundtrip_zip_volume_and_pdf_rejection() {
                                 Block::BlockQuote(vec![Block::paragraph(vec![Inline::Text(
                                     "Quoted remark.".into(),
                                 )])]),
-                                Block::List {
-                                    ordered: false,
-                                    items: vec![
+                                Block::list(
+                                    false,
+                                    vec![
                                         vec![Inline::Text("First item".into())],
                                         vec![Inline::Text("Second item".into())],
                                     ],
-                                },
+                                ),
                                 Block::Table {
                                     headers: vec![
                                         vec![Inline::Text("A".into())],

@@ -975,6 +975,7 @@
   "toast.draftUnavailable": "Browser draft \"{title}\" is no longer available and was removed.",
   "toast.draftOpenInAnotherTab": "That browser draft is currently open in another tab.",
   "toast.draftStorageUnavailable": "Browser draft storage is temporarily unavailable.",
+  "toast.draftStorageFull": "Browser draft storage is full ({count} drafts kept). Discard older drafts or export a .quire file to save this book.",
   "errorBoundary.title": "Studio ran into an unexpected display error",
   "errorBoundary.body": "Reload to recover, or reset local browser storage if a corrupted saved draft or asset prevents startup.",
   "errorBoundary.reload": "Reload Studio",

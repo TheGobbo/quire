@@ -324,10 +324,26 @@ impl<'a> EpubBuildCtx<'a> {
                 out.push_str("  </blockquote>\n");
                 self.charge_bytes(out.len() - close_before)?;
             }
-            ExportBlock::List { ordered, items } => {
+            ExportBlock::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
                 let tag = if *ordered { "ol" } else { "ul" };
                 let open_before = out.len();
-                let _ = writeln!(out, "  <{tag}>");
+                let _ = write!(out, "  <{tag}");
+                if *ordered {
+                    if let Some(s) = start.filter(|&n| n != 1) {
+                        let _ = write!(out, " start=\"{s}\"");
+                    }
+                    if let Some(style) =
+                        list_style.filter(|&st| st != crate::model::OrderedListStyle::Decimal)
+                    {
+                        let _ = write!(out, " type=\"{}\"", style.html_type());
+                    }
+                }
+                out.push_str(">\n");
                 self.charge_bytes(out.len() - open_before)?;
                 for item in *items {
                     let before = out.len();

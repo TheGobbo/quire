@@ -26,7 +26,9 @@ use quire_core::importer::postprocess::{
     path_has_cover_token, strip_leading_list_bullet,
 };
 use quire_core::importer::zip_io::{file_stem, resolve_href};
-use quire_core::model::{Block, Inline, NodeKind, SourceWritingMode, TextDirection};
+use quire_core::model::{
+    Block, Inline, NodeKind, OrderedListStyle, SourceWritingMode, TextDirection,
+};
 
 use crate::css::{
     CssAlignRules, OriginAllocator, OriginId, css_declares_vertical_rl, css_rule_limit_warning,
@@ -46,8 +48,9 @@ use super::figures::{
     is_figure_caption, is_figure_container,
 };
 use super::footnotes::{
-    CrossFileFootnotes, FootnoteDef, XhtmlPrescan, is_footnote_container, is_noteref_anchor,
-    looks_like_plain_footnote_marker, prescan_xhtml, strip_leading_note_marker,
+    CrossFileFootnotes, FootnoteDef, XhtmlPrescan, is_footnote_container,
+    is_html_footnotes_container, is_noteref_anchor, looks_like_plain_footnote_marker,
+    prescan_xhtml, strip_leading_note_marker,
 };
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
@@ -102,6 +105,7 @@ struct NotesContainerBuffer {
     tags: Vec<String>,
     overflow: usize,
     outer_depth: Option<usize>,
+    is_html_footnotes: bool,
     chunks: Vec<NotesContainerChunk>,
 }
 
@@ -178,6 +182,7 @@ pub(super) struct SectionParser<'b, 'a> {
     preface_overflow: usize,
     saw_preface: bool,
     cur_is_explicit_frontmatter: bool,
+    cur_is_endnotes_section: bool,
     cur_explicit_node_kind: Option<NodeKind>,
     cur_has_quire_chapter_title: bool,
     cur_matched_fragment: Option<String>,
@@ -193,7 +198,7 @@ pub(super) struct SectionParser<'b, 'a> {
     ancestors: AncestorStack,
     dir_stack: DirStack,
 
-    in_list: Option<bool>,
+    in_list: Option<ActiveListState>,
     list_items: Vec<Vec<Inline>>,
     in_list_item: bool,
     active_list_item_literal: bool,
@@ -338,6 +343,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             preface_overflow: 0,
             saw_preface: false,
             cur_is_explicit_frontmatter: false,
+            cur_is_endnotes_section: false,
             cur_explicit_node_kind: None,
             cur_has_quire_chapter_title: false,
             cur_matched_fragment: None,
@@ -557,7 +563,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         // Skip footnote definition containers from body flow ONLY when a same-file or cross-file
         // note reference actually consumes them; unreferenced notes and `epub:type="note"`
         // sidebars parse naturally in place in original chapter and document order (`R3-05`).
-        if is_footnote_container(&tag, e)
+        let is_note_def = is_footnote_container(&tag, e)
+            || (tag == "li"
+                && self
+                    .notes_container
+                    .as_ref()
+                    .is_some_and(|nc| nc.is_html_footnotes));
+        if is_note_def
             && let Some(id) = attr_value(e, "id")
             && self.footnote_defs.contains_key(&id)
             && (self.same_file_referenced_footnotes.contains(&id)
@@ -798,7 +810,27 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             "ol" | "ul" if self.table_depth == 0 => {
                 self.flush_text_block()?;
                 self.flush_list()?;
-                self.in_list = Some(tag == "ol");
+                let ordered = tag == "ol";
+                let start = if ordered {
+                    attr_value(e, "start")
+                        .and_then(|v| v.trim().parse::<i64>().ok())
+                        .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                } else {
+                    None
+                };
+                let list_style = if ordered {
+                    parse_inline_list_style_type(e).or_else(|| {
+                        attr_value(e, "type").and_then(|v| OrderedListStyle::from_html_type(&v))
+                    })
+                } else {
+                    None
+                };
+                self.in_list = Some(ActiveListState {
+                    ordered,
+                    start,
+                    list_style,
+                    next_ordinal: start.unwrap_or(1),
+                });
                 self.list_has_visible = false;
                 self.list_item_has_visible = false;
                 self.list_item_had_leading_image = false;
@@ -807,6 +839,28 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             "li" if self.table_depth == 0 => {
                 if self.in_list.is_some() {
                     self.close_list_item()?;
+                    if let Some(mut list_state) = self.in_list
+                        && list_state.ordered
+                        && let Some(val) = attr_value(e, "value")
+                            .and_then(|v| v.trim().parse::<i64>().ok())
+                            .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                    {
+                        if self.list_items.is_empty() {
+                            list_state.start = Some(val);
+                            list_state.next_ordinal = val;
+                            self.in_list = Some(list_state);
+                        } else if val != list_state.next_ordinal {
+                            let items = std::mem::take(&mut self.list_items);
+                            self.content_budget.add_blocks(1)?;
+                            self.push_block(
+                                Block::ordered_list(items, list_state.start, list_state.list_style),
+                                None,
+                            );
+                            list_state.start = Some(val);
+                            list_state.next_ordinal = val;
+                            self.in_list = Some(list_state);
+                        }
+                    }
                     self.in_list_item = true;
                     self.active_list_item_literal = has_class_token(e, |t| t == "quire-literal-li");
                     self.list_item_inlines.clear();
@@ -1210,7 +1264,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     }
 
     fn finish(mut self) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
-        self.close_notes_container()?;
+        self.close_notes_container(false)?;
         self.flush_text_block()?;
         self.flush_list()?;
         self.flush_table()?;
@@ -1236,10 +1290,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         {
             sync_origins(&self.cur_blocks, &mut self.cur_origins);
             let has_quire_chapter_title = self.cur_has_quire_chapter_title;
-            let explicit_node_kind = self
-                .cur_explicit_node_kind
-                .take()
-                .filter(|_| has_quire_chapter_title);
+            let explicit_node_kind = self.cur_explicit_node_kind.take();
             let section = ParsedSection {
                 title: std::mem::take(&mut self.cur_title),
                 blocks: std::mem::take(&mut self.cur_blocks),
@@ -1247,6 +1298,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 is_continuation: self.cur_is_continuation,
                 is_lightbox_wrapper: self.is_lightbox_wrapper,
                 is_explicit_frontmatter: self.cur_is_explicit_frontmatter,
+                is_endnotes_section: self.cur_is_endnotes_section,
                 explicit_node_kind,
                 has_quire_chapter_title,
                 used_html_title_fallback,
@@ -1381,10 +1433,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     fn close_section(&mut self, title: String, is_continuation: bool) -> Result<(), ImportError> {
         sync_origins(&self.cur_blocks, &mut self.cur_origins);
         let has_quire_chapter_title = std::mem::take(&mut self.cur_has_quire_chapter_title);
-        let explicit_node_kind = self
-            .cur_explicit_node_kind
-            .take()
-            .filter(|_| has_quire_chapter_title);
+        let explicit_node_kind = self.cur_explicit_node_kind.take();
         let section = ParsedSection {
             title,
             blocks: std::mem::take(&mut self.cur_blocks),
@@ -1392,6 +1441,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             is_continuation,
             is_lightbox_wrapper: false,
             is_explicit_frontmatter: std::mem::take(&mut self.cur_is_explicit_frontmatter),
+            is_endnotes_section: std::mem::take(&mut self.cur_is_endnotes_section),
             explicit_node_kind,
             has_quire_chapter_title,
             used_html_title_fallback: false,
@@ -1420,6 +1470,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             tags: vec![tag.to_string()],
             overflow: 0,
             outer_depth,
+            is_html_footnotes: is_html_footnotes_container(tag, e),
             chunks: vec![NotesContainerChunk {
                 blocks: Vec::new(),
                 origins: Vec::new(),
@@ -1431,6 +1482,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     }
 
     fn track_notes_container_end(&mut self, tag: &str) -> Result<(), ImportError> {
+        let mut closed_by_matching_tag = false;
         let should_close = {
             let Some(ref mut nc) = self.notes_container else {
                 return Ok(());
@@ -1455,6 +1507,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                     nc.tags.clear();
                 } else if let Some(pos) = nc.tags.iter().rposition(|t| t == tag) {
                     nc.tags.truncate(pos);
+                    closed_by_matching_tag = nc.tags.is_empty();
                 } else {
                     return Ok(());
                 }
@@ -1462,12 +1515,12 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             }
         };
         if should_close {
-            self.close_notes_container()?;
+            self.close_notes_container(closed_by_matching_tag)?;
         }
         Ok(())
     }
 
-    fn close_notes_container(&mut self) -> Result<(), ImportError> {
+    fn close_notes_container(&mut self, closed_by_matching_tag: bool) -> Result<(), ImportError> {
         if self.notes_container.is_none() {
             return Ok(());
         }
@@ -1507,7 +1560,13 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             self.cur_discarded_notes_container = true;
             return Ok(());
         }
-        for chunk in nc.chunks {
+
+        // Evaluate per-chunk survival so a partially consumed multi-split endnotes container
+        // discards any sub-section whose notes were all consumed (and any empty parent wrapper
+        // heading that owns no remaining content), instead of printing heading-only blank pages
+        // (`R4-19`).
+        let mut drop_chunk = vec![false; nc.chunks.len()];
+        for (idx, chunk) in nc.chunks.iter().enumerate() {
             let chunk_had_consumed = chunk
                 .skipped_footnote_ids
                 .iter()
@@ -1520,11 +1579,29 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 .blocks
                 .iter()
                 .all(|b| matches!(b, Block::Heading { .. } | Block::SceneBreak));
-            if chunk.fragment_split.is_none()
-                && chunk_had_consumed
-                && !chunk_has_unconsumed
-                && chunk_only_shell
-            {
+            if chunk_had_consumed && !chunk_has_unconsumed && chunk_only_shell {
+                drop_chunk[idx] = true;
+            }
+        }
+        if had_consumed_note && let Some(first) = nc.chunks.first() {
+            let first_only_shell = first.skipped_footnote_ids.is_empty()
+                && first
+                    .blocks
+                    .iter()
+                    .all(|b| matches!(b, Block::Heading { .. } | Block::SceneBreak));
+            let has_surviving_split_after = nc
+                .chunks
+                .iter()
+                .enumerate()
+                .skip(1)
+                .any(|(i, c)| !drop_chunk[i] && c.fragment_split.is_some());
+            if first_only_shell && has_surviving_split_after {
+                drop_chunk[0] = true;
+            }
+        }
+
+        for (idx, chunk) in nc.chunks.into_iter().enumerate() {
+            if drop_chunk[idx] {
                 continue;
             }
             if let Some((frag_id, frag_title)) = chunk.fragment_split {
@@ -1536,6 +1613,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 self.cur_title = frag_title;
                 self.cur_matched_fragment = Some(frag_id);
                 self.cur_is_continuation = false;
+                self.cur_is_endnotes_section = closed_by_matching_tag;
                 self.cur_discarded_notes_container = false;
                 self.matched_any_fragment = true;
             }
@@ -1618,7 +1696,12 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.flush_table()?;
         if !self.cur_blocks.is_empty() {
             let flushed_title = if self.cur_title.is_empty() && !self.cur_is_continuation {
-                collapse_ws(&self.html_title)
+                let candidate = collapse_ws(&self.html_title);
+                if looks_like_internal_filename(&candidate, self.input.source_path) {
+                    String::new()
+                } else {
+                    candidate
+                }
             } else {
                 std::mem::take(&mut self.cur_title)
             };
@@ -1747,8 +1830,8 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 }
             }
             self.open_block_stack_tag = stack_tag;
-            if let Some(ordered) = reopen_list {
-                self.in_list = Some(ordered);
+            if let Some(list_state) = reopen_list {
+                self.in_list = Some(list_state);
             }
             if let Some((lvl, align, lead_images)) = pending_heading {
                 self.active_heading = Some(lvl);
@@ -1787,8 +1870,8 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.cur_discarded_notes_container = false;
         self.matched_any_fragment = true;
         self.open_block_stack_tag = stack_tag;
-        if let Some(ordered) = reopen_list {
-            self.in_list = Some(ordered);
+        if let Some(list_state) = reopen_list {
+            self.in_list = Some(list_state);
         }
         if let Some((lvl, align, lead_images)) = pending_heading {
             self.active_heading = Some(lvl);
@@ -2920,6 +3003,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             if !cleaned.is_empty() {
                 self.content_budget.add_blocks(1)?;
                 self.list_items.push(cleaned);
+                if let Some(ref mut list_state) = self.in_list
+                    && list_state.ordered
+                {
+                    list_state.next_ordinal = list_state.next_ordinal.saturating_add(1);
+                }
             }
         }
         Ok(())
@@ -2929,14 +3017,19 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         self.close_list_item()?;
         self.list_has_visible = false;
         self.list_accepts_leading_images = true;
-        if let Some(ordered) = self.in_list.take() {
+        if let Some(list_state) = self.in_list.take() {
             for pending in std::mem::take(&mut self.leading_list_blocks) {
                 self.push_block(pending, None);
             }
             let items = std::mem::take(&mut self.list_items);
             if !items.is_empty() {
                 self.content_budget.add_blocks(1)?;
-                self.push_block(Block::List { ordered, items }, None);
+                let blk = if list_state.ordered {
+                    Block::ordered_list(items, list_state.start, list_state.list_style)
+                } else {
+                    Block::list(false, items)
+                };
+                self.push_block(blk, None);
             }
             for pending in std::mem::take(&mut self.trailing_list_blocks) {
                 self.push_block(pending, None);
@@ -3060,6 +3153,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                     };
                 }
             } else if !cleaned_html_title.is_empty()
+                && !looks_like_internal_filename(&cleaned_html_title, self.input.source_path)
                 && !(self.saw_pg_footer && self.cur_blocks.is_empty())
                 && !(self.after_pg_header && self.cur_blocks.is_empty())
             {
@@ -3077,6 +3171,49 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         }
         used_html_title_fallback
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveListState {
+    ordered: bool,
+    start: Option<u32>,
+    list_style: Option<OrderedListStyle>,
+    next_ordinal: u32,
+}
+
+fn parse_inline_list_style_type(e: &BytesStart<'_>) -> Option<OrderedListStyle> {
+    let style_raw = attr_value(e, "style")?;
+    for decl in style_raw.split(';') {
+        if let Some((k, v)) = decl.split_once(':')
+            && k.trim().eq_ignore_ascii_case("list-style-type")
+            && let Some(parsed) = OrderedListStyle::from_css_list_style_type(v)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+/// Returns `true` when an HTML `<title>` looks like an internal EPUB spine filename (such as
+/// `"ch001.xhtml"` emitted by Pandoc for untitled chapters) rather than a human chapter title
+/// (`R4-07`).
+fn looks_like_internal_filename(title: &str, source_path: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let base = source_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(source_path);
+    if !base.is_empty() && trimmed.eq_ignore_ascii_case(base) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".xhtml")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".xml")
 }
 
 fn parse_explicit_section_epub_type(e: &BytesStart<'_>) -> Option<NodeKind> {
@@ -3216,4 +3353,5 @@ fn is_endnotes_container(tag: &str, e: &BytesStart<'_>) -> bool {
         .as_deref()
         .is_some_and(has_token)
         || attr_value(e, "role").as_deref().is_some_and(has_token)
+        || has_class_token(e, |t| matches!(t, "footnotes" | "endnotes"))
 }

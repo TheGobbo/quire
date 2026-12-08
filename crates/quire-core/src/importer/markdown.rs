@@ -19,7 +19,7 @@ use crate::model::{
     SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
 use crate::pdf::is_pdf_bytes;
-use crate::warning_classify::{ImportSplitRule, StructuredWarning};
+use crate::warning_classify::{ImportSplitRule, StructuredWarning, WarningCode};
 
 const MAX_QUOTE_DEPTH: usize = 8;
 const MAX_INLINE_DEPTH: usize = 16;
@@ -172,7 +172,14 @@ fn import_markdown_bytes(
     // 4. Split headings into Work.tree with canonical `Block::Heading.level` (`2..=6`).
     let has_fm_title = frontmatter.title.is_some();
     let mut work_title = frontmatter.title.unwrap_or_else(|| fallback_title.clone());
-    let (tree, split_rule, part_count, section_count, no_headings) = build_tree_from_md_blocks(
+    let BuiltMdTree {
+        tree,
+        split_rule,
+        part_count,
+        section_count,
+        no_headings,
+        untitled_chapters,
+    } = build_tree_from_md_blocks(
         md_blocks,
         has_fm_title,
         frontmatter.structure_hint,
@@ -217,6 +224,20 @@ fn import_markdown_bytes(
             .push_structured_summary(StructuredWarning::markdown_strikethrough_flattened(
                 state.stats.strikethrough_flattened,
             ));
+    }
+    if untitled_chapters > 0 {
+        let msg = if untitled_chapters == 1 {
+            "1 chapter had an empty heading and was titled 'Chapter 1'.".to_string()
+        } else {
+            format!(
+                "{untitled_chapters} chapters had empty headings and were assigned numbered Chapter titles."
+            )
+        };
+        ctx.warnings.push_structured_summary(StructuredWarning::new(
+            WarningCode::General,
+            msg,
+            None,
+        ));
     }
     ctx.warnings
         .push_structured_summary(StructuredWarning::import_structure_summary(
@@ -774,6 +795,16 @@ fn is_standalone_html_comment(line: &str) -> bool {
     close_pos + 3 == rest.len()
 }
 
+/// Returns `true` when `line` starts a multi-line HTML comment block (`<!--` without a closing
+/// `-->` on the same line, `R4-15`).
+fn starts_multiline_html_comment(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let Some(rest) = trimmed.strip_prefix("<!--") else {
+        return false;
+    };
+    !rest.contains("-->")
+}
+
 fn parse_quire_kind_comment(line: &str) -> Option<NodeKind> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
@@ -867,6 +898,19 @@ impl<'a> MdParseState<'a> {
                 continue;
             }
 
+            // 1c. Multi-line HTML comment block (`<!--\n...\n-->`, `R4-15`).
+            if starts_multiline_html_comment(line) {
+                i += 1;
+                while i < lines.len() && consumed.is_none_or(|c| !c[i]) {
+                    let cur = lines[i];
+                    i += 1;
+                    if cur.contains("-->") {
+                        break;
+                    }
+                }
+                continue;
+            }
+
             // 2. ATX Heading (#..######).
             if let Some((level, raw_text)) = parse_atx_heading(line) {
                 let mut pending_imgs = Vec::new();
@@ -876,11 +920,12 @@ impl<'a> MdParseState<'a> {
                     inl.plain_text(&mut plain);
                 }
                 let plain = collapse_ws(&plain);
+                let had_imgs = !pending_imgs.is_empty();
                 for img in pending_imgs {
                     ctx.content_budget.add_blocks(1)?;
                     out.push(MdBlock::Block(img));
                 }
-                if !plain.is_empty() {
+                if !plain.is_empty() || (depth == 0 && level <= 2 && !had_imgs) {
                     ctx.content_budget.add_blocks(1)?;
                     out.push(MdBlock::Heading {
                         source_level: level,
@@ -1014,6 +1059,7 @@ impl<'a> MdParseState<'a> {
                 && first_item.indent <= 3
             {
                 let ordered = first_item.ordered;
+                let start_number = first_item.start_number;
                 let base_indent = first_item.indent;
                 let mut raw_items: Vec<Vec<String>> = vec![vec![first_item.rest.to_string()]];
                 i += 1;
@@ -1087,9 +1133,10 @@ impl<'a> MdParseState<'a> {
                 }
                 if !parsed_items.is_empty() {
                     ctx.content_budget.add_blocks(1)?;
-                    out.push(MdBlock::Block(Block::List {
-                        ordered,
-                        items: parsed_items,
+                    out.push(MdBlock::Block(if ordered {
+                        Block::ordered_list(parsed_items, start_number, None)
+                    } else {
+                        Block::list(false, parsed_items)
                     }));
                 }
                 for img in list_images {
@@ -1117,6 +1164,7 @@ impl<'a> MdParseState<'a> {
                 }
                 if parse_opening_fence(cur).is_some()
                     || (depth == 0 && is_standalone_html_comment(cur))
+                    || starts_multiline_html_comment(cur)
                     || parse_atx_heading(cur).is_some()
                     || is_thematic_break(cur)
                     || parse_blockquote_line(cur).is_some()
@@ -1446,10 +1494,16 @@ impl<'a> MdParseState<'a> {
                         i += 1;
                     }
                 }
-                // Inline HTML book subset (`<br>`, `<sup>`, `<sub>`, `<em>`/`<i>`, `<strong>`/`<b>`,
-                // `<ruby><rt>`, `<s>`/`<del>`).
+                // Inline HTML comment (`<!-- ... -->`, `R4-15`) or inline HTML book subset
+                // (`<br>`, `<sup>`, `<sub>`, `<em>`/`<i>`, `<strong>`/`<b>`, `<ruby><rt>`, `<s>`/`<del>`).
                 b'<' => {
-                    if let Some((html_inlines, consumed_len)) =
+                    if let Some(after_open) = input[i..].strip_prefix("<!--")
+                        && let Some(close_rel) = after_open.find("-->")
+                    {
+                        flush_plain(&mut out, input, text_start, i, ctx)?;
+                        i += 4 + close_rel + 3;
+                        text_start = i;
+                    } else if let Some((html_inlines, consumed_len)) =
                         self.try_parse_inline_html(input, i, depth, &mut memo, pending_imgs, ctx)?
                     {
                         flush_plain(&mut out, input, text_start, i, ctx)?;
@@ -1884,13 +1938,111 @@ fn sanitize_bundle_image_path(raw: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+struct BuiltMdTree {
+    tree: Vec<LiteraryNode>,
+    split_rule: ImportSplitRule,
+    part_count: usize,
+    section_count: usize,
+    no_headings: bool,
+    untitled_chapters: usize,
+}
+
+fn strip_pandoc_heading_attrs(s: &str) -> &str {
+    let trimmed = s.trim();
+    if let Some(open) = trimmed.rfind('{')
+        && trimmed.ends_with('}')
+    {
+        let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+        if !inner.is_empty()
+            && inner
+                .split_whitespace()
+                .all(|tok| tok.starts_with('#') || tok.starts_with('.') || tok.contains('='))
+        {
+            return trimmed[..open].trim_end();
+        }
+    }
+    trimmed
+}
+
+/// Retains empty ATX `#` / `##` headings as generated `"Chapter N"` boundaries ONLY when that
+/// heading level has >= 2 substantive empty sections and no titled Chapter headings (`F2`,
+/// preserving `T5-02` Emma/Dracula including `# Colophon` while preventing stray empty `#` lines
+/// from creating phantom chapters or collapsing H2-chaptered books).
+fn prune_stray_empty_md_headings(items: &mut Vec<MdBlock>) {
+    for level in [1u8, 2u8] {
+        let mut titled_chapters = 0usize;
+        let mut empty_with_body = 0usize;
+        let mut in_empty_section = false;
+        let mut empty_section_has_body = false;
+
+        for item in items.iter() {
+            match item {
+                MdBlock::Heading {
+                    source_level,
+                    inlines,
+                    plain,
+                    explicit_kind,
+                } if *source_level <= level => {
+                    if in_empty_section && empty_section_has_body {
+                        empty_with_body += 1;
+                    }
+                    in_empty_section = false;
+                    empty_section_has_body = false;
+                    if *source_level == level {
+                        if plain.is_empty() && inlines.is_empty() && explicit_kind.is_none() {
+                            in_empty_section = true;
+                        } else {
+                            let kind = explicit_kind.unwrap_or_else(|| {
+                                classify_node("", strip_pandoc_heading_attrs(plain), false)
+                            });
+                            if kind == NodeKind::Chapter {
+                                titled_chapters += 1;
+                            }
+                        }
+                    }
+                }
+                MdBlock::Heading { .. } => {}
+                MdBlock::Block(_) => {
+                    if in_empty_section {
+                        empty_section_has_body = true;
+                    }
+                }
+            }
+        }
+        if in_empty_section && empty_section_has_body {
+            empty_with_body += 1;
+        }
+
+        let keep_empty = empty_with_body >= 2 && titled_chapters == 0;
+        if !keep_empty {
+            items.retain(|item| {
+                !matches!(
+                    item,
+                    MdBlock::Heading {
+                        source_level,
+                        inlines,
+                        plain,
+                        explicit_kind,
+                    } if *source_level == level
+                        && plain.is_empty()
+                        && inlines.is_empty()
+                        && explicit_kind.is_none()
+                )
+            });
+        }
+    }
+}
+
 fn build_tree_from_md_blocks(
-    items: Vec<MdBlock>,
+    mut items: Vec<MdBlock>,
     has_frontmatter_title: bool,
     structure_hint: Option<MdStructureHint>,
     work_title: &mut String,
     ctx: &mut ImportContext<'_>,
-) -> Result<(Vec<LiteraryNode>, ImportSplitRule, usize, usize, bool), ImportError> {
+) -> Result<BuiltMdTree, ImportError> {
+    prune_stray_empty_md_headings(&mut items);
+    let mut untitled_chapters = 0usize;
+    let mut untitled_parts = 0usize;
     let h1_indices: Vec<usize> = items
         .iter()
         .enumerate()
@@ -1984,7 +2136,8 @@ fn build_tree_from_md_blocks(
         && {
             let h1_pos = h1_indices[0];
             let first_h2 = h2_indices[0];
-            h1_pos < first_h2
+            matches!(&items[h1_pos], MdBlock::Heading { plain, .. } if !plain.is_empty())
+                && h1_pos < first_h2
                 && !items[..h1_pos]
                     .iter()
                     .any(|b| matches!(b, MdBlock::Block(_)))
@@ -2010,8 +2163,10 @@ fn build_tree_from_md_blocks(
             ) {
                 break;
             }
-            if let Some(mb) = iter.next() {
-                preamble.push(md_block_into_block(mb, 2));
+            if let Some(mb) = iter.next()
+                && let Some(blk) = md_block_into_block(mb, 2)
+            {
+                preamble.push(blk);
             }
         }
         if !preamble.is_empty() {
@@ -2077,15 +2232,24 @@ fn build_tree_from_md_blocks(
                 // Standalone top-level `#` section (e.g. `# Epilogue`) stays a root leaf node.
                 let blocks: Vec<Block> = section_slice
                     .iter()
-                    .map(|b| md_block_ref_to_block(b, 2))
+                    .filter_map(|b| md_block_ref_to_block(b, 2))
                     .collect();
+                if part_title.is_empty() && blocks.is_empty() {
+                    continue;
+                }
+                let final_title = if part_title.is_empty() {
+                    untitled_chapters += 1;
+                    format!("Chapter {untitled_chapters}")
+                } else {
+                    part_title
+                };
                 ctx.content_budget.add_nodes(1)?;
                 let kind = part_explicit_kind
-                    .unwrap_or_else(|| classify_node("", &part_title, tree.is_empty()));
+                    .unwrap_or_else(|| classify_node("", &final_title, tree.is_empty()));
                 tree.push(LiteraryNode {
                     id: NodeId(next_id),
                     kind,
-                    title: part_title,
+                    title: final_title,
                     blocks,
                     children: Vec::new(),
                 });
@@ -2094,6 +2258,12 @@ fn build_tree_from_md_blocks(
                 continue;
             }
 
+            let part_title = if part_title.is_empty() {
+                untitled_parts += 1;
+                format!("Part {untitled_parts}")
+            } else {
+                part_title
+            };
             ctx.content_budget.add_nodes(1)?;
             let part_id = NodeId(next_id);
             next_id += 1;
@@ -2113,19 +2283,28 @@ fn build_tree_from_md_blocks(
                         ..
                     } => {
                         if let Some(prev_title) = cur_ch_title.take() {
-                            ctx.content_budget.add_nodes(1)?;
-                            let kind = cur_ch_explicit_kind
-                                .take()
-                                .unwrap_or_else(|| classify_node("", &prev_title, false));
-                            children.push(LiteraryNode {
-                                id: NodeId(next_id),
-                                kind,
-                                title: prev_title,
-                                blocks: std::mem::take(&mut cur_ch_blocks),
-                                children: Vec::new(),
-                            });
-                            next_id += 1;
-                            chapter_count += 1;
+                            let blocks = std::mem::take(&mut cur_ch_blocks);
+                            if !prev_title.is_empty() || !blocks.is_empty() {
+                                let final_title = if prev_title.is_empty() {
+                                    untitled_chapters += 1;
+                                    format!("Chapter {untitled_chapters}")
+                                } else {
+                                    prev_title
+                                };
+                                ctx.content_budget.add_nodes(1)?;
+                                let kind = cur_ch_explicit_kind
+                                    .take()
+                                    .unwrap_or_else(|| classify_node("", &final_title, false));
+                                children.push(LiteraryNode {
+                                    id: NodeId(next_id),
+                                    kind,
+                                    title: final_title,
+                                    blocks,
+                                    children: Vec::new(),
+                                });
+                                next_id += 1;
+                                chapter_count += 1;
+                            }
                         } else if !cur_ch_blocks.is_empty() {
                             // Direct prose between `# Part` and its first `## Chapter` belongs on
                             // the Part node itself so Quire exports round-trip losslessly (P5-18).
@@ -2135,18 +2314,28 @@ fn build_tree_from_md_blocks(
                         cur_ch_explicit_kind = *explicit_kind;
                     }
                     other => {
-                        cur_ch_blocks.push(md_block_ref_to_block(other, 2));
+                        if let Some(blk) = md_block_ref_to_block(other, 2) {
+                            cur_ch_blocks.push(blk);
+                        }
                     }
                 }
             }
-            if let Some(last_title) = cur_ch_title {
+            if let Some(last_title) = cur_ch_title
+                && (!last_title.is_empty() || !cur_ch_blocks.is_empty())
+            {
+                let final_title = if last_title.is_empty() {
+                    untitled_chapters += 1;
+                    format!("Chapter {untitled_chapters}")
+                } else {
+                    last_title
+                };
                 ctx.content_budget.add_nodes(1)?;
                 let kind =
-                    cur_ch_explicit_kind.unwrap_or_else(|| classify_node("", &last_title, false));
+                    cur_ch_explicit_kind.unwrap_or_else(|| classify_node("", &final_title, false));
                 children.push(LiteraryNode {
                     id: NodeId(next_id),
                     kind,
-                    title: last_title,
+                    title: final_title,
                     blocks: cur_ch_blocks,
                     children: Vec::new(),
                 });
@@ -2162,13 +2351,14 @@ fn build_tree_from_md_blocks(
                 children,
             });
         }
-        return Ok((
+        return Ok(BuiltMdTree {
             tree,
-            ImportSplitRule::MarkdownPartsAndChapters,
+            split_rule: ImportSplitRule::MarkdownPartsAndChapters,
             part_count,
-            chapter_count,
-            false,
-        ));
+            section_count: chapter_count,
+            no_headings: false,
+            untitled_chapters,
+        });
     }
 
     if is_leading_book_title {
@@ -2186,45 +2376,105 @@ fn build_tree_from_md_blocks(
             }
         }
         rest_items.extend(iter);
-        let section_count =
-            split_flat_by_level(rest_items, 2, work_title, &mut tree, &mut next_id, ctx)?;
-        return Ok((
+        let section_count = split_flat_by_level(
+            rest_items,
+            2,
+            work_title,
+            &mut tree,
+            &mut next_id,
+            &mut untitled_chapters,
+            ctx,
+        )?;
+        return Ok(BuiltMdTree {
             tree,
-            ImportSplitRule::MarkdownH2Chapters,
-            0,
+            split_rule: ImportSplitRule::MarkdownH2Chapters,
+            part_count: 0,
             section_count,
-            false,
-        ));
+            no_headings: false,
+            untitled_chapters,
+        });
     }
 
     if !h1_indices.is_empty() {
-        let section_count =
-            split_flat_by_level(items, 1, work_title, &mut tree, &mut next_id, ctx)?;
-        return Ok((
+        let section_count = split_flat_by_level(
+            items,
+            1,
+            work_title,
+            &mut tree,
+            &mut next_id,
+            &mut untitled_chapters,
+            ctx,
+        )?;
+        if !tree.is_empty() {
+            return Ok(BuiltMdTree {
+                tree,
+                split_rule: ImportSplitRule::MarkdownH1Chapters,
+                part_count: 0,
+                section_count,
+                no_headings: false,
+                untitled_chapters,
+            });
+        }
+        ctx.content_budget.add_nodes(1)?;
+        tree.push(LiteraryNode {
+            id: NodeId(next_id),
+            kind: NodeKind::Chapter,
+            title: work_title.clone(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+        });
+        return Ok(BuiltMdTree {
             tree,
-            ImportSplitRule::MarkdownH1Chapters,
-            0,
-            section_count,
-            false,
-        ));
+            split_rule: ImportSplitRule::SingleChapter,
+            part_count: 0,
+            section_count: 1,
+            no_headings: true,
+            untitled_chapters: 0,
+        });
     }
 
     if !h2_indices.is_empty() {
-        let section_count =
-            split_flat_by_level(items, 2, work_title, &mut tree, &mut next_id, ctx)?;
-        return Ok((
+        let section_count = split_flat_by_level(
+            items,
+            2,
+            work_title,
+            &mut tree,
+            &mut next_id,
+            &mut untitled_chapters,
+            ctx,
+        )?;
+        if !tree.is_empty() {
+            return Ok(BuiltMdTree {
+                tree,
+                split_rule: ImportSplitRule::MarkdownH2Chapters,
+                part_count: 0,
+                section_count,
+                no_headings: false,
+                untitled_chapters,
+            });
+        }
+        ctx.content_budget.add_nodes(1)?;
+        tree.push(LiteraryNode {
+            id: NodeId(next_id),
+            kind: NodeKind::Chapter,
+            title: work_title.clone(),
+            blocks: Vec::new(),
+            children: Vec::new(),
+        });
+        return Ok(BuiltMdTree {
             tree,
-            ImportSplitRule::MarkdownH2Chapters,
-            0,
-            section_count,
-            false,
-        ));
+            split_rule: ImportSplitRule::SingleChapter,
+            part_count: 0,
+            section_count: 1,
+            no_headings: true,
+            untitled_chapters: 0,
+        });
     }
 
     // No `#` or `##` headings -> single chapter with actionable notice.
     let blocks: Vec<Block> = items
         .into_iter()
-        .map(|mb| md_block_into_block(mb, 1))
+        .filter_map(|mb| md_block_into_block(mb, 1))
         .collect();
     ctx.content_budget.add_nodes(1)?;
     tree.push(LiteraryNode {
@@ -2234,7 +2484,14 @@ fn build_tree_from_md_blocks(
         blocks,
         children: Vec::new(),
     });
-    Ok((tree, ImportSplitRule::SingleChapter, 0, 1, true))
+    Ok(BuiltMdTree {
+        tree,
+        split_rule: ImportSplitRule::SingleChapter,
+        part_count: 0,
+        section_count: 1,
+        no_headings: true,
+        untitled_chapters: 0,
+    })
 }
 
 fn split_flat_by_level(
@@ -2243,6 +2500,7 @@ fn split_flat_by_level(
     fallback_title: &str,
     tree: &mut Vec<LiteraryNode>,
     next_id: &mut u32,
+    untitled_chapters: &mut usize,
     ctx: &mut ImportContext<'_>,
 ) -> Result<usize, ImportError> {
     let mut cur_title: Option<String> = None;
@@ -2259,19 +2517,28 @@ fn split_flat_by_level(
                 ..
             } if source_level == chapter_level => {
                 if let Some(prev_title) = cur_title.take() {
-                    ctx.content_budget.add_nodes(1)?;
-                    let kind = cur_explicit_kind
-                        .take()
-                        .unwrap_or_else(|| classify_node("", &prev_title, tree.is_empty()));
-                    tree.push(LiteraryNode {
-                        id: NodeId(*next_id),
-                        kind,
-                        title: prev_title,
-                        blocks: std::mem::take(&mut cur_blocks),
-                        children: Vec::new(),
-                    });
-                    *next_id += 1;
-                    count += 1;
+                    let blocks = std::mem::take(&mut cur_blocks);
+                    if !prev_title.is_empty() || !blocks.is_empty() {
+                        let final_title = if prev_title.is_empty() {
+                            *untitled_chapters += 1;
+                            format!("Chapter {}", *untitled_chapters)
+                        } else {
+                            prev_title
+                        };
+                        ctx.content_budget.add_nodes(1)?;
+                        let kind = cur_explicit_kind
+                            .take()
+                            .unwrap_or_else(|| classify_node("", &final_title, tree.is_empty()));
+                        tree.push(LiteraryNode {
+                            id: NodeId(*next_id),
+                            kind,
+                            title: final_title,
+                            blocks,
+                            children: Vec::new(),
+                        });
+                        *next_id += 1;
+                        count += 1;
+                    }
                 } else if !cur_blocks.is_empty() {
                     let words: usize = cur_blocks.iter().map(Block::word_count).sum();
                     let kind = if cur_blocks.len() <= 4 && words <= 120 {
@@ -2294,18 +2561,28 @@ fn split_flat_by_level(
                 cur_explicit_kind = explicit_kind;
             }
             other => {
-                cur_blocks.push(md_block_into_block(other, chapter_level));
+                if let Some(blk) = md_block_into_block(other, chapter_level) {
+                    cur_blocks.push(blk);
+                }
             }
         }
     }
-    if let Some(last_title) = cur_title {
+    if let Some(last_title) = cur_title
+        && (!last_title.is_empty() || !cur_blocks.is_empty())
+    {
+        let final_title = if last_title.is_empty() {
+            *untitled_chapters += 1;
+            format!("Chapter {}", *untitled_chapters)
+        } else {
+            last_title
+        };
         ctx.content_budget.add_nodes(1)?;
         let kind =
-            cur_explicit_kind.unwrap_or_else(|| classify_node("", &last_title, tree.is_empty()));
+            cur_explicit_kind.unwrap_or_else(|| classify_node("", &final_title, tree.is_empty()));
         tree.push(LiteraryNode {
             id: NodeId(*next_id),
             kind,
-            title: last_title,
+            title: final_title,
             blocks: cur_blocks,
             children: Vec::new(),
         });
@@ -2315,31 +2592,37 @@ fn split_flat_by_level(
     Ok(count)
 }
 
-fn md_block_into_block(mb: MdBlock, chapter_level: u8) -> Block {
+fn md_block_into_block(mb: MdBlock, chapter_level: u8) -> Option<Block> {
     match mb {
         MdBlock::Heading {
             source_level,
             inlines,
             ..
         } => {
+            if inlines.is_empty() {
+                return None;
+            }
             let level = (source_level.saturating_sub(chapter_level) + 1).clamp(2, 6);
-            Block::heading(level, inlines)
+            Some(Block::heading(level, inlines))
         }
-        MdBlock::Block(b) => b,
+        MdBlock::Block(b) => Some(b),
     }
 }
 
-fn md_block_ref_to_block(mb: &MdBlock, chapter_level: u8) -> Block {
+fn md_block_ref_to_block(mb: &MdBlock, chapter_level: u8) -> Option<Block> {
     match mb {
         MdBlock::Heading {
             source_level,
             inlines,
             ..
         } => {
+            if inlines.is_empty() {
+                return None;
+            }
             let level = (source_level.saturating_sub(chapter_level) + 1).clamp(2, 6);
-            Block::heading(level, inlines.clone())
+            Some(Block::heading(level, inlines.clone()))
         }
-        MdBlock::Block(b) => b.clone(),
+        MdBlock::Block(b) => Some(b.clone()),
     }
 }
 
@@ -4211,7 +4494,9 @@ Third body paragraph.
         ));
 
         // Flattened list
-        assert!(matches!(&blocks[5], Block::List { ordered: false, items } if items.len() == 3));
+        assert!(
+            matches!(&blocks[5], Block::List { ordered: false, items, .. } if items.len() == 3)
+        );
 
         // GFM table
         assert!(
@@ -4917,7 +5202,11 @@ Chapter 4 also starts straight with a subheading.
         assert_eq!(one_list.tree[0].blocks[0].plain_text(), "Intro line");
         assert!(matches!(
             &one_list.tree[0].blocks[1],
-            Block::List { ordered: true, items } if items.len() == 2
+            Block::List {
+                ordered: true,
+                items,
+                ..
+            } if items.len() == 2
         ));
     }
 
@@ -4984,5 +5273,210 @@ Chapter 4 also starts straight with a subheading.
             !all_text.contains("standalone comment"),
             "standalone HTML comment line should still be omitted: {all_text:?}"
         );
+    }
+
+    #[test]
+    fn wave5_r4_markdown_empty_headings_ordered_list_start_and_html_comments() {
+        use crate::export::docx::export_docx;
+        use crate::export::epub::export_epub;
+        use crate::export::markdown::export_markdown;
+        use crate::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+        use crate::model::{OrderedListStyle, Project};
+        use crate::typeset::markup::generate_typst_source;
+        use std::collections::{BTreeMap, HashMap};
+
+        // R4-07 / F2: empty ATX `# ` headings preserve chapter boundaries when a book has untitled
+        // chapters (including optional BackMatter like `# Colophon {#colophon .unnumbered}`), while
+        // stray empty `#` lines in titled H1 or H2 books never create phantom chapters or collapse.
+        let untitled_md = "# \n\nEmma Woodhouse.\n\n# \n\nMr Knightley.\n\n# \n\nHarriet Smith.\n\n# Colophon {#colophon .unnumbered}\n\nSet in a free typeface.\n";
+        let untitled = import_md(Some("untitled.md"), untitled_md).expect("import untitled md");
+        let titles: Vec<&str> = untitled.tree.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Chapter 1",
+                "Chapter 2",
+                "Chapter 3",
+                "Colophon {#colophon .unnumbered}"
+            ]
+        );
+        assert!(
+            untitled
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("empty headings")),
+            "expected empty heading warning: {:?}",
+            untitled.import_warnings
+        );
+
+        // F2 (a): stray empty `#` after titled `# Chapter One` must NOT split into 0-block
+        // `"Chapter One"` + phantom `"Chapter 1"`.
+        let stray_after_h1 =
+            "# Chapter One\n\n#\n\nBody of chapter one.\n\n# Chapter Two\n\nBody of chapter two.\n";
+        let stray_h1_work = import_md(Some("stray.md"), stray_after_h1).expect("import stray h1");
+        let stray_titles: Vec<&str> = stray_h1_work
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect();
+        assert_eq!(stray_titles, vec!["Chapter One", "Chapter Two"]);
+        assert_eq!(
+            stray_h1_work.tree[0].blocks.len(),
+            1,
+            "Chapter One must keep its body paragraph"
+        );
+        assert!(
+            !stray_h1_work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("empty heading")),
+            "unexpected empty heading warning: {:?}",
+            stray_h1_work.import_warnings
+        );
+
+        // F2 (b): stray empty `#` before intro in an H2-chaptered book must preserve front matter
+        // plus all 3 H2 chapters instead of collapsing into one `"Chapter 1"`.
+        let stray_before_h2 = concat!(
+            "#\n\n",
+            "Brief front matter intro.\n\n",
+            "## Chapter One\n\nBody one.\n\n",
+            "## Chapter Two\n\nBody two.\n\n",
+            "## Chapter Three\n\nBody three.\n",
+        );
+        let h2_work = import_md(Some("h2book.md"), stray_before_h2).expect("import stray h2");
+        assert_eq!(h2_work.tree.len(), 4, "{:?}", h2_work.tree);
+        assert_eq!(h2_work.tree[0].kind, NodeKind::FrontMatter);
+        assert_eq!(
+            h2_work
+                .tree
+                .iter()
+                .skip(1)
+                .map(|n| n.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Chapter One", "Chapter Two", "Chapter Three"]
+        );
+
+        // R4-10: ordered list starting at 3 preserves start: Some(3) across Typst, Markdown,
+        // EPUB, and DOCX exports.
+        let list_md = "# Steps\n\n3. Step three\n4. Step four\n";
+        let list_work = import_md(Some("steps.md"), list_md).expect("import ordered list");
+        assert!(matches!(
+            list_work.tree[0].blocks[0],
+            Block::List {
+                ordered: true,
+                start: Some(3),
+                list_style: None,
+                ..
+            }
+        ));
+        assert_eq!(
+            list_work.tree[0].blocks[0].plain_text(),
+            "3. Step three\n4. Step four"
+        );
+        let mut proj = Project::from_work(list_work);
+        let render_typst = |p: &Project| {
+            let w = p.work().unwrap();
+            let nodes: Vec<&_> = w.reading_order_nodes();
+            generate_typst_source(w, &p.volumes[0], &nodes, &HashMap::new(), &BTreeMap::new())
+        };
+        let typst_src = render_typst(&proj);
+        assert!(
+            typst_src.contains("#enum(start: 3,"),
+            "Typst markup must emit #enum(start: 3, ...): {typst_src}"
+        );
+        let md_out = export_markdown(
+            &proj,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+        )
+        .expect("export md");
+        let md_str = String::from_utf8(md_out.bytes).unwrap();
+        assert!(md_str.contains("3. Step three"), "{md_str}");
+        assert!(md_str.contains("4. Step four"), "{md_str}");
+
+        // Also test LowerAlpha list_style through Typst, EPUB, and DOCX exports.
+        if let Some(work) = proj.work_mut() {
+            work.tree[0].blocks.push(Block::ordered_list(
+                vec![
+                    vec![Inline::Text("Option alpha".into())],
+                    vec![Inline::Text("Option beta".into())],
+                ],
+                Some(1),
+                Some(OrderedListStyle::LowerAlpha),
+            ));
+        }
+        let typst_alpha = render_typst(&proj);
+        assert!(
+            typst_alpha.contains("#enum(numbering: \"a.\","),
+            "Typst markup must emit #enum(numbering: \"a.\", ...): {typst_alpha}"
+        );
+        let epub_out = export_epub(
+            &proj,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+        )
+        .expect("export epub");
+        let mut epub_zip = zip::ZipArchive::new(std::io::Cursor::new(&epub_out.bytes)).unwrap();
+        let mut epub_xhtml = String::new();
+        for idx in 0..epub_zip.len() {
+            let mut f = epub_zip.by_index(idx).unwrap();
+            let name = f.name().unwrap().into_owned();
+            if name.ends_with(".xhtml") && !name.contains("nav") {
+                std::io::Read::read_to_string(&mut f, &mut epub_xhtml).unwrap();
+            }
+        }
+        assert!(epub_xhtml.contains("<ol start=\"3\">"), "{epub_xhtml}");
+        assert!(epub_xhtml.contains("<ol type=\"a\">"), "{epub_xhtml}");
+
+        let docx_out = export_docx(
+            &proj,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export docx");
+        let mut docx_zip = zip::ZipArchive::new(std::io::Cursor::new(&docx_out.bytes)).unwrap();
+        let mut num_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut docx_zip.by_name("word/numbering.xml").unwrap(),
+            &mut num_xml,
+        )
+        .unwrap();
+        assert!(
+            num_xml.contains("<w:startOverride w:val=\"3\"/>"),
+            "{num_xml}"
+        );
+        assert!(
+            num_xml.contains("<w:numFmt w:val=\"lowerLetter\"/>"),
+            "{num_xml}"
+        );
+
+        // R4-15: inline and multi-line HTML comments are stripped while preserving quire:kind,
+        // fenced code, inline code spans, and backslash escapes.
+        let comments_md = concat!(
+            "# Appendix\n",
+            "<!-- quire:kind=back_matter -->\n\n",
+            "She opened <!-- INLINE_HIDDEN --> the door. The room was empty.\n\n",
+            "<!--\nMULTILINE_HIDDEN_1\nMULTILINE_HIDDEN_2\n-->\n\n",
+            "<!-- LEFT_HIDDEN --> Kept middle. <!-- RIGHT_HIDDEN -->\n\n",
+            "Literal code `<!-- IN_CODE -->` and escaped \\<!-- ESCAPED_OK -->.\n\n",
+            "```\n<!-- IN_FENCE -->\n```\n",
+        );
+        let cw = import_md(Some("c.md"), comments_md).expect("import comments");
+        assert_eq!(cw.tree[0].kind, NodeKind::BackMatter);
+        let joined: String = cw.tree[0]
+            .blocks
+            .iter()
+            .map(Block::plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!joined.contains("INLINE_HIDDEN"), "{joined}");
+        assert!(!joined.contains("MULTILINE_HIDDEN"), "{joined}");
+        assert!(!joined.contains("LEFT_HIDDEN"), "{joined}");
+        assert!(!joined.contains("RIGHT_HIDDEN"), "{joined}");
+        assert!(
+            joined.contains("She opened the door. The room was empty."),
+            "{joined}"
+        );
+        assert!(joined.contains("Kept middle."), "{joined}");
+        assert!(joined.contains("<!-- IN_CODE -->"), "{joined}");
+        assert!(joined.contains("<!-- ESCAPED_OK -->"), "{joined}");
+        assert!(joined.contains("<!-- IN_FENCE -->"), "{joined}");
     }
 }

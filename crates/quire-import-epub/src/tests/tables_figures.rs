@@ -139,12 +139,12 @@ fn epub_importer_parses_tables_lists_footnotes_wrappers_and_continuations() {
     assert!(
         ch1.blocks
             .iter()
-            .any(|b| matches!(b, Block::List { ordered: true, items } if items.len() == 2))
+            .any(|b| matches!(b, Block::List { ordered: true, items, .. } if items.len() == 2))
     );
     assert!(
         ch1.blocks
             .iter()
-            .any(|b| matches!(b, Block::List { ordered: false, items } if items.len() == 1))
+            .any(|b| matches!(b, Block::List { ordered: false, items, .. } if items.len() == 1))
     );
     assert!(ch1.blocks.iter().any(|b| matches!(b, Block::SceneBreak)));
     assert!(ch1.blocks.iter().any(
@@ -235,7 +235,7 @@ fn nested_block_containers_keep_their_paragraphs() {
     let blocks = import_chapter_blocks("<ul><li><p>one <div>two</div></p></li><li>three</li></ul>");
     assert_eq!(blocks.len(), 1);
     assert!(
-        matches!(&blocks[0], Block::List { ordered: false, items } if items.len() == 2),
+        matches!(&blocks[0], Block::List { ordered: false, items, .. } if items.len() == 2),
         "expected one list with two items, got {blocks:?}"
     );
 }
@@ -298,7 +298,7 @@ fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_list
 
     // 5. `<ul>` stays one intact 3-item list with `<hr/>` inside `<li>` preserved as a break,
     //    and nested image emitted right after the list rather than hoisted before "One".
-    let Block::List { ordered, items } = &blocks[8] else {
+    let Block::List { ordered, items, .. } = &blocks[8] else {
         panic!("expected List at index 8, got {:?}", blocks[8]);
     };
     assert!(!ordered);
@@ -844,4 +844,53 @@ fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
     // L-5: Styled trailing whitespace before a block boundary inside a cell adds no doubled space.
     let styled_cell = import_chapter_blocks("<table><tr><td><em>x </em><p>y</p></td></tr></table>");
     assert_eq!(table_cells(&styled_cell[0]), vec![vec!["x y"]]);
+}
+
+#[test]
+fn wave5_r4_epub_ordered_list_preserves_start_type_css_style_and_li_value() {
+    use quire_core::model::OrderedListStyle;
+
+    let blocks = import_chapter_blocks(concat!(
+        r#"<ol start="3"><li>Step three</li><li>Step four</li></ol>"#,
+        r#"<ol type="a"><li>Option alpha</li><li>Option beta</li></ol>"#,
+        r#"<ol style="list-style-type: upper-roman"><li>First Roman</li></ol>"#,
+        r#"<ol><li value="7">Seventh</li><li>Eighth</li></ol>"#,
+    ));
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert!(matches!(
+        blocks[0],
+        Block::List {
+            ordered: true,
+            start: Some(3),
+            list_style: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        blocks[1],
+        Block::List {
+            ordered: true,
+            start: None,
+            list_style: Some(OrderedListStyle::LowerAlpha),
+            ..
+        }
+    ));
+    assert!(matches!(
+        blocks[2],
+        Block::List {
+            ordered: true,
+            start: None,
+            list_style: Some(OrderedListStyle::UpperRoman),
+            ..
+        }
+    ));
+    assert!(matches!(
+        blocks[3],
+        Block::List {
+            ordered: true,
+            start: Some(7),
+            list_style: None,
+            ..
+        }
+    ));
 }

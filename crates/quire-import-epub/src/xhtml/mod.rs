@@ -57,6 +57,7 @@ pub(crate) struct ParsedSection {
     pub(crate) is_continuation: bool,
     pub(crate) is_lightbox_wrapper: bool,
     pub(crate) is_explicit_frontmatter: bool,
+    pub(crate) is_endnotes_section: bool,
     pub(crate) explicit_node_kind: Option<NodeKind>,
     pub(crate) has_quire_chapter_title: bool,
     pub(crate) used_html_title_fallback: bool,

@@ -4,7 +4,7 @@ use quire_core::diagnostics::ImportSplitRule;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::postprocess::classify_node;
-use quire_core::model::{Block, LiteraryNode, NodeId, NodeKind, TextAlign};
+use quire_core::model::{Block, LiteraryNode, NodeId, NodeKind, OrderedListStyle, TextAlign};
 
 use crate::parser::{ParsedItem, ParsedParagraph, extract_footnotes};
 use crate::styles::QuireStyle;
@@ -14,6 +14,7 @@ pub(crate) struct BuiltTree {
     pub(crate) split_rule: ImportSplitRule,
     pub(crate) part_count: usize,
     pub(crate) chapter_count: usize,
+    pub(crate) untitled_chapter_count: usize,
     pub(crate) no_headings: bool,
     pub(crate) inferred_title: Option<String>,
 }
@@ -85,12 +86,29 @@ impl ExplicitAlignRegistry {
     }
 }
 
+const MAX_TRACKED_LIST_COUNTERS: usize = 4_096;
+
+#[derive(Debug, Clone, Copy)]
+struct TrackedListCounter {
+    value: u32,
+    restart_threshold: u8,
+}
+
+struct ActiveDocxList {
+    num_id: String,
+    ilvl: u8,
+    ordered: bool,
+    start: Option<u32>,
+    list_style: Option<OrderedListStyle>,
+    items: Vec<Vec<quire_core::model::Inline>>,
+}
+
 /// Groups consecutive `Block::List` items and consecutive `Block::BlockQuote` paragraphs cleanly
 /// while emitting body blocks into `dst`.
 struct BlockAccumulator {
     blocks: Vec<Block>,
     explicit_align_indices: Vec<usize>,
-    active_list: Option<(String, bool, Vec<Vec<quire_core::model::Inline>>)>,
+    active_list: Option<ActiveDocxList>,
     active_quote: Vec<Block>,
 }
 
@@ -105,10 +123,15 @@ impl BlockAccumulator {
     }
 
     fn flush_list(&mut self) {
-        if let Some((_, ordered, items)) = self.active_list.take()
-            && !items.is_empty()
+        if let Some(list) = self.active_list.take()
+            && !list.items.is_empty()
         {
-            self.blocks.push(Block::List { ordered, items });
+            let blk = if list.ordered {
+                Block::ordered_list(list.items, list.start, list.list_style)
+            } else {
+                Block::list(false, list.items)
+            };
+            self.blocks.push(blk);
         }
     }
 
@@ -119,8 +142,16 @@ impl BlockAccumulator {
         }
     }
 
-    fn push_paragraph(&mut self, p: ParsedParagraph, subheading_level: Option<u8>) {
+    fn push_paragraph(
+        &mut self,
+        p: ParsedParagraph,
+        subheading_level: Option<u8>,
+        list_counters: &mut HashMap<(String, u8), TrackedListCounter>,
+    ) {
         if let Some(level) = subheading_level {
+            if p.inlines.is_empty() {
+                return;
+            }
             self.flush_list();
             self.flush_quote();
             self.blocks.push(Block::Heading {
@@ -130,21 +161,69 @@ impl BlockAccumulator {
             });
             return;
         }
-        if let Some((num_id, _ilvl, ordered)) = p.list_info {
+        if let Some(info) = p.list_info {
             self.flush_quote();
-            let matches_active = self
-                .active_list
-                .as_ref()
-                .is_some_and(|(id, ord, _)| *id == num_id && *ord == ordered);
+            let matches_active = self.active_list.as_ref().is_some_and(|cur| {
+                cur.num_id == info.num_id
+                    && cur.ilvl == info.ilvl
+                    && cur.ordered == info.ordered
+                    && cur.list_style == info.list_style
+            });
             if !matches_active {
                 self.flush_list();
-                self.active_list = Some((num_id, ordered, Vec::new()));
+                let start = if info.ordered {
+                    let key = (info.num_id.clone(), info.ilvl);
+                    let next_val = list_counters
+                        .get(&key)
+                        .map_or(info.initial_start, |prev| prev.value.saturating_add(1));
+                    Some(next_val)
+                } else {
+                    None
+                };
+                self.active_list = Some(ActiveDocxList {
+                    num_id: info.num_id.clone(),
+                    ilvl: info.ilvl,
+                    ordered: info.ordered,
+                    start,
+                    list_style: info.list_style,
+                    items: Vec::new(),
+                });
             }
-            if let Some((_, _, ref mut items)) = self.active_list
+            if let Some(ref mut cur) = self.active_list
                 && !p.inlines.is_empty()
             {
-                items.push(p.inlines);
+                // F4: advancing a parent level restarts deeper levels under the same `numId`
+                // unless those deeper levels opt out via `<w:lvlRestart w:val="0"/>`.
+                let mut probe = (info.num_id.clone(), 0u8);
+                for deeper in (info.ilvl + 1)..=crate::numbering::MAX_ILVL {
+                    probe.1 = deeper;
+                    if list_counters
+                        .get(&probe)
+                        .is_some_and(|c| info.ilvl < c.restart_threshold)
+                    {
+                        list_counters.remove(&probe);
+                    }
+                }
+                if cur.ordered {
+                    let key = (info.num_id, info.ilvl);
+                    if let Some(prev) = list_counters.get_mut(&key) {
+                        prev.value = prev.value.saturating_add(1);
+                        prev.restart_threshold = info.restart_threshold;
+                    } else if list_counters.len() < MAX_TRACKED_LIST_COUNTERS {
+                        list_counters.insert(
+                            key,
+                            TrackedListCounter {
+                                value: cur.start.unwrap_or(info.initial_start),
+                                restart_threshold: info.restart_threshold,
+                            },
+                        );
+                    }
+                }
+                cur.items.push(p.inlines);
             }
+            return;
+        }
+        if p.inlines.is_empty() {
             return;
         }
         self.flush_list();
@@ -205,6 +284,7 @@ fn build_quire_style_tree(
     let mut stack: Vec<OpenContainer> = Vec::new();
     let mut active_leaf: Option<ActiveLeaf> = None;
     let mut preamble_acc = BlockAccumulator::new();
+    let mut list_counters: HashMap<(String, u8), TrackedListCounter> = HashMap::new();
     let mut part_count = 0usize;
     let mut chapter_count = 0usize;
 
@@ -346,9 +426,9 @@ fn build_quire_style_tree(
                     }
                     Some(QuireStyle::Subheading(lvl)) => {
                         if let Some(ref mut leaf) = active_leaf {
-                            leaf.acc.push_paragraph(p, Some(lvl));
+                            leaf.acc.push_paragraph(p, Some(lvl), &mut list_counters);
                         } else {
-                            preamble_acc.push_paragraph(p, Some(lvl));
+                            preamble_acc.push_paragraph(p, Some(lvl), &mut list_counters);
                         }
                     }
                     None
@@ -361,6 +441,7 @@ fn build_quire_style_tree(
                         // Author-added standard Heading1/Heading2 inside an edited Quire DOCX.
                         if let Some(hlvl) = p.heading_level
                             && hlvl <= 2
+                            && !p.plain.is_empty()
                             && active_leaf.is_some()
                         {
                             let d = p
@@ -396,9 +477,9 @@ fn build_quire_style_tree(
                             (lvl.saturating_sub(base) + 1).clamp(2, 6)
                         });
                         if let Some(ref mut leaf) = active_leaf {
-                            leaf.acc.push_paragraph(p, sub);
+                            leaf.acc.push_paragraph(p, sub, &mut list_counters);
                         } else {
-                            preamble_acc.push_paragraph(p, sub);
+                            preamble_acc.push_paragraph(p, sub, &mut list_counters);
                         }
                     }
                 }
@@ -438,6 +519,7 @@ fn build_quire_style_tree(
         split_rule: ImportSplitRule::DocxQuireStyles,
         part_count,
         chapter_count,
+        untitled_chapter_count: 0,
         no_headings: false,
         inferred_title: None,
     }
@@ -525,6 +607,12 @@ fn build_standard_heading_tree(
 
     let effective_title = inferred_title.as_deref().unwrap_or(fallback_title);
 
+    // F2: retain empty H1/H2 headings as numbered chapter boundaries ONLY when that heading level
+    // has >= 2 substantive empty sections and no titled Chapter headings (e.g. Pandoc `\chapter{}`
+    // Emma/Dracula with optional BackMatter like Colophon). Prune stray empty headings otherwise so
+    // normal titled books and H2-chaptered books never gain phantom chapters or collapse.
+    prune_stray_empty_headings(&mut items);
+
     // Analyze heading distribution with strict prose guard (`h1_with_h2_and_prose == 0`).
     let mut h1_count = 0usize;
     let mut h2_count = 0usize;
@@ -542,7 +630,7 @@ fn build_standard_heading_tree(
 
     for item in &items {
         match item {
-            ParsedItem::Paragraph(p) if p.heading_level == Some(1) && !p.plain.is_empty() => {
+            ParsedItem::Paragraph(p) if p.heading_level == Some(1) => {
                 if cur_h1_active {
                     if cur_h1_saw_h2 {
                         h1_with_h2 += 1;
@@ -565,7 +653,7 @@ fn build_standard_heading_tree(
                 cur_h2_active = false;
                 cur_h2_has_body = false;
             }
-            ParsedItem::Paragraph(p) if p.heading_level == Some(2) && !p.plain.is_empty() => {
+            ParsedItem::Paragraph(p) if p.heading_level == Some(2) => {
                 if cur_h2_active && cur_h2_has_body {
                     h2_with_body += 1;
                 }
@@ -607,13 +695,14 @@ fn build_standard_heading_tree(
 
     // Case A: Two-tier H1 Parts + H2 Chapters (strict prose guard: `h1_with_h2_and_prose == 0`).
     if h1_count >= 2 && h2_count >= 2 && h1_with_h2 >= 2 && h1_with_h2_and_prose == 0 {
-        let (tree, part_count, chapter_count) =
+        let (tree, part_count, chapter_count, untitled_chapter_count) =
             split_parts_and_chapters(items, effective_title, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxPartsAndChapters,
             part_count,
             chapter_count,
+            untitled_chapter_count,
             no_headings: false,
             inferred_title,
         };
@@ -668,12 +757,14 @@ fn build_standard_heading_tree(
             }
         }
         let title_now = inferred_title.as_deref().unwrap_or(fallback_title);
-        let (tree, chapter_count) = split_flat_level(items, 2, title_now, reg);
+        let (tree, chapter_count, untitled_chapter_count) =
+            split_flat_level(items, 2, title_now, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxH2Chapters,
             part_count: 0,
             chapter_count,
+            untitled_chapter_count,
             no_headings: false,
             inferred_title,
         };
@@ -681,25 +772,46 @@ fn build_standard_heading_tree(
 
     // Case B1: Split on H1 when >= 1 substantive H1 section exists.
     if h1_with_body >= 1 || (h1_count >= 1 && h2_with_body < 2) {
-        let (tree, chapter_count) = split_flat_level(items, 1, effective_title, reg);
+        let (tree, chapter_count, untitled_chapter_count) =
+            split_flat_level(items, 1, effective_title, reg);
+        if !tree.is_empty() {
+            return BuiltTree {
+                tree,
+                split_rule: ImportSplitRule::DocxH1Chapters,
+                part_count: 0,
+                chapter_count,
+                untitled_chapter_count,
+                no_headings: false,
+                inferred_title,
+            };
+        }
         return BuiltTree {
-            tree,
-            split_rule: ImportSplitRule::DocxH1Chapters,
+            tree: vec![LiteraryNode {
+                id: NodeId(0),
+                kind: NodeKind::Chapter,
+                title: effective_title.to_string(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            }],
+            split_rule: ImportSplitRule::SingleChapter,
             part_count: 0,
-            chapter_count,
-            no_headings: false,
+            chapter_count: 1,
+            untitled_chapter_count: 0,
+            no_headings: true,
             inferred_title,
         };
     }
 
     // Case B2: Split on H2 when >= 2 substantive H2 sections exist.
     if h2_with_body >= 2 {
-        let (tree, chapter_count) = split_flat_level(items, 2, effective_title, reg);
+        let (tree, chapter_count, untitled_chapter_count) =
+            split_flat_level(items, 2, effective_title, reg);
         return BuiltTree {
             tree,
             split_rule: ImportSplitRule::DocxH2Chapters,
             part_count: 0,
             chapter_count,
+            untitled_chapter_count,
             no_headings: false,
             inferred_title,
         };
@@ -707,11 +819,12 @@ fn build_standard_heading_tree(
 
     // Case C: No split headings -> single chapter + actionable `ImportNoHeadingsSingleChapter`.
     let mut acc = BlockAccumulator::new();
+    let mut list_counters: HashMap<(String, u8), TrackedListCounter> = HashMap::new();
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
                 let sub = p.heading_level.map(|lvl| lvl.clamp(2, 6));
-                acc.push_paragraph(p, sub);
+                acc.push_paragraph(p, sub, &mut list_counters);
             }
             ParsedItem::Table(b) | ParsedItem::Image(b) => acc.push_non_paragraph(b),
             ParsedItem::SceneBreak => acc.push_non_paragraph(Block::SceneBreak),
@@ -730,8 +843,59 @@ fn build_standard_heading_tree(
         split_rule: ImportSplitRule::SingleChapter,
         part_count: 0,
         chapter_count: 1,
+        untitled_chapter_count: 0,
         no_headings: true,
         inferred_title,
+    }
+}
+
+fn prune_stray_empty_headings(items: &mut Vec<ParsedItem>) {
+    for level in [1u8, 2u8] {
+        let mut titled_chapters = 0usize;
+        let mut empty_with_body = 0usize;
+        let mut in_empty_section = false;
+        let mut empty_section_has_body = false;
+
+        for item in items.iter() {
+            match item {
+                ParsedItem::Paragraph(p) if p.heading_level.is_some_and(|l| l <= level) => {
+                    if in_empty_section && empty_section_has_body {
+                        empty_with_body += 1;
+                    }
+                    in_empty_section = false;
+                    empty_section_has_body = false;
+                    if p.heading_level == Some(level) {
+                        if p.plain.is_empty() && p.inlines.is_empty() {
+                            in_empty_section = true;
+                        } else if classify_node("", &p.plain, false) == NodeKind::Chapter {
+                            titled_chapters += 1;
+                        }
+                    }
+                }
+                ParsedItem::Paragraph(p) if p.heading_level.is_some() => {}
+                _ => {
+                    if in_empty_section {
+                        empty_section_has_body = true;
+                    }
+                }
+            }
+        }
+        if in_empty_section && empty_section_has_body {
+            empty_with_body += 1;
+        }
+
+        let keep_empty = empty_with_body >= 2 && titled_chapters == 0;
+        if !keep_empty {
+            items.retain(|item| {
+                !matches!(
+                    item,
+                    ParsedItem::Paragraph(p)
+                        if p.heading_level == Some(level)
+                            && p.plain.is_empty()
+                            && p.inlines.is_empty()
+                )
+            });
+        }
     }
 }
 
@@ -739,25 +903,43 @@ fn split_parts_and_chapters(
     items: Vec<ParsedItem>,
     fallback_title: &str,
     reg: &mut ExplicitAlignRegistry,
-) -> (Vec<LiteraryNode>, usize, usize) {
+) -> (Vec<LiteraryNode>, usize, usize, usize) {
     let mut root: Vec<LiteraryNode> = Vec::new();
     let mut cur_part: Option<LiteraryNode> = None;
     let mut cur_chapter: Option<(NodeKind, String, BlockAccumulator)> = None;
     let mut preamble_acc = BlockAccumulator::new();
     let mut part_direct_acc = BlockAccumulator::new();
+    let mut list_counters: HashMap<(String, u8), TrackedListCounter> = HashMap::new();
     let mut part_count = 0usize;
     let mut chapter_count = 0usize;
+    let mut untitled_chapter_count = 0usize;
+    let mut untitled_part_count = 0usize;
 
     let flush_chapter = |cur_chapter: &mut Option<(NodeKind, String, BlockAccumulator)>,
                          cur_part: &mut Option<LiteraryNode>,
                          root: &mut Vec<LiteraryNode>,
+                         chapter_count: &mut usize,
+                         untitled_chapter_count: &mut usize,
                          reg: &mut ExplicitAlignRegistry| {
         if let Some((kind, title, acc)) = cur_chapter.take() {
             let (temp_id, blocks) = acc.finish(reg);
+            if title.is_empty() && blocks.is_empty() {
+                return;
+            }
+            let (final_kind, final_title) = if title.is_empty() {
+                *untitled_chapter_count = untitled_chapter_count.saturating_add(1);
+                (
+                    NodeKind::Chapter,
+                    format!("Chapter {}", *untitled_chapter_count),
+                )
+            } else {
+                (kind, title)
+            };
+            *chapter_count = chapter_count.saturating_add(1);
             let node = LiteraryNode {
                 id: temp_id,
-                kind,
-                title,
+                kind: final_kind,
+                title: final_title,
                 blocks,
                 children: Vec::new(),
             };
@@ -774,18 +956,33 @@ fn split_parts_and_chapters(
                       root: &mut Vec<LiteraryNode>,
                       part_count: &mut usize,
                       chapter_count: &mut usize,
+                      untitled_chapter_count: &mut usize,
+                      untitled_part_count: &mut usize,
                       reg: &mut ExplicitAlignRegistry| {
         if let Some(mut part) = cur_part.take() {
             let (temp_id, direct) =
                 std::mem::replace(part_direct_acc, BlockAccumulator::new()).finish(reg);
             if part.children.is_empty() {
+                if part.title.is_empty() && direct.is_empty() {
+                    return;
+                }
+                if part.title.is_empty() {
+                    *untitled_chapter_count = untitled_chapter_count.saturating_add(1);
+                    part.title = format!("Chapter {}", *untitled_chapter_count);
+                    part.kind = NodeKind::Chapter;
+                } else {
+                    part.kind = classify_node("", &part.title, false);
+                }
                 // H1 with no H2 children (e.g. trailing Epilogue/Appendix) stays a root leaf.
                 part.id = temp_id;
-                part.kind = classify_node("", &part.title, false);
                 part.blocks = direct;
                 *chapter_count = chapter_count.saturating_add(1);
                 root.push(part);
             } else {
+                if part.title.is_empty() {
+                    *untitled_part_count = untitled_part_count.saturating_add(1);
+                    part.title = format!("Part {}", *untitled_part_count);
+                }
                 if !direct.is_empty() {
                     part.id = temp_id;
                     part.blocks = direct;
@@ -798,14 +995,23 @@ fn split_parts_and_chapters(
 
     for item in items {
         match item {
-            ParsedItem::Paragraph(p) if p.heading_level == Some(1) && !p.plain.is_empty() => {
-                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
+            ParsedItem::Paragraph(p) if p.heading_level == Some(1) => {
+                flush_chapter(
+                    &mut cur_chapter,
+                    &mut cur_part,
+                    &mut root,
+                    &mut chapter_count,
+                    &mut untitled_chapter_count,
+                    reg,
+                );
                 flush_part(
                     &mut cur_part,
                     &mut part_direct_acc,
                     &mut root,
                     &mut part_count,
                     &mut chapter_count,
+                    &mut untitled_chapter_count,
+                    &mut untitled_part_count,
                     reg,
                 );
                 flush_preamble(
@@ -830,8 +1036,15 @@ fn split_parts_and_chapters(
                     });
                 }
             }
-            ParsedItem::Paragraph(p) if p.heading_level == Some(2) && !p.plain.is_empty() => {
-                flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
+            ParsedItem::Paragraph(p) if p.heading_level == Some(2) => {
+                flush_chapter(
+                    &mut cur_chapter,
+                    &mut cur_part,
+                    &mut root,
+                    &mut chapter_count,
+                    &mut untitled_chapter_count,
+                    reg,
+                );
                 flush_preamble(
                     &mut preamble_acc,
                     fallback_title,
@@ -840,7 +1053,6 @@ fn split_parts_and_chapters(
                     reg,
                 );
                 let heading_notes = extract_footnotes(&p.inlines);
-                chapter_count = chapter_count.saturating_add(1);
                 let mut acc = BlockAccumulator::new();
                 if !heading_notes.is_empty() {
                     acc.push_non_paragraph(Block::Paragraph {
@@ -856,11 +1068,11 @@ fn split_parts_and_chapters(
                     .heading_level
                     .map(|lvl| (lvl.saturating_sub(2) + 1).clamp(2, 6));
                 if let Some((_, _, ref mut acc)) = cur_chapter {
-                    acc.push_paragraph(p, sub);
+                    acc.push_paragraph(p, sub, &mut list_counters);
                 } else if cur_part.is_some() {
-                    part_direct_acc.push_paragraph(p, sub);
+                    part_direct_acc.push_paragraph(p, sub, &mut list_counters);
                 } else {
-                    preamble_acc.push_paragraph(p, sub);
+                    preamble_acc.push_paragraph(p, sub, &mut list_counters);
                 }
             }
             ParsedItem::Table(b) | ParsedItem::Image(b) => {
@@ -884,13 +1096,22 @@ fn split_parts_and_chapters(
         }
     }
 
-    flush_chapter(&mut cur_chapter, &mut cur_part, &mut root, reg);
+    flush_chapter(
+        &mut cur_chapter,
+        &mut cur_part,
+        &mut root,
+        &mut chapter_count,
+        &mut untitled_chapter_count,
+        reg,
+    );
     flush_part(
         &mut cur_part,
         &mut part_direct_acc,
         &mut root,
         &mut part_count,
         &mut chapter_count,
+        &mut untitled_chapter_count,
+        &mut untitled_part_count,
         reg,
     );
     flush_preamble(
@@ -901,7 +1122,7 @@ fn split_parts_and_chapters(
         reg,
     );
 
-    (root, part_count, chapter_count)
+    (root, part_count, chapter_count, untitled_chapter_count)
 }
 
 fn split_flat_level(
@@ -909,21 +1130,38 @@ fn split_flat_level(
     chapter_level: u8,
     fallback_title: &str,
     reg: &mut ExplicitAlignRegistry,
-) -> (Vec<LiteraryNode>, usize) {
+) -> (Vec<LiteraryNode>, usize, usize) {
     let mut nodes: Vec<LiteraryNode> = Vec::new();
     let mut cur: Option<(NodeKind, String, BlockAccumulator)> = None;
     let mut preamble_acc = BlockAccumulator::new();
+    let mut list_counters: HashMap<(String, u8), TrackedListCounter> = HashMap::new();
     let mut chapter_count = 0usize;
+    let mut untitled_chapter_count = 0usize;
 
     let flush_cur = |cur: &mut Option<(NodeKind, String, BlockAccumulator)>,
                      nodes: &mut Vec<LiteraryNode>,
+                     chapter_count: &mut usize,
+                     untitled_chapter_count: &mut usize,
                      reg: &mut ExplicitAlignRegistry| {
         if let Some((kind, title, acc)) = cur.take() {
             let (temp_id, blocks) = acc.finish(reg);
+            if title.is_empty() && blocks.is_empty() {
+                return;
+            }
+            let (final_kind, final_title) = if title.is_empty() {
+                *untitled_chapter_count = untitled_chapter_count.saturating_add(1);
+                (
+                    NodeKind::Chapter,
+                    format!("Chapter {}", *untitled_chapter_count),
+                )
+            } else {
+                (kind, title)
+            };
+            *chapter_count = chapter_count.saturating_add(1);
             nodes.push(LiteraryNode {
                 id: temp_id,
-                kind,
-                title,
+                kind: final_kind,
+                title: final_title,
                 blocks,
                 children: Vec::new(),
             });
@@ -932,10 +1170,14 @@ fn split_flat_level(
 
     for item in items {
         match item {
-            ParsedItem::Paragraph(p)
-                if p.heading_level == Some(chapter_level) && !p.plain.is_empty() =>
-            {
-                flush_cur(&mut cur, &mut nodes, reg);
+            ParsedItem::Paragraph(p) if p.heading_level == Some(chapter_level) => {
+                flush_cur(
+                    &mut cur,
+                    &mut nodes,
+                    &mut chapter_count,
+                    &mut untitled_chapter_count,
+                    reg,
+                );
                 flush_preamble(
                     &mut preamble_acc,
                     fallback_title,
@@ -945,7 +1187,6 @@ fn split_flat_level(
                 );
                 let is_first = nodes.is_empty();
                 let heading_notes = extract_footnotes(&p.inlines);
-                chapter_count = chapter_count.saturating_add(1);
                 let mut acc = BlockAccumulator::new();
                 if !heading_notes.is_empty() {
                     acc.push_non_paragraph(Block::Paragraph {
@@ -960,9 +1201,9 @@ fn split_flat_level(
                     .heading_level
                     .map(|lvl| (lvl.saturating_sub(chapter_level) + 1).clamp(2, 6));
                 if let Some((_, _, ref mut acc)) = cur {
-                    acc.push_paragraph(p, sub);
+                    acc.push_paragraph(p, sub, &mut list_counters);
                 } else {
-                    preamble_acc.push_paragraph(p, sub);
+                    preamble_acc.push_paragraph(p, sub, &mut list_counters);
                 }
             }
             ParsedItem::Table(b) | ParsedItem::Image(b) => {
@@ -982,7 +1223,13 @@ fn split_flat_level(
         }
     }
 
-    flush_cur(&mut cur, &mut nodes, reg);
+    flush_cur(
+        &mut cur,
+        &mut nodes,
+        &mut chapter_count,
+        &mut untitled_chapter_count,
+        reg,
+    );
     flush_preamble(
         &mut preamble_acc,
         fallback_title,
@@ -991,7 +1238,7 @@ fn split_flat_level(
         reg,
     );
 
-    (nodes, chapter_count)
+    (nodes, chapter_count, untitled_chapter_count)
 }
 
 fn suppress_dominant_start_edge_alignment(

@@ -1296,10 +1296,10 @@ fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup()
                     parse_inlines_markup("<i>Epigraph</i>").unwrap(),
                     Some(TextAlign::Right),
                 )]),
-                Block::List {
-                    ordered: false,
-                    items: vec![parse_inlines_markup("Item <b>one</b>").unwrap()],
-                },
+                Block::list(
+                    false,
+                    vec![parse_inlines_markup("Item <b>one</b>").unwrap()],
+                ),
                 Block::Table {
                     headers: vec![parse_inlines_markup("<i>Head</i>").unwrap()],
                     rows: vec![vec![parse_inlines_markup("<b>Cell</b>").unwrap()]],

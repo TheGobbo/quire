@@ -215,7 +215,7 @@ fn record_blocks(blocks: &[Block], cov: &mut KindCoverage) {
                 cov.blocks.insert("blockquote");
                 record_blocks(children, cov);
             }
-            Block::List { ordered, items } => {
+            Block::List { ordered, items, .. } => {
                 cov.blocks.insert(if *ordered {
                     "ordered_list"
                 } else {

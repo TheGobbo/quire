@@ -1778,3 +1778,70 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
+    use super::encode_base64;
+    let (tmp, host) = temp_mcp_host("inline-svg-store");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+    };
+
+    let md = b"# Chapter One\n\nA short chapter for SVG preview testing.\n";
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(md),
+            "filename": "book.md"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import md");
+
+    // R4-06: inline SVG preview over HTTP returns inline markup and MUST NOT write files into FileStore.
+    let inline_res = srv
+        .dispatch_tool(
+            "preview_chapter",
+            &json!({
+                "node_id": 1,
+                "format": "svg",
+                "inline_svg": true
+            }),
+            Some(&http_ctx),
+        )
+        .expect("inline svg preview");
+    assert!(inline_res["svgs"].is_array());
+    assert!(inline_res["page_download_urls"].is_null());
+    assert_eq!(
+        files.revoke_session("quire-test"),
+        0,
+        "R4-06: inline_svg=true preview must not write temp files into FileStore"
+    );
+
+    // Non-inline SVG preview over HTTP still writes downloadable SVG files into FileStore.
+    let url_res = srv
+        .dispatch_tool(
+            "preview_chapter",
+            &json!({
+                "node_id": 1,
+                "format": "svg",
+                "inline_svg": false
+            }),
+            Some(&http_ctx),
+        )
+        .expect("downloadable svg preview");
+    let urls = url_res["page_download_urls"]
+        .as_array()
+        .expect("download URLs array");
+    assert!(!urls.is_empty());
+    assert_eq!(files.revoke_session("quire-test"), urls.len());
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

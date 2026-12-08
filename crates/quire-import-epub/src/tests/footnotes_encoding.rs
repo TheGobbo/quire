@@ -1866,3 +1866,227 @@ fn r3c_01_and_r3c_02_multi_split_all_consumed_endnotes_discard_and_blockquote_st
         "R3C-02: both paragraphs must stay inside the intact BlockQuote"
     );
 }
+
+#[test]
+fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
+    use crate::HtmlImporter;
+    use quire_core::importer::zip_io::decode_html_text_bytes;
+
+    let single_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+
+    // R4-14: minified footnotes using td, th, section, hr, aside, header emit LineBreak instead
+    // of fusing words across block boundaries.
+    let xhtml = concat!(
+        r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
+        r##"<p>a<a epub:type="noteref" href="#f_td">1</a> b<a epub:type="noteref" href="#f_th">2</a> c<a epub:type="noteref" href="#f_sec">3</a> d<a epub:type="noteref" href="#f_hr">4</a> e<a epub:type="noteref" href="#f_aside">5</a> f<a epub:type="noteref" href="#f_hdr">6</a></p>"##,
+        r##"<aside epub:type="footnote" id="f_td"><table><tr><td>Waa</td><td>Wbb</td></tr></table></aside>"##,
+        r##"<aside epub:type="footnote" id="f_th"><table><tr><th>Waa</th><th>Wbb</th></tr></table></aside>"##,
+        r##"<aside epub:type="footnote" id="f_sec"><section>Waa</section><section>Wbb</section></aside>"##,
+        r##"<aside epub:type="footnote" id="f_hr">Waa<hr/>Wbb</aside>"##,
+        r##"<aside epub:type="footnote" id="f_aside"><aside>Waa</aside><aside>Wbb</aside></aside>"##,
+        r##"<aside epub:type="footnote" id="f_hdr"><header>Waa</header><footer>Wbb</footer></aside>"##,
+        r##"</body></html>"##,
+    );
+    let epub_r14 = build_epub(&[
+        ("OEBPS/content.opf", single_opf.as_slice()),
+        ("OEBPS/ch.xhtml", xhtml.as_bytes()),
+    ]);
+    let work_r14 = EpubImporter.import(&epub_r14).expect("import r4-14 epub");
+    let Block::Paragraph { ref content, .. } = work_r14.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    let notes: Vec<&Vec<Inline>> = content
+        .iter()
+        .filter_map(|inl| match inl {
+            Inline::Footnote(inner) => Some(inner),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 6);
+    for (idx, note) in notes.iter().enumerate() {
+        assert_eq!(
+            *note,
+            &vec![
+                Inline::Text("Waa".into()),
+                Inline::LineBreak,
+                Inline::Text("Wbb".into()),
+            ],
+            "R4-14 note {idx} fused words instead of separating blocks"
+        );
+    }
+
+    // R4-16: Pandoc EPUB `<a role="doc-backlink">1</a>. Text` strips the leftover `". "` while
+    // preserving ellipsis `...` and leading numbers like `1847 was the year`.
+    let pandoc_epub_xhtml = concat!(
+        r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
+        r##"<p>Surgeon<a href="#fn1" epub:type="noteref" role="doc-noteref">1</a> in year<a href="#fn2" epub:type="noteref" role="doc-noteref">2</a> and pause<a href="#fn3" epub:type="noteref" role="doc-noteref">3</a>.</p>"##,
+        r##"<section epub:type="footnotes"><ol>"##,
+        r##"<li id="fn1" epub:type="footnote"><p><a href="#fnref1" role="doc-backlink">1</a>. Member of the Royal College.</p></li>"##,
+        r##"<li id="fn2" epub:type="footnote"><p><a href="#fnref2" role="doc-backlink">2</a>. 1847 was the year.</p></li>"##,
+        r##"<li id="fn3" epub:type="footnote"><p><a href="#fnref3" role="doc-backlink">3</a>... trailing ellipsis.</p></li>"##,
+        r##"</ol></section></body></html>"##,
+    );
+    let epub_r16 = build_epub(&[
+        ("OEBPS/content.opf", single_opf.as_slice()),
+        ("OEBPS/ch.xhtml", pandoc_epub_xhtml.as_bytes()),
+    ]);
+    let work_r16 = EpubImporter.import(&epub_r16).expect("import r4-16 epub");
+    let Block::Paragraph { ref content, .. } = work_r16.tree[0].blocks[0] else {
+        panic!("expected paragraph");
+    };
+    let note_texts: Vec<String> = content
+        .iter()
+        .filter_map(|inl| match inl {
+            Inline::Footnote(inner) => {
+                let mut s = String::new();
+                for c in inner {
+                    c.plain_text(&mut s);
+                }
+                Some(s)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        note_texts,
+        vec![
+            "Member of the Royal College.",
+            "1847 was the year.",
+            "... trailing ellipsis.",
+        ]
+    );
+
+    // R4-17: Pandoc standalone HTML5 `<aside role="doc-endnotes"><hr/><ol><li id="fn1">...`
+    // attaches footnotes to `<a class="footnote-ref">` and discards the empty endnotes shell.
+    let pandoc_html5 = concat!(
+        r##"<!DOCTYPE html><html lang="en"><head><title>Doc</title></head><body>"##,
+        r##"<h1>Chapter One</h1><p>He trained<a href="#fn1" class="footnote-ref" id="fnref1" role="doc-noteref"><sup>1</sup></a> well.</p>"##,
+        r##"<h1>Chapter Two</h1><p>Population<a href="#fn2" class="footnote-ref" id="fnref2" role="doc-noteref"><sup>2</sup></a> grew.</p>"##,
+        r##"<aside id="footnotes" class="footnotes footnotes-end-of-document" role="doc-endnotes"><hr/><ol>"##,
+        r##"<li id="fn1"><p>Member of the Royal College.<a href="#fnref1" class="footnote-back" role="doc-backlink">↩︎</a></p></li>"##,
+        r##"<li id="fn2"><p>Approximately 52,000.<a href="#fnref2" class="footnote-back" role="doc-backlink">↩︎</a></p></li>"##,
+        r##"</ol></aside></body></html>"##,
+    );
+    let html_work = HtmlImporter
+        .import(pandoc_html5.as_bytes())
+        .expect("import html5");
+    assert_eq!(html_work.tree.len(), 2, "{:?}", html_work.tree);
+    let mut attached = Vec::new();
+    for node in &html_work.tree {
+        for b in &node.blocks {
+            if let Block::Paragraph { content, .. } = b {
+                for inl in content {
+                    if let Inline::Footnote(inner) = inl {
+                        let mut s = String::new();
+                        for c in inner {
+                            c.plain_text(&mut s);
+                        }
+                        attached.push(s);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        attached,
+        vec!["Member of the Royal College.", "Approximately 52,000."]
+    );
+
+    // R4-18: standalone HTML > 48 MiB due to embedded base64 `data:image/` payloads passes the
+    // HTML text budget, while > 48 MiB of non-data-image HTML text is still rejected.
+    let big_b64 = "A".repeat(49 * 1024 * 1024);
+    let big_data_uri_html = format!(
+        r##"<!DOCTYPE html><html><body><h1>Ch</h1><p>Short.</p><img src="data:image/png;base64,{big_b64}"/></body></html>"##
+    );
+    assert!(
+        decode_html_text_bytes(big_data_uri_html.as_bytes()).is_ok(),
+        "R4-18: HTML > 48 MiB solely due to base64 data:image/ payload must pass text cap"
+    );
+    let big_prose_html = format!(
+        "<!DOCTYPE html><html><body><p>{}</p></body></html>",
+        "x".repeat(49 * 1024 * 1024)
+    );
+    assert!(
+        decode_html_text_bytes(big_prose_html.as_bytes()).is_err(),
+        "R4-18: HTML > 48 MiB of non-image text must still be rejected"
+    );
+
+    // F14: malformed HTML inside `<section class="footnotes">` (unclosed HTML5 `<p>` in standalone
+    // HTML, plus stray `</span>` in EPUB XHTML) must not desync footnote container tracking so
+    // notes inside stay captured and a subsequent `<ol><li id="later">` outside the footnotes
+    // container is NOT misread as a footnote.
+    let unclosed_p_html = r##"<!DOCTYPE html>
+    <html><body>
+      <h1>Ch</h1>
+      <p>Lead text<a href="#fn1" class="footnote-ref"><sup>1</sup></a> and <a href="#later"><sup>2</sup></a>.</p>
+      <section class="footnotes">
+        <p>unclosed heading note
+        <ol>
+          <li id="fn1"><p>Captured note.<a href="#fnref1" class="footnote-back" role="doc-backlink">↩</a></p></li>
+        </ol>
+      </section>
+      <ol><li id="later">Regular list item outside footnotes.</li></ol>
+    </body></html>"##;
+    let html_work = HtmlImporter
+        .import(unclosed_p_html.as_bytes())
+        .expect("import unclosed-p footnotes html");
+
+    let stray_end_xhtml = br##"<?xml version="1.0" encoding="UTF-8"?>
+    <html xmlns="http://www.w3.org/1999/xhtml"><body>
+      <h1>Ch</h1>
+      <p>Lead text<a href="#fn1" class="footnote-ref"><sup>1</sup></a> and <a href="#later"><sup>2</sup></a>.</p>
+      <section class="footnotes">
+        </span>
+        <p>unclosed wrapper
+        <ol>
+          <li id="fn1"><p>Captured note.<a href="#fnref1" class="footnote-back" role="doc-backlink">&#x21A9;</a></p></li>
+        </ol>
+      </section>
+      <ol><li id="later">Regular list item outside footnotes.</li></ol>
+    </body></html>"##;
+    let stray_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>F14</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    let epub_work = EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", stray_opf),
+            ("OEBPS/c1.xhtml", stray_end_xhtml),
+        ]))
+        .expect("import stray-end footnotes epub");
+
+    for (label, work) in [
+        ("html unclosed-p", html_work),
+        ("epub stray-end", epub_work),
+    ] {
+        let mut fn_texts = Vec::new();
+        let mut saw_regular_list = false;
+        for blk in &work.tree[0].blocks {
+            match blk {
+                Block::Paragraph { content, .. } => {
+                    for inl in content {
+                        if let Inline::Footnote(inner) = inl {
+                            let mut s = String::new();
+                            for c in inner {
+                                c.plain_text(&mut s);
+                            }
+                            fn_texts.push(s);
+                        }
+                    }
+                }
+                Block::List { items, .. }
+                    if items.iter().any(|it| {
+                        it.iter().any(|i| {
+                            matches!(i, Inline::Text(t) if t.contains("Regular list item outside footnotes."))
+                        })
+                    }) =>
+                {
+                    saw_regular_list = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(fn_texts, vec!["Captured note."], "F14 ({label})");
+        assert!(
+            saw_regular_list,
+            "F14 ({label}): list item after </section> must remain normal body content"
+        );
+    }
+}

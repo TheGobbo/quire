@@ -312,10 +312,10 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
                 Block::BlockQuote(vec![Block::paragraph(
                     parse_inlines_markup("<i>5. Quote item</i> tail-E").unwrap(),
                 )]),
-                Block::List {
-                    ordered: false,
-                    items: vec![parse_inlines_markup("<i>9. List item</i> tail-F").unwrap()],
-                },
+                Block::list(
+                    false,
+                    vec![parse_inlines_markup("<i>9. List item</i> tail-F").unwrap()],
+                ),
                 Block::Table {
                     headers: vec![vec![Inline::Text("Col".into())]],
                     rows: vec![vec![

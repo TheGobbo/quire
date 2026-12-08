@@ -25,6 +25,10 @@ use crate::model::{
 };
 use crate::sha256::sha256_bytes;
 
+use super::font_validate::{
+    FaceProbeSignature, validate_face_outlines_and_bboxes, validate_sfnt_face_tables,
+    validate_system_sfnt_face_tables,
+};
 use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
 
 /// Face identity tracked per `(family_lower, FontVariant, is_variable)` for tier shadowing and
@@ -288,263 +292,6 @@ pub fn validate_font_container_bytes(bytes: &[u8]) -> Result<(), String> {
 
 const MAX_VALIDATED_FONT_CACHE_ENTRIES: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FaceProbeSignature {
-    glyf: Option<(u32, u32)>,
-    loca: Option<(u32, u32)>,
-    cff: Option<(u32, u32)>,
-    cff2: Option<(u32, u32)>,
-    cmap: Option<(u32, u32)>,
-    hmtx: Option<(u32, u32)>,
-    vmtx: Option<(u32, u32)>,
-    gsub: Option<(u32, u32)>,
-    gpos: Option<(u32, u32)>,
-    gdef: Option<(u32, u32)>,
-    kern: Option<(u32, u32)>,
-    morx: Option<(u32, u32)>,
-    mort: Option<(u32, u32)>,
-}
-
-impl FaceProbeSignature {
-    fn has_outlines(&self) -> bool {
-        self.glyf.is_some() || self.cff.is_some() || self.cff2.is_some()
-    }
-}
-
-/// Fast structural SFNT table check run on every face before Typst subsetting (`R3A-02`, `R3B-08`):
-/// 1. Every table record satisfies `offset + length <= bytes.len()`.
-/// 2. For TrueType (`glyf`/`loca`), `head.indexToLocFormat` (0 short / 1 long) and `maxp.numGlyphs`
-///    are valid, `loca` covers all `numGlyphs + 1` entries, offsets are monotonic, and
-///    `loca[numGlyphs] <= glyf.len()` with non-empty `glyf`.
-/// 3. For CFF / CFF2, table bounds and header size lie within the table.
-/// 4. Returns the face's full outline + cmap + metrics + shaping signature so `.ttc` dedup never
-///    collapses faces with differing shaping, metrics, or cmap tables.
-fn validate_sfnt_face_tables(bytes: &[u8], face_index: u32) -> Result<FaceProbeSignature, String> {
-    let dir_offset = if bytes.starts_with(b"ttcf") {
-        let Some(count_bytes) = bytes.get(8..12) else {
-            return Err("font collection header is truncated".into());
-        };
-        let num_fonts = u32::from_be_bytes([
-            count_bytes[0],
-            count_bytes[1],
-            count_bytes[2],
-            count_bytes[3],
-        ]);
-        if face_index >= num_fonts {
-            return Err(format!(
-                "font collection face index {face_index} out of range ({num_fonts})"
-            ));
-        }
-        let pos = (face_index as usize)
-            .checked_mul(4)
-            .and_then(|o| o.checked_add(12))
-            .ok_or_else(|| "font collection offset overflows".to_string())?;
-        let off_bytes = bytes
-            .get(pos..pos + 4)
-            .ok_or_else(|| "font collection offset table is truncated".to_string())?;
-        u32::from_be_bytes([off_bytes[0], off_bytes[1], off_bytes[2], off_bytes[3]]) as usize
-    } else if face_index == 0 {
-        0
-    } else {
-        return Err(format!(
-            "single-face font cannot address face index {face_index}"
-        ));
-    };
-
-    let header = dir_offset
-        .checked_add(12)
-        .and_then(|end| bytes.get(dir_offset..end))
-        .ok_or_else(|| format!("font face {face_index} SFNT header is truncated"))?;
-    if !matches!(
-        &header[..4],
-        b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1"
-    ) {
-        return Err(format!(
-            "font face {face_index} has unrecognized SFNT signature"
-        ));
-    }
-    let num_tables = u16::from_be_bytes([header[4], header[5]]) as usize;
-    if num_tables == 0 {
-        return Err(format!("font face {face_index} table directory is empty"));
-    }
-    let records_start = dir_offset
-        .checked_add(12)
-        .ok_or_else(|| format!("font face {face_index} table directory offset overflows"))?;
-    let records_end = num_tables
-        .checked_mul(16)
-        .and_then(|n| records_start.checked_add(n))
-        .ok_or_else(|| format!("font face {face_index} table directory overflows"))?;
-    let records = bytes
-        .get(records_start..records_end)
-        .ok_or_else(|| format!("font face {face_index} table directory is truncated"))?;
-
-    let mut glyf: Option<(u32, u32)> = None;
-    let mut loca: Option<(u32, u32)> = None;
-    let mut head: Option<(u32, u32)> = None;
-    let mut maxp: Option<(u32, u32)> = None;
-    let mut cff: Option<(u32, u32)> = None;
-    let mut cff2: Option<(u32, u32)> = None;
-    let mut cmap: Option<(u32, u32)> = None;
-    let mut hmtx: Option<(u32, u32)> = None;
-    let mut vmtx: Option<(u32, u32)> = None;
-    let mut gsub: Option<(u32, u32)> = None;
-    let mut gpos: Option<(u32, u32)> = None;
-    let mut gdef: Option<(u32, u32)> = None;
-    let mut kern: Option<(u32, u32)> = None;
-    let mut morx: Option<(u32, u32)> = None;
-    let mut mort: Option<(u32, u32)> = None;
-
-    for rec in records.as_chunks::<16>().0 {
-        let tag = &rec[0..4];
-        let raw_off = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]);
-        let raw_len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]);
-        let off = raw_off as usize;
-        let len = raw_len as usize;
-        let end = off
-            .checked_add(len)
-            .filter(|&end| end <= bytes.len())
-            .ok_or_else(|| {
-                format!(
-                    "font face {face_index} table '{}' exceeds file bounds",
-                    String::from_utf8_lossy(tag)
-                )
-            })?;
-        let _ = end;
-        match tag {
-            b"glyf" => glyf = Some((raw_off, raw_len)),
-            b"loca" => loca = Some((raw_off, raw_len)),
-            b"head" => head = Some((raw_off, raw_len)),
-            b"maxp" => maxp = Some((raw_off, raw_len)),
-            b"CFF " => cff = Some((raw_off, raw_len)),
-            b"CFF2" => cff2 = Some((raw_off, raw_len)),
-            b"cmap" => cmap = Some((raw_off, raw_len)),
-            b"hmtx" => hmtx = Some((raw_off, raw_len)),
-            b"vmtx" => vmtx = Some((raw_off, raw_len)),
-            b"GSUB" => gsub = Some((raw_off, raw_len)),
-            b"GPOS" => gpos = Some((raw_off, raw_len)),
-            b"GDEF" => gdef = Some((raw_off, raw_len)),
-            b"kern" => kern = Some((raw_off, raw_len)),
-            b"morx" => morx = Some((raw_off, raw_len)),
-            b"mort" => mort = Some((raw_off, raw_len)),
-            _ => {}
-        }
-    }
-
-    if glyf.is_some() || loca.is_some() {
-        let (_, glyf_len_u32) =
-            glyf.ok_or_else(|| format!("font face {face_index} is missing glyf table"))?;
-        let (loca_off_u32, loca_len_u32) =
-            loca.ok_or_else(|| format!("font face {face_index} is missing loca table"))?;
-        let (head_off_u32, head_len_u32) = head
-            .filter(|&(_, len)| len >= 54)
-            .ok_or_else(|| format!("font face {face_index} is missing or truncated head table"))?;
-        let (maxp_off_u32, maxp_len_u32) = maxp
-            .filter(|&(_, len)| len >= 6)
-            .ok_or_else(|| format!("font face {face_index} is missing or truncated maxp table"))?;
-
-        let head_start = head_off_u32 as usize;
-        let head_slice = &bytes[head_start..head_start + head_len_u32 as usize];
-        let index_to_loc_format = i16::from_be_bytes([head_slice[50], head_slice[51]]);
-        let entry_size: usize = match index_to_loc_format {
-            0 => 2,
-            1 => 4,
-            other => {
-                return Err(format!(
-                    "font face {face_index} has invalid head.indexToLocFormat ({other})"
-                ));
-            }
-        };
-
-        let maxp_start = maxp_off_u32 as usize;
-        let maxp_slice = &bytes[maxp_start..maxp_start + maxp_len_u32 as usize];
-        let num_glyphs = u16::from_be_bytes([maxp_slice[4], maxp_slice[5]]) as usize;
-        let entry_count = num_glyphs + 1;
-        let required_loca_len = entry_count * entry_size;
-        let loca_start = loca_off_u32 as usize;
-        let loca_len = loca_len_u32 as usize;
-        if loca_len < required_loca_len {
-            return Err(format!(
-                "font face {face_index} loca table is truncated ({loca_len} < {required_loca_len} bytes for {num_glyphs} glyphs)"
-            ));
-        }
-        let loca_slice = &bytes[loca_start..loca_start + loca_len];
-        let glyf_len = glyf_len_u32 as usize;
-        let mut prev_off = 0usize;
-        for i in 0..entry_count {
-            let cur_off = if index_to_loc_format == 0 {
-                (u16::from_be_bytes([loca_slice[i * 2], loca_slice[i * 2 + 1]]) as usize) * 2
-            } else {
-                u32::from_be_bytes([
-                    loca_slice[i * 4],
-                    loca_slice[i * 4 + 1],
-                    loca_slice[i * 4 + 2],
-                    loca_slice[i * 4 + 3],
-                ]) as usize
-            };
-            if i > 0 && cur_off < prev_off {
-                return Err(format!(
-                    "font face {face_index} loca table is non-monotonic at glyph {i} ({cur_off} < {prev_off})"
-                ));
-            }
-            prev_off = cur_off;
-        }
-        if prev_off > glyf_len {
-            return Err(format!(
-                "font face {face_index} loca end offset {prev_off} exceeds glyf table length {glyf_len}"
-            ));
-        }
-        if glyf_len == 0 {
-            return Err(format!("font face {face_index} has an empty glyf table"));
-        }
-    }
-
-    if let Some((cff_off_u32, cff_len_u32)) = cff {
-        let cff_len = cff_len_u32 as usize;
-        if cff_len < 4 {
-            return Err(format!("font face {face_index} CFF table is truncated"));
-        }
-        let cff_start = cff_off_u32 as usize;
-        let cff_slice = &bytes[cff_start..cff_start + cff_len];
-        let hdr_size = cff_slice[2] as usize;
-        if cff_slice[0] != 1
-            || hdr_size < 4
-            || hdr_size > cff_len
-            || !(1..=4).contains(&cff_slice[3])
-        {
-            return Err(format!("font face {face_index} has invalid CFF header"));
-        }
-    }
-
-    if let Some((cff2_off_u32, cff2_len_u32)) = cff2 {
-        let cff2_len = cff2_len_u32 as usize;
-        if cff2_len < 5 {
-            return Err(format!("font face {face_index} CFF2 table is truncated"));
-        }
-        let cff2_start = cff2_off_u32 as usize;
-        let cff2_slice = &bytes[cff2_start..cff2_start + cff2_len];
-        let hdr_size = cff2_slice[2] as usize;
-        if cff2_slice[0] != 2 || hdr_size < 5 || hdr_size > cff2_len {
-            return Err(format!("font face {face_index} has invalid CFF2 header"));
-        }
-    }
-
-    Ok(FaceProbeSignature {
-        glyf,
-        loca,
-        cff,
-        cff2,
-        cmap,
-        hmtx,
-        vmtx,
-        gsub,
-        gpos,
-        gdef,
-        kern,
-        morx,
-        mort,
-    })
-}
-
 /// Exact SHA-256 digests of the 4 static bundled `LiberationSerif-*.ttf` faces shipped in
 /// `web/public/fonts/` (and embedded into `quire-cli`). Checked in unit tests against
 /// `validate_font_for_typst_uncached` so WASM/Native boot never runs redundant Typst/PDF probes or
@@ -676,6 +423,8 @@ fn validate_single_font_face(
             return Ok(());
         }
 
+        validate_face_outlines_and_bboxes(&ttf_face)?;
+
         let samples = collect_probe_sample_chars(&ttf_face);
         let mut body = String::new();
         if samples.is_empty() {
@@ -776,26 +525,24 @@ fn validate_font_for_typst_uncached(bytes: &[u8], file_digest_hex: &str) -> Resu
     }
 
     let data = Bytes::new(bytes.to_vec());
-    let faces = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>()))
-        .map_err(|_| "font triggered an internal parser panic".to_string())?;
-    if faces.is_empty() {
+    let mut probed_sigs: HashSet<FaceProbeSignature> = HashSet::new();
+    let mut validated_count = 0usize;
+    for face_idx in 0..declared_faces {
+        let face = catch_unwind(AssertUnwindSafe(|| Font::new(data.clone(), face_idx)))
+            .map_err(|_| "font triggered an internal parser panic".to_string())?
+            .ok_or_else(|| format!("font face {face_idx} failed OpenType parse"))?;
+        let sig = face_sigs[face_idx as usize];
+        let run_probe = !sig.has_outlines() || !probed_sigs.contains(&sig);
+        validate_single_font_face(&face, file_digest_hex, run_probe)?;
+        if sig.has_outlines() {
+            probed_sigs.insert(sig);
+        }
+        validated_count += 1;
+    }
+    if validated_count == 0 {
         return Err("no valid TTF/OTF/TTC font faces found in file".into());
     }
-    let mut probed_sigs: HashSet<FaceProbeSignature> = HashSet::new();
-    for face in &faces {
-        let sig = face_sigs.get(face.index() as usize).copied();
-        let run_probe = match sig {
-            Some(s) if s.has_outlines() => !probed_sigs.contains(&s),
-            _ => true,
-        };
-        validate_single_font_face(face, file_digest_hex, run_probe)?;
-        if let Some(s) = sig
-            && s.has_outlines()
-        {
-            probed_sigs.insert(s);
-        }
-    }
-    Ok(faces.len())
+    Ok(validated_count)
 }
 
 /// Validates an untrusted font file (`.ttf`, `.otf`, `.ttc`) end-to-end before accepting it into
@@ -987,13 +734,13 @@ impl FontRegistry {
         if validate_font_container_bytes(&bytes).is_err() {
             return 0;
         }
+        let declared_faces = if bytes.starts_with(b"ttcf") {
+            u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
+        } else {
+            1
+        };
         let name = name.into();
         let data = Bytes::new(bytes);
-        let Ok(faces) = catch_unwind(AssertUnwindSafe(|| {
-            Font::iter(data.clone()).collect::<Vec<_>>()
-        })) else {
-            return 0;
-        };
         let mut added = 0;
         let mut families_lower = Vec::new();
         let mut families_display = Vec::new();
@@ -1001,7 +748,15 @@ impl FontRegistry {
         // Check EVERY face in the file (including collection entries Typst could not parse) so
         // an unparsable or restricted face in a `.ttc` can never be embedded as part of the file.
         let mut embed_policy = font_file_embed_policy(data.as_slice());
-        for font in faces {
+        for face_idx in 0..declared_faces {
+            if validate_system_sfnt_face_tables(data.as_slice(), face_idx).is_err() {
+                continue;
+            }
+            let Ok(Some(font)) =
+                catch_unwind(AssertUnwindSafe(|| Font::new(data.clone(), face_idx)))
+            else {
+                continue;
+            };
             if validate_system_font_face_fast(&font).is_err() {
                 continue;
             }
@@ -1086,25 +841,31 @@ impl FontRegistry {
             crate::sha256::format_sha256_hex(&digest)
         };
         let data = Bytes::new(bytes);
-        let Ok(faces) = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>()))
-        else {
-            return (0, Vec::new());
-        };
         let mut added = 0;
         // Strict cache parity (`R3B-09`): only write `Ok` into the strict `validate_font_for_typst`
         // cache when EVERY declared face in the container was parsed and strictly validated with
-        // zero faces dropped by `Font::iter` or skipped below.
-        let mut all_valid = !faces.is_empty() && faces.len() == declared_faces;
-        let mut validated_indices: HashSet<u32> = HashSet::with_capacity(faces.len());
+        // zero faces dropped by `Font::new` or skipped below.
+        let mut all_valid = declared_faces > 0;
+        let mut validated_indices: HashSet<u32> = HashSet::with_capacity(declared_faces);
         let mut families = Vec::new();
         let mut probed_sigs: HashSet<FaceProbeSignature> = HashSet::new();
-        for font in faces {
-            if !prevalidated {
-                let Ok(sig) = validate_sfnt_face_tables(font.data().as_slice(), font.index())
-                else {
+        for face_idx in 0..declared_faces as u32 {
+            let sig = if !prevalidated {
+                let Ok(sig) = validate_sfnt_face_tables(data.as_slice(), face_idx) else {
                     all_valid = false;
                     continue;
                 };
+                Some(sig)
+            } else {
+                None
+            };
+            let Ok(Some(font)) =
+                catch_unwind(AssertUnwindSafe(|| Font::new(data.clone(), face_idx)))
+            else {
+                all_valid = false;
+                continue;
+            };
+            if let Some(sig) = sig {
                 let run_probe = !sig.has_outlines() || !probed_sigs.contains(&sig);
                 if validate_single_font_face(&font, &digest_hex, run_probe).is_err() {
                     all_valid = false;
@@ -2793,12 +2554,21 @@ pub fn font_family_names(bytes: &[u8]) -> Vec<String> {
     if validate_font_container_bytes(bytes).is_err() {
         return Vec::new();
     }
-    let data = Bytes::new(bytes.to_vec());
-    let Ok(faces) = catch_unwind(AssertUnwindSafe(|| Font::iter(data).collect::<Vec<_>>())) else {
-        return Vec::new();
+    let declared_faces = if bytes.starts_with(b"ttcf") {
+        u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
+    } else {
+        1
     };
+    let data = Bytes::new(bytes.to_vec());
     let mut families = Vec::new();
-    for font in faces {
+    for face_idx in 0..declared_faces {
+        if validate_sfnt_face_tables(data.as_slice(), face_idx).is_err() {
+            continue;
+        }
+        let Ok(Some(font)) = catch_unwind(AssertUnwindSafe(|| Font::new(data.clone(), face_idx)))
+        else {
+            continue;
+        };
         let fam = font.info().family.clone();
         if !families
             .iter()
@@ -3674,5 +3444,482 @@ mod tests {
                 "R3C-04: failed face 0 must never whitelist sibling face 1 with shared bad tables"
             );
         }
+    }
+
+    #[test]
+    fn wave5_r4_font_security_colr_cmap_composite_ttc_and_bbox_validation() {
+        use super::{font_family_names, validate_font_for_typst, validate_sfnt_face_tables};
+        let base = load_bundled_font("LiberationSerif-Regular.ttf");
+
+        type SfntTableList = Vec<([u8; 4], Vec<u8>)>;
+        // Helper: unpack an SFNT into `(sfnt_version, SfntTableList)` and repack.
+        let unpack_sfnt = |ttf: &[u8]| -> ([u8; 4], SfntTableList) {
+            let ver = [ttf[0], ttf[1], ttf[2], ttf[3]];
+            let n = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+            let mut tables = Vec::with_capacity(n);
+            for i in 0..n {
+                let rec = 12 + i * 16;
+                let tag = [ttf[rec], ttf[rec + 1], ttf[rec + 2], ttf[rec + 3]];
+                let off =
+                    u32::from_be_bytes([ttf[rec + 8], ttf[rec + 9], ttf[rec + 10], ttf[rec + 11]])
+                        as usize;
+                let len = u32::from_be_bytes([
+                    ttf[rec + 12],
+                    ttf[rec + 13],
+                    ttf[rec + 14],
+                    ttf[rec + 15],
+                ]) as usize;
+                tables.push((tag, ttf[off..off + len].to_vec()));
+            }
+            (ver, tables)
+        };
+        let pack_sfnt = |ver: [u8; 4], mut tables: Vec<([u8; 4], Vec<u8>)>| -> Vec<u8> {
+            tables.sort_by_key(|(tag, _)| *tag);
+            let n = tables.len() as u16;
+            let mut out = Vec::new();
+            out.extend_from_slice(&ver);
+            out.extend_from_slice(&n.to_be_bytes());
+            out.extend_from_slice(&[0u8; 6]);
+            let dir_end = 12 + tables.len() * 16;
+            let mut off = dir_end;
+            let mut data = Vec::new();
+            for (tag, body) in &tables {
+                out.extend_from_slice(tag);
+                out.extend_from_slice(&0u32.to_be_bytes());
+                out.extend_from_slice(&(off as u32).to_be_bytes());
+                out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                data.extend_from_slice(body);
+                let pad = (4 - (body.len() % 4)) % 4;
+                data.resize(data.len() + pad, 0);
+                off = dir_end + data.len();
+            }
+            out.extend_from_slice(&data);
+            out
+        };
+        let replace_or_add =
+            |tables: &mut Vec<([u8; 4], Vec<u8>)>, tag: [u8; 4], payload: Vec<u8>| {
+                if let Some(entry) = tables.iter_mut().find(|(t, _)| *t == tag) {
+                    entry.1 = payload;
+                } else {
+                    tables.push((tag, payload));
+                }
+            };
+
+        let (ver, base_tables) = unpack_sfnt(&base);
+
+        // R4-01a: COLR v0 with paletteIndex 500 > CPAL numPaletteEntries (1) is rejected before krilla.
+        let mut cpal_1 = Vec::new();
+        cpal_1.extend_from_slice(&0u16.to_be_bytes()); // version 0
+        cpal_1.extend_from_slice(&1u16.to_be_bytes()); // numPaletteEntries = 1
+        cpal_1.extend_from_slice(&1u16.to_be_bytes()); // numPalettes = 1
+        cpal_1.extend_from_slice(&1u16.to_be_bytes()); // numColorRecords = 1
+        cpal_1.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset = 14
+        cpal_1.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0] = 0
+        cpal_1.extend_from_slice(&[0x11, 0x22, 0x33, 0xFF]); // BGRA color 0
+
+        let build_colr_v0 = |palette_idx: u16| -> Vec<u8> {
+            let mut colr = Vec::new();
+            colr.extend_from_slice(&0u16.to_be_bytes()); // version 0
+            colr.extend_from_slice(&1u16.to_be_bytes()); // numBaseGlyphRecords = 1
+            colr.extend_from_slice(&14u32.to_be_bytes()); // baseGlyphRecordsOffset = 14
+            colr.extend_from_slice(&20u32.to_be_bytes()); // layerRecordsOffset = 20
+            colr.extend_from_slice(&1u16.to_be_bytes()); // numLayerRecords = 1
+            // BaseGlyphRecord: gid=1, firstLayerIndex=0, numLayers=1
+            colr.extend_from_slice(&1u16.to_be_bytes());
+            colr.extend_from_slice(&0u16.to_be_bytes());
+            colr.extend_from_slice(&1u16.to_be_bytes());
+            // LayerRecord: gid=1, paletteIndex
+            colr.extend_from_slice(&1u16.to_be_bytes());
+            colr.extend_from_slice(&palette_idx.to_be_bytes());
+            colr
+        };
+
+        let mut bad_colr_tables = base_tables.clone();
+        replace_or_add(&mut bad_colr_tables, *b"CPAL", cpal_1.clone());
+        replace_or_add(&mut bad_colr_tables, *b"COLR", build_colr_v0(500));
+        let bad_colr_ttf = pack_sfnt(ver, bad_colr_tables);
+        assert!(
+            validate_font_for_typst(&bad_colr_ttf).is_err(),
+            "R4-01: COLR v0 with out-of-bounds paletteIndex must be rejected"
+        );
+        let mut reg_colr = FontRegistry::new();
+        assert_eq!(reg_colr.add_font_bytes(bad_colr_ttf), 0);
+
+        // R4-01b: COLR without CPAL must be rejected; valid COLR v0 + CPAL passes structural check.
+        let mut no_cpal_tables = base_tables.clone();
+        replace_or_add(&mut no_cpal_tables, *b"COLR", build_colr_v0(0));
+        assert!(validate_sfnt_face_tables(&pack_sfnt(ver, no_cpal_tables), 0).is_err());
+
+        let mut good_colr_tables = base_tables.clone();
+        replace_or_add(&mut good_colr_tables, *b"CPAL", cpal_1.clone());
+        replace_or_add(&mut good_colr_tables, *b"COLR", build_colr_v0(0xFFFF));
+        assert!(
+            validate_sfnt_face_tables(&pack_sfnt(ver, good_colr_tables), 0).is_ok(),
+            "R4-01: valid COLR v0 using foreground sentinel 0xFFFF must pass structural validation"
+        );
+
+        // R4-01c: COLR v1 with cyclic PaintTransform -> PaintTransform must be rejected.
+        let mut colr_v1 = Vec::new();
+        colr_v1.extend_from_slice(&1u16.to_be_bytes()); // version 1
+        colr_v1.extend_from_slice(&0u16.to_be_bytes()); // numBaseGlyphRecords
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // baseGlyphRecordsOffset
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // layerRecordsOffset
+        colr_v1.extend_from_slice(&0u16.to_be_bytes()); // numLayerRecords
+        colr_v1.extend_from_slice(&34u32.to_be_bytes()); // baseGlyphListOffset = 34
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // layerListOffset
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // clipListOffset
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // varIndexMapOffset
+        colr_v1.extend_from_slice(&0u32.to_be_bytes()); // itemVariationStoreOffset
+        assert_eq!(colr_v1.len(), 34);
+        // BaseGlyphList at offset 34: 1 record (gid 1 -> paintOffset 10 => abs 44)
+        colr_v1.extend_from_slice(&1u32.to_be_bytes());
+        colr_v1.extend_from_slice(&1u16.to_be_bytes());
+        colr_v1.extend_from_slice(&10u32.to_be_bytes());
+        // PaintTransform (format 12) at offset 44: paintOffset = 0 (self-cycle!), transformOffset = 7
+        colr_v1.push(12);
+        colr_v1.extend_from_slice(&[0, 0, 0]); // offset 0 -> cycles directly back to self
+        colr_v1.extend_from_slice(&[0, 0, 7]); // Affine2x3 at 44 + 7 = 51
+        colr_v1.extend_from_slice(&[0u8; 24]); // 6 Fixed values
+        let mut cyclic_colr_tables = base_tables.clone();
+        replace_or_add(&mut cyclic_colr_tables, *b"CPAL", cpal_1);
+        replace_or_add(&mut cyclic_colr_tables, *b"COLR", colr_v1);
+        assert!(
+            validate_font_for_typst(&pack_sfnt(ver, cyclic_colr_tables)).is_err(),
+            "R4-01: cyclic COLR v1 paint graph must be rejected"
+        );
+
+        // R4-02: cmap format 12 group with endCharCode = 0xFFFFFFFF must reject instantly across
+        // every entrypoint (`validate_font_for_typst`, `add_font_bytes`, `add_system_font_bytes`,
+        // `font_family_names`) without allocating gigabytes.
+        let mut cmap_bomb = Vec::new();
+        cmap_bomb.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap_bomb.extend_from_slice(&1u16.to_be_bytes()); // numTables = 1
+        cmap_bomb.extend_from_slice(&3u16.to_be_bytes()); // platformID = 3
+        cmap_bomb.extend_from_slice(&10u16.to_be_bytes()); // encodingID = 10
+        cmap_bomb.extend_from_slice(&12u32.to_be_bytes()); // subtable offset = 12
+        // Format 12 subtable (28 bytes)
+        cmap_bomb.extend_from_slice(&12u16.to_be_bytes()); // format 12
+        cmap_bomb.extend_from_slice(&0u16.to_be_bytes()); // reserved
+        cmap_bomb.extend_from_slice(&28u32.to_be_bytes()); // length
+        cmap_bomb.extend_from_slice(&0u32.to_be_bytes()); // language
+        cmap_bomb.extend_from_slice(&1u32.to_be_bytes()); // numGroups = 1
+        cmap_bomb.extend_from_slice(&0u32.to_be_bytes()); // startCharCode = 0
+        cmap_bomb.extend_from_slice(&u32::MAX.to_be_bytes()); // endCharCode = 0xFFFFFFFF
+        cmap_bomb.extend_from_slice(&0u32.to_be_bytes()); // startGlyphID = 0
+        let mut cmap_tables = base_tables.clone();
+        replace_or_add(&mut cmap_tables, *b"cmap", cmap_bomb);
+        let cmap_bomb_ttf = pack_sfnt(ver, cmap_tables);
+        assert!(validate_font_for_typst(&cmap_bomb_ttf).is_err());
+        assert!(font_family_names(&cmap_bomb_ttf).is_empty());
+        let mut reg_cmap = FontRegistry::new();
+        assert_eq!(reg_cmap.add_font_bytes(cmap_bomb_ttf.clone()), 0);
+        assert_eq!(reg_cmap.add_system_font_bytes("Bomb.ttf", cmap_bomb_ttf), 0);
+
+        // R4-08: composite glyph outside the 4 probe glyphs referencing component gid >= numGlyphs.
+        let mut bad_comp_tables = base_tables.clone();
+        let head_fmt = {
+            let head = bad_comp_tables
+                .iter()
+                .find(|(t, _)| t == b"head")
+                .map(|(_, b)| b)
+                .unwrap();
+            i16::from_be_bytes([head[50], head[51]])
+        };
+        let loca_bytes = bad_comp_tables
+            .iter()
+            .find(|(t, _)| t == b"loca")
+            .map(|(_, b)| b.clone())
+            .unwrap();
+        let glyf_bytes = bad_comp_tables
+            .iter_mut()
+            .find(|(t, _)| t == b"glyf")
+            .map(|(_, b)| b)
+            .unwrap();
+        let num_glyphs = {
+            let maxp = base_tables
+                .iter()
+                .find(|(t, _)| t == b"maxp")
+                .map(|(_, b)| b)
+                .unwrap();
+            u16::from_be_bytes([maxp[4], maxp[5]]) as usize
+        };
+        let mut patched_comp = false;
+        for gid in 100..num_glyphs {
+            let (s, e) = if head_fmt == 0 {
+                let s =
+                    u16::from_be_bytes([loca_bytes[gid * 2], loca_bytes[gid * 2 + 1]]) as usize * 2;
+                let e =
+                    u16::from_be_bytes([loca_bytes[(gid + 1) * 2], loca_bytes[(gid + 1) * 2 + 1]])
+                        as usize
+                        * 2;
+                (s, e)
+            } else {
+                let s = u32::from_be_bytes([
+                    loca_bytes[gid * 4],
+                    loca_bytes[gid * 4 + 1],
+                    loca_bytes[gid * 4 + 2],
+                    loca_bytes[gid * 4 + 3],
+                ]) as usize;
+                let e = u32::from_be_bytes([
+                    loca_bytes[(gid + 1) * 4],
+                    loca_bytes[(gid + 1) * 4 + 1],
+                    loca_bytes[(gid + 1) * 4 + 2],
+                    loca_bytes[(gid + 1) * 4 + 3],
+                ]) as usize;
+                (s, e)
+            };
+            if e > s + 14 {
+                let nc = i16::from_be_bytes([glyf_bytes[s], glyf_bytes[s + 1]]);
+                if nc < 0 {
+                    // Component gid sits at offset s + 12..s + 14.
+                    glyf_bytes[s + 12..s + 14].copy_from_slice(&65_000u16.to_be_bytes());
+                    patched_comp = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            patched_comp,
+            "expected a composite glyph in LiberationSerif"
+        );
+        let bad_comp_ttf = pack_sfnt(ver, bad_comp_tables);
+        assert!(
+            validate_font_for_typst(&bad_comp_ttf).is_err(),
+            "R4-08: composite glyph referencing out-of-range component gid must be rejected"
+        );
+
+        // R4-09: 2-face .ttc sharing glyf/loca/cmap/GSUB where face 1 has truncated post (32 B)
+        // or hhea.numberOfHMetrics == 0 must get distinct signatures and be rejected.
+        let build_ttc_with_face1_table = |tag: [u8; 4], mut_table: Vec<u8>| -> Vec<u8> {
+            let num_tables = u16::from_be_bytes([base[4], base[5]]) as usize;
+            let dir_size = 12 + num_tables * 16;
+            let ttc_hdr_len = 12 + 2 * 4;
+            let payload_start = ttc_hdr_len + 2 * dir_size;
+            let shift = (payload_start - dir_size) as u32;
+            let mut dir0 = base[..dir_size].to_vec();
+            for i in 0..num_tables {
+                let o = 12 + 16 * i;
+                let orig_off =
+                    u32::from_be_bytes([dir0[o + 8], dir0[o + 9], dir0[o + 10], dir0[o + 11]]);
+                dir0[o + 8..o + 12].copy_from_slice(&(orig_off + shift).to_be_bytes());
+            }
+            let mut dir1 = dir0.clone();
+            let mut ttc =
+                Vec::with_capacity(payload_start + base.len() - dir_size + mut_table.len() + 4);
+            ttc.extend_from_slice(b"ttcf");
+            ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            ttc.extend_from_slice(&2u32.to_be_bytes());
+            ttc.extend_from_slice(&(ttc_hdr_len as u32).to_be_bytes());
+            ttc.extend_from_slice(&((ttc_hdr_len + dir_size) as u32).to_be_bytes());
+            let extra_off = (payload_start + base.len() - dir_size) as u32;
+            for i in 0..num_tables {
+                let o = 12 + 16 * i;
+                if dir1[o..o + 4] == tag {
+                    dir1[o + 8..o + 12].copy_from_slice(&extra_off.to_be_bytes());
+                    dir1[o + 12..o + 16].copy_from_slice(&(mut_table.len() as u32).to_be_bytes());
+                    break;
+                }
+            }
+            ttc.extend_from_slice(&dir0);
+            ttc.extend_from_slice(&dir1);
+            ttc.extend_from_slice(&base[dir_size..]);
+            ttc.extend_from_slice(&mut_table);
+            ttc
+        };
+        let orig_post = base_tables
+            .iter()
+            .find(|(t, _)| t == b"post")
+            .map(|(_, b)| b.clone())
+            .unwrap();
+        let ttc_trunc_post = build_ttc_with_face1_table(*b"post", orig_post[..32].to_vec());
+        assert!(
+            validate_font_for_typst(&ttc_trunc_post).is_err(),
+            "R4-09: 2-face .ttc with truncated post v2.0 on face 1 must be rejected"
+        );
+        let mut zero_hhea = base_tables
+            .iter()
+            .find(|(t, _)| t == b"hhea")
+            .map(|(_, b)| b.clone())
+            .unwrap();
+        zero_hhea[34..36].copy_from_slice(&0u16.to_be_bytes());
+        let ttc_zero_hhea = build_ttc_with_face1_table(*b"hhea", zero_hhea);
+        assert!(
+            validate_font_for_typst(&ttc_zero_hhea).is_err(),
+            "R4-09: 2-face .ttc with hhea.numberOfHMetrics = 0 on face 1 must be rejected"
+        );
+
+        // R4-20: glyph header bbox or head.fontBBox spanning [-32768, 32767] must be rejected.
+        let mut overflow_bbox_tables = base_tables.clone();
+        if let Some((_, head)) = overflow_bbox_tables.iter_mut().find(|(t, _)| t == b"head") {
+            head[36..38].copy_from_slice(&i16::MIN.to_be_bytes());
+            head[40..42].copy_from_slice(&i16::MAX.to_be_bytes());
+        }
+        assert!(
+            validate_font_for_typst(&pack_sfnt(ver, overflow_bbox_tables)).is_err(),
+            "R4-20: head.fontBBox extent overflowing i16 must be rejected"
+        );
+
+        // F1: duplicate SFNT table tags (1-color CPAL first, 600-color CPAL last + COLR v0
+        // referencing paletteIndex 500) must be rejected before read-fonts/krilla can pick the
+        // first CPAL and double-panic (SIGABRT).
+        let pack_sfnt_preserve_order =
+            |ver: [u8; 4], tables: &Vec<([u8; 4], Vec<u8>)>| -> Vec<u8> {
+                let n = tables.len() as u16;
+                let mut out = Vec::new();
+                out.extend_from_slice(&ver);
+                out.extend_from_slice(&n.to_be_bytes());
+                out.extend_from_slice(&[0u8; 6]);
+                let dir_end = 12 + tables.len() * 16;
+                let mut off = dir_end;
+                let mut data = Vec::new();
+                for (tag, body) in tables {
+                    out.extend_from_slice(tag);
+                    out.extend_from_slice(&0u32.to_be_bytes());
+                    out.extend_from_slice(&(off as u32).to_be_bytes());
+                    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                    data.extend_from_slice(body);
+                    let pad = (4 - (body.len() % 4)) % 4;
+                    data.resize(data.len() + pad, 0);
+                    off = dir_end + data.len();
+                }
+                out.extend_from_slice(&data);
+                out
+            };
+        let build_cpal = |entries: u16| -> Vec<u8> {
+            let mut cpal = Vec::with_capacity(14 + usize::from(entries) * 4);
+            cpal.extend_from_slice(&0u16.to_be_bytes()); // version 0
+            cpal.extend_from_slice(&entries.to_be_bytes()); // numPaletteEntries
+            cpal.extend_from_slice(&1u16.to_be_bytes()); // numPalettes = 1
+            cpal.extend_from_slice(&entries.to_be_bytes()); // numColorRecords
+            cpal.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset = 14
+            cpal.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0] = 0
+            for _ in 0..entries {
+                cpal.extend_from_slice(&[0x11, 0x22, 0x33, 0xFF]);
+            }
+            cpal
+        };
+        let cpal_small = build_cpal(1);
+        let cpal_large = build_cpal(600);
+        let mut dup_cpal_tables: Vec<([u8; 4], Vec<u8>)> =
+            Vec::with_capacity(base_tables.len() + 3);
+        dup_cpal_tables.push((*b"CPAL", cpal_small.clone()));
+        dup_cpal_tables.extend(base_tables.iter().cloned());
+        dup_cpal_tables.push((*b"COLR", build_colr_v0(500)));
+        dup_cpal_tables.push((*b"CPAL", cpal_large));
+        let dup_cpal_ttf = pack_sfnt_preserve_order(ver, &dup_cpal_tables);
+        let dup_err = validate_font_for_typst(&dup_cpal_ttf)
+            .expect_err("F1: duplicate CPAL table tags must be rejected");
+        assert!(
+            dup_err.contains("duplicate SFNT table tag"),
+            "unexpected F1 error: {dup_err}"
+        );
+        let mut reg_dup = FontRegistry::new();
+        assert_eq!(
+            reg_dup.add_font_bytes(dup_cpal_ttf),
+            0,
+            "F1: add_font_bytes must reject duplicate SFNT table tags"
+        );
+
+        // F9a: cmap with excessive encoding records fails fast against operation budget.
+        let mut cmap_many = Vec::new();
+        cmap_many.extend_from_slice(&0u16.to_be_bytes());
+        cmap_many.extend_from_slice(&300u16.to_be_bytes());
+        let sub_off = (4 + 300 * 8) as u32;
+        for _ in 0..300 {
+            cmap_many.extend_from_slice(&3u16.to_be_bytes());
+            cmap_many.extend_from_slice(&1u16.to_be_bytes());
+            cmap_many.extend_from_slice(&sub_off.to_be_bytes());
+        }
+        cmap_many.extend_from_slice(&0u16.to_be_bytes()); // format 0
+        cmap_many.extend_from_slice(&6u16.to_be_bytes()); // length 6
+        cmap_many.extend_from_slice(&0u16.to_be_bytes()); // language
+        let mut cmap_many_tables = base_tables.clone();
+        replace_or_add(&mut cmap_many_tables, *b"cmap", cmap_many);
+        assert!(
+            validate_font_for_typst(&pack_sfnt(ver, cmap_many_tables)).is_err(),
+            "F9: cmap with >256 encoding records must be rejected"
+        );
+
+        // F9b: COLR v1 DAG fan-out exceeding MAX_COLR_PAINT_VISITS (65,536) fails fast.
+        // 300 BaseGlyphRecords each point to a 250-layer PaintColrLayers sharing one
+        // PaintGlyph -> PaintSolid: 300 * (1 + 250 * 2) = 150,300 expanded paint visits > 65,536.
+        let mut colr_fanout = Vec::new();
+        let base_list_off = 34u32;
+        let num_base_recs = 300u32;
+        let base_list_len = 4 + num_base_recs * 6;
+        let layer_list_off = base_list_off + base_list_len;
+        let num_layer_recs = 250u32;
+        let layer_list_len = 4 + num_layer_recs * 4;
+        let paint_layers_off = layer_list_off + layer_list_len;
+        let paint_glyph_off = paint_layers_off + 6;
+        colr_fanout.extend_from_slice(&1u16.to_be_bytes()); // version 1
+        colr_fanout.extend_from_slice(&0u16.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u16.to_be_bytes());
+        colr_fanout.extend_from_slice(&base_list_off.to_be_bytes());
+        colr_fanout.extend_from_slice(&layer_list_off.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        colr_fanout.extend_from_slice(&num_base_recs.to_be_bytes());
+        for g in 0..num_base_recs {
+            colr_fanout.extend_from_slice(&(g as u16).to_be_bytes());
+            colr_fanout.extend_from_slice(&(paint_layers_off - base_list_off).to_be_bytes());
+        }
+        colr_fanout.extend_from_slice(&num_layer_recs.to_be_bytes());
+        for _ in 0..num_layer_recs {
+            colr_fanout.extend_from_slice(&(paint_glyph_off - layer_list_off).to_be_bytes());
+        }
+        // PaintColrLayers (format 1): numLayers=250, firstLayerIndex=0
+        colr_fanout.push(1);
+        colr_fanout.push(250);
+        colr_fanout.extend_from_slice(&0u32.to_be_bytes());
+        // PaintGlyph (format 10): paintOffset=+6 (to PaintSolid), glyphID=1
+        colr_fanout.push(10);
+        colr_fanout.extend_from_slice(&[0, 0, 6]);
+        colr_fanout.extend_from_slice(&1u16.to_be_bytes());
+        // PaintSolid (format 2): paletteIndex=0, alpha=0x4000
+        colr_fanout.push(2);
+        colr_fanout.extend_from_slice(&0u16.to_be_bytes());
+        colr_fanout.extend_from_slice(&0x4000u16.to_be_bytes());
+        let mut fanout_tables = base_tables.clone();
+        replace_or_add(&mut fanout_tables, *b"CPAL", cpal_small.clone());
+        replace_or_add(&mut fanout_tables, *b"COLR", colr_fanout);
+        let fanout_err = validate_font_for_typst(&pack_sfnt(ver, fanout_tables))
+            .expect_err("F9: pathological COLR v1 fan-out must hit paint visit budget");
+        assert!(
+            fanout_err.contains("visit budget"),
+            "unexpected F9 COLR error: {fanout_err}"
+        );
+
+        // COLR v1 unclipped fill (PaintSolid without PaintGlyph or ClipBox) must be rejected
+        // before krilla's `clips.len() - 1` subtraction underflows and aborts on `Surface::drop`.
+        let mut colr_unclipped = Vec::new();
+        colr_unclipped.extend_from_slice(&1u16.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u16.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u16.to_be_bytes());
+        colr_unclipped.extend_from_slice(&34u32.to_be_bytes()); // baseGlyphListOffset
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0u32.to_be_bytes());
+        colr_unclipped.extend_from_slice(&1u32.to_be_bytes()); // 1 record
+        colr_unclipped.extend_from_slice(&1u16.to_be_bytes()); // gid 1
+        colr_unclipped.extend_from_slice(&10u32.to_be_bytes()); // rel offset 10
+        colr_unclipped.push(2); // PaintSolid with no PaintGlyph / ClipBox
+        colr_unclipped.extend_from_slice(&0u16.to_be_bytes());
+        colr_unclipped.extend_from_slice(&0x4000u16.to_be_bytes());
+        let mut unclipped_tables = base_tables;
+        replace_or_add(&mut unclipped_tables, *b"CPAL", cpal_small);
+        replace_or_add(&mut unclipped_tables, *b"COLR", colr_unclipped);
+        let unclipped_err = validate_font_for_typst(&pack_sfnt(ver, unclipped_tables))
+            .expect_err("COLR v1 unclipped fill must be rejected before krilla");
+        assert!(
+            unclipped_err.contains("PaintGlyph"),
+            "unexpected unclipped COLR error: {unclipped_err}"
+        );
     }
 }

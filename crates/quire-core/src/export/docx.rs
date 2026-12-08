@@ -17,8 +17,8 @@ use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::importer::postprocess::is_text_scene_break;
 use crate::model::{
-    AssetId, Inline, LayoutSpec, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign,
-    Work, is_cjk_traditionally_vertical_language,
+    AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
+    SourceWritingMode, TextAlign, Work, is_cjk_traditionally_vertical_language,
 };
 
 use super::{
@@ -81,6 +81,7 @@ struct DocxBuildCtx<'a> {
     svg_compat_count: usize,
     omitted_images: Vec<StructuredWarning>,
     warned_omitted_assets: HashSet<AssetId>,
+    ordered_list_nums: Vec<(u32, OrderedListStyle, u32)>,
 }
 
 impl<'a> DocxBuildCtx<'a> {
@@ -440,8 +441,25 @@ impl<'a> DocxBuildCtx<'a> {
                     self.emit_block(child, chapter_heading_level, true)?;
                 }
             }
-            ExportBlock::List { ordered, items } => {
-                let num_id = if *ordered { "2" } else { "1" };
+            ExportBlock::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
+                let num_id = if *ordered {
+                    let style = list_style.unwrap_or(OrderedListStyle::Decimal);
+                    let start_val = start.unwrap_or(1);
+                    if self.ordered_list_nums.len() < 4_000 {
+                        let id = 2u32 + self.ordered_list_nums.len() as u32;
+                        self.ordered_list_nums.push((id, style, start_val));
+                        id.to_string()
+                    } else {
+                        "2".to_string()
+                    }
+                } else {
+                    "1".to_string()
+                };
                 for item in *items {
                     let style_id = if list_item_starts_with_literal_bullet(item) {
                         "QuireLiteralListItem"
@@ -1134,7 +1152,9 @@ fn build_styles_xml(
     )
 }
 
-const NUMBERING_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+fn build_numbering_xml(ordered_list_nums: &[(u32, OrderedListStyle, u32)]) -> String {
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
 <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
   <w:abstractNum w:abstractNumId=\"0\">\n\
     <w:lvl w:ilvl=\"0\">\n\
@@ -1144,19 +1164,58 @@ const NUMBERING_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone
       <w:lvlJc w:val=\"left\"/>\n\
       <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\n\
     </w:lvl>\n\
-  </w:abstractNum>\n\
-  <w:abstractNum w:abstractNumId=\"1\">\n\
+  </w:abstractNum>\n",
+    );
+    let ordered_styles = [
+        (1u8, OrderedListStyle::Decimal),
+        (2u8, OrderedListStyle::LowerAlpha),
+        (3u8, OrderedListStyle::UpperAlpha),
+        (4u8, OrderedListStyle::LowerRoman),
+        (5u8, OrderedListStyle::UpperRoman),
+    ];
+    for (abs_id, style) in ordered_styles {
+        let fmt = style.docx_num_fmt();
+        let _ = write!(
+            out,
+            "  <w:abstractNum w:abstractNumId=\"{abs_id}\">\n\
     <w:lvl w:ilvl=\"0\">\n\
       <w:start w:val=\"1\"/>\n\
-      <w:numFmt w:val=\"decimal\"/>\n\
+      <w:numFmt w:val=\"{fmt}\"/>\n\
       <w:lvlText w:val=\"%1.\"/>\n\
       <w:lvlJc w:val=\"left\"/>\n\
       <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\n\
     </w:lvl>\n\
-  </w:abstractNum>\n\
-  <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\n\
-  <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\n\
-</w:numbering>\n";
+  </w:abstractNum>\n"
+        );
+    }
+    out.push_str("  <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\n");
+    if ordered_list_nums.is_empty() {
+        out.push_str("  <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\n");
+    } else {
+        for &(num_id, style, start_val) in ordered_list_nums {
+            let abs_id: u8 = match style {
+                OrderedListStyle::Decimal => 1,
+                OrderedListStyle::LowerAlpha => 2,
+                OrderedListStyle::UpperAlpha => 3,
+                OrderedListStyle::LowerRoman => 4,
+                OrderedListStyle::UpperRoman => 5,
+            };
+            if start_val != 1 {
+                let _ = writeln!(
+                    out,
+                    "  <w:num w:numId=\"{num_id}\"><w:abstractNumId w:val=\"{abs_id}\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"{start_val}\"/></w:lvlOverride></w:num>"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  <w:num w:numId=\"{num_id}\"><w:abstractNumId w:val=\"{abs_id}\"/></w:num>"
+                );
+            }
+        }
+    }
+    out.push_str("</w:numbering>\n");
+    out
+}
 
 fn build_footnotes_xml(
     footnotes: &[&[Inline]],
@@ -1371,6 +1430,7 @@ fn export_docx_with_budget(
         svg_compat_count: 0,
         omitted_images: Vec::new(),
         warned_omitted_assets: HashSet::new(),
+        ordered_list_nums: Vec::new(),
     };
 
     ctx.emit_nodes(&selection.nodes, 0)?;
@@ -1396,7 +1456,8 @@ fn export_docx_with_budget(
     zip.write_deflated("_rels/.rels", root_rels.as_bytes())?;
     zip.write_deflated("docProps/core.xml", core_xml.as_bytes())?;
     zip.write_deflated("word/styles.xml", styles_xml.as_bytes())?;
-    zip.write_deflated("word/numbering.xml", NUMBERING_XML.as_bytes())?;
+    let numbering_xml = build_numbering_xml(&ctx.ordered_list_nums);
+    zip.write_deflated("word/numbering.xml", numbering_xml.as_bytes())?;
     zip.write_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
     zip.write_deflated_slices(
         "word/document.xml",
@@ -1647,10 +1708,7 @@ mod tests {
                             vec![Inline::Text("Quoted text.".into())],
                             Some(TextAlign::Right),
                         )]),
-                        Block::List {
-                            ordered: false,
-                            items: vec![vec![Inline::Text("Bullet".into())]],
-                        },
+                        Block::list(false, vec![vec![Inline::Text("Bullet".into())]]),
                         Block::Table {
                             headers: vec![
                                 vec![Inline::Text("H1".into())],

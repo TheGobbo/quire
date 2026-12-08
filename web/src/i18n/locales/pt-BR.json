@@ -975,6 +975,7 @@
   "toast.draftUnavailable": "O rascunho do navegador \"{title}\" não está mais disponível e foi removido.",
   "toast.draftOpenInAnotherTab": "Esse rascunho do navegador está aberto em outra aba.",
   "toast.draftStorageUnavailable": "O armazenamento de rascunhos do navegador está temporariamente indisponível.",
+  "toast.draftStorageFull": "O armazenamento de rascunhos do navegador está cheio ({count} rascunhos mantidos). Descarte rascunhos antigos ou exporte um arquivo .quire para salvar este livro.",
   "errorBoundary.title": "O Studio encontrou um erro inesperado de exibição",
   "errorBoundary.body": "Recarregue para recuperar ou redefina o armazenamento local do navegador se um rascunho ou recurso corrompido impedir a inicialização.",
   "errorBoundary.reload": "Recarregar Studio",

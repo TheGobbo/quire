@@ -877,17 +877,18 @@ fn smarten_block(
             }
             n
         }
-        Block::List { ordered, items } => {
+        Block::List {
+            ordered,
+            items,
+            start,
+            list_style,
+        } => {
             let mut n = 0;
             for (idx, item) in items.iter_mut().enumerate() {
                 if idx > 0 {
                     pass.literal("\n");
                 }
-                if *ordered {
-                    pass.literal(&format!("{}. ", idx + 1));
-                } else {
-                    pass.literal("• ");
-                }
+                pass.literal(&Block::list_item_prefix(*ordered, *start, *list_style, idx));
                 n += smarten_inlines(item, pass);
             }
             n

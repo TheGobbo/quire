@@ -975,6 +975,7 @@
   "toast.draftUnavailable": "Der Browser-Entwurf „{title}“ ist nicht mehr verfügbar und wurde entfernt.",
   "toast.draftOpenInAnotherTab": "Dieser Browser-Entwurf ist derzeit in einem anderen Tab geöffnet.",
   "toast.draftStorageUnavailable": "Der Browser-Entwurfsspeicher ist vorübergehend nicht verfügbar.",
+  "toast.draftStorageFull": "Der Browser-Entwurfsspeicher ist voll ({count} Entwürfe gespeichert). Verwerfen Sie ältere Entwürfe oder exportieren Sie eine .quire-Datei, um dieses Buch zu speichern.",
   "errorBoundary.title": "Im Studio ist ein unerwarteter Anzeigefehler aufgetreten",
   "errorBoundary.body": "Laden Sie neu, um fortzufahren, oder setzen Sie den lokalen Browser-Speicher zurück, falls ein beschädigter Entwurf oder eine beschädigte Ressource den Start verhindert.",
   "errorBoundary.reload": "Studio neu laden",

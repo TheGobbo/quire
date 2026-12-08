@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  adoptBrowserDraftSlot,
   ensureBrowserDraftTabLock,
   getActiveBrowserDraftSlotId,
   getBrowserDraftTabId,
   isDraftSlotLockedByAnotherTab,
   loadBrowserDraft,
+  loadBrowserDraftsMetaResult,
+  MAX_BROWSER_DRAFTS,
   releaseBrowserDraftTabLock,
   saveBrowserDraft,
+  saveBrowserDraftWithStatus,
 } from './draftStore';
 
 describe('draftStore (R3A-01 & R3A-08)', () => {
@@ -362,5 +366,301 @@ describe('draftStore (R3A-01 & R3A-08)', () => {
       'tab-newest:0',
       'tab-oldest:0',
     ]);
+  });
+
+  it('distinguishes transient IndexedDB open/getAll failures from an empty store in loadBrowserDraftsMetaResult (R4-04)', async () => {
+    vi.stubGlobal('navigator', {});
+
+    // 1. Synchronous throw during indexedDB.open
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        throw new DOMException('Connection to Indexed Database server lost', 'UnknownError');
+      },
+    });
+    const openErr = await loadBrowserDraftsMetaResult();
+    expect(openErr.kind).toBe('transient_error');
+
+    // 2. Synchronous throw during metaStore.getAll
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: { result?: unknown; onsuccess?: () => void } = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: () => ({
+            objectStore: () => ({
+              getAll: () => {
+                throw new DOMException('Simulated transient failure', 'UnknownError');
+              },
+            }),
+          }),
+        };
+        queueMicrotask(() => {
+          req.result = db;
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    });
+    const getAllErr = await loadBrowserDraftsMetaResult();
+    expect(getAllErr.kind).toBe('transient_error');
+  });
+
+  it('rotates away from an un-adopted prior-session draft slot, yet updates own-session and adopted slots in place (R4-04)', async () => {
+    const store = new Map<string, string>([
+      ['quire.draftTabId', 'tab-self'],
+      ['quire.draftSlotId', 'tab-self:0'],
+      ['quire.draftSlotSeq', '0'],
+    ]);
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+        clear: () => store.clear(),
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        get length() {
+          return store.size;
+        },
+      },
+      addEventListener: () => {},
+    });
+    vi.stubGlobal('navigator', {});
+
+    const draftRows = new Map<string, unknown>();
+    const metaRows = new Map<string, unknown>();
+    draftRows.set('tab-self:0', {
+      id: 'tab-self:0',
+      title: 'The Bindery Chronicles',
+      savedAtUnix: 100,
+      bytes: new Uint8Array([1, 2, 3]),
+      tabId: 'tab-self',
+    });
+    metaRows.set('tab-self:0', {
+      id: 'tab-self:0',
+      title: 'The Bindery Chronicles',
+      savedAtUnix: 100,
+      sizeBytes: 3,
+      tabId: 'tab-self',
+    });
+
+    const mockIndexedDb = {
+      open: () => {
+        const req: { result?: unknown; onsuccess?: () => void } = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: () => {
+            const tx: {
+              oncomplete?: () => void;
+              objectStore: (name: string) => {
+                getAll: () => { result?: unknown; onsuccess?: () => void };
+                put: (val: { id: string }) => void;
+                delete: (key: string) => void;
+              };
+            } = {
+              objectStore: (name: string) => {
+                const map = name === 'drafts' ? draftRows : metaRows;
+                return {
+                  getAll: () => {
+                    const getAllReq: { result?: unknown; onsuccess?: () => void } = {};
+                    queueMicrotask(() => {
+                      getAllReq.result = Array.from(map.values());
+                      getAllReq.onsuccess?.();
+                      queueMicrotask(() => tx.oncomplete?.());
+                    });
+                    return getAllReq;
+                  },
+                  put: (val: { id: string }) => {
+                    map.set(val.id, val);
+                  },
+                  delete: (key: string) => {
+                    map.delete(key);
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        queueMicrotask(() => {
+          req.result = db;
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    };
+    vi.stubGlobal('indexedDB', mockIndexedDb);
+
+    // 1. Fresh session with un-adopted `tab-self:0` in IDB must rotate to `tab-self:1`.
+    const first = await saveBrowserDraftWithStatus('RTL Book', new Uint8Array([4, 5, 6]));
+    expect(first).toEqual({ kind: 'saved', slotId: 'tab-self:1' });
+    expect((metaRows.get('tab-self:0') as { title: string }).title).toBe('The Bindery Chronicles');
+    expect((metaRows.get('tab-self:1') as { title: string }).title).toBe('RTL Book');
+
+    // 2. Subsequent autosave in the same session updates `tab-self:1` in place without leaking slots.
+    const second = await saveBrowserDraftWithStatus('RTL Book v2', new Uint8Array([7, 8, 9]));
+    expect(second).toEqual({ kind: 'saved', slotId: 'tab-self:1' });
+    expect(Array.from(metaRows.keys()).sort()).toEqual(['tab-self:0', 'tab-self:1']);
+    expect((metaRows.get('tab-self:1') as { title: string }).title).toBe('RTL Book v2');
+
+    // 3. After reload + explicit adoption of `tab-self:0`, edits update `tab-self:0` in place.
+    releaseBrowserDraftTabLock();
+    store.set('quire.draftSlotId', 'tab-self:0');
+    adoptBrowserDraftSlot('tab-self:0');
+    const third = await saveBrowserDraftWithStatus('Bindery Edited', new Uint8Array([9, 9, 9]));
+    expect(third).toEqual({ kind: 'saved', slotId: 'tab-self:0' });
+    expect(Array.from(metaRows.keys()).sort()).toEqual(['tab-self:0', 'tab-self:1']);
+    expect((metaRows.get('tab-self:0') as { title: string }).title).toBe('Bindery Edited');
+  });
+
+  it('never evicts live locked tabs or un-discarded recoverable drafts at capacity and supports atomic handoff (R4-05)', async () => {
+    const store = new Map<string, string>([
+      ['quire.draftTabId', 'tab-new'],
+      ['quire.draftSlotId', 'tab-new:0'],
+    ]);
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+        clear: () => store.clear(),
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        get length() {
+          return store.size;
+        },
+      },
+      addEventListener: () => {},
+    });
+
+    const heldLocks = new Set<string>(['quire-draft-tab:tab-live-0', 'quire-draft-tab:tab-live-1']);
+    vi.stubGlobal('navigator', {
+      locks: {
+        query: vi.fn(async () => ({
+          held: Array.from(heldLocks, (name) => ({ name })),
+          pending: [],
+        })),
+        request: vi.fn(
+          async (
+            name: string,
+            _opts: { ifAvailable?: boolean },
+            cb: (lock: { name: string } | null) => Promise<void> | void,
+          ) => {
+            if (heldLocks.has(name)) {
+              await cb(null);
+              return;
+            }
+            heldLocks.add(name);
+            try {
+              await cb({ name });
+            } finally {
+              heldLocks.delete(name);
+            }
+          },
+        ),
+      },
+    });
+
+    const draftRows = new Map<string, unknown>();
+    const metaRows = new Map<string, unknown>();
+    const seed = (id: string, title: string, savedAtUnix: number, tabId: string) => {
+      draftRows.set(id, { id, title, savedAtUnix, bytes: new Uint8Array([1, 2, 3, 4]), tabId });
+      metaRows.set(id, { id, title, savedAtUnix, sizeBytes: 4, tabId });
+    };
+    seed('tab-live-0:0', 'Live Book 0', 100, 'tab-live-0');
+    seed('tab-live-1:0', 'Live Book 1', 101, 'tab-live-1');
+    for (let i = 2; i < MAX_BROWSER_DRAFTS; i += 1) {
+      seed(`tab-dead-${i}:0`, `Dead Book ${i}`, 100 + i, `tab-dead-${i}`);
+    }
+
+    const mockIndexedDb = {
+      open: () => {
+        const req: { result?: unknown; onsuccess?: () => void } = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: () => {
+            const tx: {
+              oncomplete?: () => void;
+              objectStore: (name: string) => {
+                getAll: () => { result?: unknown; onsuccess?: () => void };
+                put: (val: { id: string }) => void;
+                delete: (key: string) => void;
+              };
+            } = {
+              objectStore: (name: string) => {
+                const map = name === 'drafts' ? draftRows : metaRows;
+                return {
+                  getAll: () => {
+                    const getAllReq: { result?: unknown; onsuccess?: () => void } = {};
+                    queueMicrotask(() => {
+                      getAllReq.result = Array.from(map.values());
+                      getAllReq.onsuccess?.();
+                      queueMicrotask(() => tx.oncomplete?.());
+                    });
+                    return getAllReq;
+                  },
+                  put: (val: { id: string }) => {
+                    map.set(val.id, val);
+                  },
+                  delete: (key: string) => {
+                    map.delete(key);
+                  },
+                };
+              },
+            };
+            return tx;
+          },
+        };
+        queueMicrotask(() => {
+          req.result = db;
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    };
+    vi.stubGlobal('indexedDB', mockIndexedDb);
+
+    // 1. At capacity, adding a new slot reports `full` and deletes NOTHING (neither live nor dead slots).
+    const fullRes = await saveBrowserDraftWithStatus('Overflow Book', new Uint8Array([9, 9]));
+    expect(fullRes).toEqual({
+      kind: 'full',
+      maxDrafts: MAX_BROWSER_DRAFTS,
+      liveSlotCount: 2,
+    });
+    expect(metaRows.size).toBe(MAX_BROWSER_DRAFTS);
+    expect(metaRows.has('tab-live-0:0')).toBe(true);
+    expect(metaRows.has('tab-live-1:0')).toBe(true);
+    expect(metaRows.has('tab-dead-2:0')).toBe(true);
+    expect(metaRows.has('tab-new:0')).toBe(false);
+
+    // 2. Trying to retire a LIVE locked peer's slot at capacity refuses and leaves the peer intact.
+    const liveRetireRes = await saveBrowserDraftWithStatus(
+      'Live Book 0 Copy',
+      new Uint8Array([9, 9]),
+      'tab-live-0:0',
+    );
+    expect(liveRetireRes.kind).toBe('full');
+    expect(metaRows.has('tab-live-0:0')).toBe(true);
+
+    // 3. Handing off an UNLOCKED dead-tab slot at capacity retires it atomically and saves the new slot.
+    const handoffRes = await saveBrowserDraftWithStatus(
+      'Dead Book 2 Restored',
+      new Uint8Array([5, 6, 7]),
+      'tab-dead-2:0',
+    );
+    expect(handoffRes).toEqual({ kind: 'saved', slotId: 'tab-new:0' });
+    expect(metaRows.size).toBe(MAX_BROWSER_DRAFTS);
+    expect(metaRows.has('tab-dead-2:0')).toBe(false);
+    expect(metaRows.has('tab-new:0')).toBe(true);
+    expect(metaRows.has('tab-live-0:0')).toBe(true);
+
+    // 4. Updating our own already-saved slot at capacity continues succeeding in place.
+    const updateRes = await saveBrowserDraftWithStatus(
+      'Dead Book 2 Restored v2',
+      new Uint8Array([8, 8, 8]),
+    );
+    expect(updateRes).toEqual({ kind: 'saved', slotId: 'tab-new:0' });
+    expect((metaRows.get('tab-new:0') as { title: string }).title).toBe('Dead Book 2 Restored v2');
   });
 });

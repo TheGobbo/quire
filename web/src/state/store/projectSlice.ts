@@ -113,6 +113,7 @@ export function createProjectSlice(
       rt.draftTimer = null;
     }
     rt.draftPendingReschedule = null;
+    rt.draftFullWarnedGen = null;
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
       rt.previewDebounceTimer = null;
@@ -436,6 +437,39 @@ export function createProjectSlice(
     }
   };
 
+  const discoverRecoverableDrafts = async (oomDetected = false): Promise<StoredDraftMeta[]> => {
+    if (deps.draftStore.loadDraftsMetaResult) {
+      const res = await deps.draftStore.loadDraftsMetaResult(oomDetected);
+      if (res.kind === 'ok') {
+        rt.draftDiscoveryUncertain = false;
+        return res.drafts;
+      }
+      rt.draftDiscoveryUncertain = true;
+      return [];
+    }
+    try {
+      const drafts = deps.draftStore.loadDraftsMeta
+        ? await deps.draftStore.loadDraftsMeta(oomDetected)
+        : await deps.draftStore.loadDraftMeta(oomDetected).then((d) => (d ? [d] : []));
+      rt.draftDiscoveryUncertain = false;
+      return drafts;
+    } catch {
+      rt.draftDiscoveryUncertain = true;
+      return [];
+    }
+  };
+
+  const rotateDraftSlotIfNeeded = () => {
+    if (
+      rt.draftDiscoveryUncertain ||
+      get().recoveredDrafts.length > 0 ||
+      get().recoveredDraft !== null
+    ) {
+      deps.draftStore.allocateFreshSlot?.();
+      rt.draftDiscoveryUncertain = false;
+    }
+  };
+
   const handleFatalWorkerReset = (rawError: string, code?: string) => {
     resetWorkspaceState('error');
     h.reportProblem(rawError, 'WASM engine');
@@ -446,23 +480,14 @@ export function createProjectSlice(
         /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
           rawError,
         ));
-    const loadRecoverableDrafts = async (oomDetected = false) => {
-      if (deps.draftStore.loadDraftsMeta) {
-        return deps.draftStore.loadDraftsMeta(oomDetected);
+
+    void discoverRecoverableDrafts(isOom).then((drafts) => {
+      if (drafts.length > 0 && !rt.disposed) {
+        set({
+          recoveredDrafts: drafts,
+          recoveredDraft: drafts[0] ?? null,
+        });
       }
-      const single = await deps.draftStore.loadDraftMeta(oomDetected);
-      return single ? [single] : [];
-    };
-
-    const setRecoveredDrafts = (drafts: StoredDraftMeta[]) => {
-      set({
-        recoveredDrafts: drafts,
-        recoveredDraft: drafts[0] ?? null,
-      });
-    };
-
-    void loadRecoverableDrafts(isOom).then((drafts) => {
-      if (drafts.length > 0 && !rt.disposed) setRecoveredDrafts(drafts);
     });
   };
 
@@ -473,10 +498,7 @@ export function createProjectSlice(
     }
     h.reportProblem(rawError, 'Local Native server');
     if (hadProject && get().client?.info.capabilities.draftRecovery) {
-      const loader = deps.draftStore.loadDraftsMeta
-        ? deps.draftStore.loadDraftsMeta(false)
-        : deps.draftStore.loadDraftMeta(false).then((d) => (d ? [d] : []));
-      void loader.then((drafts) => {
+      void discoverRecoverableDrafts(false).then((drafts) => {
         if (drafts.length > 0 && !rt.disposed) {
           set({ recoveredDrafts: drafts, recoveredDraft: drafts[0] ?? null });
         }
@@ -541,9 +563,7 @@ export function createProjectSlice(
           if (!isLatest()) return false;
           const report = await client.importManuscript(file.name, bytes);
           if (!isLatest()) return false;
-          if (get().recoveredDrafts.length > 0 || get().recoveredDraft !== null) {
-            deps.draftStore.allocateFreshSlot?.();
-          }
+          rotateDraftSlotIfNeeded();
           set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
           const synced = await syncAfterProjectLoad(report, 1);
           if (!synced || !isLatest()) return false;
@@ -568,9 +588,7 @@ export function createProjectSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          if (get().recoveredDrafts.length > 0 || get().recoveredDraft !== null) {
-            deps.draftStore.allocateFreshSlot?.();
-          }
+          rotateDraftSlotIfNeeded();
           set({
             recoveredDraft: null,
             recoveredDrafts: [],
@@ -597,9 +615,7 @@ export function createProjectSlice(
           if (!isLatest()) return false;
           const report = await client.importPdf(file.name, bytes);
           if (!isLatest()) return false;
-          if (get().recoveredDrafts.length > 0 || get().recoveredDraft !== null) {
-            deps.draftStore.allocateFreshSlot?.();
-          }
+          rotateDraftSlotIfNeeded();
           set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
           const synced = await syncAfterProjectLoad(report, 1);
           if (!synced || !isLatest()) return false;
@@ -620,9 +636,7 @@ export function createProjectSlice(
           if (!isLatest()) return false;
           const report = await client.loadProjectArchive(file.name, bytes);
           if (!isLatest()) return false;
-          if (get().recoveredDrafts.length > 0 || get().recoveredDraft !== null) {
-            deps.draftStore.allocateFreshSlot?.();
-          }
+          rotateDraftSlotIfNeeded();
           set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
           const synced = await syncAfterProjectLoad(report, 1);
           if (!synced || !isLatest()) return false;
@@ -703,9 +717,7 @@ export function createProjectSlice(
         }
         if (client.info.capabilities.draftRecovery) {
           await deps.draftStore.ensureTabLock?.();
-          const drafts = deps.draftStore.loadDraftsMeta
-            ? await deps.draftStore.loadDraftsMeta(false)
-            : await deps.draftStore.loadDraftMeta(false).then((d) => (d ? [d] : []));
+          const drafts = await discoverRecoverableDrafts(false);
           if (!isCancelled?.() && !rt.disposed && drafts.length > 0) {
             set({ recoveredDrafts: drafts, recoveredDraft: drafts[0] ?? null });
           }
@@ -1260,19 +1272,41 @@ export function createProjectSlice(
             if (await syncAfterProjectLoad(report, 1)) {
               if (!isLatest()) return false;
               let retiredSource = !isForeignOrLegacy;
-              if (isForeignOrLegacy) {
+              if (!isForeignOrLegacy) {
+                deps.draftStore.adoptActiveSlot?.(target.id);
+              } else {
                 // Hand off into this tab's fresh slot and retire the unlocked source slot atomically
-                // in the same IndexedDB transaction so LRU eviction never drops an unrelated draft (`R3B-04`, `R3C-03`).
+                // in the same IndexedDB transaction so capacity limits never drop an unrelated draft (`R3B-04`, `R3C-03`, `R4-05`).
                 const lockedByOther =
                   (await deps.draftStore.isSlotLockedByAnotherTab?.(target.id, target.tabId)) ??
                   false;
                 const retireSlotId = !lockedByOther ? target.id : undefined;
-                const saved =
-                  (await deps.draftStore.saveDraft(
+                let saved: boolean;
+                if (deps.draftStore.saveDraftWithStatus) {
+                  const saveRes = await deps.draftStore.saveDraftWithStatus(
                     report.title,
                     loaded.record.bytes,
                     retireSlotId,
-                  )) !== false;
+                  );
+                  saved = saveRes.kind === 'saved';
+                  if (saveRes.kind === 'full' && !rt.disposed) {
+                    const curGen = get().projectGen;
+                    if (rt.draftFullWarnedGen !== curGen) {
+                      rt.draftFullWarnedGen = curGen;
+                      h.pushToast(
+                        'warn',
+                        deps.i18n.t('toast.draftStorageFull', { count: saveRes.maxDrafts }),
+                      );
+                    }
+                  }
+                } else {
+                  saved =
+                    (await deps.draftStore.saveDraft(
+                      report.title,
+                      loaded.record.bytes,
+                      retireSlotId,
+                    )) !== false;
+                }
                 if (!isLatest()) return false;
                 if (saved && !lockedByOther) {
                   // Idempotent on real IDB (already removed in the save transaction) and keeps
@@ -1819,6 +1853,7 @@ export function createProjectSlice(
           rt.draftTimer = null;
         }
         rt.draftPendingReschedule = null;
+        rt.draftFullWarnedGen = null;
         const activeSlot = deps.draftStore.getActiveSlot?.();
         await deps.draftStore.clearDraft();
         set((cur) => {
@@ -1848,9 +1883,7 @@ export function createProjectSlice(
               if (!client.openFromBookshelf) return false;
               const report = await client.openFromBookshelf(projectId, checkpoint);
               if (!isLatest()) return false;
-              if (get().recoveredDrafts.length > 0 || get().recoveredDraft !== null) {
-                deps.draftStore.allocateFreshSlot?.();
-              }
+              rotateDraftSlotIfNeeded();
               set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200 });
               if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
               rt.savedBookshelfProjectId = projectId;

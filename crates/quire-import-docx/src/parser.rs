@@ -114,6 +114,17 @@ pub(crate) enum ParsedItem {
     SceneBreak,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DocxListInfo {
+    pub(crate) num_id: String,
+    pub(crate) ilvl: u8,
+    pub(crate) ordered: bool,
+    pub(crate) initial_start: u32,
+    pub(crate) list_style: Option<quire_core::model::OrderedListStyle>,
+    /// Exclusive upper bound on ancestor `ilvl` values that restart this level (`0` = never).
+    pub(crate) restart_threshold: u8,
+}
+
 #[derive(Debug)]
 pub(crate) struct ParsedParagraph {
     pub(crate) inlines: Vec<Inline>,
@@ -126,7 +137,7 @@ pub(crate) struct ParsedParagraph {
     pub(crate) is_title: bool,
     pub(crate) is_subtitle: bool,
     pub(crate) is_quote: bool,
-    pub(crate) list_info: Option<(String, u8, bool)>,
+    pub(crate) list_info: Option<DocxListInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -895,6 +906,7 @@ struct ParsedParaRaw {
     direct_p_pr: RawParagraphProps,
     is_drop_cap: bool,
     has_vml_hr: bool,
+    has_page_or_column_break: bool,
     para_mark_deleted: bool,
     inlines: Vec<Inline>,
     images: Vec<Block>,
@@ -1058,6 +1070,15 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
     }
 
     let mut inlines = trim_inlines(merge_inlines(raw.inlines));
+    if raw.has_page_or_column_break {
+        while matches!(inlines.first(), Some(Inline::LineBreak)) {
+            inlines.remove(0);
+        }
+        while matches!(inlines.last(), Some(Inline::LineBreak)) {
+            inlines.pop();
+        }
+        inlines = trim_inlines(inlines);
+    }
     let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
 
     // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
@@ -1098,8 +1119,14 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
             flush_pending_drop_cap(ctx, items);
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::SceneBreak);
+            return Ok(());
         }
-        return Ok(());
+        // Keep empty top-level headings (`Heading 1` / `Heading 2`) as candidate chapter
+        // boundaries (`R4-07`, `F2`) unless their paragraph mark was tracked-deleted; `tree.rs`
+        // prunes stray blank headings when titled chapters exist at that level.
+        if !matches!(heading_level, Some(1 | 2)) || raw.para_mark_deleted {
+            return Ok(());
+        }
     }
 
     // Images-only paragraph (no text): emit `Block::Image`s cleanly so following `Caption` attaches.
@@ -1177,8 +1204,16 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
             strip_leading_list_bullet(&mut inlines);
         }
         plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
-        let ordered = ctx.numbering.is_ordered(&num_id, ilvl);
-        Some((num_id, ilvl, ordered))
+        let (ordered, initial_start, list_style, restart_threshold) =
+            ctx.numbering.list_level_spec(&num_id, ilvl);
+        Some(DocxListInfo {
+            num_id,
+            ilvl,
+            ordered,
+            initial_start,
+            list_style,
+            restart_threshold,
+        })
     } else {
         None
     };
@@ -1318,6 +1353,7 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             &mut out.inlines,
                             &mut out.images,
                             &mut out.has_vml_hr,
+                            &mut out.has_page_or_column_break,
                         )?;
                     }
                     b"del" | b"moveFrom" => {
@@ -1505,6 +1541,7 @@ fn parse_run<R: Read + std::io::Seek>(
     out_inlines: &mut Vec<Inline>,
     out_images: &mut Vec<Block>,
     has_vml_hr: &mut bool,
+    has_page_or_column_break: &mut bool,
 ) -> Result<(), ImportError> {
     let run_depth = *depth;
     let mut in_r_pr = false;
@@ -1550,6 +1587,25 @@ fn parse_run<R: Read + std::io::Seek>(
                     b"instrText" => in_instr_text = true,
                     b"fldChar" => {
                         handle_fld_char(&e, &mut ctx.field_stack, ctx.stats)?;
+                    }
+                    b"tab" => {
+                        if !field_suppresses_output(&ctx.field_stack) {
+                            raw_pieces.push(RunPiece::Text(" ".to_string()));
+                        }
+                    }
+                    b"br" => {
+                        if !field_suppresses_output(&ctx.field_stack) {
+                            let ty = attr_value(&e, b"type")?.unwrap_or_default();
+                            if matches!(ty.as_str(), "page" | "column") {
+                                *has_page_or_column_break = true;
+                            }
+                            raw_pieces.push(RunPiece::LineBreak);
+                        }
+                    }
+                    b"cr" => {
+                        if !field_suppresses_output(&ctx.field_stack) {
+                            raw_pieces.push(RunPiece::LineBreak);
+                        }
                     }
                     b"ruby" => {
                         if !field_suppresses_output(&ctx.field_stack) {
@@ -1647,9 +1703,10 @@ fn parse_run<R: Read + std::io::Seek>(
                     b"br" => {
                         if !field_suppresses_output(&ctx.field_stack) {
                             let ty = attr_value(&e, b"type")?.unwrap_or_default();
-                            if !matches!(ty.as_str(), "page" | "column") {
-                                raw_pieces.push(RunPiece::LineBreak);
+                            if matches!(ty.as_str(), "page" | "column") {
+                                *has_page_or_column_break = true;
                             }
+                            raw_pieces.push(RunPiece::LineBreak);
                         }
                     }
                     b"cr" => {
@@ -2845,6 +2902,21 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     }
                     b"fldChar" if in_r => {
                         handle_fld_char(&e, &mut field_stack, stats)?;
+                    }
+                    b"tab" if in_r && !field_suppresses_output(&field_stack) => {
+                        run_text.push(' ');
+                    }
+                    b"br" | b"cr" if in_r && !field_suppresses_output(&field_stack) => {
+                        flush_note_run(
+                            &mut run_text,
+                            style_id.as_deref(),
+                            &char_style_id,
+                            &direct_r_pr,
+                            run_is_note_ref,
+                            &mut out,
+                            stats,
+                        );
+                        out.push(Inline::LineBreak);
                     }
                     b"ruby" if in_r && !field_suppresses_output(&field_stack) => {
                         flush_note_run(

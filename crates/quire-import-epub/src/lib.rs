@@ -129,6 +129,13 @@ impl Importer for EpubImporter {
                 .or_default()
                 .push(entry);
         }
+        let xhtml_spine_count = opf
+            .spine
+            .iter()
+            .filter_map(|idref| opf.manifest.get(idref))
+            .filter(|item| is_xhtml_media_type(&item.media_type))
+            .count();
+
         struct FileTocIndex<'a> {
             frag_splits: HashMap<&'a str, &'a str>,
             frag_containers: HashMap<&'a str, (Option<usize>, Option<usize>)>,
@@ -145,14 +152,28 @@ impl Importer for EpubImporter {
                     HashMap::new();
                 let mut has_unfragmented_toc = false;
                 let mut unfragmented_entry: Option<&TocEntry> = None;
+                let mut min_bare_depth: Option<usize> = None;
                 for e in entries {
-                    if let Some(f) = e.fragment.as_deref().filter(|f| !f.is_empty()) {
-                        frag_splits.insert(f, e.label.as_str());
-                        frag_containers.insert(f, (e.container_id, e.self_container_id));
-                    } else {
+                    if e.fragment.as_deref().is_none_or(str::is_empty) {
                         has_unfragmented_toc = true;
+                        min_bare_depth =
+                            Some(min_bare_depth.map_or(e.toc_depth, |cur| cur.min(e.toc_depth)));
                         if unfragmented_entry.is_none() {
                             unfragmented_entry = Some(e);
+                        }
+                    }
+                }
+                // Preserve sibling/same-level TOC fragment splits even when the file ALSO has a
+                // bare entry (`a.xhtml`, `a.xhtml#c2`, `a.xhtml#c3`, `R4-13`), while still ignoring
+                // strictly deeper nested subsection anchors (`ch0.xhtml` > `#s1`, `#s2`) in
+                // multi-file EPUBs.
+                for e in entries {
+                    if let Some(f) = e.fragment.as_deref().filter(|f| !f.is_empty()) {
+                        let is_nested_subsection_under_bare = xhtml_spine_count > 1
+                            && min_bare_depth.is_some_and(|d| e.toc_depth > d);
+                        if !is_nested_subsection_under_bare {
+                            frag_splits.insert(f, e.label.as_str());
+                            frag_containers.insert(f, (e.container_id, e.self_container_id));
                         }
                     }
                 }
@@ -214,6 +235,7 @@ impl Importer for EpubImporter {
         let mut pending_nodes: Vec<PendingNode> = Vec::new();
         let mut any_quire_chapter_title = false;
         let mut active_container_id: Option<usize> = None;
+        let mut untitled_chapter_count = 0usize;
 
         let mut seen_assets: HashMap<String, AssetId> = HashMap::new();
         let mut failed_assets: HashSet<String> = HashSet::new();
@@ -225,13 +247,6 @@ impl Importer for EpubImporter {
         let mut cross_file_footnotes = CrossFileFootnotes::default();
         let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
-
-        let xhtml_spine_count = opf
-            .spine
-            .iter()
-            .filter_map(|idref| opf.manifest.get(idref))
-            .filter(|item| is_xhtml_media_type(&item.media_type))
-            .count();
 
         for idref in &opf.spine {
             let Some(item) = opf.manifest.get(idref) else {
@@ -307,11 +322,7 @@ impl Importer for EpubImporter {
             let file_toc = toc_index_by_file.get(item.path.as_str());
 
             let has_unfragmented_toc = file_toc.is_some_and(|idx| idx.has_unfragmented_toc);
-            // Split an XHTML file on TOC fragment anchors unless an unfragmented TOC entry already
-            // owns the file in a multi-file EPUB (e.g. EPUB 2 NCX subsection anchors `#s1`, `#s2`
-            // inside `ch0.xhtml`).
-            let use_fragment_splits = file_toc.is_some_and(|idx| !idx.frag_splits.is_empty())
-                && !(has_unfragmented_toc && xhtml_spine_count > 1);
+            let use_fragment_splits = file_toc.is_some_and(|idx| !idx.frag_splits.is_empty());
             let allow_leading_continuation = use_fragment_splits
                 && !has_unfragmented_toc
                 && pending_nodes
@@ -423,27 +434,6 @@ impl Importer for EpubImporter {
                     prev.align_origins.extend(sec.align_origins);
                     continue;
                 }
-                let title = if !sec.title.is_empty() {
-                    sec.title
-                } else {
-                    let stem = file_stem(&item.path);
-                    content_budget.add_text_bytes(stem.len())?;
-                    stem
-                };
-                if sec.has_quire_chapter_title {
-                    any_quire_chapter_title = true;
-                }
-                let kind = if sec.has_quire_chapter_title
-                    && let Some(explicit_kind) = sec.explicit_node_kind
-                {
-                    explicit_kind
-                } else if sec.is_lightbox_wrapper {
-                    NodeKind::BackMatter
-                } else {
-                    classify_node(&item.path, &title, sec_idx == 0 && pending_nodes.is_empty())
-                };
-                seen_titles.insert(title.clone());
-
                 let (container_id, self_container_id) = if use_fragment_splits {
                     if let Some(&(frag_c, frag_sc)) = sec
                         .matched_fragment
@@ -480,6 +470,59 @@ impl Importer for EpubImporter {
                 } else {
                     (active_container_id, None)
                 };
+
+                if sec.has_quire_chapter_title {
+                    any_quire_chapter_title = true;
+                }
+                let is_first_node = sec_idx == 0 && pending_nodes.is_empty();
+                // Preserve explicit/structural non-chapter kinds (`F8`): Quire-exported sections
+                // honor `explicit_node_kind` directly; third-party titled sections preserve the
+                // L-2 heuristic while untitled non-chapter sections (`FrontMatter`, `BackMatter`,
+                // `Part`, `Book`, `Volume`) keep their structural kind and never bump `"Chapter N"`.
+                let structural_kind = if sec.has_quire_chapter_title
+                    && let Some(explicit_kind) = sec.explicit_node_kind
+                {
+                    Some(explicit_kind)
+                } else if sec.is_lightbox_wrapper || sec.is_endnotes_section {
+                    Some(NodeKind::BackMatter)
+                } else if sec.is_explicit_frontmatter {
+                    Some(NodeKind::FrontMatter)
+                } else if sec.title.is_empty()
+                    && let Some(explicit_kind) = sec.explicit_node_kind
+                    && explicit_kind != NodeKind::Chapter
+                {
+                    Some(explicit_kind)
+                } else {
+                    None
+                };
+
+                let (title, kind) = if !sec.title.is_empty() {
+                    let kind = structural_kind
+                        .unwrap_or_else(|| classify_node(&item.path, &sec.title, is_first_node));
+                    (sec.title, kind)
+                } else {
+                    let inferred_kind = if let Some(sc_id) = self_container_id {
+                        toc_containers.get(sc_id).map_or(NodeKind::Part, |c| c.kind)
+                    } else {
+                        structural_kind
+                            .unwrap_or_else(|| classify_node(&item.path, "", is_first_node))
+                    };
+                    if inferred_kind == NodeKind::Chapter {
+                        untitled_chapter_count += 1;
+                        let generated = format!("Chapter {untitled_chapter_count}");
+                        content_budget.add_text_bytes(generated.len())?;
+                        (generated, NodeKind::Chapter)
+                    } else {
+                        let fallback_title = if sec.is_explicit_frontmatter {
+                            "Preface".to_string()
+                        } else {
+                            file_stem(&item.path)
+                        };
+                        content_budget.add_text_bytes(fallback_title.len())?;
+                        (fallback_title, inferred_kind)
+                    }
+                };
+                seen_titles.insert(title.clone());
 
                 content_budget.add_nodes(1)?;
                 pending_nodes.push(PendingNode {
@@ -614,6 +657,17 @@ impl Importer for EpubImporter {
             || opf.page_progression_direction == Some(PageDirection::Ltr)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
+        }
+
+        if untitled_chapter_count > 0 {
+            let msg = if untitled_chapter_count == 1 {
+                "1 chapter had an empty heading and was titled 'Chapter 1'.".to_string()
+            } else {
+                format!(
+                    "{untitled_chapter_count} chapters had empty headings and were assigned numbered Chapter titles."
+                )
+            };
+            import_warnings.push_summary(msg);
         }
 
         if work.tree.is_empty() {

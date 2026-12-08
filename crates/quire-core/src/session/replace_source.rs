@@ -1638,7 +1638,25 @@ impl QuireSession {
             // Remap per-occurrence caption overrides semantically by (matched node, asset, source
             // caption / occurrence rank) instead of raw `node:block_index` equality, which shifts
             // whenever paragraphs are added or removed before a figure (`R3-01`).
-            type OccurrenceList = Vec<(String, Option<String>)>;
+            type AnchorDigest = [u8; 32];
+            type AnchorPair = (Option<AnchorDigest>, Option<AnchorDigest>);
+            struct OccurrenceInfo {
+                key: String,
+                caption: Option<String>,
+                prev_anchor: Option<AnchorDigest>,
+                next_anchor: Option<AnchorDigest>,
+            }
+            type OccurrenceList = Vec<OccurrenceInfo>;
+            fn block_anchor_digest(block: &Block) -> Option<AnchorDigest> {
+                if matches!(block, Block::Image { .. } | Block::SceneBreak) {
+                    return None;
+                }
+                let norm = normalize_heading_compare(&block.plain_text());
+                if norm.is_empty() {
+                    return None;
+                }
+                Some(sha256_bytes(norm.as_bytes()))
+            }
             fn collect_node_occurrences(
                 node_id: NodeId,
                 path_prefix: &[usize],
@@ -1654,10 +1672,19 @@ impl QuireSession {
                             let norm_caption = image_source_caption(blocks, idx)
                                 .map(|c| normalize_heading_compare(&c.plain_text()))
                                 .filter(|s| !s.is_empty());
-                            out.entry((node_id, asset_id.clone())).or_default().push((
-                                ImageSpec::occurrence_key_path(node_id, &path),
-                                norm_caption,
-                            ));
+                            let prev_anchor = idx
+                                .checked_sub(1)
+                                .and_then(|p| blocks.get(p))
+                                .and_then(block_anchor_digest);
+                            let next_anchor = blocks.get(idx + 1).and_then(block_anchor_digest);
+                            out.entry((node_id, asset_id.clone())).or_default().push(
+                                OccurrenceInfo {
+                                    key: ImageSpec::occurrence_key_path(node_id, &path),
+                                    caption: norm_caption,
+                                    prev_anchor,
+                                    next_anchor,
+                                },
+                            );
                         }
                         Block::BlockQuote(inner) => {
                             collect_node_occurrences(node_id, &path, inner, out);
@@ -1680,21 +1707,21 @@ impl QuireSession {
                 }
             }
             fn match_node_asset_occurrences(
-                old_uses: &[(String, Option<String>)],
-                new_uses: &[(String, Option<String>)],
+                old_uses: &[OccurrenceInfo],
+                new_uses: &[OccurrenceInfo],
             ) -> HashMap<String, String> {
                 let mut matched_old: Vec<Option<usize>> = vec![None; old_uses.len()];
                 let mut claimed_new: Vec<bool> = vec![false; new_uses.len()];
 
                 let mut old_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
-                for (i, (_, cap)) in old_uses.iter().enumerate() {
-                    if let Some(c) = cap.as_deref() {
+                for (i, occ) in old_uses.iter().enumerate() {
+                    if let Some(c) = occ.caption.as_deref() {
                         old_by_cap.entry(c).or_default().push(i);
                     }
                 }
                 let mut new_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
-                for (j, (_, cap)) in new_uses.iter().enumerate() {
-                    if let Some(c) = cap.as_deref() {
+                for (j, occ) in new_uses.iter().enumerate() {
+                    if let Some(c) = occ.caption.as_deref() {
                         new_by_cap.entry(c).or_default().push(j);
                     }
                 }
@@ -1712,31 +1739,76 @@ impl QuireSession {
                     }
                 }
 
-                // Pass 2: exact count parity pairs remaining unmatched occurrences in reading order
-                // (`rem_old` zipped with `rem_new`, NOT absolute index `k -> k`, `R3A-05`).
-                if old_uses.len() == new_uses.len() {
-                    let rem_old: Vec<usize> = (0..old_uses.len())
-                        .filter(|&i| matched_old[i].is_none())
-                        .collect();
-                    let rem_new: Vec<usize> =
-                        (0..new_uses.len()).filter(|&j| !claimed_new[j]).collect();
-                    for (oi, ni) in rem_old.into_iter().zip(rem_new) {
+                // Pass 2: pair remaining unmatched UNCAPTIONED old occurrences ONLY with
+                // remaining unmatched UNCAPTIONED new occurrences (`R3A-05`, `R4-03`, `F3`).
+                // Never shift a captioned figure's override onto a different captioned or
+                // uncaptioned figure, or an uncaptioned figure's override onto a captioned one.
+                let rem_old_none: Vec<usize> = (0..old_uses.len())
+                    .filter(|&i| matched_old[i].is_none() && old_uses[i].caption.is_none())
+                    .collect();
+                let rem_new_none: Vec<usize> = (0..new_uses.len())
+                    .filter(|&j| !claimed_new[j] && new_uses[j].caption.is_none())
+                    .collect();
+                if !rem_old_none.is_empty() && rem_old_none.len() == rem_new_none.len() {
+                    // Equal uncaptioned counts pair unambiguously in reading order.
+                    for (oi, ni) in rem_old_none.into_iter().zip(rem_new_none) {
                         matched_old[oi] = Some(ni);
                         claimed_new[ni] = true;
                     }
-                } else {
-                    // Pass 3: when counts differ, pair remaining unmatched uncaptioned occurrences
-                    // in reading order when their counts match unambiguously (`R3A-05`).
-                    let rem_old_none: Vec<usize> = (0..old_uses.len())
-                        .filter(|&i| matched_old[i].is_none() && old_uses[i].1.is_none())
-                        .collect();
-                    let rem_new_none: Vec<usize> = (0..new_uses.len())
-                        .filter(|&j| !claimed_new[j] && new_uses[j].1.is_none())
-                        .collect();
-                    if !rem_old_none.is_empty() && rem_old_none.len() == rem_new_none.len() {
-                        for (oi, ni) in rem_old_none.into_iter().zip(rem_new_none) {
+                } else if !rem_old_none.is_empty() && !rem_new_none.is_empty() {
+                    // Counts differ (`F3`): do NOT guess positionally. Only pair uncaptioned
+                    // occurrences anchored unambiguously by unique adjacent prose blocks in
+                    // the same node (non-empty `(prev, next)` pair first, then unique `next`),
+                    // leaving ambiguous figures unmatched so stale overrides drop cleanly.
+                    let mut old_by_pair: HashMap<AnchorPair, Vec<usize>> = HashMap::new();
+                    for &oi in &rem_old_none {
+                        let pair = (old_uses[oi].prev_anchor, old_uses[oi].next_anchor);
+                        if pair.0.is_some() && pair.1.is_some() {
+                            old_by_pair.entry(pair).or_default().push(oi);
+                        }
+                    }
+                    let mut new_by_pair: HashMap<AnchorPair, Vec<usize>> = HashMap::new();
+                    for &ni in &rem_new_none {
+                        let pair = (new_uses[ni].prev_anchor, new_uses[ni].next_anchor);
+                        if pair.0.is_some() && pair.1.is_some() {
+                            new_by_pair.entry(pair).or_default().push(ni);
+                        }
+                    }
+                    for (pair, old_idxs) in &old_by_pair {
+                        if old_idxs.len() == 1
+                            && let Some(new_idxs) = new_by_pair.get(pair)
+                            && new_idxs.len() == 1
+                        {
+                            let oi = old_idxs[0];
+                            let ni = new_idxs[0];
                             matched_old[oi] = Some(ni);
                             claimed_new[ni] = true;
+                        }
+                    }
+
+                    let mut old_by_next: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+                    for &oi in &rem_old_none {
+                        if let Some(next) = old_uses[oi].next_anchor {
+                            old_by_next.entry(next).or_default().push(oi);
+                        }
+                    }
+                    let mut new_by_next: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+                    for &ni in &rem_new_none {
+                        if let Some(next) = new_uses[ni].next_anchor {
+                            new_by_next.entry(next).or_default().push(ni);
+                        }
+                    }
+                    for (next, old_idxs) in &old_by_next {
+                        if old_idxs.len() == 1
+                            && let Some(new_idxs) = new_by_next.get(next)
+                            && new_idxs.len() == 1
+                        {
+                            let oi = old_idxs[0];
+                            let ni = new_idxs[0];
+                            if matched_old[oi].is_none() && !claimed_new[ni] {
+                                matched_old[oi] = Some(ni);
+                                claimed_new[ni] = true;
+                            }
                         }
                     }
                 }
@@ -1744,7 +1816,7 @@ impl QuireSession {
                 let mut out = HashMap::new();
                 for (oi, maybe_ni) in matched_old.into_iter().enumerate() {
                     if let Some(ni) = maybe_ni {
-                        out.insert(old_uses[oi].0.clone(), new_uses[ni].0.clone());
+                        out.insert(old_uses[oi].key.clone(), new_uses[ni].key.clone());
                     }
                 }
                 out
@@ -4384,5 +4456,205 @@ mod tests {
         );
         assert_eq!(after_p2.get("1:2").map(String::as_str), Some("Override U1"));
         assert_eq!(after_p2.get("1:4").map(String::as_str), Some("Override U2"));
+
+        fn make_labeled_plate_work(entries: &[(Option<&str>, Option<&str>)]) -> Work {
+            let mut blocks = Vec::new();
+            for (idx, (cap, spacer)) in entries.iter().enumerate() {
+                blocks.push(Block::Image {
+                    asset_id: AssetId("OEBPS/red.svg".into()),
+                    alt: format!("plate-{idx}"),
+                    caption: cap.map(str::to_string),
+                });
+                if let Some(text) = spacer {
+                    blocks.push(Block::paragraph(vec![Inline::Text((*text).to_string())]));
+                }
+            }
+            let mut assets = AssetStore::default();
+            assets.insert("OEBPS/red.svg", "image/svg+xml", RED_SVG.to_vec());
+            Work {
+                metadata: WorkMetadata {
+                    title: "Labeled Plates".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks,
+                    children: Vec::new(),
+                }],
+                assets,
+                next_node_id: Some(2),
+                ..Default::default()
+            }
+        }
+
+        // (f) R4-03 Case 1: old `[C("Source East") + Spacer A, U_B + Spacer B]` ->
+        // new `[U_B + Spacer B, U_C + Spacer C]`.
+        // Removing captioned `C("Source East")` and adding uncaptioned `U_C` keeps total count
+        // equal (2 -> 2), so Pass 2 MUST NOT match removed `C("Source East")` onto `U_B` or `U_C`.
+        // `U_B` keeps its override at `1:0` via its unique adjacent spacer, `C("Source East")` is
+        // dropped, and `U_C` has no override.
+        let mut sess_r4_c1 = QuireSession::new();
+        sess_r4_c1.replace_project(
+            Project::from_work(make_labeled_plate_work(&[
+                (Some("Source East"), Some("Spacer A.")),
+                (None, Some("Spacer B.")),
+            ])),
+            AssetStore::default(),
+        );
+        let mut spec_c1 = ImageSpec::default();
+        spec_c1
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "EDITED EAST".into());
+        spec_c1
+            .occurrence_caption_overrides
+            .insert("1:2".into(), "EDITED UNCAP B".into());
+        sess_r4_c1
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_c1);
+        let stage_c1 = sess_r4_c1
+            .stage_replace_manuscript(
+                &reg,
+                Some("r4_c1.md"),
+                encode_test_work(&make_labeled_plate_work(&[
+                    (None, Some("Spacer B.")),
+                    (None, Some("Spacer C.")),
+                ])),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage R4-03 Case 1");
+        assert_eq!(stage_c1.images_preserved_overrides, 1);
+        assert_eq!(stage_c1.images_dropped_overrides, 1);
+        sess_r4_c1
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_c1.stage_id,
+                expected_state_version: stage_c1.state_version,
+                source_digest: stage_c1.source_digest,
+            })
+            .expect("apply R4-03 Case 1");
+        let after_c1 =
+            &sess_r4_c1.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(after_c1.len(), 1);
+        assert_eq!(
+            after_c1.get("1:0").map(String::as_str),
+            Some("EDITED UNCAP B")
+        );
+        assert!(!after_c1.contains_key("1:2"));
+
+        // (g) R4-03 Case 2: old `[U_A, C("Source East")]` -> new `[C("Source East"), C("Source North")]`.
+        // Removing uncaptioned `U_A` and adding captioned `C("Source North")` must drop `U_A`'s
+        // override instead of shifting it onto `C("Source North")`.
+        let mut sess_r4_c2 = QuireSession::new();
+        sess_r4_c2.replace_project(
+            Project::from_work(make_custom_plate_work(&[None, Some("Source East")])),
+            AssetStore::default(),
+        );
+        let mut spec_c2 = ImageSpec::default();
+        spec_c2
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "EDITED UA".into());
+        spec_c2
+            .occurrence_caption_overrides
+            .insert("1:2".into(), "EDITED EAST".into());
+        sess_r4_c2
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_c2);
+        let stage_c2 = sess_r4_c2
+            .stage_replace_manuscript(
+                &reg,
+                Some("r4_c2.md"),
+                encode_test_work(&make_custom_plate_work(&[
+                    Some("Source East"),
+                    Some("Source North"),
+                ])),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage R4-03 Case 2");
+        assert_eq!(stage_c2.images_preserved_overrides, 1);
+        assert_eq!(stage_c2.images_dropped_overrides, 1);
+        sess_r4_c2
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_c2.stage_id,
+                expected_state_version: stage_c2.state_version,
+                source_digest: stage_c2.source_digest,
+            })
+            .expect("apply R4-03 Case 2");
+        let after_c2 =
+            &sess_r4_c2.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
+        assert_eq!(after_c2.len(), 1);
+        assert_eq!(after_c2.get("1:0").map(String::as_str), Some("EDITED EAST"));
+        assert!(!after_c2.contains_key("1:2"));
+
+        // (h) F3: old `[U_A (custom override), U_B]` -> new `[1 uncaptioned figure]`.
+        // When uncaptioned counts differ (2 -> 1) and the survivor is not uniquely anchored to A,
+        // Pass 2 MUST NOT zip positionally: A's custom override drops cleanly and the survivor has
+        // no custom caption (both with identical/missing spacers and when B survives with its own
+        // spacer).
+        for (label, old_entries, new_entries) in [
+            (
+                "ambiguous uncaptioned survivor",
+                vec![
+                    (None, Some("Shared spacer.")),
+                    (None, Some("Shared spacer.")),
+                ],
+                vec![(None, Some("Shared spacer."))],
+            ),
+            (
+                "B survives after deleting A",
+                vec![(None, Some("Spacer A.")), (None, Some("Spacer B."))],
+                vec![(None, Some("Spacer B."))],
+            ),
+        ] {
+            let mut sess_f3 = QuireSession::new();
+            sess_f3.replace_project(
+                Project::from_work(make_labeled_plate_work(&old_entries)),
+                AssetStore::default(),
+            );
+            let mut spec_f3 = ImageSpec::default();
+            spec_f3
+                .occurrence_caption_overrides
+                .insert("1:0".into(), "CUSTOM A".into());
+            sess_f3
+                .project_mut()
+                .unwrap()
+                .image_overrides
+                .insert(aid.clone(), spec_f3);
+            let stage_f3 = sess_f3
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("f3.md"),
+                    encode_test_work(&make_labeled_plate_work(&new_entries)),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage F3");
+            assert_eq!(
+                stage_f3.images_preserved_overrides, 0,
+                "F3 ({label}): must not preserve A's override"
+            );
+            assert_eq!(
+                stage_f3.images_dropped_overrides, 1,
+                "F3 ({label}): must report dropped override"
+            );
+            sess_f3
+                .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                    stage_id: stage_f3.stage_id,
+                    expected_state_version: stage_f3.state_version,
+                    source_digest: stage_f3.source_digest,
+                })
+                .expect("apply F3");
+            assert!(
+                !sess_f3
+                    .project()
+                    .unwrap()
+                    .image_overrides
+                    .contains_key(&aid),
+                "F3 ({label}): survivor must have NO custom caption override"
+            );
+        }
     }
 }

@@ -281,20 +281,20 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
                                     Block::paragraph(vec![Inline::Text("***".into())]),
                                     Block::SceneBreak,
                                     // Literal "• item" inside list must NOT strip bullet!
-                                    Block::List {
-                                        ordered: false,
-                                        items: vec![
+                                    Block::list(
+                                        false,
+                                        vec![
                                             vec![Inline::Text("• item literal bullet".into())],
                                             vec![Inline::Text("Second normal item".into())],
                                         ],
-                                    },
-                                    Block::List {
-                                        ordered: true,
-                                        items: vec![
+                                    ),
+                                    Block::list(
+                                        true,
+                                        vec![
                                             vec![Inline::Text("First step".into())],
                                             vec![Inline::Text("Second step".into())],
                                         ],
-                                    },
+                                    ),
                                     Block::BlockQuote(vec![Block::aligned_paragraph(
                                         vec![Inline::Text("Quoted verse.".into())],
                                         Some(TextAlign::Right),

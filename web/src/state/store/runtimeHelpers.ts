@@ -418,7 +418,21 @@ export function createRuntimeHelpers(
         const bytes = await client.exportProjectArchive();
         // A book closed or replaced meanwhile must not leave its draft behind.
         if (gen !== get().projectGen || rt.disposed) return;
-        await deps.draftStore.saveDraft(title, bytes);
+        if (deps.draftStore.saveDraftWithStatus) {
+          const res = await deps.draftStore.saveDraftWithStatus(title, bytes);
+          if (
+            res.kind === 'full' &&
+            gen === get().projectGen &&
+            !rt.disposed &&
+            get().hasUnsavedChanges &&
+            rt.draftFullWarnedGen !== gen
+          ) {
+            rt.draftFullWarnedGen = gen;
+            pushToast('warn', deps.i18n.t('toast.draftStorageFull', { count: res.maxDrafts }));
+          }
+        } else {
+          await deps.draftStore.saveDraft(title, bytes);
+        }
       } catch {
         // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
       } finally {

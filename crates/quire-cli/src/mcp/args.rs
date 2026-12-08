@@ -221,7 +221,7 @@ pub(super) struct PreviewChapterMcpArgs {
     /// Local file/dir path (stdio mode only; disabled over HTTP).
     #[serde(default)]
     pub(super) output_path: Option<String>,
-    /// When `format='svg'`, include raw SVG XML inline in JSON (defaults to false when HTTP download URLs or `output_path` are used).
+    /// When `format='svg'`, return raw SVG XML inline in JSON (`svgs`) without allocating HTTP `page_download_urls` file tokens (defaults to false over HTTP or when `output_path` is set).
     #[serde(default)]
     pub(super) inline_svg: Option<bool>,
 }

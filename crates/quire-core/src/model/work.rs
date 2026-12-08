@@ -337,6 +337,138 @@ impl Inline {
     }
 }
 
+/// Numbering style for ordered lists (`<ol type="...">`, CSS `list-style-type`, OOXML `w:numFmt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderedListStyle {
+    Decimal,
+    LowerAlpha,
+    UpperAlpha,
+    LowerRoman,
+    UpperRoman,
+}
+
+impl OrderedListStyle {
+    pub fn typst_numbering(self) -> &'static str {
+        match self {
+            Self::Decimal => "1.",
+            Self::LowerAlpha => "a.",
+            Self::UpperAlpha => "A.",
+            Self::LowerRoman => "i.",
+            Self::UpperRoman => "I.",
+        }
+    }
+
+    pub fn html_type(self) -> &'static str {
+        match self {
+            Self::Decimal => "1",
+            Self::LowerAlpha => "a",
+            Self::UpperAlpha => "A",
+            Self::LowerRoman => "i",
+            Self::UpperRoman => "I",
+        }
+    }
+
+    pub fn docx_num_fmt(self) -> &'static str {
+        match self {
+            Self::Decimal => "decimal",
+            Self::LowerAlpha => "lowerLetter",
+            Self::UpperAlpha => "upperLetter",
+            Self::LowerRoman => "lowerRoman",
+            Self::UpperRoman => "upperRoman",
+        }
+    }
+
+    pub fn from_html_type(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "1" => Some(Self::Decimal),
+            "a" => Some(Self::LowerAlpha),
+            "A" => Some(Self::UpperAlpha),
+            "i" => Some(Self::LowerRoman),
+            "I" => Some(Self::UpperRoman),
+            _ => None,
+        }
+    }
+
+    pub fn from_css_list_style_type(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "decimal" | "decimal-leading-zero" => Some(Self::Decimal),
+            "lower-alpha" | "lower-latin" => Some(Self::LowerAlpha),
+            "upper-alpha" | "upper-latin" => Some(Self::UpperAlpha),
+            "lower-roman" => Some(Self::LowerRoman),
+            "upper-roman" => Some(Self::UpperRoman),
+            _ => None,
+        }
+    }
+
+    pub fn from_docx_num_fmt(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "decimal" | "decimalZero" | "ordinal" | "cardinalText" | "ordinalText" => {
+                Some(Self::Decimal)
+            }
+            "lowerLetter" => Some(Self::LowerAlpha),
+            "upperLetter" => Some(Self::UpperAlpha),
+            "lowerRoman" => Some(Self::LowerRoman),
+            "upperRoman" => Some(Self::UpperRoman),
+            _ => None,
+        }
+    }
+
+    pub fn format_marker(self, ordinal: u32) -> String {
+        match self {
+            Self::Decimal => format!("{ordinal}."),
+            Self::LowerAlpha => format!("{}.", format_list_alpha(ordinal, false)),
+            Self::UpperAlpha => format!("{}.", format_list_alpha(ordinal, true)),
+            Self::LowerRoman => format!("{}.", format_list_roman(ordinal, false)),
+            Self::UpperRoman => format!("{}.", format_list_roman(ordinal, true)),
+        }
+    }
+}
+
+fn format_list_alpha(mut n: u32, upper: bool) -> String {
+    if n == 0 {
+        return "0".to_string();
+    }
+    let base = if upper { b'A' } else { b'a' };
+    let mut chars = Vec::new();
+    while n > 0 {
+        let rem = ((n - 1) % 26) as u8;
+        chars.push((base + rem) as char);
+        n = (n - 1) / 26;
+    }
+    chars.reverse();
+    chars.into_iter().collect()
+}
+
+fn format_list_roman(mut n: u32, upper: bool) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    const TABLE: &[(u32, &str)] = &[
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    if upper { out } else { out.to_ascii_lowercase() }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Block {
@@ -356,6 +488,10 @@ pub enum Block {
     List {
         ordered: bool,
         items: Vec<Vec<Inline>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list_style: Option<OrderedListStyle>,
     },
     Table {
         headers: Vec<Vec<Inline>>,
@@ -427,6 +563,45 @@ impl Block {
         }
     }
 
+    pub fn list(ordered: bool, items: Vec<Vec<Inline>>) -> Self {
+        Self::List {
+            ordered,
+            items,
+            start: None,
+            list_style: None,
+        }
+    }
+
+    pub fn ordered_list(
+        items: Vec<Vec<Inline>>,
+        start: Option<u32>,
+        list_style: Option<OrderedListStyle>,
+    ) -> Self {
+        Self::List {
+            ordered: true,
+            items,
+            start: start.filter(|&n| n != 1),
+            list_style: list_style.filter(|&s| s != OrderedListStyle::Decimal),
+        }
+    }
+
+    /// Canonical plain-text item prefix used identically by `Block::plain_text`, `edit::replace`,
+    /// and `edit::smarten` so UTF-16 edit offsets stay synchronized across ordered list styles.
+    pub fn list_item_prefix(
+        ordered: bool,
+        start: Option<u32>,
+        list_style: Option<OrderedListStyle>,
+        idx: usize,
+    ) -> String {
+        if ordered {
+            let ordinal = start.unwrap_or(1).saturating_add(idx as u32);
+            let style = list_style.unwrap_or(OrderedListStyle::Decimal);
+            format!("{} ", style.format_marker(ordinal))
+        } else {
+            "• ".to_string()
+        }
+    }
+
     pub fn align(&self) -> Option<TextAlign> {
         match self {
             Block::Paragraph { align, .. } | Block::Heading { align, .. } => *align,
@@ -456,16 +631,17 @@ impl Block {
                     buf.push_str(&b.plain_text());
                 }
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
                 for (idx, item) in items.iter().enumerate() {
                     if idx > 0 {
                         buf.push('\n');
                     }
-                    if *ordered {
-                        buf.push_str(&format!("{}. ", idx + 1));
-                    } else {
-                        buf.push_str("• ");
-                    }
+                    buf.push_str(&Self::list_item_prefix(*ordered, *start, *list_style, idx));
                     for i in item {
                         i.plain_text(&mut buf);
                     }

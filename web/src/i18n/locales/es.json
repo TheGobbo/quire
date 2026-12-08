@@ -975,6 +975,7 @@
   "toast.draftUnavailable": "El borrador del navegador «{title}» ya no está disponible y se eliminó.",
   "toast.draftOpenInAnotherTab": "Ese borrador del navegador está abierto en otra pestaña.",
   "toast.draftStorageUnavailable": "El almacenamiento de borradores del navegador no está disponible temporalmente.",
+  "toast.draftStorageFull": "El almacenamiento de borradores del navegador está lleno ({count} borradores guardados). Descarta borradores antiguos o exporta un archivo .quire para guardar este libro.",
   "errorBoundary.title": "El estudio encontró un error inesperado de visualización",
   "errorBoundary.body": "Vuelve a cargar para recuperar o restablece el almacenamiento local del navegador si un borrador o recurso dañado impide iniciar.",
   "errorBoundary.reload": "Recargar Studio",

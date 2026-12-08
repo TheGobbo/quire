@@ -975,6 +975,7 @@
   "toast.draftUnavailable": "Le brouillon navigateur « {title} » n'est plus disponible et a été supprimé.",
   "toast.draftOpenInAnotherTab": "Ce brouillon navigateur est actuellement ouvert dans un autre onglet.",
   "toast.draftStorageUnavailable": "Le stockage des brouillons du navigateur est temporairement indisponible.",
+  "toast.draftStorageFull": "Le stockage des brouillons du navigateur est plein ({count} brouillons conservés). Supprimez d'anciens brouillons ou exportez un fichier .quire pour enregistrer ce livre.",
   "errorBoundary.title": "Le Studio a rencontré une erreur d'affichage inattendue",
   "errorBoundary.body": "Rechargez pour reprendre, ou réinitialisez le stockage local du navigateur si un brouillon ou une ressource corrompue empêche le démarrage.",
   "errorBoundary.reload": "Recharger le Studio",

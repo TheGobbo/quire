@@ -1601,10 +1601,15 @@ pub(super) fn emit_chapter(
                 close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
                 if !items.is_empty() {
                     finish_plate_before_content(out, &mut after_plate);
-                    emit_list(out, *ordered, items);
+                    emit_list(out, *ordered, items, *start, *list_style);
                     suppress_next_indent = false;
                 }
             }
@@ -2037,11 +2042,16 @@ fn emit_blockquote_blocks(
                 open_quote_pads(out, open_pads, target_pads, layout);
                 emit_scene_break(out, layout, prepared_assets, false);
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => {
                 if !items.is_empty() {
                     finish_plate_before_content(out, after_plate);
                     open_quote_pads(out, open_pads, target_pads, layout);
-                    emit_list(out, *ordered, items);
+                    emit_list(out, *ordered, items, *start, *list_style);
                 }
             }
             Block::Table { headers, rows } => {
@@ -2056,13 +2066,35 @@ fn emit_blockquote_blocks(
     }
 }
 
-fn emit_list(out: &mut String, ordered: bool, items: &[Vec<Inline>]) {
+fn emit_list(
+    out: &mut String,
+    ordered: bool,
+    items: &[Vec<Inline>],
+    start: Option<u32>,
+    list_style: Option<crate::model::OrderedListStyle>,
+) {
     if !items.is_empty() {
-        let fn_name = if ordered { "enum" } else { "list" };
-        let _ = writeln!(
-            out,
-            "#block(above: 2mm, below: 2mm)[#set par(first-line-indent: 0pt)\n#{fn_name}("
-        );
+        out.push_str("#block(above: 2mm, below: 2mm)[#set par(first-line-indent: 0pt)\n");
+        if ordered {
+            out.push_str("#enum(");
+            let style = list_style.unwrap_or(crate::model::OrderedListStyle::Decimal);
+            if let Some(s) = start {
+                let eff_start = if style == crate::model::OrderedListStyle::Decimal {
+                    s
+                } else {
+                    s.max(1)
+                };
+                if eff_start != 1 {
+                    let _ = write!(out, "start: {eff_start}, ");
+                }
+            }
+            if style != crate::model::OrderedListStyle::Decimal {
+                let _ = write!(out, "numbering: \"{}\", ", style.typst_numbering());
+            }
+            out.push('\n');
+        } else {
+            out.push_str("#list(\n");
+        }
         for item in items {
             out.push_str("  [");
             emit_inlines(out, item);

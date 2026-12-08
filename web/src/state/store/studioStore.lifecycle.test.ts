@@ -1310,4 +1310,149 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     handle.dispose();
   });
+
+  it('allocates a fresh draft slot after transient boot discovery error and adopts own slot on restore (R4-04)', async () => {
+    const draftBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const mockClient = createMockClient({
+      loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Own Draft Book' })),
+    });
+    mockClient.info.capabilities.draftRecovery = true;
+
+    const allocateFreshSlot = vi.fn();
+    const adoptActiveSlot = vi.fn();
+    const loadDraftsMetaResult = vi.fn(async () => ({
+      kind: 'transient_error' as const,
+      error: new Error('IDB temporarily unavailable'),
+    }));
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMetaResult,
+        loadDraft: vi.fn(async () => ({
+          kind: 'ok' as const,
+          record: {
+            id: 'tab-mine:0',
+            title: 'Own Draft Book',
+            savedAtUnix: 1_700_000_000,
+            bytes: draftBytes,
+          },
+        })),
+        saveDraft: vi.fn(async () => true),
+        clearDraft: vi.fn(async () => undefined),
+        allocateFreshSlot,
+        adoptActiveSlot,
+        getActiveSlot: vi.fn(() => 'tab-mine:0'),
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    expect(store.getState().recoveredDrafts).toEqual([]);
+
+    // Even with an empty banner after transient boot error, importing rotates to a fresh slot.
+    await store.getState().importManuscript(makeFile('rtl.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(allocateFreshSlot).toHaveBeenCalledTimes(1);
+    handle.dispose();
+
+    // Clean boot restoring own tab's slot adopts it instead of allocating a duplicate slot.
+    allocateFreshSlot.mockClear();
+    const handle2 = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMetaResult: vi.fn(async () => ({
+          kind: 'ok' as const,
+          drafts: [
+            {
+              id: 'tab-mine:0',
+              title: 'Own Draft Book',
+              savedAtUnix: 1_700_000_000,
+              sizeBytes: 1024,
+            },
+          ],
+        })),
+        loadDraft: vi.fn(async () => ({
+          kind: 'ok' as const,
+          record: {
+            id: 'tab-mine:0',
+            title: 'Own Draft Book',
+            savedAtUnix: 1_700_000_000,
+            bytes: draftBytes,
+          },
+        })),
+        saveDraft: vi.fn(async () => true),
+        clearDraft: vi.fn(async () => undefined),
+        allocateFreshSlot,
+        adoptActiveSlot,
+        getActiveSlot: vi.fn(() => 'tab-mine:0'),
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    await handle2.store.getState().connectClient();
+    await handle2.store.getState().restoreDraft('tab-mine:0');
+    expect(allocateFreshSlot).not.toHaveBeenCalled();
+    expect(adoptActiveSlot).toHaveBeenCalledTimes(1);
+    expect(adoptActiveSlot).toHaveBeenCalledWith('tab-mine:0');
+    handle2.dispose();
+  });
+
+  it('warns once per edited project when browser draft storage is full without warning on unmodified opens (R4-05)', async () => {
+    vi.useFakeTimers();
+    const mockClient = createMockClient();
+    mockClient.info.capabilities.draftRecovery = true;
+    const saveDraftWithStatus = vi.fn(async () => ({
+      kind: 'full' as const,
+      maxDrafts: 12,
+      liveSlotCount: 4,
+    }));
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      draftStore: {
+        loadDraftMeta: vi.fn(async () => null),
+        loadDraftsMetaResult: vi.fn(async () => ({ kind: 'ok' as const, drafts: [] })),
+        loadDraft: vi.fn(async () => ({ kind: 'missing' as const })),
+        saveDraft: vi.fn(async () => false),
+        saveDraftWithStatus,
+        clearDraft: vi.fn(async () => undefined),
+      },
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const { store } = handle;
+      await store.getState().connectClient();
+      await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+      // Unmodified open stays quiet even if draft storage is full.
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(saveDraftWithStatus).toHaveBeenCalledTimes(1);
+      expect(store.getState().toasts.some((t) => t.tone === 'warn')).toBe(false);
+
+      // First unsaved edit surfaces the storage-full warning toast.
+      await store.getState().updateTypography({ font_size_pt: 13 }, false);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(saveDraftWithStatus).toHaveBeenCalledTimes(2);
+      const warnToasts = store.getState().toasts.filter((t) => t.tone === 'warn');
+      expect(warnToasts).toHaveLength(1);
+      expect(warnToasts[0]!.message).toContain('12');
+
+      // Further edits in the same project do not spam repeated full-storage toasts.
+      store.getState().dismissToast(warnToasts[0]!.id);
+      await store.getState().updateTypography({ font_size_pt: 14 }, false);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(saveDraftWithStatus).toHaveBeenCalledTimes(3);
+      expect(store.getState().toasts.some((t) => t.tone === 'warn')).toBe(false);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

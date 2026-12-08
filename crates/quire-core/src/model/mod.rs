@@ -32,10 +32,10 @@ pub use layout::{
 };
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, MAX_TREE_DEPTH, NodeId,
-    NodeKind, PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work, WorkMetadata,
-    collect_plain_inline_spans, count_script_words, has_visible_text, image_source_caption,
-    is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language, is_rtl_language,
-    is_short_figure_caption, primary_lang_subtag,
+    NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work,
+    WorkMetadata, collect_plain_inline_spans, count_script_words, has_visible_text,
+    image_source_caption, is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language,
+    is_rtl_language, is_short_figure_caption, primary_lang_subtag,
 };
 pub(crate) use work::{format_image_plain_text, is_cover_title, is_sparse_front_boilerplate};
 

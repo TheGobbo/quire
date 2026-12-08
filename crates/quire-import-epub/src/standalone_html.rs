@@ -7,7 +7,7 @@ use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::postprocess::{classify_node, split_single_file_heading_chapters};
 use quire_core::importer::zip_io::{
-    decode_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
+    decode_html_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
 };
 use quire_core::importer::{ImportContext, ImportError, Importer, looks_like_html_bytes};
 use quire_core::model::{
@@ -60,7 +60,7 @@ impl Importer for HtmlImporter {
         bytes: &[u8],
         ctx: &mut ImportContext<'_>,
     ) -> Result<Work, ImportError> {
-        let html = decode_text_bytes(bytes)?;
+        let html = decode_html_text_bytes(bytes)?;
         let source_label = ctx
             .filename
             .map(|f| short_path(f).into_owned())

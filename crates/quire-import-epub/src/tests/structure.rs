@@ -795,3 +795,116 @@ fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes(
         assert_eq!(imported.metadata.title, "Glossary Book");
     }
 }
+
+#[test]
+fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() {
+    use quire_core::model::NodeKind;
+
+    // R4-07: Pandoc EPUB with `<title>ch001.xhtml</title>` and empty `<h1></h1>` produces
+    // numbered `"Chapter N"` titles + import warning and never titles chapters after filenames.
+    let untitled_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Untitled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch001.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch002.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
+    let c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch001.xhtml</title></head><body><h1></h1><p>Emma Woodhouse.</p></body></html>"#;
+    let c2 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch002.xhtml</title></head><body><h1></h1><p>Mr Knightley.</p></body></html>"#;
+    let untitled_epub = build_epub(&[
+        ("OEBPS/content.opf", untitled_opf),
+        ("OEBPS/ch001.xhtml", c1),
+        ("OEBPS/ch002.xhtml", c2),
+    ]);
+    let untitled_work = EpubImporter
+        .import(&untitled_epub)
+        .expect("import untitled epub");
+    let untitled_titles: Vec<&str> = untitled_work
+        .tree
+        .iter()
+        .map(|n| n.title.as_str())
+        .collect();
+    assert_eq!(untitled_titles, vec!["Chapter 1", "Chapter 2"]);
+    assert!(
+        untitled_work
+            .import_warnings
+            .iter()
+            .any(|w| w.contains("empty headings")),
+        "{:?}",
+        untitled_work.import_warnings
+    );
+
+    // R4-13: multi-file EPUB where one spine file has a bare TOC entry AND sibling fragment
+    // entries splits at sibling fragments while still suppressing strictly nested subsections.
+    let frag_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Fragments</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="z" href="zed.xhtml" media-type="application/xhtml+xml"/><item id="b" href="book.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="z"/><itemref idref="b"/></spine></package>"#;
+    let frag_nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="zed.xhtml">Zed</a><ol><li><a href="zed.xhtml#sub">Nested Sub</a></li></ol></li><li><a href="book.xhtml">Alpha</a></li><li><a href="book.xhtml#beta">Beta</a></li><li><a href="book.xhtml#gamma">Gamma</a></li></ol></nav></body></html>"#;
+    let zed = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Zed</title></head><body><h1>Zed</h1><p>Zed body.</p><h2 id="sub">Nested Sub</h2><p>Sub body.</p></body></html>"#;
+    let book = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Book</title></head><body><h1>Alpha</h1><p>Alpha body.</p><section id="beta"><h1>Beta</h1><p>Beta body.</p></section><section id="gamma"><h1>Gamma</h1><p>Gamma body.</p></section></body></html>"#;
+    let frag_epub = build_epub(&[
+        ("OEBPS/content.opf", frag_opf),
+        ("OEBPS/nav.xhtml", frag_nav),
+        ("OEBPS/zed.xhtml", zed),
+        ("OEBPS/book.xhtml", book),
+    ]);
+    let frag_work = EpubImporter
+        .import(&frag_epub)
+        .expect("import sibling fragments epub");
+    let frag_titles: Vec<&str> = frag_work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(frag_titles, vec!["Zed", "Alpha", "Beta", "Gamma"]);
+
+    // R4-19: partially consumed multi-split endnotes container discards empty wrapper + fully
+    // consumed sub-chunk ("Notes One") and keeps unconsumed "Notes Two" as BackMatter.
+    let partial_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Partial Endnotes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="n"/></spine></package>"#;
+    let partial_nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Ch1</a></li><li><a href="notes.xhtml">Endnotes</a></li><li><a href="notes.xhtml#n1">Notes One</a></li><li><a href="notes.xhtml#n2">Notes Two</a></li></ol></nav></body></html>"#;
+    let p_c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch1</title></head><body><h1>Ch1</h1><p>Alpha<a epub:type="noteref" href="notes.xhtml#e1">1</a> beta<a epub:type="noteref" href="notes.xhtml#e2">2</a>.</p></body></html>"#;
+    let p_notes = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Endnotes</title></head><body><section epub:type="endnotes"><h1>Endnotes</h1><section id="n1"><h2>Notes One</h2><aside epub:type="endnote" id="e1"><p>Endnote1 text.</p></aside><aside epub:type="endnote" id="e2"><p>Endnote2 text.</p></aside></section><section id="n2"><h2>Notes Two</h2><aside epub:type="endnote" id="e3"><p>Endnote3 text.</p></aside></section></section></body></html>"#;
+    let partial_epub = build_epub(&[
+        ("OEBPS/content.opf", partial_opf),
+        ("OEBPS/nav.xhtml", partial_nav),
+        ("OEBPS/c1.xhtml", p_c1),
+        ("OEBPS/notes.xhtml", p_notes),
+    ]);
+    let partial_work = EpubImporter
+        .import(&partial_epub)
+        .expect("import partial endnotes");
+    let summary: Vec<(NodeKind, &str)> = partial_work
+        .tree
+        .iter()
+        .map(|n| (n.kind, n.title.as_str()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (NodeKind::Chapter, "Ch1"),
+            (NodeKind::BackMatter, "Notes Two"),
+        ]
+    );
+    assert_eq!(
+        block_texts(&partial_work.tree[1].blocks),
+        vec!["Endnote3 text."]
+    );
+
+    // F8: untitled EPUB frontmatter, backmatter, and Part sections preserve their structural
+    // NodeKind and must NOT bump the `"Chapter N"` counter or get misclassified as chapters.
+    let f8_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>F8</dc:title><dc:language>en</dc:language></metadata><manifest><item id="fm" href="s01.xhtml" media-type="application/xhtml+xml"/><item id="pt" href="s02.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="s03.xhtml" media-type="application/xhtml+xml"/><item id="bm" href="s04.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="fm"/><itemref idref="pt"/><itemref idref="ch"/><itemref idref="bm"/></spine></package>"#;
+    let f8_fm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s01.xhtml</title></head><body epub:type="frontmatter"><p>Dedication text.</p></body></html>"#;
+    let f8_pt = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s02.xhtml</title></head><body epub:type="part"><h1></h1><p>Part intro.</p></body></html>"#;
+    let f8_ch = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>s03.xhtml</title></head><body><h1></h1><p>Chapter body.</p></body></html>"#;
+    let f8_bm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s04.xhtml</title></head><body epub:type="backmatter"><p>Printed in Linux.</p></body></html>"#;
+    let f8_epub = build_epub(&[
+        ("OEBPS/content.opf", f8_opf),
+        ("OEBPS/s01.xhtml", f8_fm),
+        ("OEBPS/s02.xhtml", f8_pt),
+        ("OEBPS/s03.xhtml", f8_ch),
+        ("OEBPS/s04.xhtml", f8_bm),
+    ]);
+    let f8_work = EpubImporter.import(&f8_epub).expect("import F8 epub");
+    let f8_summary: Vec<(NodeKind, &str)> = f8_work
+        .tree
+        .iter()
+        .map(|n| (n.kind, n.title.as_str()))
+        .collect();
+    assert_eq!(
+        f8_summary,
+        vec![
+            (NodeKind::FrontMatter, "s01"),
+            (NodeKind::Part, "s02"),
+            (NodeKind::Chapter, "Chapter 1"),
+            (NodeKind::BackMatter, "s04"),
+        ]
+    );
+}

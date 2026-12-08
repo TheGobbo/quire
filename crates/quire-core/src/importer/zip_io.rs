@@ -644,7 +644,12 @@ pub(crate) fn decode_utf16_units(body: &[u8], big_endian: bool) -> Vec<u16> {
         .collect()
 }
 
-fn decode_strict_utf16(body: &[u8], big_endian: bool) -> Result<String, ImportError> {
+fn decode_strict_utf16(
+    body: &[u8],
+    big_endian: bool,
+    max_utf8_bytes: usize,
+    limit_msg: &str,
+) -> Result<String, ImportError> {
     let endian = if big_endian { "BE" } else { "LE" };
     if !body.len().is_multiple_of(2) {
         return Err(ImportError::InvalidStructure(format!(
@@ -652,11 +657,8 @@ fn decode_strict_utf16(body: &[u8], big_endian: bool) -> Result<String, ImportEr
         )));
     }
     // Each UTF-16 code unit maps to at most 3 UTF-8 bytes; check coarse upper bound early.
-    if body.len() > MAX_IMPORT_TEXT_BYTES * 2 {
-        return Err(ImportError::InvalidStructure(format!(
-            "source exceeds import content limit (maximum {} MiB of text); split the source into smaller files first",
-            MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
-        )));
+    if body.len() > max_utf8_bytes.saturating_mul(2) {
+        return Err(ImportError::InvalidStructure(limit_msg.to_string()));
     }
     let units = decode_utf16_units(body, big_endian);
     String::from_utf16(&units).map_err(|_| {
@@ -719,6 +721,87 @@ pub fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut ImportWarningLog)
 /// Decodes strict text bytes (UTF-8 with optional BOM, or UTF-16 LE/BE with BOM), normalizing
 /// `\r\n` and `\r` to `\n`, enforcing `MAX_IMPORT_TEXT_BYTES`, and rejecting binary/NUL payloads.
 pub fn decode_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
+    let limit_msg = format!(
+        "source exceeds import content limit (maximum {} MiB of text); split the source into smaller files first",
+        MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
+    );
+    decode_text_bytes_bounded(raw, MAX_IMPORT_TEXT_BYTES, &limit_msg)
+}
+
+/// Decodes standalone HTML/XHTML bytes allowing inline `data:image/...;base64,...` image payloads
+/// up to the archive ceiling (`MAX_IMPORT_TOTAL_BYTES`, 256 MiB) while still capping the non-image
+/// HTML markup and prose at `MAX_IMPORT_TEXT_BYTES` (48 MiB, `R4-18`).
+pub fn decode_html_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
+    let raw_limit_msg = format!(
+        "HTML source exceeds total import size limit (maximum {} MiB including embedded images); reduce embedded image sizes or split the source",
+        MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)
+    );
+    let decoded = decode_text_bytes_bounded(raw, MAX_IMPORT_TOTAL_BYTES, &raw_limit_msg)?;
+    let non_image_bytes = count_html_non_data_image_bytes(&decoded);
+    if non_image_bytes > MAX_IMPORT_TEXT_BYTES {
+        return Err(ImportError::InvalidStructure(format!(
+            "source exceeds import content limit (maximum {} MiB of text excluding embedded images); split the source into smaller files first",
+            MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(decoded)
+}
+
+fn count_html_non_data_image_bytes(html: &str) -> usize {
+    let bytes = html.as_bytes();
+    let prefix = b"data:image/";
+    let b64_marker = b";base64,";
+    let mut embedded_b64_bytes = 0usize;
+    let mut i = 0usize;
+    while i + prefix.len() <= bytes.len() {
+        if (bytes[i] == b'd' || bytes[i] == b'D')
+            && bytes[i..i + prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            let search_end = (i + prefix.len() + 64).min(bytes.len());
+            let mut found = None;
+            let mut k = i + prefix.len();
+            while k + b64_marker.len() <= search_end {
+                if bytes[k] == b';'
+                    && bytes[k..k + b64_marker.len()].eq_ignore_ascii_case(b64_marker)
+                {
+                    found = Some(k + b64_marker.len());
+                    break;
+                }
+                if matches!(bytes[k], b'"' | b'\'' | b'<' | b'>' | b' ' | b'\n' | b'\r') {
+                    break;
+                }
+                k += 1;
+            }
+            if let Some(b64_start) = found {
+                let mut end = b64_start;
+                while end < bytes.len() {
+                    let b = bytes[end];
+                    if b.is_ascii_alphanumeric()
+                        || matches!(
+                            b,
+                            b'+' | b'/' | b'=' | b'-' | b'_' | b' ' | b'\t' | b'\n' | b'\r'
+                        )
+                    {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                embedded_b64_bytes = embedded_b64_bytes.saturating_add(end - b64_start);
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    bytes.len().saturating_sub(embedded_b64_bytes)
+}
+
+fn decode_text_bytes_bounded(
+    raw: &[u8],
+    max_utf8_bytes: usize,
+    limit_msg: &str,
+) -> Result<String, ImportError> {
     if raw.is_empty() {
         return Err(ImportError::InvalidStructure(
             "text file is empty (0 bytes)".into(),
@@ -733,16 +816,13 @@ pub fn decode_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
     }
 
     let decoded = if let Some(body) = raw.strip_prefix(&[0xFF, 0xFE]) {
-        decode_strict_utf16(body, false)?
+        decode_strict_utf16(body, false, max_utf8_bytes, limit_msg)?
     } else if let Some(body) = raw.strip_prefix(&[0xFE, 0xFF]) {
-        decode_strict_utf16(body, true)?
+        decode_strict_utf16(body, true, max_utf8_bytes, limit_msg)?
     } else {
         let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-        if body.len() > MAX_IMPORT_TEXT_BYTES {
-            return Err(ImportError::InvalidStructure(format!(
-                "source exceeds import content limit (maximum {} MiB of text); split the source into smaller files first",
-                MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
-            )));
+        if body.len() > max_utf8_bytes {
+            return Err(ImportError::InvalidStructure(limit_msg.to_string()));
         }
         if body.contains(&0) {
             return Err(ImportError::InvalidStructure(
@@ -758,11 +838,8 @@ pub fn decode_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
             .to_string()
     };
 
-    if decoded.len() > MAX_IMPORT_TEXT_BYTES {
-        return Err(ImportError::InvalidStructure(format!(
-            "source exceeds import content limit (maximum {} MiB of text); split the source into smaller files first",
-            MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
-        )));
+    if decoded.len() > max_utf8_bytes {
+        return Err(ImportError::InvalidStructure(limit_msg.to_string()));
     }
     if decoded.contains('\0') {
         return Err(ImportError::InvalidStructure(

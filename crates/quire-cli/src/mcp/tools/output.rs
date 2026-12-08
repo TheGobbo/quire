@@ -176,7 +176,9 @@ impl McpServer {
                         }
                     }
                 }
-                let page_download_urls = if let Some(ctx) = http_ctx {
+                let page_download_urls = if let Some(ctx) = http_ctx
+                    && !inline_svg
+                {
                     let mut urls = Vec::with_capacity(preview.svgs.len());
                     for (idx, svg) in preview.svgs.iter().enumerate() {
                         let fname = self.volume_download_slug(

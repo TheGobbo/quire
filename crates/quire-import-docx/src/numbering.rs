@@ -28,6 +28,9 @@ pub(crate) struct NumberingLevel {
     pub(crate) start: u32,
     pub(crate) num_fmt: String,
     pub(crate) lvl_text: String,
+    /// Optional OOXML `w:lvlRestart` (`0` = never restart; `k >= 1` = restart after 1-based level
+    /// `<= k`). `None` uses the default OOXML restart semantics (restart after any shallower level).
+    pub(crate) lvl_restart: Option<u8>,
 }
 
 impl Default for NumberingLevel {
@@ -36,6 +39,7 @@ impl Default for NumberingLevel {
             start: 1,
             num_fmt: String::new(),
             lvl_text: String::new(),
+            lvl_restart: None,
         }
     }
 }
@@ -78,22 +82,25 @@ impl NumberingTable {
         Some((lvl, start_override))
     }
 
-    pub(crate) fn is_ordered(&self, num_id: &str, ilvl: u8) -> bool {
-        let Some((lvl, _)) = self.resolve_level(num_id, ilvl) else {
-            return false;
+    pub(crate) fn list_level_spec(
+        &self,
+        num_id: &str,
+        ilvl: u8,
+    ) -> (bool, u32, Option<quire_core::model::OrderedListStyle>, u8) {
+        let Some((lvl, start_override)) = self.resolve_level(num_id, ilvl) else {
+            return (false, 1, None, ilvl);
         };
-        matches!(
-            lvl.num_fmt.as_str(),
-            "decimal"
-                | "decimalZero"
-                | "lowerRoman"
-                | "upperRoman"
-                | "lowerLetter"
-                | "upperLetter"
-                | "ordinal"
-                | "cardinalText"
-                | "ordinalText"
-        )
+        let restart_threshold = match lvl.lvl_restart {
+            Some(0) => 0,
+            Some(k) => k.min(ilvl),
+            None => ilvl,
+        };
+        let Some(style) = quire_core::model::OrderedListStyle::from_docx_num_fmt(&lvl.num_fmt)
+        else {
+            return (false, 1, None, restart_threshold);
+        };
+        let initial_start = start_override.unwrap_or(lvl.start);
+        (true, initial_start, Some(style), restart_threshold)
     }
 }
 
@@ -408,6 +415,13 @@ fn apply_numbering_leaf(
             b"lvlText" => {
                 if let Some(v) = attr_value_capped(e, b"val", MAX_LVL_TEXT_BYTES)? {
                     lvl.lvl_text = v;
+                }
+            }
+            b"lvlRestart" => {
+                if let Some(v) = attr_value_trimmed_capped(e, b"val", 16)?
+                    && let Ok(n) = v.parse::<u8>()
+                {
+                    lvl.lvl_restart = Some(n);
                 }
             }
             _ => {}

@@ -115,6 +115,8 @@ pub(crate) struct TocEntry {
     pub(crate) fragment: Option<String>,
     pub(crate) container_id: Option<usize>,
     pub(crate) self_container_id: Option<usize>,
+    /// 1-based nesting depth inside the NCX `<navPoint>` or EPUB 3 `<nav>` `<li>` tree (`R4-13`).
+    pub(crate) toc_depth: usize,
 }
 
 /// Truncates `s` to at most `max_bytes` on a UTF-8 char boundary, trimming trailing whitespace.
@@ -619,6 +621,7 @@ pub(crate) fn parse_ncx(
 
     let mut in_nav_map = false;
     let mut in_text = false;
+    let mut nav_point_depth = 0usize;
     let mut cur_label = String::new();
 
     loop {
@@ -629,6 +632,7 @@ pub(crate) fn parse_ncx(
                 match local_name(name.as_ref()) {
                     "navMap" => in_nav_map = true,
                     "navPoint" if in_nav_map => {
+                        nav_point_depth = nav_point_depth.saturating_add(1);
                         cur_label.clear();
                     }
                     "text" if in_nav_map => in_text = true,
@@ -639,6 +643,7 @@ pub(crate) fn parse_ncx(
                                 ncx_dir,
                                 cur_label.trim_end(),
                                 &src,
+                                nav_point_depth.max(1),
                                 content_budget,
                             )?;
                         }
@@ -657,6 +662,7 @@ pub(crate) fn parse_ncx(
                         ncx_dir,
                         cur_label.trim_end(),
                         &src,
+                        nav_point_depth.max(1),
                         content_budget,
                     )?;
                 }
@@ -678,6 +684,9 @@ pub(crate) fn parse_ncx(
                 let name = e.name();
                 match local_name(name.as_ref()) {
                     "navMap" => break,
+                    "navPoint" if in_nav_map => {
+                        nav_point_depth = nav_point_depth.saturating_sub(1);
+                    }
                     "text" => in_text = false,
                     _ => {}
                 }
@@ -849,6 +858,7 @@ pub(crate) fn parse_epub3_nav(
                         &href,
                         parent_container_id,
                         self_container_id,
+                        (li_stack.len() + li_overflow).max(1),
                         content_budget,
                     )?;
                 } else if tag == "span" && span_depth > 0 {
@@ -940,6 +950,7 @@ fn push_toc_href(
     base_dir: &str,
     collapsed_label: &str,
     raw_href: &str,
+    toc_depth: usize,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
     push_toc_href_with_containers(
@@ -949,10 +960,12 @@ fn push_toc_href(
         raw_href,
         None,
         None,
+        toc_depth,
         content_budget,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_toc_href_with_containers(
     entries: &mut Vec<TocEntry>,
     base_dir: &str,
@@ -960,6 +973,7 @@ fn push_toc_href_with_containers(
     raw_href: &str,
     container_id: Option<usize>,
     self_container_id: Option<usize>,
+    toc_depth: usize,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
     // Charge every TOC target unconditionally (including `base_dir` and fragment-only `#` at
@@ -988,6 +1002,7 @@ fn push_toc_href_with_containers(
             fragment: frag.map(str::to_string),
             container_id,
             self_container_id,
+            toc_depth,
         });
     }
     Ok(())

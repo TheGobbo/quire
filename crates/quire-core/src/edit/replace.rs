@@ -1512,7 +1512,12 @@ fn replace_block_segments_inner(
             )
             .0
         }
-        Block::List { ordered, items } => {
+        Block::List {
+            ordered,
+            items,
+            start,
+            list_style,
+        } => {
             let mut out = Vec::new();
             let mut pos = plain_utf16_base;
             for (idx, item) in items.iter().enumerate() {
@@ -1520,11 +1525,7 @@ fn replace_block_segments_inner(
                     push_same_seg(&mut out, "\n");
                     pos += 1;
                 }
-                let prefix = if *ordered {
-                    format!("{}. ", idx + 1)
-                } else {
-                    "• ".to_string()
-                };
+                let prefix = Block::list_item_prefix(*ordered, *start, *list_style, idx);
                 pos += prefix.encode_utf16().count();
                 push_same_seg(&mut out, &prefix);
                 let (segs, next_pos) = replace_inlines_segments(
