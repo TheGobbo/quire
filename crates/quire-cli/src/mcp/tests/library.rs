@@ -797,3 +797,93 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove() {
+    let tmp =
+        std::env::temp_dir().join(format!("quire-mcp-font-quarantine-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let regular = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+    )
+    .expect("bundled regular font");
+    let digest = quire_core::typeset::font_bytes_digest(&regular);
+
+    // Pre-populate disk with an installed font and a leftover crash sentinel in font-quarantine.json.
+    fs::create_dir_all(tmp.join("assets/fonts")).unwrap();
+    fs::write(tmp.join("assets/fonts/Suspect.ttf"), &regular).unwrap();
+    let sentinel = quire_core::typeset::FontQuarantineState {
+        in_flight: vec![quire_core::typeset::ActiveFontRef {
+            digest: digest.clone(),
+            name: "Suspect.ttf".into(),
+            is_system_font: false,
+        }],
+        ..Default::default()
+    };
+    fs::write(
+        tmp.join("font-quarantine.json"),
+        serde_json::to_vec_pretty(&sentinel).unwrap(),
+    )
+    .unwrap();
+
+    let host = Arc::new(HostServices::with_data_root_and_fonts(
+        tmp.clone(),
+        Arc::new(quire_core::typeset::FontRegistry::new()),
+    ));
+    let mut server = McpServer::with_host(Arc::clone(&host), false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quarantine-test".into(),
+        files: files.clone(),
+    };
+
+    // Both stdio and HTTP list report the quarantined font and keep it unloaded from the session.
+    for ctx in [None, Some(&http_ctx)] {
+        let listed = server
+            .dispatch_tool("local_assets", &json!({ "action": "list" }), ctx)
+            .expect("list quarantined fonts");
+        assert_eq!(listed["library"]["fonts"], json!(["Suspect.ttf"]));
+        assert_eq!(
+            listed["library"]["quarantined_fonts"],
+            json!([{ "digest": digest, "name": "Suspect.ttf", "is_system_font": false }])
+        );
+        assert_eq!(
+            listed["library"]["font_digests"],
+            json!({ "Suspect.ttf": digest })
+        );
+        assert_eq!(listed["loaded_font_families"], json!([]));
+    }
+
+    // Re-enabling via MCP action restores the font and clears quarantine.
+    let reenabled = server
+        .dispatch_tool(
+            "local_assets",
+            &json!({ "action": "reenable_font", "asset_id": digest }),
+            Some(&http_ctx),
+        )
+        .expect("reenable quarantined font");
+    assert_eq!(reenabled["reenabled"], json!(true));
+    assert_eq!(reenabled["quarantined_fonts"], json!([]));
+    assert!(
+        reenabled["loaded_font_families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("Liberation Serif"))
+    );
+
+    // Rejects unexpected fields on reenable_font.
+    let bad = server
+        .dispatch_tool(
+            "local_assets",
+            &json!({ "action": "reenable_font", "asset_id": "Suspect.ttf", "category": "fonts" }),
+            Some(&http_ctx),
+        )
+        .expect_err("category must be rejected on reenable_font");
+    assert!(bad.contains("category"));
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

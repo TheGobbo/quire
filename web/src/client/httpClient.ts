@@ -33,6 +33,7 @@ import {
   type PresetApplied,
   type PresetExported,
   type PreviewPageKind,
+  type QuarantinedFontEntry,
   type QuireClient,
   type RedoReport,
   type ReplaceManuscriptStageOptions,
@@ -1579,9 +1580,11 @@ export class LocalHttpQuireClient implements QuireClient {
       library: {
         fonts: string[];
         font_families?: Record<string, string[]>;
+        font_digests?: Record<string, string>;
         initials: string[];
         ornaments: string[];
         pages?: string[];
+        quarantined_fonts?: QuarantinedFontEntry[];
       };
       loaded_font_families: string[];
     }>('local_assets', { action: 'list' });
@@ -1592,7 +1595,17 @@ export class LocalHttpQuireClient implements QuireClient {
       pages: res.library.pages ?? [],
       loaded_font_families: res.loaded_font_families ?? [],
       font_families: res.library.font_families ?? {},
+      font_digests: res.library.font_digests ?? {},
+      quarantined_fonts: res.library.quarantined_fonts ?? [],
     };
+  }
+
+  async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
+    const res = await this.callTool<{ reenabled?: boolean }>('local_assets', {
+      action: 'reenable_font',
+      asset_id: idOrDigest,
+    });
+    return Boolean(res.reenabled);
   }
 
   async removeLocalAsset(

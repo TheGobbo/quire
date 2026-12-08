@@ -187,7 +187,12 @@ fn craft_history_floor_rescan_applies_removals_and_preserves_archive_assets() {
     let tmp = std::env::temp_dir().join(format!("quire-assets-floor-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     // Tiny history cap of 2 forces `craft_history_floor` to advance quickly.
-    let lib = AssetLibrary::with_config(tmp.clone(), Arc::new(FontRegistry::new()), 2);
+    let lib = AssetLibrary::with_config(
+        tmp.clone(),
+        Arc::new(FontRegistry::new()),
+        default_quarantine_path(&tmp),
+        2,
+    );
 
     let svg_archive =
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><text>E</text></svg>"#;
@@ -976,6 +981,280 @@ fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_an
             .load_project_archive(&saved)
             .unwrap_or_else(|e| panic!("{label} saved archive must reopen cleanly: {e}"));
     }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+fn font_with_renamed_family(base: &[u8], new_family_16: &str) -> Vec<u8> {
+    assert_eq!(new_family_16.len(), "Liberation Serif".len());
+    let mut out = base.to_vec();
+    let old_ascii = b"Liberation Serif";
+    let new_ascii = new_family_16.as_bytes();
+    for i in 0..=out.len().saturating_sub(old_ascii.len()) {
+        if &out[i..i + old_ascii.len()] == old_ascii {
+            out[i..i + new_ascii.len()].copy_from_slice(new_ascii);
+        }
+    }
+    let old_u16: Vec<u8> = "Liberation Serif"
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    let new_u16: Vec<u8> = new_family_16
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    for i in 0..=out.len().saturating_sub(old_u16.len()) {
+        if &out[i..i + old_u16.len()] == old_u16.as_slice() {
+            out[i..i + new_u16.len()].copy_from_slice(&new_u16);
+        }
+    }
+    out
+}
+
+#[test]
+fn font_quarantine_promotes_dead_owners_preserves_live_siblings_and_scopes_to_referenced_fonts() {
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let bold = BUNDLED_LIBERATION_SERIF[2];
+    let unreferenced_bytes = font_with_renamed_family(regular, "UnreferencedFont");
+    let unreferenced_digest = quire_core::typeset::font_bytes_digest(&unreferenced_bytes);
+    let digest = quire_core::typeset::font_bytes_digest(regular);
+    let tmp =
+        std::env::temp_dir().join(format!("quire-font-quarantine-boot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let assets_dir = tmp.join("assets");
+    let qpath = tmp.join("font-quarantine.json");
+
+    // 1. Install a referenced user font and an unreferenced distinct-family user font alongside a
+    //    bundled primary face; verify clean guard, live-sibling preservation, referenced-only
+    //    attribution, dry-run extra_families attribution, and dead-owner crash promotion.
+    {
+        let mut bundled_reg = FontRegistry::new();
+        bundled_reg.add_font_bytes(regular.to_vec());
+        let lib = AssetLibrary::with_quarantine_path(
+            assets_dir.clone(),
+            Arc::new(bundled_reg),
+            qpath.clone(),
+        );
+        let mut session = session_with_project();
+        lib.load_fonts_into(&mut session).unwrap();
+        lib.install_font_bytes(&mut session, "CrashFont.ttf", regular.to_vec(), false)
+            .unwrap();
+        lib.install_font_bytes(
+            &mut session,
+            "UnusedDisplay.ttf",
+            unreferenced_bytes.clone(),
+            false,
+        )
+        .unwrap();
+        assert!(
+            session
+                .font_families()
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("UnreferencedFont"))
+        );
+
+        // Clean compile guard records the referenced "Liberation Serif" user font while excluding
+        // the unreferenced "UnreferencedFont" user font, and clears on normal drop.
+        {
+            let _guard = lib.begin_compile_guard(&session, Some(1), &[]);
+            let live_raw = fs::read_to_string(&qpath).expect("sentinel written during compile");
+            assert!(live_raw.contains(&digest));
+            assert!(
+                !live_raw.contains(&unreferenced_digest),
+                "unreferenced user font must not be recorded in compile sentinel"
+            );
+
+            // A sibling host starting while `lib` is live must NOT promote `lib`'s fonts.
+            let sibling = AssetLibrary::with_quarantine_path(
+                assets_dir.clone(),
+                Arc::new(FontRegistry::new()),
+                qpath.clone(),
+            );
+            assert!(
+                sibling.list().quarantined_fonts.is_empty(),
+                "live sibling compile must not be promoted as a crash"
+            );
+        }
+        let after_clean: quire_core::typeset::FontQuarantineState =
+            serde_json::from_str(&fs::read_to_string(&qpath).unwrap()).unwrap();
+        assert!(after_clean.in_flight_by_owner.is_empty());
+        assert!(after_clean.quarantined.is_empty());
+
+        // Dry-run extra_families includes the candidate family in the compile sentinel.
+        {
+            let _guard = lib.begin_compile_guard(&session, Some(1), &["UnreferencedFont"]);
+            let live_raw = fs::read_to_string(&qpath).expect("sentinel written during dry run");
+            assert!(
+                live_raw.contains(&unreferenced_digest),
+                "dry-run extra family must be recorded in compile sentinel"
+            );
+        }
+
+        // Remove the unreferenced helper font before simulating CrashFont.ttf's crash so the
+        // remaining quarantine checks focus cleanly on CrashFont.ttf.
+        let mut craft_ids = HashSet::new();
+        lib.remove_asset(&mut session, &mut craft_ids, "fonts", "UnusedDisplay.ttf")
+            .unwrap();
+
+        // Simulate an unrecovered crash (SIGABRT): forget live guard and release the OS owner lock.
+        let guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        std::mem::forget(guard);
+        lib.simulate_crash_release_owner_lock();
+    }
+
+    // 2. Fresh startup promotes the dead owner's sentinel into `quarantined` and skips the font.
+    let lib = AssetLibrary::with_quarantine_path(
+        assets_dir.clone(),
+        Arc::new(FontRegistry::new()),
+        qpath.clone(),
+    );
+    let listing = lib.list();
+    assert_eq!(listing.fonts, vec!["CrashFont.ttf"]);
+    assert_eq!(listing.font_digests.get("CrashFont.ttf"), Some(&digest));
+    assert_eq!(listing.quarantined_fonts.len(), 1);
+    assert_eq!(listing.quarantined_fonts[0].digest, digest);
+    assert_eq!(listing.quarantined_fonts[0].name, "CrashFont.ttf");
+    assert!(!listing.quarantined_fonts[0].is_system_font);
+
+    let mut session = session_with_project();
+    lib.load_fonts_into(&mut session).unwrap();
+    assert!(
+        session.font_families().is_empty(),
+        "quarantined user font must be skipped on startup load: {:?}",
+        session.font_families()
+    );
+
+    // 3. Re-enabling restores the font immediately into the session and clears quarantine.
+    let (reenabled, rev_after_reenable) = lib
+        .reenable_quarantined_font(&mut session, &digest)
+        .unwrap();
+    assert!(reenabled);
+    assert!(rev_after_reenable > 1);
+    assert!(lib.list().quarantined_fonts.is_empty());
+    assert!(
+        session
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
+    );
+
+    // 4. Caught unwind panic inside CompileFontGuard promotes immediately and bumps font_rev.
+    let rev_before_panic = lib.font_revision();
+    let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        panic!("simulated render panic");
+    }));
+    assert!(panic_res.is_err());
+    assert!(lib.font_revision() > rev_before_panic);
+    assert_eq!(lib.list().quarantined_fonts.len(), 1);
+
+    // 5. Removing by digest deletes BOTH the disk font file and the quarantine record.
+    let mut craft_ids = HashSet::new();
+    let (removed, _) = lib
+        .remove_asset(&mut session, &mut craft_ids, "fonts", &digest)
+        .unwrap();
+    assert!(removed);
+    assert!(lib.list().fonts.is_empty());
+    assert!(lib.list().quarantined_fonts.is_empty());
+    assert!(session.font_families().is_empty());
+
+    // 6. Referenced OS system font is attributed on panic, skipped on reload, never un-quarantined
+    //    by `remove_asset`, and restored cleanly by `reenable_quarantined_font`.
+    let sys_digest = quire_core::typeset::font_bytes_digest(bold);
+    let mut sys_reg = FontRegistry::new();
+    sys_reg.add_system_font_bytes("HostSystemSerif.ttf", bold.to_vec());
+    let sys_lib = AssetLibrary::with_quarantine_path(assets_dir, Arc::new(sys_reg), qpath);
+    let mut sys_session = session_with_project();
+    sys_lib.load_fonts_into(&mut sys_session).unwrap();
+    assert!(
+        sys_session
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
+    );
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = sys_lib.begin_compile_guard(&sys_session, Some(1), &[]);
+        panic!("simulated system font panic");
+    }));
+    let q_list = sys_lib.list().quarantined_fonts;
+    assert_eq!(q_list.len(), 1);
+    assert_eq!(q_list[0].digest, sys_digest);
+    assert!(q_list[0].is_system_font);
+
+    sys_lib.reload_fonts_into(&mut sys_session).unwrap();
+    assert!(sys_session.font_families().is_empty());
+
+    let (sys_removed, _) = sys_lib
+        .remove_asset(&mut sys_session, &mut craft_ids, "fonts", &sys_digest)
+        .unwrap();
+    assert!(!sys_removed);
+    assert_eq!(sys_lib.list().quarantined_fonts.len(), 1);
+
+    let (sys_reenabled, _) = sys_lib
+        .reenable_quarantined_font(&mut sys_session, &sys_digest)
+        .unwrap();
+    assert!(sys_reenabled);
+    assert!(
+        sys_session
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("Liberation Serif"))
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn font_quarantine_deliberate_shutdown_clears_sentinel_and_startup_sweeps_stale_owner_locks() {
+    let regular = BUNDLED_LIBERATION_SERIF[0];
+    let tmp = std::env::temp_dir().join(format!(
+        "quire-font-quarantine-shutdown-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let assets_dir = tmp.join("assets");
+    let qpath = tmp.join("font-quarantine.json");
+
+    // Seed a stale unlocked owner lock file left behind by an earlier exited process.
+    fs::create_dir_all(&tmp).unwrap();
+    let stale_lock = tmp.join(".font-quarantine-owner-p999999-1.lock");
+    fs::write(&stale_lock, b"").unwrap();
+    assert!(stale_lock.exists());
+
+    // 1. Opening AssetLibrary sweeps stale unlocked owner lock files automatically.
+    {
+        let lib = AssetLibrary::with_quarantine_path(
+            assets_dir.clone(),
+            Arc::new(FontRegistry::new()),
+            qpath.clone(),
+        );
+        assert!(
+            !stale_lock.exists(),
+            "stale unlocked owner lock file must be swept on startup"
+        );
+
+        let mut session = session_with_project();
+        lib.load_fonts_into(&mut session).unwrap();
+        lib.install_font_bytes(&mut session, "Healthy.ttf", regular.to_vec(), false)
+            .unwrap();
+
+        // Simulate a slow compile still running when deliberate shutdown fires (guard never drops).
+        let guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        std::mem::forget(guard);
+        lib.abandon_font_quarantine_on_shutdown();
+
+        // Late compile guards after shutdown begins must be no-ops.
+        let late_guard = lib.begin_compile_guard(&session, Some(1), &[]);
+        std::mem::forget(late_guard);
+    }
+
+    // 2. Fresh startup after deliberate shutdown must NOT quarantine the healthy font.
+    let reopened =
+        AssetLibrary::with_quarantine_path(assets_dir, Arc::new(FontRegistry::new()), qpath);
+    assert!(
+        reopened.list().quarantined_fonts.is_empty(),
+        "deliberate shutdown mid-compile must never quarantine healthy fonts"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

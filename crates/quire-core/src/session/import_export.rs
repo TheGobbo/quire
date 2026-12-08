@@ -731,9 +731,30 @@ impl QuireSession {
             let mut rank_overlaps_higher = false;
             for single_face_pass in [true, false] {
                 for (fname, entry) in &self.archive_fonts {
-                    if supplemental_font_rank(fname) != rank
-                        || (entry.face_count == 1) != single_face_pass
-                    {
+                    if supplemental_font_rank(fname) != rank {
+                        continue;
+                    }
+                    // Quarantined archive fonts loaded without parsing (`face_count == 0`) stay
+                    // preserved byte-for-byte in `.quire` archives so saving never strips them
+                    // before the user chooses Re-enable or Remove.
+                    if entry.face_count == 0 {
+                        if single_face_pass
+                            && !opts.for_typst_bundle
+                            && self.is_font_quarantined(&entry.digest)
+                            && !embedded_fonts
+                                .items
+                                .values()
+                                .any(|existing| existing.bytes == entry.bytes)
+                            && !rank_entries
+                                .iter()
+                                .any(|(_, pending)| pending.bytes == entry.bytes)
+                        {
+                            projected_total = projected_total.saturating_add(entry.bytes.len());
+                            rank_entries.push((fname.as_str(), entry));
+                        }
+                        continue;
+                    }
+                    if (entry.face_count == 1) != single_face_pass {
                         continue;
                     }
                     let variants = entry.parsed.face_variants();

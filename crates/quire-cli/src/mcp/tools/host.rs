@@ -51,6 +51,8 @@ impl McpServer {
                     json!({
                         "fonts": listing.fonts,
                         "font_families": listing.font_families,
+                        "font_digests": listing.font_digests,
+                        "quarantined_fonts": listing.quarantined_fonts,
                         "initials": listing.initials,
                         "ornaments": listing.ornaments,
                         "pages": listing.pages
@@ -174,6 +176,31 @@ impl McpServer {
                     );
                 }
                 Ok(out)
+            }
+            LocalAssetsAction::ReenableFont => {
+                reject_some(
+                    "action 'reenable_font'",
+                    &[
+                        ("category", parsed.category.is_some()),
+                        ("overwrite", parsed.overwrite.is_some()),
+                    ],
+                )?;
+                parsed.input.reject_unexpected("action 'reenable_font'")?;
+                let asset_id = parsed.asset_id.as_deref().ok_or_else(|| {
+                    McpToolError::invalid_input("missing required string field 'asset_id'")
+                })?;
+                let (reenabled, rev) =
+                    assets.reenable_quarantined_font(&mut self.session, asset_id)?;
+                if reenabled {
+                    self.synced_font_rev = rev;
+                }
+                let listing = assets.list();
+                Ok(json!({
+                    "asset_id": asset_id,
+                    "reenabled": reenabled,
+                    "quarantined_fonts": listing.quarantined_fonts,
+                    "loaded_font_families": self.session.font_families()
+                }))
             }
         }
     }

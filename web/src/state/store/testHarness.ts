@@ -447,7 +447,9 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       ornaments: [],
       pages: [],
       loaded_font_families: ['EB Garamond'],
+      quarantined_fonts: [],
     })),
+    reenableQuarantinedFont: vi.fn(async () => true),
     registerUserFont: vi.fn(async (filename: string) => ({
       families: ['EB Garamond'],
       filenames: [filename],

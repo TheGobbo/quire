@@ -20,9 +20,9 @@ use crate::model::{
     TextDirection, TocStyle, Work, has_visible_text, image_source_caption, primary_lang_subtag,
 };
 
-use super::fonts::{
-    FontRegistry, build_font_list_expr_with_extras, collect_cjk_ext_b_chars,
-    collect_volume_fallback_families, is_cursive_joining_char, resolve_font_list_families,
+use super::fonts::FontRegistry;
+use super::script_fonts::{
+    build_font_list_expr_with_extras, is_cursive_joining_char, resolve_volume_font_stack,
 };
 pub use assets::PreparedAsset;
 pub(super) use assets::collect_needed_assets;
@@ -279,22 +279,13 @@ pub(crate) fn generate_typst_source_with_options(
         TextDirection::Rtl => "rtl",
     };
     let typst_lang = sanitize_typst_lang(work.effective_language());
-    let ext_b_chars = collect_cjk_ext_b_chars(nodes);
-    let body_base_families = resolve_font_list_families(
-        &[l.font_family.trim()],
-        work.effective_language(),
-        fonts,
-        &ext_b_chars,
-    );
-    let extra_script_fallbacks = fonts
-        .map(|reg| collect_volume_fallback_families(work, book, nodes, reg, &body_base_families))
-        .unwrap_or_default();
+    let font_stack = resolve_volume_font_stack(work, book, nodes, fonts, &[]);
     let font_expr = build_font_list_expr_with_extras(
         &[l.font_family.trim()],
         work.effective_language(),
         fonts,
-        &ext_b_chars,
-        &extra_script_fallbacks,
+        &font_stack.ext_b_chars,
+        &font_stack.extra_script_fallbacks,
     );
     let heading_font_expr = l
         .chapter_heading_font
@@ -306,8 +297,8 @@ pub(crate) fn generate_typst_source_with_options(
                 &[hf, l.font_family.trim()],
                 work.effective_language(),
                 fonts,
-                &ext_b_chars,
-                &extra_script_fallbacks,
+                &font_stack.ext_b_chars,
+                &font_stack.extra_script_fallbacks,
             )
         });
     let heading_rules = build_heading_rules(

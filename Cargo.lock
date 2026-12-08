@@ -1928,6 +1928,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "skrifa",
  "thiserror",
  "ts-rs",
  "ttf-parser",

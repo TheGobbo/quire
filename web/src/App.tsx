@@ -19,6 +19,7 @@ import { CraftInspectorDock } from '@/features/inspector';
 import { PresetDialog } from '@/features/presets';
 import { ReplaceSourceDialog } from '@/features/replaceSource';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
+import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
 import { BookshelfDialog } from '@/features/panels/BookshelfDialog';
 import { CommandPalette } from '@/features/panels/CommandPalette';
 import { DownloadView } from '@/features/panels/DownloadView';
@@ -201,6 +202,7 @@ function CanvasArea() {
   const canvasColumn = (
     <div className={styles.canvasColumn} data-testid="canvas-area">
       {canvasView !== 'edit' && <OversizeGuidance />}
+      <QuarantinedFontBanner />
       {canvasView !== 'edit' && <MissingGlyphBanner />}
       {canvasView === 'edit' && canEditText ? (
         <TextEditView
@@ -514,6 +516,7 @@ function WorkspaceBody({
       <div className={styles.workspaceBodyInner} data-q-sheet-inert-target="">
         {!hasStructure ? (
           <div className={styles.canvasColumn}>
+            <QuarantinedFontBanner />
             <div className={styles.canvasStage}>
               <WelcomeDropzone />
             </div>

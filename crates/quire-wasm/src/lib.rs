@@ -21,7 +21,9 @@ use quire_core::session::{
 };
 use quire_core::structure::PhysicalSplitSpec;
 use quire_core::typeset::{
-    MemoryProfile, PreviewFormat, extract_fonts_from_zip as core_extract_fonts_from_zip,
+    ActiveFontRef, FontQuarantineState, MemoryProfile, PreviewFormat,
+    extract_fonts_from_zip as core_extract_fonts_from_zip,
+    font_bytes_digest as core_font_bytes_digest,
 };
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
@@ -191,6 +193,105 @@ pub fn inspect_font_families(bytes: &[u8]) -> String {
         .unwrap_or_else(|_| "[]".into())
 }
 
+/// Computes the canonical lowercase hex SHA-256 digest used for content-addressed font quarantine.
+#[wasm_bindgen]
+pub fn font_bytes_digest(bytes: &[u8]) -> String {
+    core_font_bytes_digest(bytes)
+}
+
+fn parse_quarantine_state(state_json: &str) -> FontQuarantineState {
+    serde_json::from_slice(state_json.as_bytes()).unwrap_or_default()
+}
+
+/// Core-owned quarantine transition: promotes legacy `in_flight` and every `in_flight_by_owner`
+/// entry whose owner is absent from `live_owners_json`. Returns `{ state_json, promoted, quarantined }`.
+#[wasm_bindgen]
+pub fn font_quarantine_promote_dead_owners(state_json: &str, live_owners_json: &str) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    let live: std::collections::HashSet<String> =
+        serde_json::from_slice::<Vec<String>>(live_owners_json.as_bytes())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let promoted = state.promote_dead_owners(&live);
+    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+    serde_json::json!({
+        "state_json": next_json,
+        "promoted": promoted,
+        "quarantined": state.quarantined,
+    })
+    .to_string()
+}
+
+/// Core-owned quarantine transition: updates only `owner_id`'s in-flight sentinel.
+#[wasm_bindgen]
+pub fn font_quarantine_set_owner_in_flight(
+    state_json: &str,
+    owner_id: &str,
+    refs_json: &str,
+) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    let refs: Vec<ActiveFontRef> = serde_json::from_slice(refs_json.as_bytes()).unwrap_or_default();
+    state.set_owner_in_flight(owner_id, refs);
+    serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+}
+
+/// Core-owned quarantine transition: clears `owner_id`'s in-flight sentinel and OOM suspect key.
+#[wasm_bindgen]
+pub fn font_quarantine_finish_owner(state_json: &str, owner_id: &str, clear_oom: bool) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    state.clear_owner_in_flight(owner_id);
+    if clear_oom {
+        state.clear_oom_suspect();
+    }
+    serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+}
+
+/// Core-owned quarantine transition: records ONE browser OOM fatal event across all simultaneously
+/// executing `owner_ids_json`, promoting only on a second consecutive OOM on the exact same font set.
+#[wasm_bindgen]
+pub fn font_quarantine_record_oom(state_json: &str, owner_ids_json: &str) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    let owner_ids: Vec<String> =
+        serde_json::from_slice(owner_ids_json.as_bytes()).unwrap_or_default();
+    let promoted = state.record_oom_for_owners(&owner_ids);
+    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+    serde_json::json!({
+        "state_json": next_json,
+        "promoted": promoted,
+        "quarantined": state.quarantined,
+    })
+    .to_string()
+}
+
+/// Core-owned quarantine transition: re-enables a quarantined font by digest or filename.
+#[wasm_bindgen]
+pub fn font_quarantine_reenable(state_json: &str, query: &str) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    let reenabled = state.reenable(query);
+    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+    serde_json::json!({
+        "state_json": next_json,
+        "reenabled": reenabled,
+        "quarantined": state.quarantined,
+    })
+    .to_string()
+}
+
+/// Core-owned quarantine transition: removes matching user/archive quarantine entries by digest or filename.
+#[wasm_bindgen]
+pub fn font_quarantine_remove(state_json: &str, query: &str) -> String {
+    let mut state = parse_quarantine_state(state_json);
+    let removed = state.remove_matching(query);
+    let next_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".into());
+    serde_json::json!({
+        "state_json": next_json,
+        "removed": removed,
+        "quarantined": state.quarantined,
+    })
+    .to_string()
+}
+
 /// Stateful browser-side handle binding `QuireSession` directly for the WASM worker.
 #[wasm_bindgen]
 pub struct WasmQuireSession {
@@ -221,6 +322,35 @@ impl WasmQuireSession {
 
     pub fn clear_fonts(&mut self) {
         self.inner.clear_fonts();
+    }
+
+    pub fn set_quarantined_font_digests(&mut self, digests_json: &str) -> Result<bool, JsValue> {
+        let digests: Vec<String> = parse_json(digests_json)?;
+        Ok(self
+            .inner
+            .set_quarantined_font_digests(digests.into_iter().collect()))
+    }
+
+    pub fn active_user_font_refs(
+        &self,
+        volume_id: Option<u32>,
+        extra_families_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        let extras_owned: Vec<String> = match extra_families_json {
+            Some(raw) => parse_json(&raw)?,
+            None => Vec::new(),
+        };
+        let extra_refs: Vec<&str> = extras_owned.iter().map(String::as_str).collect();
+        serde_json::to_string(
+            &self
+                .inner
+                .referenced_active_font_refs(volume_id, &extra_refs),
+        )
+        .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn remove_archive_font_by_digest(&mut self, digest: &str) -> bool {
+        self.inner.remove_archive_font_by_digest(digest)
     }
 
     pub fn font_families(&self) -> Result<String, JsValue> {

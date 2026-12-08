@@ -733,9 +733,9 @@ describe('quire-core mirror parity', () => {
     expect(sheetSizeSlug({ sheet_width_mm: 250, sheet_height_mm: 180 })).toBe('250x180mm');
   });
 
-  it('matches MISSING_GLYPH_SAMPLE_CAP against crates/quire-core/src/typeset/fonts.rs', () => {
-    const fontsRust = readRust('crates/quire-core/src/typeset/fonts.rs');
-    const match = /self\.missing_chars\.len\(\)\s*<\s*(\d+)/.exec(fontsRust);
+  it('matches MISSING_GLYPH_SAMPLE_CAP against crates/quire-core/src/typeset/preflight.rs', () => {
+    const preflightRust = readRust('crates/quire-core/src/typeset/preflight.rs');
+    const match = /self\.missing_chars\.len\(\)\s*<\s*(\d+)/.exec(preflightRust);
     expect(match, 'missing sample cap in MissingGlyphTracker::check_char').not.toBeNull();
     expect(MISSING_GLYPH_SAMPLE_CAP).toBe(Number(match![1]));
   });

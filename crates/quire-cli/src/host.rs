@@ -46,6 +46,10 @@ impl AppPaths {
     pub fn theme_css_path(&self) -> PathBuf {
         self.data_root.join("theme.css")
     }
+
+    pub fn font_quarantine_path(&self) -> PathBuf {
+        self.data_root.join("font-quarantine.json")
+    }
 }
 
 /// Injectable host-side services shared across all sessions in a `quire serve` process
@@ -65,7 +69,11 @@ impl HostServices {
     pub fn from_paths(paths: &AppPaths) -> Self {
         Self {
             bookshelf: BookshelfStore::new(paths.bookshelf_dir()),
-            assets: AssetLibrary::new(paths.assets_dir()),
+            assets: AssetLibrary::with_quarantine_path(
+                paths.assets_dir(),
+                crate::assets::shared_system_fonts(),
+                paths.font_quarantine_path(),
+            ),
             theme_css: ThemeCssStore::new(paths.theme_css_path()),
         }
     }
@@ -80,7 +88,11 @@ impl HostServices {
         let paths = AppPaths::with_root(root);
         Self {
             bookshelf: BookshelfStore::new(paths.bookshelf_dir()),
-            assets: AssetLibrary::with_system_fonts(paths.assets_dir(), system_fonts),
+            assets: AssetLibrary::with_quarantine_path(
+                paths.assets_dir(),
+                system_fonts,
+                paths.font_quarantine_path(),
+            ),
             theme_css: ThemeCssStore::new(paths.theme_css_path()),
         }
     }
@@ -95,6 +107,10 @@ impl HostServices {
 
     pub fn theme_css(&self) -> &ThemeCssStore {
         &self.theme_css
+    }
+
+    pub fn abandon_font_quarantine_on_shutdown(&self) {
+        self.assets.abandon_font_quarantine_on_shutdown();
     }
 }
 

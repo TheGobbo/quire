@@ -1,0 +1,1392 @@
+//! Script profiles: one table maps Unicode ranges and language tags to text direction, letter
+//! connection, and fallback font candidates. Body font lists, volume fallback discovery, drop-cap
+//! eligibility, and heading tracking all read it.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::model::{Block, Inline, LiteraryNode, PhysicalBook, Work, primary_lang_subtag};
+
+use super::fonts::FontRegistry;
+use super::markup::{escape_typst_string, resolve_end_page_lines_for_work};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Hebrew,
+    Arabic,
+    Syriac,
+    Thaana,
+    Nko,
+    Samaritan,
+    Mandaic,
+    Devanagari,
+    Bengali,
+    Gurmukhi,
+    Thai,
+    Tibetan,
+    Hangul,
+    Mongolian,
+    Han,
+    Kana,
+    SylhetiNagri,
+    HistoricRtl,
+    HanifiRohingya,
+    ArabicExtC,
+    Sharada,
+    Siddham,
+    Modi,
+    Nandinagari,
+    RtlSupplementary,
+    Adlam,
+    HanPlane2,
+    PrivateUse,
+}
+
+/// Regional preference among CJK font variants, read from the language tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CjkVariant {
+    Sc,
+    Tc,
+    Hk,
+    Jp,
+    Kr,
+}
+
+struct ScriptProfile {
+    script: Script,
+    /// Inclusive code point ranges. No range overlaps a range of another profile.
+    ranges: &'static [(u32, u32)],
+    rtl: bool,
+    /// Letters join each other (Arabic, Syriac, Mongolian, Adlam, Hanifi Rohingya) or hang from
+    /// a shared headline (Devanagari, Bengali, Gurmukhi, Sylheti Nagri, Siddham, Sharada, Modi,
+    /// Nandinagari). A detached drop cap or tracked heading breaks the word.
+    connected: bool,
+    /// Primary language subtags that select this profile for the body font list.
+    lang_tags: &'static [&'static str],
+    /// A letter of the script used to test whether a family covers it.
+    sample: char,
+    /// Fallback families in preference order.
+    fonts: &'static [&'static str],
+    /// Replaces `fonts` when the language tag selects a CJK regional variant.
+    cjk_fonts: &'static [(CjkVariant, &'static [&'static str])],
+}
+
+impl ScriptProfile {
+    fn fonts_for(&self, variant: Option<CjkVariant>) -> &'static [&'static str] {
+        variant
+            .and_then(|v| self.cjk_fonts.iter().find(|(cv, _)| *cv == v))
+            .map_or(self.fonts, |&(_, fonts)| fonts)
+    }
+}
+
+/// Families with broad CJK Extension B..F coverage. Standard Noto CJK faces cover the BMP and
+/// only a handful of Plane 2 ideographs.
+const HAN_PLANE_2_FONTS: &[&str] = &[
+    "HanaMinB",
+    "Hanazono Mincho B",
+    "Plangothic P2",
+    "BabelStone Han",
+    "TW-Sung-Ext-B",
+    "SimSun-ExtB",
+    "MingLiU-ExtB",
+    "PMingLiU-ExtB",
+    "IPAmjMincho",
+    "Jigmo2",
+    "TH-Tshyn-P2",
+    "TW-Kai-Ext-B",
+];
+
+const fn profile(script: Script, ranges: &'static [(u32, u32)], sample: char) -> ScriptProfile {
+    ScriptProfile {
+        script,
+        ranges,
+        rtl: false,
+        connected: false,
+        lang_tags: &[],
+        sample,
+        fonts: &[],
+        cjk_fonts: &[],
+    }
+}
+
+const fn rtl(mut p: ScriptProfile) -> ScriptProfile {
+    p.rtl = true;
+    p
+}
+
+const fn connected(mut p: ScriptProfile) -> ScriptProfile {
+    p.connected = true;
+    p
+}
+
+const fn langs(
+    mut p: ScriptProfile,
+    lang_tags: &'static [&'static str],
+    fonts: &'static [&'static str],
+) -> ScriptProfile {
+    p.lang_tags = lang_tags;
+    p.fonts = fonts;
+    p
+}
+
+const SCRIPTS: &[ScriptProfile] = &[
+    langs(
+        rtl(profile(
+            Script::Hebrew,
+            &[(0x0590, 0x05FF), (0xFB1D, 0xFB4F)],
+            'ש',
+        )),
+        &["he", "heb", "iw", "yi", "yid"],
+        &[
+            "Noto Serif Hebrew",
+            "Noto Sans Hebrew",
+            "New Peninim MT",
+            "David",
+        ],
+    ),
+    langs(
+        connected(rtl(profile(
+            Script::Arabic,
+            &[
+                (0x0600, 0x06FF),
+                (0x0750, 0x077F),
+                (0x0870, 0x08FF),
+                (0xFB50, 0xFDFF),
+                (0xFE70, 0xFEFF),
+            ],
+            'ب',
+        ))),
+        &["ar", "ara", "fa", "fas", "per", "ur", "urd"],
+        &[
+            "Noto Naskh Arabic",
+            "Noto Kufi Arabic",
+            "Noto Sans Arabic",
+            "Geeza Pro",
+            "Arial",
+            "Tahoma",
+        ],
+    ),
+    connected(rtl(profile(
+        Script::Syriac,
+        &[(0x0700, 0x074F), (0x0860, 0x086F)],
+        'ܐ',
+    ))),
+    rtl(profile(Script::Thaana, &[(0x0780, 0x07BF)], 'ހ')),
+    connected(rtl(profile(Script::Nko, &[(0x07C0, 0x07FF)], 'ߊ'))),
+    rtl(profile(Script::Samaritan, &[(0x0800, 0x083F)], 'ࠀ')),
+    connected(rtl(profile(Script::Mandaic, &[(0x0840, 0x085F)], 'ࡀ'))),
+    langs(
+        connected(profile(
+            Script::Devanagari,
+            &[(0x0900, 0x097F), (0xA8E0, 0xA8FF), (0x11B00, 0x11B5F)],
+            'क',
+        )),
+        &["hi", "hin", "mr", "mar", "sa", "san", "ne", "nep"],
+        &[
+            "Noto Serif Devanagari",
+            "Noto Sans Devanagari",
+            "Nirmala UI",
+        ],
+    ),
+    langs(
+        connected(profile(Script::Bengali, &[(0x0980, 0x09FF)], 'ক')),
+        &["bn", "ben"],
+        &[
+            "Noto Serif Bengali",
+            "Noto Sans Bengali",
+            "Kohinoor Bangla",
+            "Nirmala UI",
+        ],
+    ),
+    connected(profile(Script::Gurmukhi, &[(0x0A00, 0x0A7F)], 'ਕ')),
+    langs(
+        profile(Script::Thai, &[(0x0E00, 0x0E7F)], 'ก'),
+        &["th", "tha"],
+        &[
+            "Noto Serif Thai",
+            "Noto Looped Thai",
+            "Noto Sans Thai",
+            "Thonburi",
+            "Leelawadee UI",
+        ],
+    ),
+    profile(Script::Tibetan, &[(0x0F00, 0x0FFF)], 'ཀ'),
+    langs(
+        profile(
+            Script::Hangul,
+            &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF)],
+            '한',
+        ),
+        &["ko", "kor"],
+        &[
+            "Noto Serif CJK KR",
+            "Noto Sans CJK KR",
+            "Apple SD Gothic Neo",
+            "Malgun Gothic",
+        ],
+    ),
+    connected(profile(
+        Script::Mongolian,
+        &[(0x1800, 0x18AF), (0x11660, 0x1167F)],
+        'ᠠ',
+    )),
+    ScriptProfile {
+        cjk_fonts: &[
+            (
+                CjkVariant::Sc,
+                &[
+                    "Noto Serif CJK SC",
+                    "Noto Serif CJK TC",
+                    "Noto Sans CJK SC",
+                    "Noto Sans CJK TC",
+                ],
+            ),
+            (
+                CjkVariant::Tc,
+                &[
+                    "Noto Serif CJK TC",
+                    "Noto Serif CJK HK",
+                    "Noto Serif CJK SC",
+                    "Noto Sans CJK TC",
+                    "Noto Sans CJK SC",
+                ],
+            ),
+            (
+                CjkVariant::Hk,
+                &[
+                    "Noto Serif CJK HK",
+                    "Noto Serif CJK TC",
+                    "Noto Serif CJK SC",
+                    "Noto Sans CJK HK",
+                    "Noto Sans CJK TC",
+                    "Noto Sans CJK SC",
+                ],
+            ),
+            (
+                CjkVariant::Jp,
+                &[
+                    "Noto Serif CJK JP",
+                    "Noto Sans CJK JP",
+                    "Noto Serif CJK SC",
+                    "Hiragino Mincho ProN",
+                    "Yu Mincho",
+                ],
+            ),
+            (
+                CjkVariant::Kr,
+                &[
+                    "Noto Serif CJK KR",
+                    "Noto Sans CJK KR",
+                    "Noto Serif CJK SC",
+                    "Apple SD Gothic Neo",
+                ],
+            ),
+        ],
+        ..langs(
+            profile(
+                Script::Han,
+                &[
+                    (0x3000, 0x303F),
+                    (0x3400, 0x4DBF),
+                    (0x4E00, 0x9FFF),
+                    (0xF900, 0xFAFF),
+                ],
+                '中',
+            ),
+            &["zh", "zho", "chi"],
+            &[
+                "Noto Serif CJK SC",
+                "Noto Serif CJK JP",
+                "Noto Serif CJK TC",
+                "Noto Serif CJK KR",
+                "Noto Sans CJK SC",
+                "Noto Sans CJK JP",
+            ],
+        )
+    },
+    langs(
+        profile(
+            Script::Kana,
+            &[(0x3040, 0x309F), (0x30A0, 0x30FF), (0x31F0, 0x31FF)],
+            'あ',
+        ),
+        &["ja", "jpn"],
+        &[
+            "Noto Serif CJK JP",
+            "Noto Sans CJK JP",
+            "Hiragino Mincho ProN",
+            "Yu Mincho",
+        ],
+    ),
+    connected(profile(Script::SylhetiNagri, &[(0xA800, 0xA82F)], 'ꠇ')),
+    rtl(profile(
+        Script::HistoricRtl,
+        &[(0x10800, 0x10CFF), (0x10D40, 0x10EBF), (0x10F00, 0x10FFF)],
+        '𐤀',
+    )),
+    connected(rtl(profile(
+        Script::HanifiRohingya,
+        &[(0x10D00, 0x10D3F)],
+        '𐴀',
+    ))),
+    connected(rtl(profile(Script::ArabicExtC, &[(0x10EC0, 0x10EFF)], '𐻂'))),
+    connected(profile(Script::Sharada, &[(0x11180, 0x111DF)], '𑆑')),
+    connected(profile(Script::Siddham, &[(0x11580, 0x115FF)], '𑖎')),
+    connected(profile(Script::Modi, &[(0x11600, 0x1165F)], '𑘎')),
+    connected(profile(Script::Nandinagari, &[(0x119A0, 0x119FF)], '𑦮')),
+    rtl(profile(
+        Script::RtlSupplementary,
+        &[(0x1E800, 0x1E8FF), (0x1E960, 0x1EFFF)],
+        '𞠀',
+    )),
+    connected(rtl(profile(Script::Adlam, &[(0x1E900, 0x1E95F)], '𞤀'))),
+    ScriptProfile {
+        fonts: HAN_PLANE_2_FONTS,
+        ..profile(Script::HanPlane2, &[(0x20000, 0x2FA1F)], '\u{20000}')
+    },
+    profile(
+        Script::PrivateUse,
+        &[(0xE000, 0xF8FF), (0xF0000, 0x10FFFF)],
+        '\u{E000}',
+    ),
+];
+
+const fn lowest_profiled_codepoint(table: &[ScriptProfile]) -> u32 {
+    let mut lowest = u32::MAX;
+    let mut i = 0;
+    while i < table.len() {
+        let ranges = table[i].ranges;
+        let mut j = 0;
+        while j < ranges.len() {
+            if ranges[j].0 < lowest {
+                lowest = ranges[j].0;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    lowest
+}
+
+/// Latin, Greek, Cyrillic, and other code points below every profiled range skip the table scan.
+const LOWEST_PROFILED_CP: u32 = lowest_profiled_codepoint(SCRIPTS);
+
+fn script_and_range_for_char(ch: char) -> Option<(usize, usize)> {
+    let cp = ch as u32;
+    if cp < LOWEST_PROFILED_CP {
+        return None;
+    }
+    SCRIPTS.iter().enumerate().find_map(|(si, p)| {
+        p.ranges
+            .iter()
+            .position(|&(lo, hi)| (lo..=hi).contains(&cp))
+            .map(|ri| (si, ri))
+    })
+}
+
+fn script_for_char(ch: char) -> Option<&'static ScriptProfile> {
+    script_and_range_for_char(ch).map(|(i, _)| &SCRIPTS[i])
+}
+
+fn script_for_lang(lang: &str) -> Option<&'static ScriptProfile> {
+    let primary = primary_lang_subtag(lang);
+    if primary.is_empty() {
+        return None;
+    }
+    SCRIPTS
+        .iter()
+        .find(|p| p.lang_tags.contains(&primary.as_str()))
+}
+
+/// Resolves the CJK regional variant from a BCP 47 tag: Japanese and Korean by language,
+/// Chinese by region or script subtag (`-HK`, `-TW`, `Hant`), defaulting to Simplified.
+fn cjk_variant(lang: &str) -> Option<CjkVariant> {
+    match script_for_lang(lang)?.script {
+        Script::Kana => Some(CjkVariant::Jp),
+        Script::Hangul => Some(CjkVariant::Kr),
+        Script::Han => {
+            let lower = lang.to_ascii_lowercase();
+            if lower.contains("-hk") || lower.contains("_hk") {
+                Some(CjkVariant::Hk)
+            } else if lower.contains("hant") || lower.contains("-tw") || lower.contains("_tw") {
+                Some(CjkVariant::Tc)
+            } else {
+                Some(CjkVariant::Sc)
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn is_rtl_script_char(ch: char) -> bool {
+    script_for_char(ch).is_some_and(|p| p.rtl)
+}
+
+/// Returns `true` for letters of a connected script: cursive joining (Arabic, Syriac, NKo,
+/// Mandaic, Mongolian, Adlam, Hanifi Rohingya) or a shared headline (Devanagari, Bengali,
+/// Gurmukhi, Sylheti Nagri, Siddham, Modi, Sharada, Nandinagari).
+pub(super) fn is_cursive_joining_char(ch: char) -> bool {
+    script_for_char(ch).is_some_and(|p| p.connected)
+}
+
+/// Representative code points across Unicode Plane 2 (CJK Unified Ideographs Extension B, U+20000..=U+2A6DF).
+/// Both must be present so standard BMP CJK fonts with a handful of Jōyō Ext-B glyphs (e.g. U+20B9F)
+/// are not mistaken for full Ext-B coverage fonts.
+pub(super) const CJK_EXT_B_SAMPLES: [char; 2] = ['\u{20000}', '\u{2A000}'];
+
+fn collect_cjk_ext_b_from_str(s: &str, out: &mut Vec<char>) {
+    for c in s.chars() {
+        if matches!(c as u32, 0x20000..=0x2FA1F) && !out.contains(&c) {
+            out.push(c);
+            if out.len() >= 16 {
+                return;
+            }
+        }
+    }
+}
+
+fn collect_cjk_ext_b_from_inlines(inlines: &[Inline], out: &mut Vec<char>) {
+    for inline in inlines {
+        if out.len() >= 16 {
+            return;
+        }
+        match inline {
+            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                collect_cjk_ext_b_from_str(s, out);
+            }
+            Inline::Emphasis(inner) | Inline::Strong(inner) | Inline::Footnote(inner) => {
+                collect_cjk_ext_b_from_inlines(inner, out);
+            }
+            Inline::Ruby { base, annotation } => {
+                collect_cjk_ext_b_from_str(base, out);
+                collect_cjk_ext_b_from_str(annotation, out);
+            }
+            Inline::LineBreak => {}
+        }
+    }
+}
+
+fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
+    for block in blocks {
+        if out.len() >= 16 {
+            return;
+        }
+        match block {
+            Block::Paragraph {
+                content: inlines, ..
+            }
+            | Block::Heading {
+                content: inlines, ..
+            } => {
+                collect_cjk_ext_b_from_inlines(inlines, out);
+            }
+            Block::BlockQuote(inner) => collect_cjk_ext_b_from_blocks(inner, out),
+            Block::List { items, .. } => {
+                for it in items {
+                    collect_cjk_ext_b_from_inlines(it, out);
+                }
+            }
+            Block::Table { headers, rows } => {
+                for h in headers {
+                    collect_cjk_ext_b_from_inlines(h, out);
+                }
+                for r in rows {
+                    for c in r {
+                        collect_cjk_ext_b_from_inlines(c, out);
+                    }
+                }
+            }
+            Block::Image { caption, .. } => {
+                if let Some(c) = caption {
+                    collect_cjk_ext_b_from_str(c, out);
+                }
+            }
+            Block::SceneBreak => {}
+        }
+    }
+}
+
+pub(crate) fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
+    let mut out = Vec::new();
+    for n in nodes {
+        collect_cjk_ext_b_from_str(&n.title, &mut out);
+        collect_cjk_ext_b_from_blocks(&n.blocks, &mut out);
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
+}
+
+pub(super) fn build_font_list_expr_with_extras(
+    primaries: &[&str],
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+    extra_fallbacks: &[String],
+) -> String {
+    let mut families = resolve_font_list_families(primaries, effective_lang, fonts, ext_b_chars);
+    for extra in extra_fallbacks {
+        if !families.iter().any(|f| f.eq_ignore_ascii_case(extra)) {
+            families.push(extra.clone());
+        }
+    }
+    format_font_list_expr(&families, primaries)
+}
+
+#[cfg(test)]
+pub(super) fn build_font_list_expr(
+    primary: &str,
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+) -> String {
+    let families = resolve_font_list_families(&[primary], effective_lang, fonts, ext_b_chars);
+    format_font_list_expr(&families, &[primary])
+}
+
+fn format_font_list_expr(families: &[String], primaries: &[&str]) -> String {
+    if families.len() <= 1 {
+        let sole = families
+            .first()
+            .map(String::as_str)
+            .or_else(|| primaries.first().map(|s| s.trim()))
+            .unwrap_or("");
+        format!("\"{}\"", escape_typst_string(sole))
+    } else {
+        let joined: Vec<String> = families
+            .iter()
+            .map(|f| format!("\"{}\"", escape_typst_string(f)))
+            .collect();
+        format!("({})", joined.join(", "))
+    }
+}
+
+/// Cap on distinct uncovered code points probed during fallback family discovery so pathological
+/// manuscripts with thousands of missing glyphs stay strictly bounded.
+pub(crate) const MAX_FALLBACK_SCAN_UNCOVERED_CHARS: usize = 256;
+
+/// Cap on unsuccessful fallback probes within any single Unicode script/block bucket so a run of
+/// missing glyphs (e.g. Private Use Area or uncovered CJK extension) never starves later scripts.
+const MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET: u8 = 4;
+
+/// Groups a code point for the per-bucket miss cap by `(script_idx, range_idx)` (or else its
+/// 128-code-point block) so misses in rare sub-blocks (e.g. Han Ext-A, CJK punctuation, or BMP
+/// Private Use) never starve fallback discovery for BMP Han, Hiragana, Katakana, or Plane 15/16.
+fn fallback_script_bucket(ch: char, variant: Option<CjkVariant>) -> (u32, &'static [&'static str]) {
+    match script_and_range_for_char(ch) {
+        Some((si, ri)) => (
+            ((si as u32) << 8) | (ri as u32),
+            SCRIPTS[si].fonts_for(variant),
+        ),
+        None => (0x8000_0000 | ((ch as u32) >> 7), &[]),
+    }
+}
+
+/// Scans all rendered text in a physical volume for characters missing from `base_families`
+/// and resolves the loaded fallback font families Typst needs to render those scripts.
+pub(crate) fn collect_volume_fallback_families(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    fonts: &FontRegistry,
+    base_families: &[String],
+) -> Vec<String> {
+    let variant = work.effective_language().and_then(cjk_variant);
+    fn add_covered_family(
+        fonts: &FontRegistry,
+        fam_lower: &str,
+        covered_faces: &mut Vec<usize>,
+        covered_face_keys: &mut HashSet<(usize, u32)>,
+    ) {
+        if let Some(indices) = fonts.family_face_indices_lower(fam_lower) {
+            for &idx in indices {
+                if let Some(font) = fonts.fonts().get(idx) {
+                    let key = (font.data().as_ptr() as usize, font.index());
+                    if covered_face_keys.insert(key) {
+                        covered_faces.push(idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut covered_lower: HashSet<String> = HashSet::with_capacity(base_families.len() + 4);
+    let mut covered_faces: Vec<usize> = Vec::new();
+    let mut covered_face_keys: HashSet<(usize, u32)> = HashSet::new();
+    for fam in base_families {
+        let lower = fam.to_lowercase();
+        if covered_lower.insert(lower.clone()) {
+            add_covered_family(fonts, &lower, &mut covered_faces, &mut covered_face_keys);
+        }
+    }
+    let mut extras: Vec<String> = Vec::new();
+    let mut seen_chars: HashSet<char> = HashSet::new();
+    let mut uncovered_scanned: usize = 0;
+    let mut bucket_misses: HashMap<u32, u8> = HashMap::new();
+    let mut missing_candidates: HashSet<&'static str> = HashSet::new();
+    let mut last_hit_face: Option<usize> = None;
+
+    let mut scan_str = |s: &str| {
+        if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
+            return;
+        }
+        for ch in s.chars() {
+            if ch.is_whitespace()
+                || ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{00AD}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+            {
+                continue;
+            }
+            if !seen_chars.insert(ch) {
+                continue;
+            }
+            let (bucket, candidates) = fallback_script_bucket(ch, variant);
+            if bucket_misses.get(&bucket).copied().unwrap_or(0)
+                >= MAX_FALLBACK_MISSES_PER_SCRIPT_BUCKET
+            {
+                continue;
+            }
+            let cp = ch as u32;
+            if let Some(hit_idx) = last_hit_face
+                && fonts.face_has_codepoint(hit_idx, cp)
+            {
+                continue;
+            }
+            if let Some(&hit_idx) = covered_faces
+                .iter()
+                .find(|&&idx| fonts.face_has_codepoint(idx, cp))
+            {
+                last_hit_face = Some(hit_idx);
+                continue;
+            }
+            uncovered_scanned += 1;
+            let mut found: Option<String> = None;
+            for &cand in candidates {
+                if missing_candidates.contains(cand) {
+                    continue;
+                }
+                let cand_lower = cand.to_lowercase();
+                let Some(indices) = fonts.family_face_indices_lower(&cand_lower) else {
+                    missing_candidates.insert(cand);
+                    continue;
+                };
+                if !covered_lower.contains(&cand_lower)
+                    && indices.iter().any(|&idx| fonts.face_has_codepoint(idx, cp))
+                {
+                    found = Some(cand.to_string());
+                    break;
+                }
+            }
+            if found.is_none() {
+                found = fonts.find_family_for_codepoint_excluding_lower(cp, &covered_lower);
+            }
+            if let Some(fam) = found {
+                let fam_lower = fam.to_lowercase();
+                if covered_lower.insert(fam_lower.clone()) {
+                    add_covered_family(
+                        fonts,
+                        &fam_lower,
+                        &mut covered_faces,
+                        &mut covered_face_keys,
+                    );
+                    extras.push(fam);
+                }
+            } else {
+                *bucket_misses.entry(bucket).or_insert(0) += 1;
+            }
+            if uncovered_scanned >= MAX_FALLBACK_SCAN_UNCOVERED_CHARS {
+                break;
+            }
+        }
+    };
+
+    fn scan_inlines(inlines: &[Inline], scan: &mut impl FnMut(&str)) {
+        for inl in inlines {
+            match inl {
+                Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => scan(t),
+                Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
+                    scan_inlines(ch, scan);
+                }
+                Inline::Ruby { base, annotation } => {
+                    scan(base);
+                    scan(annotation);
+                }
+                Inline::LineBreak => {}
+            }
+        }
+    }
+
+    fn scan_blocks(blocks: &[Block], scan: &mut impl FnMut(&str)) {
+        for b in blocks {
+            match b {
+                Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                    scan_inlines(content, scan);
+                }
+                Block::BlockQuote(inner) => scan_blocks(inner, scan),
+                Block::List { items, .. } => {
+                    for item in items {
+                        scan_inlines(item, scan);
+                    }
+                }
+                Block::Table { headers, rows } => {
+                    for cell in headers {
+                        scan_inlines(cell, scan);
+                    }
+                    for row in rows {
+                        for cell in row {
+                            scan_inlines(cell, scan);
+                        }
+                    }
+                }
+                Block::Image { caption, .. } => {
+                    if let Some(cap) = caption {
+                        scan(cap);
+                    }
+                }
+                Block::SceneBreak => {}
+            }
+        }
+    }
+
+    scan_str(&book.title);
+    if let Some(ref sub) = book.subtitle {
+        scan_str(sub);
+    }
+    if let Some(ref auth) = book.author_line {
+        scan_str(auth);
+    }
+    scan_str(&work.metadata.title);
+    for a in &work.metadata.authors {
+        scan_str(a);
+    }
+    if book.toc.enabled {
+        scan_str(&book.toc.title);
+    }
+    if book.layout.scene_break_asset.is_none() {
+        scan_str(&book.layout.scene_break_glyph);
+    }
+    if book.layout.include_end_page {
+        let end_lines = resolve_end_page_lines_for_work(work, book);
+        scan_str(&end_lines.title);
+        if let Some(ref s) = end_lines.subtitle {
+            scan_str(s);
+        }
+    }
+    for page in &book.layout.added_pages {
+        if !page.enabled {
+            continue;
+        }
+        scan_str(&page.name);
+        if let Some(ref h) = page.heading {
+            scan_str(h);
+        }
+        if let Some(ref t) = page.text {
+            scan_str(t);
+        }
+        if let Some(ref s) = page.source {
+            scan_str(s);
+        }
+    }
+
+    let ancestors_map = work.ancestor_containers_map();
+    let mut seen_dividers = HashSet::new();
+    for node in nodes {
+        if let Some(ancs) = ancestors_map.get(&node.id) {
+            for (anc_id, title) in ancs {
+                if seen_dividers.insert(*anc_id) {
+                    scan_str(title);
+                }
+            }
+        }
+        scan_str(&node.title);
+        scan_blocks(&node.blocks, &mut scan_str);
+    }
+
+    extras
+}
+
+pub(crate) fn resolve_font_list_families(
+    primaries: &[&str],
+    effective_lang: Option<&str>,
+    fonts: Option<&FontRegistry>,
+    ext_b_chars: &[char],
+) -> Vec<String> {
+    let mut families: Vec<String> = Vec::new();
+    for raw in primaries {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !families.iter().any(|f| f.eq_ignore_ascii_case(trimmed)) {
+            families.push(trimmed.to_string());
+        }
+    }
+
+    if let Some(reg) = fonts {
+        let push_if_loaded = |families: &mut Vec<String>, cand: &str| -> bool {
+            if reg.has_family(cand) && !families.iter().any(|f| f.eq_ignore_ascii_case(cand)) {
+                families.push(cand.to_string());
+                true
+            } else {
+                false
+            }
+        };
+        let lang = effective_lang.unwrap_or("");
+        let variant = cjk_variant(lang);
+        // Only append a same-script fallback when the requested primary family does NOT
+        // already cover that script, and stop after the first loaded fallback family that covers
+        // it so competing variants (e.g. Looped/Sans Thai) never override an explicit Serif choice.
+        if let Some(profile) = script_for_lang(lang)
+            && !families
+                .iter()
+                .any(|f| reg.family_has_glyph(f, profile.sample))
+        {
+            for &cand in profile.fonts_for(variant) {
+                if reg.family_has_glyph(cand, profile.sample) && push_if_loaded(&mut families, cand)
+                {
+                    break;
+                }
+            }
+        }
+
+        // CJK Extension B (SIP Plane 2, U+20000..=U+2FA1F) fallback:
+        // Standard Noto Serif/Sans CJK faces cover BMP + only a handful of Jōyō Ext-B glyphs.
+        // Append ONE loaded Ext-B family when either the document is CJK and the current stack
+        // lacks broad Ext-B coverage, or the document contains actual Plane-2 characters missing
+        // from the current stack (including non-CJK scholarly works quoting rare kanji/hanzi).
+        let missing_ext_b: Vec<char> = ext_b_chars
+            .iter()
+            .copied()
+            .filter(|&ch| !families.iter().any(|f| reg.family_has_glyph(f, ch)))
+            .collect();
+        let need_broad_ext_b =
+            variant.is_some() && !families.iter().any(|f| reg.family_covers_cjk_ext_b(f));
+        if !missing_ext_b.is_empty() || need_broad_ext_b {
+            let mut added_ext_b = false;
+            for &cand in HAN_PLANE_2_FONTS {
+                let covers_need = if !missing_ext_b.is_empty() {
+                    missing_ext_b
+                        .iter()
+                        .any(|&ch| reg.family_has_glyph(cand, ch))
+                } else {
+                    reg.family_covers_cjk_ext_b(cand)
+                };
+                if covers_need && push_if_loaded(&mut families, cand) {
+                    added_ext_b = true;
+                    break;
+                }
+            }
+            if !added_ext_b {
+                let dynamic = if !missing_ext_b.is_empty() {
+                    reg.find_family_for_chars(&missing_ext_b, false, &families)
+                } else {
+                    reg.find_family_for_chars(&CJK_EXT_B_SAMPLES, true, &families)
+                };
+                if let Some(fam) = dynamic {
+                    families.push(fam);
+                }
+            }
+        }
+
+        push_if_loaded(&mut families, "DejaVu Serif");
+    }
+
+    families
+}
+
+/// Complete resolved font stack for one physical volume: shared single source of truth across
+/// Typst markup emission, `.typ` bundle export, and crash-attribution font quarantine.
+pub(crate) struct VolumeFontStack {
+    pub(crate) ext_b_chars: Vec<char>,
+    pub(crate) extra_script_fallbacks: Vec<String>,
+    /// Case-insensitively deduplicated union of every family emitted for the body, heading,
+    /// typographic drop cap, dynamic script fallbacks, and any dry-run `extra_primaries`.
+    pub(crate) all_families: Vec<String>,
+}
+
+/// Resolves the exact font families a volume emits into Typst markup, plus any optional dry-run
+/// candidate `extra_primaries`. Resolves the body font stack alone first so a script-specific
+/// heading or drop-cap font never hides a body script fallback.
+pub(crate) fn resolve_volume_font_stack(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    fonts: Option<&FontRegistry>,
+    extra_primaries: &[&str],
+) -> VolumeFontStack {
+    let eff_lang = work.effective_language();
+    let body = book.layout.font_family.trim();
+    let ext_b_chars = collect_cjk_ext_b_chars(nodes);
+    let body_base_families = resolve_font_list_families(&[body], eff_lang, fonts, &ext_b_chars);
+    let extra_script_fallbacks = fonts
+        .map(|reg| collect_volume_fallback_families(work, book, nodes, reg, &body_base_families))
+        .unwrap_or_default();
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut all_families: Vec<String> = Vec::new();
+    let mut record = |fam: String| {
+        if seen.insert(fam.to_lowercase()) {
+            all_families.push(fam);
+        }
+    };
+    for fam in body_base_families {
+        record(fam);
+    }
+    for fam in &extra_script_fallbacks {
+        record(fam.clone());
+    }
+    if let Some(ref hf) = book.layout.chapter_heading_font
+        && !hf.trim().is_empty()
+    {
+        for fam in resolve_font_list_families(&[hf.trim(), body], eff_lang, fonts, &ext_b_chars) {
+            record(fam);
+        }
+    }
+    if let crate::model::DropCapStyle::Typographic {
+        font_family: Some(ref dc),
+        ..
+    } = book.layout.drop_cap
+        && !dc.trim().is_empty()
+    {
+        for fam in resolve_font_list_families(&[dc.trim(), body], eff_lang, fonts, &ext_b_chars) {
+            record(fam);
+        }
+    }
+    for &extra in extra_primaries {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            for fam in resolve_font_list_families(&[trimmed, body], eff_lang, fonts, &ext_b_chars) {
+                record(fam);
+            }
+        }
+    }
+
+    VolumeFontStack {
+        ext_b_chars,
+        extra_script_fallbacks,
+        all_families,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::{
+        CjkVariant, LOWEST_PROFILED_CP, SCRIPTS, Script, cjk_variant,
+        collect_volume_fallback_families, fallback_script_bucket, is_cursive_joining_char,
+        is_rtl_script_char, script_for_char, script_for_lang,
+    };
+    use crate::diagnostics::WarningDetail;
+    use crate::model::{
+        Block, DropCapStyle, Inline, LiteraryNode, NodeId, NodeKind, PhysicalBook, Project, Work,
+        WorkMetadata,
+    };
+    use crate::typeset::fonts::FontRegistry;
+    use crate::typeset::markup::{generate_typst_source, volume_zero_heading_tracking};
+    use crate::typeset::preflight::collect_content_warnings;
+
+    fn load_bundled_font(name: &str) -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/fonts")
+            .join(name);
+        std::fs::read(&path).expect("read bundled test font")
+    }
+
+    #[test]
+    fn script_table_ranges_are_disjoint_and_samples_lie_in_their_own_profile() {
+        let mut ranges: Vec<(u32, u32, Script)> = SCRIPTS
+            .iter()
+            .flat_map(|p| p.ranges.iter().map(move |&(lo, hi)| (lo, hi, p.script)))
+            .collect();
+        ranges.sort_by_key(|&(lo, _, _)| lo);
+        for &(lo, hi, script) in &ranges {
+            assert!(lo <= hi, "{script:?} range {lo:#X}..={hi:#X} is inverted");
+            assert!(lo >= LOWEST_PROFILED_CP);
+        }
+        for pair in ranges.windows(2) {
+            assert!(
+                pair[0].1 < pair[1].0,
+                "{:?} and {:?} ranges overlap at {:#X}",
+                pair[0].2,
+                pair[1].2,
+                pair[1].0
+            );
+        }
+        for profile in SCRIPTS {
+            assert_eq!(
+                script_for_char(profile.sample).map(|p| p.script),
+                Some(profile.script),
+                "sample of {:?} must resolve to its own profile",
+                profile.script
+            );
+            assert!(
+                profile.lang_tags.is_empty() || !profile.fonts.is_empty(),
+                "{:?} selects by language but lists no fallback fonts",
+                profile.script
+            );
+        }
+    }
+
+    #[test]
+    fn language_tag_and_codepoint_resolve_to_the_same_script_profile() {
+        let cases = [
+            ("ar", 'ب', Script::Arabic),
+            ("fa-IR", 'پ', Script::Arabic),
+            ("he", 'ש', Script::Hebrew),
+            ("hi", 'क', Script::Devanagari),
+            ("mr", 'म', Script::Devanagari),
+            ("bn", 'ক', Script::Bengali),
+            ("th", 'ก', Script::Thai),
+            ("ko", '한', Script::Hangul),
+            ("ja", 'あ', Script::Kana),
+            ("ja", 'カ', Script::Kana),
+            ("zh", '中', Script::Han),
+            ("zh-Hant", '國', Script::Han),
+        ];
+        for (lang, ch, script) in cases {
+            assert_eq!(
+                script_for_lang(lang).map(|p| p.script),
+                Some(script),
+                "language {lang}"
+            );
+            assert_eq!(
+                script_for_char(ch).map(|p| p.script),
+                Some(script),
+                "code point U+{:04X}",
+                ch as u32
+            );
+        }
+        for lang in ["", "en", "fr-CA", "mn"] {
+            assert!(script_for_lang(lang).is_none(), "language {lang:?}");
+        }
+        for ch in ['A', 'é', 'Ω', 'Ж'] {
+            assert!(script_for_char(ch).is_none(), "U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
+    fn cjk_variant_selects_regional_han_fonts_first() {
+        let han = script_for_char('中').expect("Han profile");
+        let cases = [
+            ("zh", CjkVariant::Sc, "Noto Serif CJK SC"),
+            ("zh-CN", CjkVariant::Sc, "Noto Serif CJK SC"),
+            ("zh-Hant", CjkVariant::Tc, "Noto Serif CJK TC"),
+            ("zh-TW", CjkVariant::Tc, "Noto Serif CJK TC"),
+            ("zh-HK", CjkVariant::Hk, "Noto Serif CJK HK"),
+            ("zh_hk", CjkVariant::Hk, "Noto Serif CJK HK"),
+            ("ja-JP", CjkVariant::Jp, "Noto Serif CJK JP"),
+            ("ko", CjkVariant::Kr, "Noto Serif CJK KR"),
+        ];
+        for (lang, variant, first) in cases {
+            assert_eq!(cjk_variant(lang), Some(variant), "language {lang}");
+            assert_eq!(han.fonts_for(Some(variant)).first(), Some(&first));
+        }
+        for lang in ["en", "ar", "th", ""] {
+            assert_eq!(cjk_variant(lang), None, "language {lang:?}");
+        }
+        assert_eq!(han.fonts_for(None).first(), Some(&"Noto Serif CJK SC"));
+        let kana = script_for_char('あ').expect("Kana profile");
+        assert_eq!(kana.fonts_for(Some(CjkVariant::Sc)), kana.fonts);
+    }
+
+    #[test]
+    fn connected_scripts_are_joining_or_headline_scripts_only() {
+        let connected = [
+            ('ب', "Arabic"),
+            ('\u{FEFB}', "Arabic presentation form"),
+            ('\u{10EC2}', "Arabic Extended-C"),
+            ('ܐ', "Syriac"),
+            ('ߊ', "NKo"),
+            ('ࡀ', "Mandaic"),
+            ('\u{10D00}', "Hanifi Rohingya"),
+            ('\u{1E900}', "Adlam"),
+            ('ᠠ', "Mongolian"),
+            ('\u{11660}', "Mongolian Supplement"),
+            ('क', "Devanagari"),
+            ('\u{A8F2}', "Devanagari Extended"),
+            ('\u{11B00}', "Devanagari Extended-A"),
+            ('ক', "Bengali"),
+            ('ਕ', "Gurmukhi"),
+            ('\u{A807}', "Sylheti Nagri"),
+            ('\u{1158E}', "Siddham"),
+            ('\u{1160E}', "Modi"),
+            ('\u{11191}', "Sharada"),
+            ('\u{119AE}', "Nandinagari"),
+        ];
+        for (ch, name) in connected {
+            assert!(is_cursive_joining_char(ch), "{name} U+{:04X}", ch as u32);
+        }
+        let detached = [
+            ('A', "Latin"),
+            ('é', "Latin-1"),
+            ('Ω', "Greek"),
+            ('Ж', "Cyrillic"),
+            ('ש', "Hebrew"),
+            ('中', "CJK"),
+            ('한', "Hangul"),
+            ('あ', "Hiragana"),
+            ('ก', "Thai"),
+            ('ཀ', "Tibetan"),
+            ('\u{E000}', "Private Use"),
+        ];
+        for (ch, name) in detached {
+            assert!(!is_cursive_joining_char(ch), "{name} U+{:04X}", ch as u32);
+        }
+        // Fine-grained fallback miss-cap buckets keep rare sub-blocks separate from core blocks.
+        assert_ne!(
+            fallback_script_bucket('中', None).0,
+            fallback_script_bucket('\u{3400}', None).0
+        );
+        assert_ne!(
+            fallback_script_bucket('あ', None).0,
+            fallback_script_bucket('ア', None).0
+        );
+        assert_ne!(
+            fallback_script_bucket('\u{E000}', None).0,
+            fallback_script_bucket('\u{F0000}', None).0
+        );
+    }
+
+    #[test]
+    fn rtl_scripts_match_direction_independently_of_connection() {
+        for ch in [
+            'ש',
+            'ب',
+            'ܐ',
+            'ހ',
+            'ߊ',
+            'ࠀ',
+            'ࡀ',
+            '\u{FB1D}',
+            '\u{10900}',
+            '\u{1E900}',
+        ] {
+            assert!(is_rtl_script_char(ch), "U+{:04X}", ch as u32);
+        }
+        for ch in ['A', 'क', 'ᠠ', 'ཀ', '中', 'ก'] {
+            assert!(!is_rtl_script_char(ch), "U+{:04X}", ch as u32);
+        }
+    }
+
+    #[test]
+    fn devanagari_and_mongolian_chapters_skip_drop_caps_and_zero_heading_tracking() {
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_font("LiberationSerif-Regular.ttf"));
+        let opening = |title: &str, body: &str| {
+            let work = Work {
+                metadata: WorkMetadata {
+                    title: "Scripts".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: title.into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(body.into())])],
+                    children: Vec::new(),
+                }],
+                ..Default::default()
+            };
+            let mut book = Project::from_work(work.clone()).volumes[0].clone();
+            book.layout.drop_cap = DropCapStyle::Typographic {
+                font_family: None,
+                lines: 3,
+                gap_mm: 2.0,
+            };
+            (work, book)
+        };
+        let render = |work: &Work, book: &PhysicalBook| {
+            let nodes = work.reading_order_nodes();
+            let warnings = collect_content_warnings(
+                work,
+                book,
+                &nodes,
+                false,
+                &fonts,
+                &BTreeMap::new(),
+                &HashMap::new(),
+            );
+            let skipped = warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DropCapCursiveSkipped)));
+            let markup =
+                generate_typst_source(work, book, &nodes, &HashMap::new(), &BTreeMap::new());
+            (skipped, markup)
+        };
+
+        let (latin_work, latin_book) = opening(
+            "Opening",
+            "Once upon a time there lived a binder who sewed books by hand.",
+        );
+        let (latin_skipped, latin_markup) = render(&latin_work, &latin_book);
+        assert!(!latin_skipped);
+        assert!(latin_markup.contains("#quire-dropcap("));
+        assert!(!volume_zero_heading_tracking(&latin_work, &latin_book));
+
+        let connected = [
+            (
+                "Devanagari",
+                "पहला अध्याय",
+                "एक समय की बात है जब एक जिल्दसाज़ हाथ से किताबें सिलता था।",
+            ),
+            (
+                "Mongolian",
+                "ᠨᠢᠭᠡᠳᠦᠭᠡᠷ ᠪᠦᠯᠦᠭ",
+                "ᠡᠷᠲᠡ ᠤᠷᠢᠳᠠ ᠨᠢᠭᠡ ᠨᠣᠮ ᠤᠶᠠᠭᠴᠢ ᠭᠠᠷ ᠢᠶᠠᠷ ᠨᠣᠮ ᠤᠶᠠᠳᠠᠭ ᠪᠠᠢᠵᠠᠢ᠃",
+            ),
+        ];
+        for (name, title, body) in connected {
+            let (work, book) = opening(title, body);
+            let (skipped, markup) = render(&work, &book);
+            assert!(skipped, "{name} chapter must report the skipped drop cap");
+            assert!(
+                !markup.contains("#quire-dropcap("),
+                "{name} chapter must not emit a drop cap"
+            );
+            assert!(
+                volume_zero_heading_tracking(&work, &book),
+                "{name} heading must zero tracking"
+            );
+            assert!(
+                markup.contains("tracking: 0pt"),
+                "{name} heading rules must emit zero tracking"
+            );
+        }
+    }
+
+    #[test]
+    fn family_index_and_fallback_scan_stay_fast_and_bounded_with_many_uncovered_chars() {
+        let mut single = FontRegistry::new();
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Regular.ttf"));
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Bold.ttf"));
+        single.add_font_bytes(load_bundled_font("LiberationSerif-Italic.ttf"));
+        assert!(single.has_family("Liberation Serif"));
+        assert!(single.has_family("liberation serif"));
+        assert!(!single.has_family("Missing Family"));
+        assert!(single.family_has_bold("LIBERATION SERIF"));
+        assert!(single.family_has_italic("liberation serif"));
+        assert!(single.family_has_glyph("Liberation Serif", 'A'));
+        assert!(!single.family_has_glyph("Liberation Serif", '\u{E000}'));
+
+        // Replicate into >1,000 faces to simulate a large OS font registry.
+        let mut large = FontRegistry::new();
+        for _ in 0..350 {
+            large.extend_from(&single);
+        }
+        assert!(large.face_count() >= 1000);
+        assert!(large.has_family("Liberation Serif"));
+        assert!(large.family_has_glyph("Liberation Serif", 'Z'));
+
+        // 2,000 distinct uncovered PUA code points + 2,000 distinct uncovered CJK Ext-B code points
+        // followed by normal Latin text that Liberation Serif DOES cover.
+        let mut huge_text = String::with_capacity(16_000);
+        for cp in 0xE000u32..0xE7D0u32 {
+            if let Some(ch) = char::from_u32(cp) {
+                huge_text.push(ch);
+            }
+        }
+        for cp in 0x20000u32..0x207D0u32 {
+            if let Some(ch) = char::from_u32(cp) {
+                huge_text.push(ch);
+            }
+        }
+        huge_text.push_str(" Final Latin sentence.");
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: String::new(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: String::new(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(huge_text)])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(work);
+        proj.volumes[0].title.clear();
+        proj.volumes[0].toc.enabled = false;
+        proj.volumes[0].layout.include_end_page = false;
+        proj.volumes[0].layout.scene_break_glyph.clear();
+        let work_ref = proj.work().unwrap();
+        let nodes = work_ref.reading_order_nodes();
+
+        let started = Instant::now();
+        let extras = collect_volume_fallback_families(
+            work_ref,
+            &proj.volumes[0],
+            &nodes,
+            &large,
+            &["NonExistentBaseFont".to_string()],
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            extras
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case("Liberation Serif")),
+            "uncovered PUA/Ext-B runs must not starve later covered scripts: {extras:?}"
+        );
+        assert!(
+            elapsed.as_secs_f64() < 0.5,
+            "fallback scan with 4,000+ uncovered chars and 1,000+ faces took too long: {elapsed:?}"
+        );
+
+        // Also verify the global MAX_FALLBACK_SCAN_UNCOVERED_CHARS cap when uncovered code points
+        // span hundreds of distinct Unicode blocks.
+        let mut multi_block_text = String::with_capacity(4096);
+        for block in 0x10000u32..0x1F000u32 {
+            if block % 64 == 0
+                && let Some(ch) = char::from_u32(block)
+            {
+                multi_block_text.push(ch);
+            }
+        }
+        let multi_work = Work {
+            metadata: WorkMetadata {
+                title: String::new(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: String::new(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(multi_block_text)])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut multi_proj = Project::from_work(multi_work);
+        multi_proj.volumes[0].title.clear();
+        multi_proj.volumes[0].toc.enabled = false;
+        multi_proj.volumes[0].layout.include_end_page = false;
+        multi_proj.volumes[0].layout.scene_break_glyph.clear();
+        let multi_work_ref = multi_proj.work().unwrap();
+        let multi_nodes = multi_work_ref.reading_order_nodes();
+
+        let started_multi = Instant::now();
+        let multi_extras = collect_volume_fallback_families(
+            multi_work_ref,
+            &multi_proj.volumes[0],
+            &multi_nodes,
+            &large,
+            &["Liberation Serif".to_string()],
+        );
+        let elapsed_multi = started_multi.elapsed();
+        assert!(multi_extras.is_empty());
+        assert!(
+            elapsed_multi.as_secs_f64() < 0.5,
+            "multi-block uncovered scan exceeded budget: {elapsed_multi:?}"
+        );
+    }
+}

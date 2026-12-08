@@ -427,6 +427,13 @@ impl Default for McpServer {
 /// Runs the MCP server over newline-delimited JSON-RPC 2.0 on stdin/stdout.
 pub fn run_stdio(verbose: bool) -> Result<(), String> {
     let mut server = McpServer::new_with_verbose(verbose);
+    {
+        let shutdown_host = Arc::clone(&server.host);
+        let _ = ctrlc::set_handler(move || {
+            shutdown_host.abandon_font_quarantine_on_shutdown();
+            std::process::exit(0);
+        });
+    }
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
@@ -462,6 +469,7 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
             out.flush().map_err(|e| format!("stdout flush: {e}"))?;
         }
     }
+    server.host.abandon_font_quarantine_on_shutdown();
     Ok(())
 }
 

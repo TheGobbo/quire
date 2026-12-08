@@ -1523,7 +1523,10 @@ impl QuireSession {
                 .user_fonts
                 .values()
                 .chain(self.archive_fonts.values())
-                .filter(|e| e.families_lower.iter().any(|f| ref_families.contains(f)))
+                .filter(|e| {
+                    (e.face_count == 0 && self.is_font_quarantined(&e.digest))
+                        || e.families_lower.iter().any(|f| ref_families.contains(f))
+                })
                 .map(|e| e.bytes.len())
                 .sum();
             let current_custom_ref = project.referenced_custom_asset_ids();

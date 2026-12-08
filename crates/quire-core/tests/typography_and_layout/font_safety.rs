@@ -1,0 +1,1395 @@
+#[cfg(not(debug_assertions))]
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::Command;
+#[cfg(debug_assertions)]
+use std::time::Instant;
+#[cfg(not(debug_assertions))]
+use std::time::{Duration, Instant};
+
+use quire_core::policy::MAX_TTC_FACES;
+use quire_core::testkit::{SeededRng, run_seeded};
+use quire_core::typeset::{
+    FontAdmissionErrorCode, FontColorFormat, admit_font_bytes, validate_font_for_typst,
+};
+use typst::diag::{FileError, FileResult};
+use typst::foundations::{Bytes, Datetime, Duration as TypstDuration};
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
+use typst_pdf::PdfOptions;
+
+use crate::common;
+
+type SfntTableList = Vec<([u8; 4], Vec<u8>)>;
+
+fn unpack_sfnt(ttf: &[u8]) -> ([u8; 4], SfntTableList) {
+    let ver = [ttf[0], ttf[1], ttf[2], ttf[3]];
+    let n = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+    let mut tables = Vec::with_capacity(n);
+    for i in 0..n {
+        let rec = 12 + i * 16;
+        let tag = [ttf[rec], ttf[rec + 1], ttf[rec + 2], ttf[rec + 3]];
+        let off =
+            u32::from_be_bytes([ttf[rec + 8], ttf[rec + 9], ttf[rec + 10], ttf[rec + 11]]) as usize;
+        let len = u32::from_be_bytes([ttf[rec + 12], ttf[rec + 13], ttf[rec + 14], ttf[rec + 15]])
+            as usize;
+        tables.push((tag, ttf[off..off + len].to_vec()));
+    }
+    (ver, tables)
+}
+
+fn pack_sfnt_raw(ver: [u8; 4], tables: &SfntTableList) -> Vec<u8> {
+    let n = tables.len() as u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&ver);
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(&[0u8; 6]);
+    let dir_end = 12 + tables.len() * 16;
+    let mut off = dir_end;
+    let mut data = Vec::new();
+    for (tag, body) in tables {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&(off as u32).to_be_bytes());
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        data.extend_from_slice(body);
+        let pad = (4 - (body.len() % 4)) % 4;
+        data.resize(data.len() + pad, 0);
+        off = dir_end + data.len();
+    }
+    out.extend_from_slice(&data);
+    out
+}
+
+fn pack_sfnt(ver: [u8; 4], mut tables: SfntTableList) -> Vec<u8> {
+    tables.sort_by_key(|(tag, _)| *tag);
+    pack_sfnt_raw(ver, &tables)
+}
+
+fn upsert_table(tables: &mut SfntTableList, tag: [u8; 4], body: Vec<u8>) {
+    if let Some((_, existing)) = tables.iter_mut().find(|(t, _)| *t == tag) {
+        *existing = body;
+    } else {
+        tables.push((tag, body));
+    }
+}
+
+fn push_u24(buf: &mut Vec<u8>, val: u32) {
+    assert!(val <= 0xFF_FFFF);
+    buf.push(((val >> 16) & 0xFF) as u8);
+    buf.push(((val >> 8) & 0xFF) as u8);
+    buf.push((val & 0xFF) as u8);
+}
+
+fn build_cpal_v0(num_colors: u16) -> Vec<u8> {
+    let mut cpal = Vec::new();
+    cpal.extend_from_slice(&0u16.to_be_bytes()); // version 0
+    cpal.extend_from_slice(&num_colors.to_be_bytes()); // numPaletteEntries
+    cpal.extend_from_slice(&1u16.to_be_bytes()); // numPalettes
+    cpal.extend_from_slice(&num_colors.to_be_bytes()); // numColorRecords
+    cpal.extend_from_slice(&14u32.to_be_bytes()); // colorRecordsArrayOffset
+    cpal.extend_from_slice(&0u16.to_be_bytes()); // colorRecordIndices[0]
+    for i in 0..num_colors {
+        let c = ((i * 53) & 0xFF) as u8;
+        cpal.extend_from_slice(&[c, 0x40, 0xA0, 0xFF]);
+    }
+    cpal
+}
+
+fn build_colr_v1_full(
+    base_list: &[u8],
+    layer_list: Option<&[u8]>,
+    clip_list: Option<&[u8]>,
+    item_var_store: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut colr = Vec::new();
+    colr.extend_from_slice(&1u16.to_be_bytes()); // version 1
+    colr.extend_from_slice(&0u16.to_be_bytes()); // numBaseGlyphRecords (v0)
+    colr.extend_from_slice(&0u32.to_be_bytes()); // baseGlyphRecordsOffset
+    colr.extend_from_slice(&0u32.to_be_bytes()); // layerRecordsOffset
+    colr.extend_from_slice(&0u16.to_be_bytes()); // numLayerRecords
+    let base_off = 34u32;
+    let mut cursor = base_off + base_list.len() as u32;
+    let layer_off = layer_list.map_or(0, |ll| {
+        let o = cursor;
+        cursor += ll.len() as u32;
+        o
+    });
+    let clip_off = clip_list.map_or(0, |cl| {
+        let o = cursor;
+        cursor += cl.len() as u32;
+        o
+    });
+    let ivs_off = item_var_store.map_or(0, |ivs| {
+        let o = cursor;
+        cursor += ivs.len() as u32;
+        o
+    });
+    colr.extend_from_slice(&base_off.to_be_bytes());
+    colr.extend_from_slice(&layer_off.to_be_bytes());
+    colr.extend_from_slice(&clip_off.to_be_bytes());
+    colr.extend_from_slice(&0u32.to_be_bytes()); // varIndexMapOffset
+    colr.extend_from_slice(&ivs_off.to_be_bytes()); // itemVariationStoreOffset
+    colr.extend_from_slice(base_list);
+    if let Some(ll) = layer_list {
+        colr.extend_from_slice(ll);
+    }
+    if let Some(cl) = clip_list {
+        colr.extend_from_slice(cl);
+    }
+    if let Some(ivs) = item_var_store {
+        colr.extend_from_slice(ivs);
+    }
+    colr
+}
+
+fn build_colr_v1(base_list: &[u8], layer_list: Option<&[u8]>, clip_list: Option<&[u8]>) -> Vec<u8> {
+    build_colr_v1_full(base_list, layer_list, clip_list, None)
+}
+
+/// Minimal valid 1-axis `ItemVariationStore` adding +16384 (F2Dot14 +1.0) at axis coord +1.0
+/// for delta index 0 (`outer=0, inner=0`).
+fn build_single_axis_ivs() -> Vec<u8> {
+    let mut ivs = Vec::new();
+    // Header (12 bytes): format=1, varRegionListOffset=12, itemVariationDataCount=1, dataOffsets[0]=22
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&12u32.to_be_bytes());
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&22u32.to_be_bytes());
+    // VariationRegionList (10 bytes): axisCount=1, regionCount=1, region0=(0.0, 1.0, 1.0)
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&0i16.to_be_bytes());
+    ivs.extend_from_slice(&0x4000i16.to_be_bytes());
+    ivs.extend_from_slice(&0x4000i16.to_be_bytes());
+    // ItemVariationData: itemCount=1, wordDeltaCount=1, regionIndexCount=1, regionIndices=[0], delta=[+0x4000]
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&1u16.to_be_bytes());
+    ivs.extend_from_slice(&0u16.to_be_bytes());
+    ivs.extend_from_slice(&0x4000i16.to_be_bytes());
+    ivs
+}
+
+/// Builds a `PaintVarLinearGradient` (format 5) with `extend = Repeat` whose two stops both start
+/// at offset `0.0` at default coord `0.0` (so `skrifa` skips painting at default), while stop 1
+/// varies to `+1.0` at axis coord `+1.0`.
+fn paint_var_linear_gradient_hidden_at_default(stop0_palette: u16, stop1_palette: u16) -> Vec<u8> {
+    let mut out = vec![5u8]; // PaintVarLinearGradient
+    push_u24(&mut out, 20); // colorLineOffset relative to Paint start
+    out.extend_from_slice(&0i16.to_be_bytes()); // x0
+    out.extend_from_slice(&0i16.to_be_bytes()); // y0
+    out.extend_from_slice(&100i16.to_be_bytes()); // x1
+    out.extend_from_slice(&0i16.to_be_bytes()); // y1
+    out.extend_from_slice(&0i16.to_be_bytes()); // x2
+    out.extend_from_slice(&100i16.to_be_bytes()); // y2
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes()); // varIndexBase (no coord deltas)
+    // VarColorLine (offset 20): extend=1 (Repeat), numStops=2
+    out.push(1u8);
+    out.extend_from_slice(&2u16.to_be_bytes());
+    // Stop 0: offset=0.0, alpha=1.0, no delta
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&stop0_palette.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes());
+    out.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+    // Stop 1: offset=0.0 at default, +1.0 via varIndexBase=0 at coord +1.0
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&stop1_palette.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out
+}
+
+fn paint_glyph_wrapping(gid: u16, child: &[u8]) -> Vec<u8> {
+    let mut out = vec![10u8]; // PaintGlyph
+    push_u24(&mut out, 6);
+    out.extend_from_slice(&gid.to_be_bytes());
+    out.extend_from_slice(child);
+    out
+}
+
+fn paint_linear_gradient(p0: u16, p1: u16) -> Vec<u8> {
+    let mut out = vec![4u8]; // PaintLinearGradient
+    push_u24(&mut out, 16); // colorLineOffset
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&100i16.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&100i16.to_be_bytes());
+    // ColorLine: extend=0 (Pad), numStops=2
+    out.push(0u8);
+    out.extend_from_slice(&2u16.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&p0.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes());
+    out.extend_from_slice(&p1.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes());
+    out
+}
+
+fn paint_solid(palette_index: u16) -> Vec<u8> {
+    let mut out = vec![2u8]; // PaintSolid
+    out.extend_from_slice(&palette_index.to_be_bytes());
+    out.extend_from_slice(&0x4000i16.to_be_bytes()); // alpha = 1.0
+    out
+}
+
+fn paint_glyph_solid(gid: u16, palette_index: u16) -> Vec<u8> {
+    let mut out = vec![10u8]; // PaintGlyph
+    push_u24(&mut out, 6); // paintOffset relative to PaintGlyph start
+    out.extend_from_slice(&gid.to_be_bytes());
+    out.extend_from_slice(&paint_solid(palette_index));
+    out
+}
+
+fn build_clip_list(clips: &[(u16, u16, bool)]) -> Vec<u8> {
+    let mut out = vec![1u8]; // format 1
+    out.extend_from_slice(&(clips.len() as u32).to_be_bytes());
+    let box_off = (5 + clips.len() * 7) as u32;
+    for &(start, end, valid_box) in clips {
+        out.extend_from_slice(&start.to_be_bytes());
+        out.extend_from_slice(&end.to_be_bytes());
+        push_u24(&mut out, if valid_box { box_off } else { 0 });
+    }
+    // Shared valid ClipBoxFormat1: [0, 0, 500, 700]
+    out.push(1u8);
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&0i16.to_be_bytes());
+    out.extend_from_slice(&500i16.to_be_bytes());
+    out.extend_from_slice(&700i16.to_be_bytes());
+    out
+}
+
+/// Extends `maxp`, `hmtx`, and `loca` on a TrueType SFNT table list so the font has at least
+/// `target_glyphs` valid empty glyphs beyond its original glyph count.
+fn extend_sfnt_glyph_count(tables: &mut SfntTableList, target_glyphs: u16) {
+    let maxp = &mut tables.iter_mut().find(|(t, _)| t == b"maxp").unwrap().1;
+    let old_glyphs = u16::from_be_bytes([maxp[4], maxp[5]]);
+    if target_glyphs <= old_glyphs {
+        return;
+    }
+    let added = (target_glyphs - old_glyphs) as usize;
+    maxp[4..6].copy_from_slice(&target_glyphs.to_be_bytes());
+
+    let hmtx = &mut tables.iter_mut().find(|(t, _)| t == b"hmtx").unwrap().1;
+    hmtx.resize(hmtx.len() + added * 2, 0);
+
+    let head = tables.iter().find(|(t, _)| t == b"head").unwrap().1.clone();
+    let is_long = i16::from_be_bytes([head[50], head[51]]) == 1;
+    let glyf_len = tables.iter().find(|(t, _)| t == b"glyf").unwrap().1.len() as u32;
+    let loca = &mut tables.iter_mut().find(|(t, _)| t == b"loca").unwrap().1;
+    if is_long {
+        for _ in 0..added {
+            loca.extend_from_slice(&glyf_len.to_be_bytes());
+        }
+    } else {
+        let half = (glyf_len / 2) as u16;
+        for _ in 0..added {
+            loca.extend_from_slice(&half.to_be_bytes());
+        }
+    }
+}
+
+/// Builds a synthetic emoji-scale COLR v1 + CPAL font matching real-world Noto Color Emoji
+/// proportions (4,012 base glyphs, >350,000 expanded visits, 6,688-visit heavy glyph) while
+/// exercising gradients with stops, `PaintComposite`, `PaintColrGlyph`, and `ClipList`.
+fn build_emoji_scale_colr_v1_font(base: &[u8]) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    let base_glyph_count: u16 = 4_012;
+    extend_sfnt_glyph_count(&mut tables, base_glyph_count + 2);
+
+    // LayerList layout:
+    //   indices 0..22:   22 sub-groups, each PaintColrLayers(num=152, first=22)
+    //   indices 22..174: 152 leaf entries (mix of PaintGlyph->PaintSolid and PaintGlyph->LinearGradient)
+    let layer_count = 22usize + 152usize;
+    let mut layer_list = Vec::new();
+    layer_list.extend_from_slice(&(layer_count as u32).to_be_bytes());
+    let subgroup_off = (4 + layer_count * 4) as u32;
+    let solid_leaf = paint_glyph_solid(36, 0);
+    let grad_leaf = paint_glyph_wrapping(36, &paint_linear_gradient(0, 1));
+    let solid_leaf_off = subgroup_off + 6;
+    let grad_leaf_off = solid_leaf_off + solid_leaf.len() as u32;
+    for _ in 0..22 {
+        layer_list.extend_from_slice(&subgroup_off.to_be_bytes());
+    }
+    for i in 0..152 {
+        let off = if i % 8 == 0 {
+            grad_leaf_off
+        } else {
+            solid_leaf_off
+        };
+        layer_list.extend_from_slice(&off.to_be_bytes());
+    }
+    // PaintColrLayers(num=152, first=22)
+    layer_list.push(1u8);
+    layer_list.push(152u8);
+    layer_list.extend_from_slice(&22u32.to_be_bytes());
+    layer_list.extend_from_slice(&solid_leaf);
+    layer_list.extend_from_slice(&grad_leaf);
+
+    let mut base_list = Vec::new();
+    base_list.extend_from_slice(&(u32::from(base_glyph_count)).to_be_bytes());
+    let std_paint_off = 4 + u32::from(base_glyph_count) * 6;
+    let composite_paint_off = std_paint_off + 6;
+    let composite_body = {
+        let mut c = vec![32u8]; // PaintComposite
+        push_u24(&mut c, 8); // source
+        c.push(3u8); // SRC_OVER
+        push_u24(&mut c, 8 + solid_leaf.len() as u32); // backdrop
+        c.extend_from_slice(&solid_leaf);
+        c.extend_from_slice(&grad_leaf);
+        c
+    };
+    let colr_glyph_paint_off = composite_paint_off + composite_body.len() as u32;
+    let colr_glyph_body = [11u8, 0, 2]; // PaintColrGlyph(gid = 2, pointing to composite glyph)
+    let heavy_paint_off = colr_glyph_paint_off + colr_glyph_body.len() as u32;
+
+    for gid in 1..base_glyph_count {
+        let off = match gid {
+            2 => composite_paint_off,
+            3 => colr_glyph_paint_off,
+            _ => std_paint_off,
+        };
+        base_list.extend_from_slice(&gid.to_be_bytes());
+        base_list.extend_from_slice(&off.to_be_bytes());
+    }
+    base_list.extend_from_slice(&base_glyph_count.to_be_bytes());
+    base_list.extend_from_slice(&heavy_paint_off.to_be_bytes());
+
+    // Standard root: PaintColrLayers(num=44, first=22)
+    base_list.push(1u8);
+    base_list.push(44u8);
+    base_list.extend_from_slice(&22u32.to_be_bytes());
+    // Composite root (gid 2) & ColrGlyph root (gid 3)
+    base_list.extend_from_slice(&composite_body);
+    base_list.extend_from_slice(&colr_glyph_body);
+    // Heavy root (gid 4012): PaintColrLayers(num=22, first=0)
+    base_list.push(1u8);
+    base_list.push(22u8);
+    base_list.extend_from_slice(&0u32.to_be_bytes());
+
+    let clip_list = build_clip_list(&[(1, 3, true), (36, 36, true)]);
+    let colr = build_colr_v1(&base_list, Some(&layer_list), Some(&clip_list));
+    upsert_table(&mut tables, *b"CPAL", build_cpal_v0(2));
+    upsert_table(&mut tables, *b"COLR", colr);
+    pack_sfnt(ver, tables)
+}
+
+fn build_single_colr_v1_font(
+    base: &[u8],
+    gid: u16,
+    root_paint: &[u8],
+    layer_list: Option<&[u8]>,
+    clip_list: Option<&[u8]>,
+    cpal_colors: u16,
+) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    let mut base_list = Vec::new();
+    base_list.extend_from_slice(&1u32.to_be_bytes());
+    base_list.extend_from_slice(&gid.to_be_bytes());
+    base_list.extend_from_slice(&10u32.to_be_bytes());
+    base_list.extend_from_slice(root_paint);
+    let colr = build_colr_v1(&base_list, layer_list, clip_list);
+    upsert_table(&mut tables, *b"CPAL", build_cpal_v0(cpal_colors));
+    upsert_table(&mut tables, *b"COLR", colr);
+    pack_sfnt(ver, tables)
+}
+
+fn build_composite_dag_colr_v1_font(base: &[u8], depth: usize) -> Vec<u8> {
+    let mut paints = Vec::new();
+    for _ in 0..depth {
+        paints.push(32u8); // PaintComposite
+        push_u24(&mut paints, 8); // source -> next node
+        paints.push(3u8); // SRC_OVER
+        push_u24(&mut paints, 8); // backdrop -> next node
+    }
+    paints.extend_from_slice(&paint_glyph_solid(36, 0));
+    build_single_colr_v1_font(base, 36, &paints, None, None, 2)
+}
+
+fn build_nested_glyph_dag_colr_v1_font(base: &[u8], depth: usize) -> Vec<u8> {
+    let mut paints = Vec::new();
+    for _ in 0..depth {
+        paints.push(10u8); // PaintGlyph
+        push_u24(&mut paints, 6); // child -> next PaintGlyph
+        paints.extend_from_slice(&36u16.to_be_bytes());
+    }
+    paints.extend_from_slice(&paint_solid(0));
+    build_single_colr_v1_font(base, 36, &paints, None, None, 2)
+}
+
+fn build_cyclic_layers_colr_v1_font(base: &[u8]) -> Vec<u8> {
+    let mut layer_list = Vec::new();
+    layer_list.extend_from_slice(&1u32.to_be_bytes());
+    layer_list.extend_from_slice(&8u32.to_be_bytes());
+    // Layer 0: PaintColrLayers(num=1, first=0) -> direct self-cycle
+    layer_list.push(1u8);
+    layer_list.push(1u8);
+    layer_list.extend_from_slice(&0u32.to_be_bytes());
+    let root = [1u8, 1, 0, 0, 0, 0];
+    build_single_colr_v1_font(base, 36, &root, Some(&layer_list), None, 2)
+}
+
+struct RawFontWorld {
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    font: Font,
+    main: FileId,
+    source: Source,
+}
+
+impl RawFontWorld {
+    fn new(font: Font, body: &str) -> Self {
+        let mut book = FontBook::new();
+        let family = font.info().family.clone();
+        book.push(font.info().clone());
+        let main =
+            RootedPath::new(VirtualRoot::Project, VirtualPath::new("/main.typ").unwrap()).intern();
+        let markup = format!(
+            "#set page(width: 100mm, height: 100mm)\n#set text(font: \"{family}\", fallback: false)\n{body}\n"
+        );
+        Self {
+            library: LazyHash::new(Library::default()),
+            book: LazyHash::new(book),
+            font,
+            main,
+            source: Source::new(main, markup),
+        }
+    }
+}
+
+impl World for RawFontWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+    fn main(&self) -> FileId {
+        self.main
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id == self.main {
+            Ok(Bytes::from_string(self.source.text().to_owned()))
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+    fn font(&self, index: usize) -> Option<Font> {
+        (index == 0).then(|| self.font.clone())
+    }
+    fn today(&self, _: Option<TypstDuration>) -> Option<Datetime> {
+        Datetime::from_ymd(2026, 11, 25)
+    }
+}
+
+/// Compiles `sample_text` with `font_bytes` and exercises BOTH `typst_svg::svg` and
+/// `typst_pdf::pdf`, asserting zero Rust panics (clean `Ok` or clean `Err` only).
+fn render_font_svg_and_pdf_without_panic(
+    label: &str,
+    font_bytes: Vec<u8>,
+    sample_text: &str,
+    require_ok: bool,
+) {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let Some(font) = Font::new(Bytes::new(font_bytes), 0) else {
+            assert!(!require_ok, "{label}: Font::new returned None");
+            return;
+        };
+        comemo::evict(0);
+        let world = RawFontWorld::new(font, sample_text);
+        let doc = match typst::compile::<PagedDocument>(&world).output {
+            Ok(d) => d,
+            Err(e) => {
+                assert!(!require_ok, "{label}: typst::compile failed: {e:?}");
+                return;
+            }
+        };
+        for page in doc.pages() {
+            let svg = typst_svg::svg(page, &typst_svg::SvgOptions::default());
+            assert!(!svg.is_empty(), "{label}: empty SVG output");
+        }
+        let pdf_res = typst_pdf::pdf(&doc, &PdfOptions::default());
+        if require_ok {
+            let pdf = pdf_res.unwrap_or_else(|e| panic!("{label}: typst_pdf failed: {e:?}"));
+            assert!(pdf.starts_with(b"%PDF-"), "{label}: invalid PDF header");
+        }
+        comemo::evict(0);
+    }));
+    assert!(
+        outcome.is_ok(),
+        "{label}: font render/export panicked inside Typst, SVG, or PDF export"
+    );
+}
+
+fn mutate_sfnt_for_seed(base: &[u8], rng: &mut SeededRng) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    match rng.range(10) {
+        0 => {
+            // Duplicate SFNT table tag injection
+            if let Some(first) = tables.first().cloned() {
+                tables.push(first);
+            }
+            pack_sfnt_raw(ver, &tables)
+        }
+        1 => {
+            // Corrupt table directory offset or length out of bounds
+            let mut raw = pack_sfnt(ver, tables);
+            let idx = rng.range(4).min(2);
+            let rec_off = 12 + idx * 16 + if rng.bool_pct(50) { 8 } else { 12 };
+            if rec_off + 4 <= raw.len() {
+                raw[rec_off..rec_off + 4].copy_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
+            }
+            raw
+        }
+        2 => {
+            // head mutations: zero unitsPerEm, bad indexToLocFormat, or wide bbox
+            if let Some((_, head)) = tables.iter_mut().find(|(t, _)| t == b"head") {
+                match rng.range(3) {
+                    0 => head[18..20].copy_from_slice(&0u16.to_be_bytes()),
+                    1 => head[50..52].copy_from_slice(&2i16.to_be_bytes()),
+                    _ => {
+                        head[36..38].copy_from_slice(&(-24_000i16).to_be_bytes());
+                        head[40..42].copy_from_slice(&24_000i16.to_be_bytes());
+                    }
+                }
+            }
+            pack_sfnt(ver, tables)
+        }
+        3 => {
+            // maxp / hhea / hmtx boundary mutations
+            match rng.range(3) {
+                0 => {
+                    if let Some((_, maxp)) = tables.iter_mut().find(|(t, _)| t == b"maxp") {
+                        maxp[4..6].copy_from_slice(&0u16.to_be_bytes());
+                    }
+                }
+                1 => {
+                    if let Some((_, hhea)) = tables.iter_mut().find(|(t, _)| t == b"hhea") {
+                        hhea[34..36].copy_from_slice(&0xFFFFu16.to_be_bytes());
+                    }
+                }
+                _ => {
+                    if let Some((_, hmtx)) = tables.iter_mut().find(|(t, _)| t == b"hmtx") {
+                        let cut = hmtx.len() / 2;
+                        hmtx.truncate(cut);
+                    }
+                }
+            }
+            pack_sfnt(ver, tables)
+        }
+        4 => {
+            // loca monotonicity / upper-bound / truncation mutation
+            if let Some((_, loca)) = tables.iter_mut().find(|(t, _)| t == b"loca") {
+                match rng.range(3) {
+                    0 if loca.len() >= 16 => {
+                        loca[8..12].copy_from_slice(&100u32.to_be_bytes());
+                        loca[12..16].copy_from_slice(&50u32.to_be_bytes());
+                    }
+                    1 if loca.len() >= 8 => {
+                        loca[4..8].copy_from_slice(&0x7FFF_FFFFu32.to_be_bytes());
+                    }
+                    _ => loca.truncate(loca.len() / 2),
+                }
+            }
+            pack_sfnt(ver, tables)
+        }
+        5 => {
+            // cmap format-12 range bomb or truncated cmap
+            let mut cmap = Vec::new();
+            cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+            cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+            cmap.extend_from_slice(&3u16.to_be_bytes()); // Windows
+            cmap.extend_from_slice(&10u16.to_be_bytes()); // UCS-4
+            cmap.extend_from_slice(&12u32.to_be_bytes()); // offset
+            cmap.extend_from_slice(&12u16.to_be_bytes()); // format 12
+            cmap.extend_from_slice(&0u16.to_be_bytes());
+            cmap.extend_from_slice(&28u32.to_be_bytes()); // length
+            cmap.extend_from_slice(&0u32.to_be_bytes()); // language
+            cmap.extend_from_slice(&1u32.to_be_bytes()); // numGroups
+            let (start, end) = if rng.bool_pct(50) {
+                (0u32, 0xFFFF_FFFFu32)
+            } else {
+                (0x100u32, 0x20u32)
+            };
+            cmap.extend_from_slice(&start.to_be_bytes());
+            cmap.extend_from_slice(&end.to_be_bytes());
+            cmap.extend_from_slice(&1u32.to_be_bytes());
+            upsert_table(&mut tables, *b"cmap", cmap);
+            pack_sfnt(ver, tables)
+        }
+        6 => {
+            // post v2.0 truncation
+            if let Some((_, post)) = tables.iter_mut().find(|(t, _)| t == b"post")
+                && post.len() > 36
+            {
+                post[0..4].copy_from_slice(&0x0002_0000u32.to_be_bytes());
+                post.truncate(36);
+            }
+            pack_sfnt(ver, tables)
+        }
+        7 => {
+            // COLR v1 + CPAL with random byte bitflips inside COLR or CPAL
+            let mut colr_font = build_single_colr_v1_font(
+                base,
+                36,
+                &paint_glyph_solid(36, 0),
+                None,
+                Some(&build_clip_list(&[(36, 36, true)])),
+                2,
+            );
+            let (cver, mut ctables) = unpack_sfnt(&colr_font);
+            let target = if rng.bool_pct(70) { *b"COLR" } else { *b"CPAL" };
+            if let Some((_, body)) = ctables.iter_mut().find(|(t, _)| *t == target)
+                && !body.is_empty()
+            {
+                let flips = 1 + rng.range(3);
+                for _ in 0..flips {
+                    let pos = rng.range(body.len());
+                    body[pos] ^= 1u8 << rng.range(8);
+                }
+            }
+            colr_font = pack_sfnt(cver, ctables);
+            colr_font
+        }
+        8 => {
+            // Drop a random non-essential or essential table
+            if !tables.is_empty() {
+                let idx = rng.range(tables.len());
+                tables.remove(idx);
+            }
+            pack_sfnt(ver, tables)
+        }
+        _ => {
+            // Random truncation of the full container
+            let mut raw = pack_sfnt(ver, tables);
+            let cut = 12 + rng.range(raw.len().saturating_sub(12).max(1));
+            raw.truncate(cut);
+            raw
+        }
+    }
+}
+
+#[test]
+fn colr_v1_admits_emoji_scale_font_within_latency_budget() {
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let emoji_font = build_emoji_scale_colr_v1_font(&base);
+
+    let t0 = Instant::now();
+    let rec = admit_font_bytes(&emoji_font).expect("emoji-scale COLR v1 font must be admitted");
+    let elapsed = t0.elapsed();
+
+    assert_eq!(rec.face_count, 1);
+    assert_eq!(rec.color_format, FontColorFormat::ColrV1);
+    eprintln!(
+        "[font_safety] emoji-scale COLR v1 (4,012 glyphs incl. gradients/composite/ColrGlyph/ClipList): {:.2} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+
+    #[cfg(not(debug_assertions))]
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "release COLR v1 admission of emoji-scale font took {:.2} ms (ceiling 500 ms)",
+        elapsed.as_secs_f64() * 1000.0
+    );
+
+    render_font_svg_and_pdf_without_panic("emoji-scale-colr-v1", emoji_font, "A", true);
+}
+
+#[test]
+fn variable_colr_v1_admission_holds_at_all_variation_coordinates() {
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let ivs = build_single_axis_ivs();
+    let build_var_font = |root_paint: &[u8]| -> Vec<u8> {
+        let (ver, mut tables) = unpack_sfnt(&base);
+        let mut base_list = Vec::new();
+        base_list.extend_from_slice(&1u32.to_be_bytes());
+        base_list.extend_from_slice(&36u16.to_be_bytes());
+        base_list.extend_from_slice(&10u32.to_be_bytes());
+        base_list.extend_from_slice(root_paint);
+        let colr = build_colr_v1_full(&base_list, None, None, Some(&ivs));
+        upsert_table(&mut tables, *b"CPAL", build_cpal_v0(2));
+        upsert_table(&mut tables, *b"COLR", colr);
+        pack_sfnt(ver, tables)
+    };
+
+    // 1. Unclipped VarLinearGradient hidden at default coord 0.0 (zero stop range, extend=Repeat)
+    //    that activates at coord +1.0 -> MUST be rejected with UnclippedColrFill.
+    let unclipped_var = build_var_font(&paint_var_linear_gradient_hidden_at_default(0, 1));
+    assert_eq!(
+        admit_font_bytes(&unclipped_var).unwrap_err().code(),
+        FontAdmissionErrorCode::UnclippedColrFill
+    );
+
+    // 2. Clipped VarLinearGradient hidden at default coord 0.0 carrying an OOB palette_index=999
+    //    that activates at coord +1.0 -> MUST be rejected with InvalidPaletteIndex.
+    let oob_palette_var = build_var_font(&paint_glyph_wrapping(
+        36,
+        &paint_var_linear_gradient_hidden_at_default(0, 999),
+    ));
+    assert_eq!(
+        admit_font_bytes(&oob_palette_var).unwrap_err().code(),
+        FontAdmissionErrorCode::InvalidPaletteIndex
+    );
+
+    // 3. Valid clipped VarLinearGradient IS admitted and renders cleanly through Typst/PDF.
+    let valid_var = build_var_font(&paint_glyph_wrapping(
+        36,
+        &paint_var_linear_gradient_hidden_at_default(0, 1),
+    ));
+    let rec = admit_font_bytes(&valid_var).expect("valid variable COLR v1 must be admitted");
+    assert_eq!(rec.color_format, FontColorFormat::ColrV1);
+    render_font_svg_and_pdf_without_panic("valid-var-colr-v1", valid_var, "A", true);
+}
+
+#[test]
+fn font_admission_rejects_malformed_colr_cliplist_cmap_and_sfnt_with_typed_codes() {
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+
+    // 1. Unsorted ClipList with unclipped PaintSolid:
+    //    (a) 3-entry descending ClipList causes binary search to miss gid 36 -> UnclippedColrFill.
+    //    (b) 2-entry descending ClipList where midpoint hits gid 36 still rejected -> InvalidColr.
+    let unsorted_clip_miss = build_single_colr_v1_font(
+        &base,
+        36,
+        &paint_solid(0),
+        None,
+        Some(&build_clip_list(&[
+            (50, 50, true),
+            (40, 40, true),
+            (36, 36, true),
+        ])),
+        2,
+    );
+    assert_eq!(
+        admit_font_bytes(&unsorted_clip_miss).unwrap_err().code(),
+        FontAdmissionErrorCode::UnclippedColrFill
+    );
+    let unsorted_clip_hit = build_single_colr_v1_font(
+        &base,
+        36,
+        &paint_solid(0),
+        None,
+        Some(&build_clip_list(&[(40, 40, true), (36, 36, true)])),
+        2,
+    );
+    assert_eq!(
+        admit_font_bytes(&unsorted_clip_hit).unwrap_err().code(),
+        FontAdmissionErrorCode::InvalidColr
+    );
+
+    // 2. Null ClipBox offset with PaintSolid -> read-fonts returns None -> UnclippedColrFill
+    let null_clip = build_single_colr_v1_font(
+        &base,
+        36,
+        &paint_solid(0),
+        None,
+        Some(&build_clip_list(&[(36, 36, false)])),
+        2,
+    );
+    assert_eq!(
+        admit_font_bytes(&null_clip).unwrap_err().code(),
+        FontAdmissionErrorCode::UnclippedColrFill
+    );
+
+    // 3. Unclipped PaintSolid with no ClipList -> UnclippedColrFill
+    let unclipped_solid = build_single_colr_v1_font(&base, 36, &paint_solid(0), None, None, 2);
+    assert_eq!(
+        admit_font_bytes(&unclipped_solid).unwrap_err().code(),
+        FontAdmissionErrorCode::UnclippedColrFill
+    );
+
+    // 4. Cyclic PaintColrLayers -> ColrCycleOrDepth
+    let cyclic = build_cyclic_layers_colr_v1_font(&base);
+    assert_eq!(
+        admit_font_bytes(&cyclic).unwrap_err().code(),
+        FontAdmissionErrorCode::ColrCycleOrDepth
+    );
+
+    // 5. Exponential PaintComposite DAG (2^20) -> ColrBudgetExceeded in linear time
+    let comp_dag = build_composite_dag_colr_v1_font(&base, 20);
+    #[cfg(not(debug_assertions))]
+    let t_dag = Instant::now();
+    assert_eq!(
+        admit_font_bytes(&comp_dag).unwrap_err().code(),
+        FontAdmissionErrorCode::ColrBudgetExceeded
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(t_dag.elapsed() < Duration::from_secs(1));
+
+    // 6. Exponential nested PaintGlyph DAG (2^20 fallback expansion) -> ColrBudgetExceeded
+    let glyph_dag = build_nested_glyph_dag_colr_v1_font(&base, 20);
+    assert_eq!(
+        admit_font_bytes(&glyph_dag).unwrap_err().code(),
+        FontAdmissionErrorCode::ColrBudgetExceeded
+    );
+
+    // 7. Out-of-bounds CPAL paletteIndex -> InvalidPaletteIndex
+    let bad_palette =
+        build_single_colr_v1_font(&base, 36, &paint_glyph_solid(36, 99), None, None, 2);
+    assert_eq!(
+        admit_font_bytes(&bad_palette).unwrap_err().code(),
+        FontAdmissionErrorCode::InvalidPaletteIndex
+    );
+
+    // 8. Duplicate 4-byte SFNT table tags -> DuplicateTableTag
+    let (ver, mut dup_tables) = unpack_sfnt(&base);
+    let head_dup = dup_tables
+        .iter()
+        .find(|(t, _)| t == b"head")
+        .unwrap()
+        .clone();
+    dup_tables.push(head_dup);
+    let dup_sfnt = pack_sfnt_raw(ver, &dup_tables);
+    assert_eq!(
+        admit_font_bytes(&dup_sfnt).unwrap_err().code(),
+        FontAdmissionErrorCode::DuplicateTableTag
+    );
+
+    // 9. cmap format-12 0xFFFFFFFF range bomb -> InvalidCmap
+    let (ver, mut cmap_tables) = unpack_sfnt(&base);
+    let mut bomb_cmap = Vec::new();
+    bomb_cmap.extend_from_slice(&0u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&1u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&3u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&10u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&12u32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&12u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&0u16.to_be_bytes());
+    bomb_cmap.extend_from_slice(&28u32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&0u32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&1u32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&0u32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+    bomb_cmap.extend_from_slice(&1u32.to_be_bytes());
+    upsert_table(&mut cmap_tables, *b"cmap", bomb_cmap);
+    let bomb_font = pack_sfnt(ver, cmap_tables);
+    assert_eq!(
+        admit_font_bytes(&bomb_font).unwrap_err().code(),
+        FontAdmissionErrorCode::InvalidCmap
+    );
+
+    // 10. Malformed .ttc numFonts headers (0xFFFFFFFF and MAX_TTC_FACES + 1)
+    for bad_count in [0xFFFF_FFFFu32, (MAX_TTC_FACES as u32) + 1] {
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&bad_count.to_be_bytes());
+        assert_eq!(
+            admit_font_bytes(&ttc).unwrap_err().code(),
+            FontAdmissionErrorCode::TooManyCollectionFaces
+        );
+    }
+
+    // 11. Valid PaintGlyph-clipped AND valid sorted ClipBox-clipped COLR v1 fonts are admitted
+    //     and compile + export cleanly through both typst_svg and typst_pdf.
+    let valid_paint_glyph =
+        build_single_colr_v1_font(&base, 36, &paint_glyph_solid(36, 0), None, None, 2);
+    let rec1 = admit_font_bytes(&valid_paint_glyph).expect("PaintGlyph COLR v1 must be admitted");
+    assert_eq!(rec1.color_format, FontColorFormat::ColrV1);
+    render_font_svg_and_pdf_without_panic(
+        "valid-paint-glyph-colr-v1",
+        valid_paint_glyph,
+        "A",
+        true,
+    );
+
+    let valid_clip_box = build_single_colr_v1_font(
+        &base,
+        36,
+        &paint_solid(0),
+        None,
+        Some(&build_clip_list(&[(36, 36, true)])),
+        2,
+    );
+    let rec2 = admit_font_bytes(&valid_clip_box).expect("ClipBox COLR v1 must be admitted");
+    assert_eq!(rec2.color_format, FontColorFormat::ColrV1);
+    render_font_svg_and_pdf_without_panic("valid-clip-box-colr-v1", valid_clip_box, "A", true);
+}
+
+#[test]
+fn seeded_sfnt_table_mutations_never_panic_and_admitted_fonts_render_cleanly() {
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let mut admitted_count = 0usize;
+    let mut rejected_count = 0usize;
+
+    run_seeded("font_sfnt_mutations", 48, |seed, rng| {
+        let mutated = mutate_sfnt_for_seed(&base, rng);
+        let check = catch_unwind(AssertUnwindSafe(|| admit_font_bytes(&mutated)));
+        let res =
+            check.unwrap_or_else(|_| panic!("admit_font_bytes panicked on seed 0x{seed:016x}"));
+        match res {
+            Ok(_) => {
+                admitted_count += 1;
+                render_font_svg_and_pdf_without_panic(
+                    &format!("seeded-mutation-0x{seed:016x}"),
+                    mutated,
+                    "A",
+                    false,
+                );
+            }
+            Err(_) => {
+                rejected_count += 1;
+            }
+        }
+    });
+
+    assert!(
+        rejected_count > 0,
+        "mutation generator must produce rejected cases (admitted={admitted_count}, rejected={rejected_count})"
+    );
+}
+
+/// Builds a font with an out-of-range composite glyph component (`gid = 65000`) and wide-extent
+/// glyph outline coordinates to exercise downstream `ttf-parser` / `subsetter` safety directly in
+/// release subprocess verification.
+#[cfg(not(debug_assertions))]
+fn build_extreme_glyf_variants(base: &[u8]) -> Vec<(&'static str, Vec<u8>, String)> {
+    let (ver, base_tables) = unpack_sfnt(base);
+    let face = ttf_parser::Face::parse(base, 0).expect("parse base font");
+    let num_glyphs = face.number_of_glyphs() as usize;
+    let mut gid_to_char: HashMap<usize, char> = HashMap::new();
+    for cp in 0x0021u32..=0x024Fu32 {
+        if let Some(ch) = char::from_u32(cp)
+            && let Some(gid) = face.glyph_index(ch)
+        {
+            gid_to_char.entry(gid.0 as usize).or_insert(ch);
+        }
+    }
+    let loca_table = &base_tables.iter().find(|(t, _)| t == b"loca").unwrap().1;
+    let glyf_table = &base_tables.iter().find(|(t, _)| t == b"glyf").unwrap().1;
+    let head_table = &base_tables.iter().find(|(t, _)| t == b"head").unwrap().1;
+    let is_long = i16::from_be_bytes([head_table[50], head_table[51]]) == 1;
+    let loca_off = |i: usize| -> usize {
+        if is_long {
+            u32::from_be_bytes([
+                loca_table[i * 4],
+                loca_table[i * 4 + 1],
+                loca_table[i * 4 + 2],
+                loca_table[i * 4 + 3],
+            ]) as usize
+        } else {
+            (u16::from_be_bytes([loca_table[i * 2], loca_table[i * 2 + 1]]) as usize) * 2
+        }
+    };
+
+    let mut out = Vec::new();
+    // 1. Out-of-range composite glyph component ID.
+    if let Some((comp_gid, comp_ch)) = (1..num_glyphs).find_map(|gid| {
+        let ch = *gid_to_char.get(&gid)?;
+        let (s, e) = (loca_off(gid), loca_off(gid + 1));
+        (e >= s + 14 && i16::from_be_bytes([glyf_table[s], glyf_table[s + 1]]) < 0)
+            .then_some((gid, ch))
+    }) {
+        let mut tables = base_tables.clone();
+        let g = &mut tables.iter_mut().find(|(t, _)| t == b"glyf").unwrap().1;
+        let off = loca_off(comp_gid);
+        g[off + 12..off + 14].copy_from_slice(&65_000u16.to_be_bytes());
+        out.push((
+            "composite-oob-component",
+            pack_sfnt(ver, tables),
+            comp_ch.to_string(),
+        ));
+    }
+
+    // 2. Wide-extent outline coordinates (`xMin = -20000`, `xMax = +20000`, width > i16::MAX).
+    let a_gid = face.glyph_index('A').unwrap().0 as usize;
+    let off = loca_off(a_gid);
+    let mut tables = base_tables;
+    let g = &mut tables.iter_mut().find(|(t, _)| t == b"glyf").unwrap().1;
+    g[off + 2..off + 4].copy_from_slice(&(-20_000i16).to_be_bytes());
+    g[off + 6..off + 8].copy_from_slice(&20_000i16.to_be_bytes());
+    out.push(("wide-outline-bbox", pack_sfnt(ver, tables), "A".into()));
+    out
+}
+
+#[test]
+#[ignore]
+fn subprocess_render_probe() {
+    if std::env::var("QUIRE_FONT_SUBPROCESS_PROBE").as_deref() != Ok("1") {
+        return;
+    }
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+
+    // Valid COLR v1 variants and emoji-scale font must compile and export without aborting.
+    let valid_pg = build_single_colr_v1_font(&base, 36, &paint_glyph_solid(36, 0), None, None, 2);
+    assert!(validate_font_for_typst(&valid_pg).is_ok());
+    render_font_svg_and_pdf_without_panic("subprocess-paint-glyph", valid_pg, "A", true);
+
+    let valid_cb = build_single_colr_v1_font(
+        &base,
+        36,
+        &paint_solid(0),
+        None,
+        Some(&build_clip_list(&[(36, 36, true)])),
+        2,
+    );
+    assert!(validate_font_for_typst(&valid_cb).is_ok());
+    render_font_svg_and_pdf_without_panic("subprocess-clip-box", valid_cb, "A", true);
+
+    // Nested PaintColrGlyph whose target glyph carries its own ClipBox (root has no ClipBox)
+    // must be admitted and render cleanly.
+    let nested_clipped = build_nested_clipped_colr_glyph_font(&base);
+    assert!(admit_font_bytes(&nested_clipped).is_ok());
+    render_font_svg_and_pdf_without_panic("subprocess-nested-colr-clip", nested_clipped, "A", true);
+
+    // PaintGlyph whose clip glyph has an empty outline (space glyph gid 3) must never panic
+    // in Typst/krilla rendering.
+    let empty_clip_pg =
+        build_single_colr_v1_font(&base, 36, &paint_glyph_solid(3, 0), None, None, 2);
+    assert!(admit_font_bytes(&empty_clip_pg).is_ok());
+    render_font_svg_and_pdf_without_panic(
+        "subprocess-empty-outline-paint-glyph",
+        empty_clip_pg,
+        "A",
+        false,
+    );
+
+    let emoji = build_emoji_scale_colr_v1_font(&base);
+    assert!(admit_font_bytes(&emoji).is_ok());
+    render_font_svg_and_pdf_without_panic("subprocess-emoji-scale", emoji, "A", true);
+
+    // Seeded mutations admitted by `admit_font_bytes` must never SIGABRT in Typst/SVG/PDF.
+    run_seeded("font_subprocess_mutations", 16, |seed, rng| {
+        let mutated = mutate_sfnt_for_seed(&base, rng);
+        if admit_font_bytes(&mutated).is_ok() {
+            render_font_svg_and_pdf_without_panic(
+                &format!("subprocess-seed-0x{seed:016x}"),
+                mutated,
+                "A",
+                false,
+            );
+        }
+    });
+
+    // In release builds, verify extreme glyf/bbox inputs return clean errors or render without aborting.
+    #[cfg(not(debug_assertions))]
+    for (label, bytes, text) in build_extreme_glyf_variants(&base) {
+        render_font_svg_and_pdf_without_panic(label, bytes, &text, false);
+    }
+}
+
+#[test]
+fn subprocess_verifies_admitted_and_extreme_fonts_never_abort() {
+    let exe = std::env::current_exe().expect("locate current test executable");
+    let output = Command::new(exe)
+        .env("QUIRE_FONT_SUBPROCESS_PROBE", "1")
+        .args([
+            "--exact",
+            "font_safety::subprocess_render_probe",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn font safety subprocess probe");
+    assert!(
+        output.status.success(),
+        "font safety subprocess terminated abnormally (status={:?}):\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+fn upsert_sfnt_table(tables: &mut SfntTableList, tag: [u8; 4], data: Vec<u8>) {
+    if let Some((_, existing)) = tables.iter_mut().find(|(t, _)| *t == tag) {
+        *existing = data;
+    } else {
+        tables.push((tag, data));
+    }
+}
+
+/// Builds a COLR v1 font where base glyph 36 (`'A'`, with NO ClipBox) references base glyph 37
+/// via `PaintColrGlyph(37)`, and glyph 37 paints an unclipped `PaintSolid(0)` guarded by glyph
+/// 37's own `ClipBox` in `ClipList`.
+fn build_nested_clipped_colr_glyph_font(base: &[u8]) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    let paint_colr_glyph = vec![11u8, 0u8, 37u8]; // PaintColrGlyph(gid = 37)
+    let paint_child_solid = paint_solid(0);
+    // BaseGlyphList: 2 sorted records (gid 36 -> PaintColrGlyph(37), gid 37 -> PaintSolid(0))
+    let mut bgl = Vec::new();
+    bgl.extend_from_slice(&2u32.to_be_bytes());
+    let off0 = (4 + 2 * 6) as u32;
+    let off1 = off0 + paint_colr_glyph.len() as u32;
+    bgl.extend_from_slice(&36u16.to_be_bytes());
+    bgl.extend_from_slice(&off0.to_be_bytes());
+    bgl.extend_from_slice(&37u16.to_be_bytes());
+    bgl.extend_from_slice(&off1.to_be_bytes());
+    bgl.extend_from_slice(&paint_colr_glyph);
+    bgl.extend_from_slice(&paint_child_solid);
+
+    let clip_list = build_clip_list(&[(37, 37, true)]);
+    let colr = build_colr_v1_full(&bgl, None, Some(&clip_list), None);
+    let cpal = build_cpal_v0(2);
+    upsert_sfnt_table(&mut tables, *b"COLR", colr);
+    upsert_sfnt_table(&mut tables, *b"CPAL", cpal);
+    pack_sfnt_raw(ver, &tables)
+}
+
+#[test]
+fn colr_v1_nested_colr_glyph_clipbox_and_empty_outline_paint_glyph_are_safe() {
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+
+    // Root without ClipBox referencing a clipped nested ColrGlyph must be admitted and render.
+    let nested_clipped = build_nested_clipped_colr_glyph_font(&base);
+    assert!(
+        admit_font_bytes(&nested_clipped).is_ok(),
+        "nested ColrGlyph with its own ClipBox must be admitted"
+    );
+    render_font_svg_and_pdf_without_panic("nested-colr-clip", nested_clipped, "A", true);
+
+    // PaintGlyph whose clip glyph has an empty outline (space glyph gid 3) must never panic.
+    let empty_clip_pg =
+        build_single_colr_v1_font(&base, 36, &paint_glyph_solid(3, 0), None, None, 2);
+    assert!(admit_font_bytes(&empty_clip_pg).is_ok());
+    render_font_svg_and_pdf_without_panic("empty-outline-paint-glyph", empty_clip_pg, "A", false);
+}
+
+fn rename_liberation_family_16(base: &[u8], new_family_16: &str) -> Vec<u8> {
+    assert_eq!(new_family_16.len(), "Liberation Serif".len());
+    let mut out = base.to_vec();
+    let old_ascii = b"Liberation Serif";
+    let new_ascii = new_family_16.as_bytes();
+    for i in 0..=out.len().saturating_sub(old_ascii.len()) {
+        if &out[i..i + old_ascii.len()] == old_ascii {
+            out[i..i + new_ascii.len()].copy_from_slice(new_ascii);
+        }
+    }
+    let old_u16: Vec<u8> = "Liberation Serif"
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    let new_u16: Vec<u8> = new_family_16
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    for i in 0..=out.len().saturating_sub(old_u16.len()) {
+        if &out[i..i + old_u16.len()] == old_u16.as_slice() {
+            out[i..i + new_u16.len()].copy_from_slice(&new_u16);
+        }
+    }
+    out
+}
+
+/// Replaces `cmap` with a valid Format 4 subtable mapping ASCII `'A'` (U+0041) and Thai `'ก'`
+/// (U+0E01) to glyph 36 so the synthetic font reports Thai script coverage.
+fn with_thai_sample_cmap(base: &[u8]) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    // Format 4 subtable with 3 segments: [0x0041..=0x0041 -> gid 36], [0x0E01..=0x0E01 -> gid 36], [0xFFFF..=0xFFFF -> 0]
+    let seg_count: u16 = 3;
+    let mut sub = Vec::new();
+    sub.extend_from_slice(&4u16.to_be_bytes()); // format
+    sub.extend_from_slice(&0u16.to_be_bytes()); // length placeholder
+    sub.extend_from_slice(&0u16.to_be_bytes()); // language
+    sub.extend_from_slice(&(seg_count * 2).to_be_bytes()); // segCountX2
+    sub.extend_from_slice(&4u16.to_be_bytes()); // searchRange
+    sub.extend_from_slice(&1u16.to_be_bytes()); // entrySelector
+    sub.extend_from_slice(&2u16.to_be_bytes()); // rangeShift
+    for end in [0x0041u16, 0x0E01u16, 0xFFFFu16] {
+        sub.extend_from_slice(&end.to_be_bytes());
+    }
+    sub.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+    for start in [0x0041u16, 0x0E01u16, 0xFFFFu16] {
+        sub.extend_from_slice(&start.to_be_bytes());
+    }
+    for delta in [36i16.wrapping_sub(0x0041), 36i16.wrapping_sub(0x0E01), 1i16] {
+        sub.extend_from_slice(&delta.to_be_bytes());
+    }
+    for _ in 0..3 {
+        sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset
+    }
+    let sub_len = sub.len() as u16;
+    sub[2..4].copy_from_slice(&sub_len.to_be_bytes());
+
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+    cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+    cmap.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
+    cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset
+    cmap.extend_from_slice(&sub);
+
+    upsert_sfnt_table(&mut tables, *b"cmap", cmap);
+    pack_sfnt_raw(ver, &tables)
+}
+
+#[test]
+fn font_attribution_covers_body_script_fallback_even_when_heading_font_covers_same_script() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::export::ExportManuscriptArgs;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+    use quire_core::session::{QuireSession, TypographyPatch};
+    use quire_core::typeset::font_bytes_digest;
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai_base = with_thai_sample_cmap(&base);
+    let thai_heading = rename_liberation_family_16(&thai_base, "ThaiHeadingFonts");
+    let thai_fallback = rename_liberation_family_16(&thai_base, "Noto Looped Thai");
+    let heading_digest = font_bytes_digest(&thai_heading);
+    let fallback_digest = font_bytes_digest(&thai_fallback);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "ก".into(),
+            language: Some("th".into()),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "ก".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("ก".into())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    project.volumes[0].layout.font_family = "Liberation Serif".into();
+    project.volumes[0].layout.chapter_heading_font = Some("ThaiHeadingFonts".into());
+
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("ThaiHeading.ttf", thai_heading) > 0);
+    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", thai_fallback) > 0);
+    let archive = export_project_archive(&project).unwrap();
+    session.load_project_archive(&archive).unwrap();
+
+    // Verify Typst markup exported for the volume actually emits "Noto Looped Thai" in the body
+    // font list even though ThaiHeadingFonts covers Thai for chapter headings.
+    let export_args: ExportManuscriptArgs =
+        serde_json::from_str(r#"{"format":"typst_bundle","volume_id":1}"#).unwrap();
+    let bundle = session.export_manuscript(&export_args).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bundle.bytes)).unwrap();
+    let mut main_typ = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("main.typ").unwrap(), &mut main_typ).unwrap();
+    assert!(
+        main_typ.contains("\"Noto Looped Thai\""),
+        "body Typst font stack must emit Noto Looped Thai fallback"
+    );
+
+    let refs = session.referenced_active_font_refs(Some(1), &[]);
+    let digests: Vec<&str> = refs.iter().map(|r| r.digest.as_str()).collect();
+    assert!(
+        digests.contains(&heading_digest.as_str()),
+        "heading font must be attributed: {refs:?}"
+    );
+    assert!(
+        digests.contains(&fallback_digest.as_str()),
+        "body Thai fallback font must be attributed even when heading font covers Thai: {refs:?}"
+    );
+
+    // Repeated call hits cache identically; changing typography invalidates cache cleanly.
+    assert_eq!(session.referenced_active_font_refs(Some(1), &[]), refs);
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                chapter_heading_font: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let after_unset = session.referenced_active_font_refs(Some(1), &[]);
+    let after_digests: Vec<&str> = after_unset.iter().map(|r| r.digest.as_str()).collect();
+    assert!(
+        !after_digests.contains(&heading_digest.as_str()),
+        "clearing chapter_heading_font must invalidate cached font attribution"
+    );
+    assert!(after_digests.contains(&fallback_digest.as_str()));
+}
+
+#[test]
+fn quarantined_archive_font_survives_save_without_parsing_and_restores_on_reenable() {
+    use std::collections::HashSet;
+
+    use quire_core::archive::{export_project_archive, import_project_archive};
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::font_bytes_digest;
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let custom_bytes = rename_liberation_family_16(&base, "ArchiveKeepFonts");
+    let custom_digest = font_bytes_digest(&custom_bytes);
+
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Ch 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Hello".into())])],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    project.volumes[0].layout.font_family = "ArchiveKeepFonts".into();
+    project
+        .custom_fonts
+        .insert("ArchiveKeep.ttf", "font/ttf", custom_bytes.clone());
+    let initial_archive = export_project_archive(&project).unwrap();
+
+    // 1. Open archive while the embedded font is already quarantined: it must NOT be loaded into
+    //    `font_families()`, and saving `.quire` must preserve its bytes losslessly.
+    let mut session = QuireSession::new();
+    session.set_quarantined_font_digests(HashSet::from([custom_digest.clone()]));
+    session.load_project_archive(&initial_archive).unwrap();
+    assert!(
+        session.font_families().is_empty(),
+        "quarantined archive font must stay skipped on open: {:?}",
+        session.font_families()
+    );
+
+    let resaved = session.export_project_archive().unwrap();
+    let reopened_raw = import_project_archive(&resaved).unwrap();
+    assert!(
+        reopened_raw
+            .custom_fonts
+            .items
+            .values()
+            .any(|asset| asset.bytes == custom_bytes),
+        "saving .quire while an archive font is quarantined must preserve its bytes"
+    );
+
+    // 2. Re-enabling lifts quarantine and hydrates the unparsed archive font immediately.
+    assert!(session.set_quarantined_font_digests(HashSet::new()));
+    assert!(
+        session
+            .font_families()
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("ArchiveKeepFonts")),
+        "re-enabling must restore the archived font family: {:?}",
+        session.font_families()
+    );
+
+    // 3. Quarantining mid-session (after already parsed) and saving must ALSO preserve its bytes.
+    assert!(session.set_quarantined_font_digests(HashSet::from([custom_digest])));
+    assert!(session.font_families().is_empty());
+    let saved_mid_session = session.export_project_archive().unwrap();
+    let reopened_mid = import_project_archive(&saved_mid_session).unwrap();
+    assert!(
+        reopened_mid
+            .custom_fonts
+            .items
+            .values()
+            .any(|asset| asset.bytes == custom_bytes),
+        "mid-session quarantine must not strip an embedded archive font on save"
+    );
+}

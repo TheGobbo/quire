@@ -2952,6 +2952,7 @@ fn ttc_font_bombs_are_rejected_without_panic_or_session_loss() {
     assert!(
         validate_font_container_bytes(&dup2)
             .unwrap_err()
+            .to_string()
             .contains("duplicate"),
         "duplicate face offsets must be rejected even when numFonts <= MAX_TTC_FACES"
     );
@@ -2959,6 +2960,7 @@ fn ttc_font_bombs_are_rejected_without_panic_or_session_loss() {
     assert!(
         validate_font_container_bytes(&dup100k)
             .unwrap_err()
+            .to_string()
             .contains("exceeding the limit")
     );
     assert_eq!(reg.add_font_bytes(dup100k), 0);

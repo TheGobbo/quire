@@ -1544,3 +1544,53 @@ truncated: boolean, svgs?: Array<string>, warnings: Array<string>,
  */
 structured_warnings?: Array<StructuredWarning>, };
 
+export type ActiveFontRef = { 
+/**
+ * Lowercase hex SHA-256 digest of the font file bytes.
+ */
+digest: string, 
+/**
+ * Display filename, archive entry name, or OS font filename shown to the user if quarantined.
+ */
+name: string, 
+/**
+ * `true` when this font was discovered from the host OS rather than uploaded or archived.
+ */
+is_system_font: boolean, };
+
+export type QuarantinedFontEntry = { 
+/**
+ * Lowercase hex SHA-256 digest of the font file bytes.
+ */
+digest: string, 
+/**
+ * Display filename or archive entry name shown in the Studio notice and font library.
+ */
+name: string, 
+/**
+ * `true` when this font belongs to the host OS font directory (cannot be deleted by Quire).
+ */
+is_system_font: boolean, };
+
+export type FontQuarantineState = { 
+/**
+ * Legacy unowned in-flight list (promoted unconditionally on startup for backwards compatibility).
+ */
+in_flight?: Array<ActiveFontRef>, 
+/**
+ * Owner-keyed in-flight compile sentinels (`pid-...` on Native, `tab-...` in Browser Mode).
+ * Only owners confirmed no longer alive are promoted on startup so live concurrent tabs or
+ * sibling CLI/server processes never quarantine each other's healthy fonts.
+ */
+in_flight_by_owner?: { [key in string]: Array<ActiveFontRef> }, 
+/**
+ * Fonts skipped automatically on subsequent loads until the user re-enables or removes them.
+ */
+quarantined?: Array<QuarantinedFontEntry>, 
+/**
+ * Canonical digest set of the most recent browser `wasm_oom` failure so a repeated OOM on
+ * the exact same active non-bundled fonts is attributed and quarantined, while a one-off
+ * giant-book OOM does not turn off healthy fonts.
+ */
+last_oom_key?: string | null, };
+

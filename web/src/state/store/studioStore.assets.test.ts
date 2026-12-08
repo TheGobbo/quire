@@ -578,4 +578,124 @@ describe('createStudioStore (assets, fonts & images)', () => {
 
     handle.dispose();
   });
+
+  it('checks the host result of quarantine Re-enable and Remove before toasting, then refreshes fonts and preview', async () => {
+    const digest = 'e'.repeat(64);
+    let quarantined = [{ digest, name: 'Crashy.ttf', is_system_font: false }];
+    const mockClient = createMockClient({
+      listLocalAssets: vi.fn(async () => ({
+        fonts: ['Crashy.ttf'],
+        initials: [],
+        ornaments: [],
+        pages: [],
+        loaded_font_families: ['EB Garamond'],
+        quarantined_fonts: quarantined,
+      })),
+      removeLocalAsset: vi.fn(async () => true),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().localAssets?.quarantined_fonts).toEqual(quarantined);
+
+    const counts = () => ({
+      list: vi.mocked(mockClient.listLocalAssets).mock.calls.length,
+      structure: vi.mocked(mockClient.inspectStructure).mock.calls.length,
+      settings: vi.mocked(mockClient.getVolumeSettings).mock.calls.length,
+    });
+
+    // A host that re-enabled the font: success toast, and fonts, structure, settings re-read.
+    let before = counts();
+    quarantined = [];
+    expect(await store.getState().reenableQuarantinedFont(digest, 'Crashy.ttf')).toBe(true);
+    expect(mockClient.reenableQuarantinedFont).toHaveBeenLastCalledWith(digest);
+    expect(counts()).toEqual({
+      list: before.list + 1,
+      structure: before.structure + 1,
+      settings: before.settings + 1,
+    });
+    expect(store.getState().localAssets?.quarantined_fonts).toEqual([]);
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'ok',
+      message: 'Re-enabled font "Crashy.ttf"',
+    });
+
+    // A host that matched nothing: false and a warning, never a success toast.
+    vi.mocked(mockClient.reenableQuarantinedFont).mockResolvedValueOnce(false);
+    expect(await store.getState().reenableQuarantinedFont('gone.ttf', 'gone.ttf')).toBe(false);
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'warn',
+      message: 'Could not re-enable font "gone.ttf"',
+    });
+
+    // Remove goes through the fonts category by digest, with the same refresh and checks.
+    before = counts();
+    expect(await store.getState().removeQuarantinedFont(digest, 'Crashy.ttf')).toBe(true);
+    expect(mockClient.removeLocalAsset).toHaveBeenLastCalledWith('fonts', digest);
+    expect(counts()).toEqual({
+      list: before.list + 1,
+      structure: before.structure + 1,
+      settings: before.settings + 1,
+    });
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      tone: 'neutral',
+      message: 'Removed "Crashy.ttf"',
+    });
+    vi.mocked(mockClient.removeLocalAsset!).mockResolvedValueOnce(false);
+    expect(await store.getState().removeQuarantinedFont(digest, 'Crashy.ttf')).toBe(false);
+    expect(store.getState().toasts.at(-1)?.tone).toBe('warn');
+
+    handle.dispose();
+  });
+
+  it.each(['wasm_panic', 'wasm_oom'])(
+    're-reads the asset listing once after a %s reset so a new quarantine shows at once',
+    async (code) => {
+      let fireFatal: ((rawError: string, code?: string) => void) | null = null;
+      const digest = 'd'.repeat(64);
+      const entry = { digest, name: 'Crashy.ttf', is_system_font: false };
+      const mockClient = createMockClient({
+        onFatalReset: vi.fn((cb) => {
+          fireFatal = cb;
+          return () => {
+            fireFatal = null;
+          };
+        }),
+      });
+      const handle = createStudioStore({
+        createClient: async () => mockClient,
+        localStorage: null,
+        sessionStorage: null,
+        triggerDownload: vi.fn(),
+      });
+      const { store } = handle;
+      await store.getState().connectClient();
+      const listCalls = () => vi.mocked(mockClient.listLocalAssets).mock.calls.length;
+
+      vi.mocked(mockClient.listLocalAssets).mockResolvedValueOnce({
+        fonts: [],
+        initials: [],
+        ornaments: [],
+        pages: [],
+        loaded_font_families: [],
+        quarantined_fonts: [entry],
+      });
+      const before = listCalls();
+      fireFatal!('opaque abort', code);
+      // A second reset while the refresh runs does not start another one.
+      fireFatal!('opaque abort again', code);
+      expect(listCalls()).toBe(before + 1);
+      await vi.waitFor(() =>
+        expect(store.getState().localAssets?.quarantined_fonts).toEqual([entry]),
+      );
+
+      handle.dispose();
+    },
+  );
 });

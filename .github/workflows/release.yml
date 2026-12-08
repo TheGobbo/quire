@@ -61,6 +61,13 @@ jobs:
           export function quire_version() { return ''; }
           export function extract_fonts_from_zip() { return { fonts: [], skipped_variable_count: 0 }; }
           export function inspect_font_families() { return '[]'; }
+          export function font_bytes_digest() { return ''; }
+          export function font_quarantine_promote_dead_owners() { return '{"state_json":"{}","promoted":[],"quarantined":[]}'; }
+          export function font_quarantine_set_owner_in_flight() { return '{}'; }
+          export function font_quarantine_finish_owner() { return '{}'; }
+          export function font_quarantine_record_oom() { return '{"state_json":"{}","promoted":[],"quarantined":[]}'; }
+          export function font_quarantine_reenable() { return '{"state_json":"{}","reenabled":null,"quarantined":[]}'; }
+          export function font_quarantine_remove() { return '{"state_json":"{}","removed":[],"quarantined":[]}'; }
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
@@ -69,6 +76,13 @@ jobs:
           export function quire_version(): string;
           export function extract_fonts_from_zip(bytes: Uint8Array): unknown;
           export function inspect_font_families(bytes: Uint8Array): string;
+          export function font_bytes_digest(bytes: Uint8Array): string;
+          export function font_quarantine_promote_dead_owners(state_json: string, live_owners_json: string): string;
+          export function font_quarantine_set_owner_in_flight(state_json: string, owner_id: string, refs_json: string): string;
+          export function font_quarantine_finish_owner(state_json: string, owner_id: string, clear_oom: boolean): string;
+          export function font_quarantine_record_oom(state_json: string, owner_ids_json: string): string;
+          export function font_quarantine_reenable(state_json: string, query: string): string;
+          export function font_quarantine_remove(state_json: string, query: string): string;
           export class WasmQuireSession { [key: string]: any; }
           EOF
           pnpm build

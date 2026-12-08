@@ -8,6 +8,7 @@ const browserAssetMocks = vi.hoisted(() => ({
 
 vi.mock('./browserAssetStore', () => browserAssetMocks);
 
+import { FONT_QUARANTINE_STORAGE_KEY, OWNER_LOCK_PREFIX } from './fontQuarantine';
 import { QuireError } from './types';
 import { WasmWorkerQuireClient } from './wasmClient';
 
@@ -539,6 +540,495 @@ describe('WasmWorkerQuireClient', () => {
         },
       ]);
 
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('WasmWorkerQuireClient font quarantine', () => {
+  const D1 = '1'.repeat(64);
+  const D2 = '2'.repeat(64);
+  const CRASHY = { digest: D1, name: 'Crashy.ttf', is_system_font: false };
+  const OTHER = { digest: D2, name: 'Other.ttf', is_system_font: false };
+
+  interface FontRef {
+    digest: string;
+    name: string;
+    is_system_font: boolean;
+  }
+  interface StoredState {
+    in_flight_by_owner?: Record<string, FontRef[]>;
+    quarantined?: FontRef[];
+    last_oom_key?: string;
+  }
+
+  function memoryStorage(initial?: Record<string, string>): Storage {
+    const map = new Map<string, string>(Object.entries(initial ?? {}));
+    return {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (key) => map.get(key) ?? null,
+      key: (i) => Array.from(map.keys())[i] ?? null,
+      removeItem: (key) => {
+        map.delete(key);
+      },
+      setItem: (key, value) => {
+        map.set(key, String(value));
+      },
+    };
+  }
+
+  function storageWith(state: StoredState): Storage {
+    return memoryStorage({ [FONT_QUARANTINE_STORAGE_KEY]: JSON.stringify(state) });
+  }
+
+  function storedState(storage: Storage): StoredState {
+    return JSON.parse(storage.getItem(FONT_QUARANTINE_STORAGE_KEY) ?? '{}');
+  }
+
+  /** Web Lock manager standing in for the browser's, shared by this tab and its siblings. */
+  function installLocks(siblingOwners: string[] = []): Set<string> {
+    const held = new Set(siblingOwners.map((o) => `${OWNER_LOCK_PREFIX}${o}`));
+    vi.stubGlobal('navigator', {
+      locks: {
+        request<T>(name: string, callback: () => Promise<T>): Promise<T> {
+          held.add(name);
+          return callback().finally(() => held.delete(name));
+        },
+        async query() {
+          return { held: Array.from(held, (name) => ({ name })) };
+        },
+      },
+    });
+    return held;
+  }
+
+  /**
+   * Stand-in for the core transitions the worker runs, enough to drive the client: owner-keyed
+   * sentinels, promotion, and an OOM that quarantines only when it repeats on the same fonts.
+   */
+  function fakeCoreTransition(method: string, args: unknown[]): unknown {
+    const state = JSON.parse(args[0] as string) as StoredState;
+    const owners = { ...(state.in_flight_by_owner ?? {}) };
+    let quarantined = [...(state.quarantined ?? [])];
+    let lastOom = state.last_oom_key;
+    const promote = (refs: FontRef[]) => {
+      for (const ref of refs) {
+        if (!quarantined.some((e) => e.digest === ref.digest)) quarantined.push(ref);
+      }
+    };
+    const matches = (e: FontRef, q: string) =>
+      e.digest === q.toLowerCase() || e.name.toLowerCase() === q.toLowerCase();
+    const out: Record<string, unknown> = {};
+    switch (method) {
+      case 'setCompileFontOwnerInFlight': {
+        const refs = args[2] as FontRef[];
+        if (refs.length > 0) owners[args[1] as string] = refs;
+        break;
+      }
+      case 'finishCompileFontOwner':
+        delete owners[args[1] as string];
+        if (args[2] === true) lastOom = undefined;
+        break;
+      case 'promoteDeadFontOwners':
+        for (const id of Object.keys(owners)) {
+          if (!(args[1] as string[]).includes(id)) {
+            promote(owners[id]);
+            delete owners[id];
+          }
+        }
+        break;
+      case 'recordOomFontOwners': {
+        const ids = args[1] as string[];
+        const combined: FontRef[] = [];
+        for (const id of ids) {
+          for (const ref of owners[id] ?? []) {
+            if (!combined.some((r) => r.digest === ref.digest)) combined.push(ref);
+          }
+          delete owners[id];
+        }
+        const key = combined.map((r) => r.digest).sort().join(',');
+        if (combined.length > 0 && lastOom === key) {
+          promote(combined);
+          lastOom = undefined;
+        } else if (combined.length > 0) {
+          lastOom = key;
+        }
+        break;
+      }
+      case 'reenableQuarantinedFont': {
+        const hit = quarantined.find((e) => matches(e, args[1] as string)) ?? null;
+        quarantined = quarantined.filter((e) => e !== hit);
+        out.reenabled = hit;
+        break;
+      }
+      case 'removeQuarantinedFontRecord':
+        out.removed = quarantined.filter((e) => matches(e, args[1] as string));
+        quarantined = quarantined.filter((e) => !matches(e, args[1] as string));
+        break;
+    }
+    const next: StoredState = {};
+    if (Object.keys(owners).length > 0) next.in_flight_by_owner = owners;
+    if (quarantined.length > 0) next.quarantined = quarantined;
+    if (lastOom) next.last_oom_key = lastOom;
+    return { ...out, state_json: JSON.stringify(next), quarantined };
+  }
+
+  const CORE_TRANSITIONS = new Set([
+    'setCompileFontOwnerInFlight',
+    'finishCompileFontOwner',
+    'promoteDeadFontOwners',
+    'recordOomFontOwners',
+    'reenableQuarantinedFont',
+    'removeQuarantinedFontRecord',
+  ]);
+
+  type Handler = (msg: PostedMessage) => { result?: unknown; error?: string; errorCode?: string } | null;
+
+  /**
+   * Fake worker answering core transitions with `fakeCoreTransition` and other methods from
+   * `handlers`. A handler returning `null` leaves the call pending; unknown methods resolve null.
+   */
+  function installFakeWorker(
+    handlers: Record<string, Handler>,
+    activeRefs: () => FontRef[] = () => [],
+  ): PostedMessage[] {
+    const sent: PostedMessage[] = [];
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        const out =
+          data.method === 'init'
+            ? { result: { version: '2026.12.08' } }
+            : data.method === 'activeUserFontRefs'
+              ? { result: activeRefs() }
+              : CORE_TRANSITIONS.has(data.method)
+                ? { result: fakeCoreTransition(data.method, data.args) }
+                : handlers[data.method]
+                  ? handlers[data.method](data)
+                  : { result: null };
+        if (!out) return;
+        const payload =
+          out.error !== undefined
+            ? { id: data.id, ok: false, error: out.error, errorCode: out.errorCode }
+            : { id: data.id, ok: true, result: out.result };
+        this.onmessage?.({ data: payload } as MessageEvent);
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    return sent;
+  }
+
+  const registerHandler: Handler = (m) => ({
+    result: { families: ['Crashy'], filenames: [m.args[0]], skippedVariableCount: 0 },
+  });
+
+  beforeEach(() => {
+    browserAssetMocks.loadBrowserAssets.mockReset().mockResolvedValue([]);
+    browserAssetMocks.saveBrowserAsset.mockReset().mockResolvedValue(undefined);
+    browserAssetMocks.deleteBrowserAsset.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('promotes the sentinel of a dead tab on init but leaves a live sibling tab in flight', async () => {
+    const storage = storageWith({
+      in_flight_by_owner: { 'tab-dead': [CRASHY], 'tab-live': [OTHER] },
+    });
+    vi.stubGlobal('localStorage', storage);
+    installLocks(['tab-live']);
+    browserAssetMocks.loadBrowserAssets.mockResolvedValue([
+      { category: 'fonts', id: 'Crashy.ttf', mime: 'font/ttf', bytes: new Uint8Array([1]) },
+    ] as never);
+    const sent = installFakeWorker({
+      listLocalAssets: () => ({
+        result: { fonts: ['Crashy.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] },
+      }),
+    });
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+
+      const promote = sent.find((m) => m.method === 'promoteDeadFontOwners');
+      expect(promote?.args[1]).toEqual(['tab-live']);
+      expect(storedState(storage)).toEqual({
+        in_flight_by_owner: { 'tab-live': [OTHER] },
+        quarantined: [CRASHY],
+      });
+      const hydrate = sent.find((m) => m.method === 'hydrateBrowserAssets');
+      expect(hydrate?.args[1]).toEqual([D1]);
+      expect((await client.listLocalAssets()).quarantined_fonts).toEqual([CRASHY]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('boots without a transition call when nothing is stored, and sends a stored quarantine with an empty library', async () => {
+    installLocks();
+    vi.stubGlobal('localStorage', memoryStorage());
+    let sent = installFakeWorker({});
+    try {
+      const clean = new WasmWorkerQuireClient();
+      await clean.init();
+      expect(sent.map((m) => m.method)).toEqual(['init']);
+      await clean.dispose();
+
+      vi.stubGlobal('localStorage', storageWith({ quarantined: [OTHER] }));
+      sent = installFakeWorker({});
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      expect(sent.map((m) => m.method)).toEqual([
+        'init',
+        'promoteDeadFontOwners',
+        'setQuarantinedFontDigests',
+      ]);
+      expect(sent[2].args).toEqual([[D2]]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('settles in-flight fonts by outcome: clean clears, one OOM suspects, a repeated OOM or a panic quarantines', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks();
+    let outcome: 'ok' | 'panic' | 'oom' = 'ok';
+    const duringCompile: StoredState[] = [];
+    const heldDuringCompile: number[] = [];
+    installFakeWorker(
+      {
+        registerUserFont: registerHandler,
+        listLocalAssets: () => ({
+          result: { fonts: ['Crashy.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] },
+        }),
+        compileBook: () => {
+          duringCompile.push(storedState(storage));
+          heldDuringCompile.push(locks.size);
+          if (outcome === 'ok') return { result: { diagnostics: {}, pdfBytes: new Uint8Array() } };
+          return { error: 'opaque fatal', errorCode: outcome === 'panic' ? 'wasm_panic' : 'wasm_oom' };
+        },
+      },
+      () => [CRASHY],
+    );
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+
+      await client.compileBook(1);
+      expect(Object.values(duringCompile[0].in_flight_by_owner ?? {})).toEqual([[CRASHY]]);
+      expect(heldDuringCompile[0]).toBe(1);
+      expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+      expect(locks.size).toBe(0);
+
+      // A first out-of-memory abort holds its owner lock until the fresh worker settles it,
+      // preventing a sibling tab from promoting prematurely on strike one.
+      outcome = 'oom';
+      await expect(client.compileBook(1)).rejects.toMatchObject({ code: 'wasm_oom' });
+      expect(locks.size).toBe(1);
+      expect((await client.listLocalAssets()).quarantined_fonts).toEqual([]);
+      expect(locks.size).toBe(0);
+      expect(storedState(storage)).toEqual({ last_oom_key: D1 });
+
+      // A second one on the same fonts quarantines them.
+      await expect(client.compileBook(1)).rejects.toMatchObject({ code: 'wasm_oom' });
+      expect((await client.listLocalAssets()).quarantined_fonts).toEqual([CRASHY]);
+      expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
+
+      // A panic quarantines at once.
+      expect(await client.reenableQuarantinedFont(D1)).toBe(true);
+      outcome = 'panic';
+      await expect(client.compileBook(1)).rejects.toMatchObject({ code: 'wasm_panic' });
+      expect((await client.listLocalAssets()).quarantined_fonts).toEqual([CRASHY]);
+      expect(storedState(storage)).toEqual({ quarantined: [CRASHY] });
+      expect(locks.size).toBe(0);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears a pending OOM suspicion after a clean compile', async () => {
+    const storage = storageWith({ last_oom_key: D1 });
+    vi.stubGlobal('localStorage', storage);
+    installLocks();
+    installFakeWorker({ registerUserFont: registerHandler }, () => [CRASHY]);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+      await client.previewChapterSvg(1);
+      expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('writes no sentinel when the compile uses no user font, and arms for the volume plus dry-run families', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks();
+    let refs: FontRef[] = [];
+    const sent = installFakeWorker(
+      {
+        registerUserFont: registerHandler,
+        previewTypographyImpact: () => {
+          expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+          expect(locks.size).toBe(0);
+          return { result: {} };
+        },
+      },
+      () => refs,
+    );
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+      await client.previewTypographyImpact(2, {
+        font_family: 'Crashy',
+        chapter_heading_font: '',
+        drop_cap: { mode: 'typographic', font_family: 'Initials Display' } as never,
+      });
+      const lookups = sent.filter((m) => m.method === 'activeUserFontRefs');
+      expect(lookups).toHaveLength(1);
+      expect(lookups[0].args).toEqual([2, ['Crashy', 'Initials Display']]);
+
+      refs = [CRASHY];
+      await client.imposePdf(3);
+      const last = sent.filter((m) => m.method === 'activeUserFontRefs').at(-1);
+      expect(last?.args).toEqual([3, []]);
+      expect(sent.at(-1)?.method).toBe('finishCompileFontOwner');
+      expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('settles overlapping owners in one OOM event as a single strike and never blames an already-finished call', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    installLocks();
+    let previewCalls = 0;
+    let triggerOom: (() => void) | null = null;
+    const bothRunning = new Promise<void>((resolve) => {
+      triggerOom = resolve;
+    });
+    const sent = installFakeWorker(
+      {
+        registerUserFont: registerHandler,
+        listLocalAssets: () => ({
+          result: { fonts: ['Crashy.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] },
+        }),
+        previewChapterSvg: () => {
+          previewCalls += 1;
+          if (previewCalls === 1) return null; // stays in flight while second call starts
+          triggerOom?.();
+          return { error: 'out of memory', errorCode: 'wasm_oom' };
+        },
+      },
+      () => [CRASHY],
+    );
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+
+      const first = client.previewChapterSvg(1);
+      await vi.waitFor(() => expect(previewCalls).toBe(1));
+      const second = client.previewChapterSvg(1);
+      await bothRunning;
+
+      await expect(first).rejects.toMatchObject({ code: 'wasm_oom' });
+      await expect(second).rejects.toMatchObject({ code: 'wasm_oom' });
+
+      // Both overlapping owners must be settled in ONE recordOomFontOwners transition (1 strike, not 2!).
+      const listing = await client.listLocalAssets();
+      expect(listing.quarantined_fonts).toEqual([]);
+      expect(storedState(storage)).toEqual({ last_oom_key: D1 });
+      const oomCalls = sent.filter((m) => m.method === 'recordOomFontOwners');
+      expect(oomCalls).toHaveLength(1);
+      expect(oomCalls[0].args[1]).toHaveLength(2);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('drops only its own sentinel on dispose during a compile', async () => {
+    const storage = storageWith({ in_flight_by_owner: { 'tab-sibling': [OTHER] } });
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks(['tab-sibling']);
+    let compileStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      compileStarted = resolve;
+    });
+    installFakeWorker(
+      {
+        registerUserFont: registerHandler,
+        compileBook: () => {
+          compileStarted();
+          return null;
+        },
+      },
+      () => [CRASHY],
+    );
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+      const compile = client.compileBook(1);
+      await started;
+      expect(Object.keys(storedState(storage).in_flight_by_owner ?? {})).toHaveLength(2);
+
+      await client.dispose();
+      await expect(compile).rejects.toThrow('WASM worker disposed');
+      expect(storedState(storage)).toEqual({ in_flight_by_owner: { 'tab-sibling': [OTHER] } });
+      expect(Array.from(locks)).toEqual([`${OWNER_LOCK_PREFIX}tab-sibling`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('re-enables by name with the library resent, and removes a quarantined archive font by digest', async () => {
+    const storage = storageWith({ quarantined: [CRASHY, { ...OTHER, name: 'fonts/Embedded.otf' }] });
+    vi.stubGlobal('localStorage', storage);
+    installLocks();
+    browserAssetMocks.loadBrowserAssets.mockResolvedValue([
+      { category: 'fonts', id: 'Crashy.ttf', mime: 'font/ttf', bytes: new Uint8Array([1]) },
+    ] as never);
+    const sent = installFakeWorker({
+      removeLocalAsset: (m) => ({
+        result: { removedNames: [], removedDigests: [m.args[1]], removedArchive: true },
+      }),
+    });
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+
+      expect(await client.reenableQuarantinedFont('nothing.ttf')).toBe(false);
+      expect(await client.reenableQuarantinedFont('crashy.TTF')).toBe(true);
+      const reenable = sent.filter((m) => m.method === 'reenableQuarantinedFont').at(-1);
+      expect(reenable?.args[1]).toBe('crashy.TTF');
+      const sync = sent.filter((m) => m.method === 'setQuarantinedFontDigests').at(-1);
+      expect(sync?.args[0]).toEqual([D2]);
+      expect((sync?.args[1] as Array<{ id: string }>).map((f) => f.id)).toEqual(['Crashy.ttf']);
+
+      expect(await client.removeLocalAsset('fonts', D2)).toBe(true);
+      expect(sent.some((m) => m.method === 'removeQuarantinedFontRecord' && m.args[1] === D2)).toBe(true);
+      const remove = sent.find((m) => m.method === 'removeLocalAsset');
+      expect(remove?.args).toEqual(['fonts', D2, [D2]]);
+      expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
+      expect((await client.listLocalAssets()).quarantined_fonts).toEqual([]);
+
+      // With nothing stored, Re-enable and Remove never ask the core.
+      const before = sent.length;
+      expect(await client.reenableQuarantinedFont(D1)).toBe(false);
+      expect(sent.length).toBe(before);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

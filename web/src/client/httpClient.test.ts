@@ -269,8 +269,10 @@ describe('LocalHttpQuireClient', () => {
       // Stateless tool recovers cleanly without firing onSessionLost.
       const assets = await client.listLocalAssets();
       expect(assets.fonts).toEqual([]);
-      // A host that predates `font_families` reads as no parsed families.
+      // A host that predates `font_families` and `font_digests` reads as neither known.
       expect(assets.font_families).toEqual({});
+      expect(assets.font_digests).toEqual({});
+      expect(assets.quarantined_fonts).toEqual([]);
       expect(onSessionLost).not.toHaveBeenCalled();
       const listed = await client.listLocalAssets();
       expect(listed.fonts).toEqual(['times.ttf']);
@@ -280,6 +282,77 @@ describe('LocalHttpQuireClient', () => {
       await expect(client.inspectStructure()).rejects.toThrow(/session expired/i);
       expect(onSessionLost).toHaveBeenCalledTimes(1);
 
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('lists quarantined fonts with file digests and re-enables one through local_assets', async () => {
+    const digest = 'f'.repeat(64);
+    const systemDigest = 'c'.repeat(64);
+    const toolCalls: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-1',
+        });
+      }
+      const args = req.params?.arguments ?? {};
+      toolCalls.push(args);
+      const body =
+        args.action === 'reenable_font'
+          ? {
+              asset_id: args.asset_id,
+              reenabled: args.asset_id === digest,
+              quarantined_fonts: [],
+              loaded_font_families: ['Crashy'],
+            }
+          : {
+              library: {
+                fonts: ['Crashy.ttf'],
+                font_digests: { 'Crashy.ttf': digest },
+                initials: [],
+                ornaments: [],
+                pages: [],
+                quarantined_fonts: [
+                  { digest, name: 'Crashy.ttf', is_system_font: false },
+                  { digest: systemDigest, name: 'SystemSans.ttf', is_system_font: true },
+                ],
+              },
+              loaded_font_families: [],
+            };
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: JSON.stringify(body) }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      const listing = await client.listLocalAssets();
+      expect(listing.font_digests).toEqual({ 'Crashy.ttf': digest });
+      expect(listing.quarantined_fonts).toEqual([
+        { digest, name: 'Crashy.ttf', is_system_font: false },
+        { digest: systemDigest, name: 'SystemSans.ttf', is_system_font: true },
+      ]);
+      expect(await client.reenableQuarantinedFont(digest)).toBe(true);
+      expect(await client.reenableQuarantinedFont('other.ttf')).toBe(false);
+      expect(toolCalls.filter((a) => a.action === 'reenable_font')).toEqual([
+        { action: 'reenable_font', asset_id: digest },
+        { action: 'reenable_font', asset_id: 'other.ttf' },
+      ]);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

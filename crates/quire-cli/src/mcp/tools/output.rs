@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -29,12 +30,38 @@ impl McpServer {
         let parsed: SetTypographyMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id.unwrap_or_else(default_volume_id);
         let patch = parsed.patch.unwrap_or_default();
+        let dry_run = parsed.dry_run.unwrap_or(false);
+        let host = dry_run.then(|| Arc::clone(&self.host));
+        let extra_fams: Vec<String> = if dry_run {
+            let mut out = Vec::new();
+            if let Some(ref f) = patch.font_family {
+                out.push(f.clone());
+            }
+            if let Some(Some(ref f)) = patch.chapter_heading_font {
+                out.push(f.clone());
+            }
+            if let Some(quire_core::model::DropCapStyle::Typographic {
+                font_family: Some(ref f),
+                ..
+            }) = patch.drop_cap
+            {
+                out.push(f.clone());
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        let extra_refs: Vec<&str> = extra_fams.iter().map(String::as_str).collect();
+        let _font_guard = host.as_ref().map(|h| {
+            h.assets()
+                .begin_compile_guard(&self.session, Some(volume_id), &extra_refs)
+        });
         match self
             .session
             .execute(CoreCommand::SetTypography(Box::new(SetTypographyArgs {
                 volume_id,
                 patch,
-                dry_run: parsed.dry_run.unwrap_or(false),
+                dry_run,
                 expected_state_version: parsed.expected_state_version,
             })))? {
             CoreOutput::VolumeSettings(updated) => to_json(*updated),
@@ -63,6 +90,10 @@ impl McpServer {
         args: &Value,
     ) -> Result<Value, McpToolError> {
         let parsed: NudgeTrailingPagesArgs = parse_args(args)?;
+        let host = Arc::clone(&self.host);
+        let _font_guard =
+            host.assets()
+                .begin_compile_guard(&self.session, Some(parsed.volume_id), &[]);
         match self
             .session
             .execute(CoreCommand::NudgeTrailingPages(parsed))?
@@ -90,6 +121,10 @@ impl McpServer {
         let format = parsed.format;
         let volume_id = parsed.volume_id;
 
+        let host = Arc::clone(&self.host);
+        let _font_guard = host
+            .assets()
+            .begin_compile_guard(&self.session, Some(volume_id), &[]);
         let preview =
             match self
                 .session
@@ -233,6 +268,10 @@ impl McpServer {
             false,
             "use the returned download_url",
         )?;
+        let host = Arc::clone(&self.host);
+        let _font_guard = host
+            .assets()
+            .begin_compile_guard(&self.session, Some(volume_id), &[]);
         let diag = match self
             .session
             .execute(CoreCommand::CompileBook(CompileBookArgs { volume_id }))?
@@ -308,6 +347,10 @@ impl McpServer {
             true,
             "download via returned download_url",
         )?;
+        let host = Arc::clone(&self.host);
+        let _font_guard = host
+            .assets()
+            .begin_compile_guard(&self.session, Some(volume_id), &[]);
         match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,
             signature_index: parsed.signature_index,
@@ -393,6 +436,10 @@ impl McpServer {
         )?;
         let volume_id = parsed.volume_id;
         let imposed_sheet = parsed.imposed_sheet;
+        let host = Arc::clone(&self.host);
+        let _font_guard = host
+            .assets()
+            .begin_compile_guard(&self.session, Some(volume_id), &[]);
         let pdf_bytes =
             match self
                 .session

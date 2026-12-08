@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use crate::importer::postprocess::is_collapsible_ws;
 use crate::model::{AssetId, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, TextDirection};
-use crate::typeset::fonts::{is_cursive_joining_char, is_rtl_script_char};
+use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
 /// Returns the uppercased opening drop-cap letter of a chapter/node's first eligible paragraph,
 /// matching the exact extraction logic used when rendering drop caps (`CI-6`).

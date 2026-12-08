@@ -52,6 +52,28 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// twice that and stays within browser WASM memory.
 pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
+/// Maximum number of faces permitted inside a single TrueType / OpenType Collection (`.ttc`).
+///
+/// Calibration: CJK Super OTC bundles (such as Noto Serif/Sans CJK) contain up to 40 faces;
+/// 64 keeps >1.5x headroom while rejecting `numFonts` header bombs before face iteration.
+pub const MAX_TTC_FACES: usize = 64;
+
+/// Maximum weighted paint operations allowed for a single COLR v1 base glyph.
+///
+/// Calibration: the admission DAG metric charges paint edges, gradient color stops, and a 2x
+/// fallback factor for nested `PaintGlyph` clips. A synthetic emoji-scale fixture modeled on
+/// Google `Noto Color Emoji` (4,012 base glyphs; heaviest glyph ~6,688 raw visits / ~7,800
+/// weighted operations including gradient stops) stays under a quarter of `32,768`, leaving
+/// generous headroom while rejecting exponential DAG fan-out in linear time.
+pub const MAX_COLR_GLYPH_PAINTS: usize = 32_768;
+
+/// Maximum weighted paint operations allowed across all color glyphs in one font face.
+///
+/// Calibration: under the same edge + stop + fallback metric, the 4,012-glyph emoji-scale
+/// fixture totals ~360k weighted operations; `2,000,000` keeps >5x headroom over that synthetic
+/// benchmark while bounding whole-font admission and PDF rendering work.
+pub const MAX_COLR_TOTAL_PAINTS: usize = 2_000_000;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

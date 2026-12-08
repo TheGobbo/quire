@@ -12,9 +12,9 @@ use crate::model::{
     QUIRE_VERSION, Work,
 };
 use crate::typeset::{
-    FontRegistry, collect_book_needed_assets, collect_cjk_ext_b_chars,
-    collect_volume_fallback_families, font_family_names, generate_typst_source_with_options,
-    prepare_virtual_assets_with_prefix, resolve_font_list_families, volume_zero_heading_tracking,
+    FontRegistry, collect_book_needed_assets, font_family_names,
+    generate_typst_source_with_options, prepare_virtual_assets_with_prefix,
+    resolve_volume_font_stack, volume_zero_heading_tracking,
 };
 
 use super::{
@@ -413,57 +413,13 @@ pub(crate) fn prepare_typst_volume(
     let assets_sorted: BTreeMap<String, Vec<u8>> = virtual_files.into_iter().collect();
 
     // Collect every font family actually emitted into `main.typ` (body, heading, drop cap, plus
-    // script / CJK Ext-B / DejaVu fallbacks).
-    let ext_b_chars = collect_cjk_ext_b_chars(&nodes);
-    let eff_lang = work.effective_language();
-    let mut ref_families: HashSet<String> = HashSet::new();
-    let mut ref_families_display: Vec<String> = Vec::new();
-    let mut record_family = |fam: String| {
-        if ref_families.insert(fam.to_lowercase()) {
-            ref_families_display.push(fam);
-        }
-    };
-    let body_base_families = resolve_font_list_families(
-        &[book.layout.font_family.as_str()],
-        eff_lang,
-        Some(fonts),
-        &ext_b_chars,
-    );
-    let extra_script_fallbacks =
-        collect_volume_fallback_families(work, book, &nodes, fonts, &body_base_families);
-    for fam in body_base_families {
-        record_family(fam);
-    }
-    for fam in extra_script_fallbacks {
-        record_family(fam);
-    }
-    if let Some(ref hf) = book.layout.chapter_heading_font
-        && !hf.trim().is_empty()
-    {
-        for fam in resolve_font_list_families(
-            &[hf.as_str(), book.layout.font_family.as_str()],
-            eff_lang,
-            Some(fonts),
-            &ext_b_chars,
-        ) {
-            record_family(fam);
-        }
-    }
-    if let DropCapStyle::Typographic {
-        font_family: Some(ref dc),
-        ..
-    } = book.layout.drop_cap
-        && !dc.trim().is_empty()
-    {
-        for fam in resolve_font_list_families(
-            &[dc.as_str(), book.layout.font_family.as_str()],
-            eff_lang,
-            Some(fonts),
-            &ext_b_chars,
-        ) {
-            record_family(fam);
-        }
-    }
+    // script / CJK Ext-B / DejaVu fallbacks) through the single shared volume stack resolver.
+    let font_stack = resolve_volume_font_stack(work, book, &nodes, Some(fonts), &[]);
+    let ref_families_display: Vec<String> = font_stack.all_families;
+    let ref_families: HashSet<String> = ref_families_display
+        .iter()
+        .map(|fam| fam.to_lowercase())
+        .collect();
 
     let volume_title = if let Some(sub) = book
         .subtitle

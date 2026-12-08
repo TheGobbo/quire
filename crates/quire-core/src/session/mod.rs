@@ -19,7 +19,10 @@ use crate::model::{
 };
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
-use crate::typeset::{CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, new_library};
+use crate::typeset::{
+    ActiveFontRef, CompiledBook, FontRegistry, MemoryProfile, evict_typst_cache, font_bytes_digest,
+    new_library,
+};
 pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 
 pub use import_export::ArchiveExportResult;
@@ -177,6 +180,7 @@ pub(super) struct StagedAssetBatch {
 /// without re-parsing or copying font bytes.
 struct UserFontEntry {
     mime: String,
+    digest: String,
     face_count: usize,
     families_lower: Vec<String>,
     parsed: FontRegistry,
@@ -195,6 +199,13 @@ pub(super) struct CachedNudgePreview {
     pub(super) compiled_final: Option<CompiledBook>,
 }
 
+struct CachedFontRefs {
+    state_version: u64,
+    font_rev: u64,
+    volume_id: Option<u32>,
+    refs: Vec<ActiveFontRef>,
+}
+
 /// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
@@ -210,6 +221,13 @@ pub struct QuireSession {
     /// Fonts embedded in the active `.quire` archive. Take priority over OS system fonts for
     /// cross-system reproducibility and are evicted when another project replaces the active one.
     archive_fonts: BTreeMap<String, UserFontEntry>,
+    /// Lowercase SHA-256 digests of non-bundled fonts quarantined after an earlier compile crash.
+    quarantined_font_digests: HashSet<String>,
+    /// Monotonic revision bumped whenever `rebuild_fonts()` updates `self.fonts`.
+    font_rev: u64,
+    /// Cached `referenced_active_font_refs` for `extra_families.is_empty()`, keyed by
+    /// `(state_version, font_rev, volume_id)` so repeated previews avoid rescanning full volumes.
+    font_refs_cache: std::sync::Mutex<Option<CachedFontRefs>>,
     library: LazyHash<Library>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     state_version: u64,
@@ -257,6 +275,9 @@ impl QuireSession {
             system_fonts: FontRegistry::new(),
             user_fonts: BTreeMap::new(),
             archive_fonts: BTreeMap::new(),
+            quarantined_font_digests: HashSet::new(),
+            font_rev: 0,
+            font_refs_cache: std::sync::Mutex::new(None),
             library: new_library(),
             compiled_cache: BTreeMap::new(),
             state_version: 0,
@@ -599,6 +620,172 @@ impl QuireSession {
         added
     }
 
+    /// Returns `true` when the lowercase SHA-256 `digest` is currently quarantined.
+    pub(super) fn is_font_quarantined(&self, digest: &str) -> bool {
+        self.quarantined_font_digests.contains(digest)
+    }
+
+    /// Updates the set of quarantined font SHA-256 digests, skipping matching user and archive
+    /// fonts on subsequent compiles and invalidating cached compiles when the set changes.
+    pub fn set_quarantined_font_digests(&mut self, digests: HashSet<String>) -> bool {
+        let normalized: HashSet<String> = digests
+            .into_iter()
+            .map(|d| d.trim().to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+        if self.quarantined_font_digests == normalized {
+            return false;
+        }
+        self.quarantined_font_digests = normalized;
+        // Hydrate any archive-embedded fonts that were stored unparsed while quarantined and are
+        // now re-enabled, dropping entries that fail validation/parsing.
+        let mut drop_unparseable: Vec<String> = Vec::new();
+        for (id, entry) in &mut self.archive_fonts {
+            if entry.face_count == 0 && !self.quarantined_font_digests.contains(&entry.digest) {
+                let mut parsed = FontRegistry::new();
+                let (face_count, families_lower) =
+                    parsed.add_font_bytes_with_families(entry.bytes.clone());
+                if face_count > 0 {
+                    entry.face_count = face_count;
+                    entry.families_lower = families_lower;
+                    entry.parsed = parsed;
+                } else {
+                    drop_unparseable.push(id.clone());
+                }
+            }
+        }
+        for id in drop_unparseable {
+            self.archive_fonts.remove(&id);
+        }
+        self.invalidate_compiled_all();
+        self.rebuild_fonts();
+        true
+    }
+
+    /// Lists active (non-quarantined) non-bundled fonts (`user_fonts`, `archive_fonts`, and OS
+    /// `system_fonts`) actually referenced by the target volume's font stack (including resolved
+    /// script fallbacks and any optional `extra_families` being previewed in a dry run).
+    /// Returns an empty list when no editable manuscript project is open (e.g. PDF imposition).
+    pub fn referenced_active_font_refs(
+        &self,
+        volume_id: Option<u32>,
+        extra_families: &[&str],
+    ) -> Vec<ActiveFontRef> {
+        let Some(project) = self.project.as_ref() else {
+            return Vec::new();
+        };
+        let Some(work) = project.work() else {
+            return Vec::new();
+        };
+        if extra_families.is_empty()
+            && let Ok(guard) = self.font_refs_cache.lock()
+            && let Some(cached) = guard.as_ref()
+            && cached.state_version == self.state_version
+            && cached.font_rev == self.font_rev
+            && cached.volume_id == volume_id
+        {
+            return cached.refs.clone();
+        }
+        let target_volumes: Vec<&PhysicalBook> = match volume_id {
+            Some(vid) => project.volumes.iter().filter(|v| v.id == vid).collect(),
+            None => project.volumes.iter().collect(),
+        };
+        if target_volumes.is_empty() {
+            return Vec::new();
+        }
+
+        let mut needed: HashSet<String> = HashSet::new();
+        let node_map = work.node_map();
+        for book in target_volumes {
+            let expanded_ids =
+                crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
+                    .unwrap_or_else(|_| book.node_ids.clone());
+            let nodes: Vec<&LiteraryNode> = expanded_ids
+                .iter()
+                .filter_map(|id| node_map.get(id).copied())
+                .collect();
+            let stack = crate::typeset::resolve_volume_font_stack(
+                work,
+                book,
+                &nodes,
+                Some(&self.fonts),
+                extra_families,
+            );
+            for fam in stack.all_families {
+                needed.insert(fam.to_lowercase());
+            }
+        }
+        if needed.is_empty() {
+            return Vec::new();
+        }
+
+        let mut by_digest: HashMap<String, ActiveFontRef> = HashMap::new();
+        let mut insert_ref = |digest: &str, name: &str, is_system_font: bool| {
+            by_digest
+                .entry(digest.to_string())
+                .and_modify(|existing| {
+                    if existing.is_system_font && !is_system_font {
+                        existing.is_system_font = false;
+                        existing.name = name.to_string();
+                    }
+                })
+                .or_insert_with(|| ActiveFontRef {
+                    digest: digest.to_string(),
+                    name: name.to_string(),
+                    is_system_font,
+                });
+        };
+
+        for (name, entry) in self.user_fonts.iter().chain(self.archive_fonts.iter()) {
+            if self.is_font_quarantined(&entry.digest) {
+                continue;
+            }
+            if entry.families_lower.iter().any(|f| needed.contains(f)) {
+                insert_ref(&entry.digest, name, false);
+            }
+        }
+        for entry in self.fonts.system_fonts() {
+            if self.is_font_quarantined(&entry.digest) {
+                continue;
+            }
+            if entry.families_lower.iter().any(|f| needed.contains(f)) {
+                insert_ref(&entry.digest, &entry.name, true);
+            }
+        }
+
+        let mut out: Vec<ActiveFontRef> = by_digest.into_values().collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.digest.cmp(&b.digest)));
+        if extra_families.is_empty()
+            && let Ok(mut guard) = self.font_refs_cache.lock()
+        {
+            *guard = Some(CachedFontRefs {
+                state_version: self.state_version,
+                font_rev: self.font_rev,
+                volume_id,
+                refs: out.clone(),
+            });
+        }
+        out
+    }
+
+    /// Drops any archive-embedded font matching `digest` from the active session (used when the
+    /// user chooses Remove on a quarantined archive-embedded font).
+    pub fn remove_archive_font_by_digest(&mut self, digest: &str) -> bool {
+        let needle = digest.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        let before = self.archive_fonts.len();
+        self.archive_fonts
+            .retain(|_, entry| !entry.digest.eq_ignore_ascii_case(&needle));
+        if self.archive_fonts.len() == before {
+            return false;
+        }
+        self.invalidate_compiled_all();
+        self.rebuild_fonts();
+        true
+    }
+
     /// Clears all loaded fonts (both user and shared system fonts) and invalidates compiled caches,
     /// allowing the host to reload the current font library cleanly after removing a user font.
     /// Fonts embedded in the active project's archive stay registered.
@@ -630,7 +817,9 @@ impl QuireSession {
         let mut user_stage = FontShadowState::default();
         for single_face_pass in [true, false] {
             for entry in self.user_fonts.values() {
-                if (entry.face_count == 1) != single_face_pass {
+                if self.is_font_quarantined(&entry.digest)
+                    || (entry.face_count == 1) != single_face_pass
+                {
                     continue;
                 }
                 if !seen_bytes.contains(&entry.bytes.as_slice()) {
@@ -653,7 +842,8 @@ impl QuireSession {
             let mut rank_stage = FontShadowState::default();
             for single_face_pass in [true, false] {
                 for (name, entry) in &self.archive_fonts {
-                    if import_export::supplemental_font_rank(name) != rank
+                    if self.is_font_quarantined(&entry.digest)
+                        || import_export::supplemental_font_rank(name) != rank
                         || (entry.face_count == 1) != single_face_pass
                     {
                         continue;
@@ -667,10 +857,20 @@ impl QuireSession {
             committed.merge(rank_stage);
         }
 
-        // Tier 3: system_fonts (bundled + OS system faces, checked only against higher tiers).
+        // Tier 3: system_fonts (bundled + OS system faces, checked against higher tiers and
+        // skipping any quarantined OS system font digest while never skipping bundled faces).
         let mut system_stage = FontShadowState::default();
-        fonts.extend_from_unshadowed(&self.system_fonts, &committed, &mut system_stage);
+        fonts.extend_from_unshadowed_excluding_digests(
+            &self.system_fonts,
+            &committed,
+            &mut system_stage,
+            &self.quarantined_font_digests,
+        );
         self.fonts = fonts;
+        self.font_rev = self.font_rev.wrapping_add(1);
+        if let Ok(mut guard) = self.font_refs_cache.lock() {
+            *guard = None;
+        }
     }
 
     /// Each volume's containers continued from an earlier volume, keyed by volume id.
@@ -727,6 +927,23 @@ impl QuireSession {
             {
                 continue;
             }
+            let digest = font_bytes_digest(&font_asset.bytes);
+            // Skip parsing and probing quarantined archive fonts on open, preserving their raw
+            // bytes so `.quire` saves stay lossless and Re-enable can hydrate them later.
+            if self.is_font_quarantined(&digest) {
+                self.archive_fonts.insert(
+                    id.0,
+                    UserFontEntry {
+                        mime: font_asset.mime,
+                        digest,
+                        face_count: 0,
+                        families_lower: Vec::new(),
+                        parsed: FontRegistry::new(),
+                        bytes: font_asset.bytes,
+                    },
+                );
+                continue;
+            }
             let mut parsed = FontRegistry::new();
             let (face_count, families_lower) =
                 parsed.add_font_bytes_with_families(font_asset.bytes.clone());
@@ -735,6 +952,7 @@ impl QuireSession {
                     id.0,
                     UserFontEntry {
                         mime: font_asset.mime,
+                        digest,
                         face_count,
                         families_lower,
                         parsed,
@@ -762,6 +980,7 @@ impl QuireSession {
         // Deduplicate identical font payloads across filenames so duplicate files on disk
         // never register redundant faces into Typst's `FontBook`.
         if let Some(existing) = self.user_fonts.values().find(|e| e.bytes == bytes) {
+            let digest = existing.digest.clone();
             let face_count = existing.face_count;
             let families_lower = existing.families_lower.clone();
             let parsed = existing.parsed.clone();
@@ -770,6 +989,7 @@ impl QuireSession {
                 name,
                 UserFontEntry {
                     mime,
+                    digest,
                     face_count,
                     families_lower,
                     parsed,
@@ -783,10 +1003,12 @@ impl QuireSession {
         if added > 0 {
             self.invalidate_compiled_all();
             let mime = font_mime_for_name(&name).to_string();
+            let digest = font_bytes_digest(&bytes);
             self.user_fonts.insert(
                 name,
                 UserFontEntry {
                     mime,
+                    digest,
                     face_count: added,
                     families_lower,
                     parsed,
@@ -1330,7 +1552,10 @@ impl QuireSession {
             .user_fonts
             .values()
             .chain(self.archive_fonts.values())
-            .filter(|e| e.families_lower.iter().any(|f| ref_families.contains(f)))
+            .filter(|e| {
+                (e.face_count == 0 && self.is_font_quarantined(&e.digest))
+                    || e.families_lower.iter().any(|f| ref_families.contains(f))
+            })
             .map(|e| e.bytes.len())
             .sum();
         let manifest_headroom: usize = 4 * 1024 * 1024;

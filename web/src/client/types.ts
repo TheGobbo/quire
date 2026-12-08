@@ -27,6 +27,7 @@ import type {
   PresetApplied,
   PresetExported,
   PreviewPageKind,
+  QuarantinedFontEntry,
   RedoReport,
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
@@ -50,6 +51,7 @@ import type {
 } from './generated/core';
 
 export type {
+  ActiveFontRef,
   AddedPage,
   AddedPageKind,
   AddedPagePosition,
@@ -170,6 +172,7 @@ export type {
   PreviewFormat,
   PreviewPageKind,
   ProjectCapabilities,
+  QuarantinedFontEntry,
   ReadableBlock,
   RedoReport,
   ReplaceImageConflict,
@@ -328,6 +331,13 @@ export interface LocalAssetListing {
    * when its families are unknown (a host that predates the field).
    */
   font_families?: Record<string, string[]>;
+  /** Core SHA-256 digest of each file in `fonts`, keyed by filename. */
+  font_digests?: Record<string, string>;
+  /**
+   * Fonts skipped after a compile crash, until Re-enable or Remove. Both clients always set it;
+   * it is optional only so fixtures that predate the quarantine stay valid.
+   */
+  quarantined_fonts?: QuarantinedFontEntry[];
 }
 
 export interface FontRegisterResult {
@@ -595,6 +605,8 @@ export interface QuireClient {
     overwrite?: boolean,
   ): Promise<void>;
   listLocalAssets(): Promise<LocalAssetListing>;
+  /** Lifts the crash quarantine of one font, matched by filename or SHA-256 digest. */
+  reenableQuarantinedFont(idOrDigest: string): Promise<boolean>;
   removeLocalAsset?(
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,

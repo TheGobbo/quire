@@ -19,6 +19,13 @@ import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog, QInput, QNumberInput, QSectionHeading, QSelect, QSeparator } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
+import {
+  canRemoveQuarantinedFont,
+  libraryFontsOutsideQuarantine,
+  type PendingQuarantinedRemoval,
+  quarantinedFontLabel,
+  QuarantinedFontRemoveConfirm,
+} from './FontQuarantine';
 import { dpiSeverityLabel, imageWarningHint, inferInitialLetter } from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -288,6 +295,8 @@ export function AssetsDialog() {
     registerCraftAsset,
     registerCraftAssetsBatch,
     removeLocalAssets,
+    reenableQuarantinedFont,
+    removeQuarantinedFont,
     updateTypography,
     pushToast,
   } = useStudioShallow((s) => ({
@@ -304,6 +313,8 @@ export function AssetsDialog() {
     registerCraftAsset: s.registerCraftAsset,
     registerCraftAssetsBatch: s.registerCraftAssetsBatch,
     removeLocalAssets: s.removeLocalAssets,
+    reenableQuarantinedFont: s.reenableQuarantinedFont,
+    removeQuarantinedFont: s.removeQuarantinedFont,
     updateTypography: s.updateTypography,
     pushToast: s.pushToast,
   }));
@@ -330,6 +341,9 @@ export function AssetsDialog() {
   const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null);
   const [pendingRemoveInUse, setPendingRemoveInUse] = useState<PendingRemoveConfirm | null>(null);
   const [removingInUse, setRemovingInUse] = useState(false);
+  const [quarantineBusy, setQuarantineBusy] = useState(false);
+  const [pendingQuarantinedRemoval, setPendingQuarantinedRemoval] =
+    useState<PendingQuarantinedRemoval | null>(null);
   const removingInUseRef = useRef(false);
 
   useEffect(() => {
@@ -345,7 +359,16 @@ export function AssetsDialog() {
   const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
   const sceneBreakBounds = volumeSettings?.bounds.layout.scene_break_height_mm;
 
-  const fonts = localAssets?.fonts ?? [];
+  const quarantinedFonts = localAssets?.quarantined_fonts ?? [];
+  const fonts = libraryFontsOutsideQuarantine(localAssets);
+  const runQuarantineAction = async (action: () => Promise<boolean>) => {
+    setQuarantineBusy(true);
+    try {
+      await action();
+    } finally {
+      setQuarantineBusy(false);
+    }
+  };
   const initials = localAssets?.initials ?? [];
   const ornaments = localAssets?.ornaments ?? [];
   const fontGroups = groupFontFiles(
@@ -899,8 +922,67 @@ export function AssetsDialog() {
               </div>
             </div>
 
+            {quarantinedFonts.length > 0 && (
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                data-testid="assets-quarantined-fonts"
+              >
+                <div className={`${styles.optHint} ${styles.optHintWarn}`}>
+                  {t('fontQuarantine.dialogHint')}
+                </div>
+                {quarantinedFonts.map((entry) => {
+                  const label = quarantinedFontLabel(entry);
+                  return (
+                    <div
+                      key={entry.digest}
+                      className={styles.diagRow}
+                      data-testid={`assets-quarantined-font-${label}`}
+                    >
+                      <span>
+                        {label}{' '}
+                        <QBadge tone="warn">{t('fontQuarantine.badge')}</QBadge>
+                      </span>
+                      <div className={styles.ribbonRow}>
+                        <QButton
+                          variant="secondary"
+                          size="xs"
+                          disabled={quarantineBusy}
+                          ariaLabel={t('fontQuarantine.reenableAria', { name: label })}
+                          title={t('fontQuarantine.reenableTip')}
+                          testId={`reenable-quarantined-font-${label}`}
+                          onClick={() =>
+                            void runQuarantineAction(() =>
+                              reenableQuarantinedFont(entry.digest, label),
+                            )
+                          }
+                        >
+                          {t('fontQuarantine.reenable')}
+                        </QButton>
+                        {canRemoveQuarantinedFont(canRemove, entry) && (
+                          <QButton
+                            variant="ghost"
+                            size="xs"
+                            icon={<Trash2 size={12} />}
+                            disabled={quarantineBusy}
+                            ariaLabel={t('assets.removeFontAria', { name: label })}
+                            testId={`remove-quarantined-font-${label}`}
+                            onClick={() =>
+                              setPendingQuarantinedRemoval({ digest: entry.digest, label })
+                            }
+                          >
+                            {t('common.remove')}
+                          </QButton>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {fontGroups.length === 0 ? (
-              <span className={styles.optHint}>{t('assets.empty')}</span>
+              quarantinedFonts.length === 0 && (
+                <span className={styles.optHint}>{t('assets.empty')}</span>
+              )
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {fontGroups.map(({ family, files }, idx) => {
@@ -1211,6 +1293,13 @@ export function AssetsDialog() {
           </p>
         )}
       </QDialog>
+
+      <QuarantinedFontRemoveConfirm
+        pending={pendingQuarantinedRemoval}
+        testId="assets-quarantined-font-remove-confirm"
+        onClose={() => setPendingQuarantinedRemoval(null)}
+        removeQuarantinedFont={removeQuarantinedFont}
+      />
 
       {/* Overwrite Confirmation Dialog */}
       <QDialog

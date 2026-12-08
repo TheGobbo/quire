@@ -194,6 +194,7 @@ pub fn run_http_server(opts: HttpServerOptions) -> Result<(), String> {
     while state.total_active_conns() > 0 && Instant::now() < drain_deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
+    state.host.abandon_font_quarantine_on_shutdown();
     state.files.cleanup();
     Ok(())
 }

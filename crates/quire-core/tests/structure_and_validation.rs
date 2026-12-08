@@ -3714,6 +3714,10 @@ fn safety_policy_constants_single_source() {
         "MAX_ARCHIVE_TOTAL_BYTES",
         "MAX_IMPORT_ENTRY_BYTES",
         "MAX_IMPORT_TOTAL_BYTES",
+        "MAX_TTC_FACES",
+        "MAX_COLR_GLYPH_PAINTS",
+        "MAX_COLR_TOTAL_PAINTS",
+        "MAX_COLR_PAINT_VISITS",
     ];
 
     let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -3761,6 +3765,9 @@ fn safety_policy_constants_single_source() {
         "MAX_SAFE_FILENAME_LEN",
         "MAX_ARCHIVE_ENTRY_BYTES",
         "MAX_ARCHIVE_TOTAL_BYTES",
+        "MAX_TTC_FACES",
+        "MAX_COLR_GLYPH_PAINTS",
+        "MAX_COLR_TOTAL_PAINTS",
     ] {
         assert!(
             policy_consts.iter().any(|c| c == name),

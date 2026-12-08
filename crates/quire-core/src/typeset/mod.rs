@@ -1,6 +1,10 @@
 mod font_validate;
+mod font_zip;
 pub mod fonts;
 pub mod markup;
+mod preflight;
+mod quarantine;
+mod script_fonts;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
@@ -23,17 +27,16 @@ use crate::model::{
     AddedPage, AssetId, AssetStore, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work,
 };
 
+pub use font_validate::{
+    FontAdmissionError, FontAdmissionErrorCode, FontAdmissionRecord, FontColorFormat,
+    FontOutlineKind,
+};
+use fonts::QuireWorld;
 pub use fonts::{
     ExtractedFontFile, FontRegistry, FontZipExtraction, MAX_TTC_FACES, Os2EmbedPolicy,
-    SystemFontEntry, extract_fonts_from_zip, font_face_embed_policy, font_face_embedding_permitted,
-    font_family_names, font_file_embed_policy, has_sfnt_fvar_table, is_zip_bytes,
-    validate_font_container_bytes, validate_font_for_typst,
-};
-use fonts::{
-    QuireWorld, collect_content_warnings, collect_divider_warnings, is_cursive_joining_char,
-};
-pub(crate) use fonts::{
-    collect_cjk_ext_b_chars, collect_volume_fallback_families, resolve_font_list_families,
+    SystemFontEntry, admit_font_bytes, extract_fonts_from_zip, font_face_embed_policy,
+    font_face_embedding_permitted, font_family_names, font_file_embed_policy, has_sfnt_fvar_table,
+    is_zip_bytes, validate_font_container_bytes, validate_font_for_typst,
 };
 pub use markup::{
     EndPageLines, PreparedAsset, TitlePageLines, chapter_opening_letter,
@@ -47,6 +50,10 @@ pub(crate) use markup::{
 use markup::{
     collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
 };
+use preflight::{collect_content_warnings, collect_divider_warnings};
+pub use quarantine::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest};
+use script_fonts::is_cursive_joining_char;
+pub(crate) use script_fonts::resolve_volume_font_stack;
 
 /// Named special-page selector accepted by `preview_chapter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1387,7 +1394,7 @@ fn truncate_block_for_preview(
 
 #[cfg(test)]
 mod tests {
-    use super::fonts::{build_font_list_expr, collect_cjk_ext_b_chars};
+    use super::script_fonts::{build_font_list_expr, collect_cjk_ext_b_chars};
     use super::*;
     use crate::model::{Block, Inline};
 

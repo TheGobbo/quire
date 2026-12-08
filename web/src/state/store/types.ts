@@ -667,6 +667,13 @@ export interface StudioActions {
     assetIds: readonly string[],
     name: string,
   ) => Promise<boolean>;
+  /**
+   * Lifts the crash quarantine of one font (filename or digest); `displayName` labels the toast.
+   * True only when the host re-enabled it.
+   */
+  reenableQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
+  /** Deletes a quarantined font from the library, the open book, and the quarantine list. */
+  removeQuarantinedFont: (idOrDigest: string, displayName: string) => Promise<boolean>;
   saveCustomThemeCss: (cssText: string) => Promise<boolean>;
   deleteCustomThemeCss: () => Promise<boolean>;
 

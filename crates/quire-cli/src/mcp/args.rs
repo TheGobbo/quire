@@ -372,6 +372,7 @@ pub(super) enum LocalAssetsAction {
     RegisterFont,
     RegisterAsset,
     Remove,
+    ReenableFont,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]

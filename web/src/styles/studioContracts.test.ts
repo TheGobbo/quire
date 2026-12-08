@@ -242,6 +242,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless manuscript export launcher dialog (no unsaved document edits to discard on close)',
     'features/presets/PresetDialog.tsx': 'Stateless style and imposition preset export/apply launcher dialog (no unsaved document edits to discard on close)',
     'features/replaceSource/ReplaceSourceDialog.tsx': 'Staged manuscript replacement preview dialog (apply or discard without local form draft)',
+    'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.

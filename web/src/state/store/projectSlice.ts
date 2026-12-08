@@ -81,6 +81,8 @@ export type ProjectSliceActions = Pick<
   | 'registerCraftAsset'
   | 'registerCraftAssetsBatch'
   | 'removeLocalAssets'
+  | 'reenableQuarantinedFont'
+  | 'removeQuarantinedFont'
   | 'refreshBookshelf'
   | 'saveToBookshelf'
   | 'openFromBookshelf'
@@ -470,9 +472,51 @@ export function createProjectSlice(
     }
   };
 
+  /**
+   * Re-reads the asset listing after the engine was lost, so a font the host just quarantined
+   * shows its notice at once. One refresh at a time: if the refresh itself crashes the engine,
+   * the reset it triggers does not start another.
+   */
+  let assetRefreshAfterResetPending = false;
+  const refreshAssetsAfterReset = () => {
+    const client = get().client;
+    if (!client || assetRefreshAfterResetPending || rt.disposed) return;
+    assetRefreshAfterResetPending = true;
+    void client
+      .listLocalAssets()
+      .then((assets) => {
+        if (!rt.disposed && get().client === client) set({ localAssets: assets });
+      })
+      .catch(() => {
+        // Best effort: the listing refreshes again on the next asset action.
+      })
+      .finally(() => {
+        assetRefreshAfterResetPending = false;
+      });
+  };
+
+  /**
+   * Shared tail of the quarantine actions: refreshes the listing, the structure report's
+   * loaded families, and the preview, since the set of fonts the core typesets with changed.
+   */
+  const refreshAfterFontQuarantineChange = async (client: QuireClient, gen: number) => {
+    rt.compiledByVol.clear();
+    set({ localAssets: await client.listLocalAssets() });
+    if (get().structure && gen === get().projectGen) {
+      const updated = await client.inspectStructure(0, get().treeLimit);
+      if (gen === get().projectGen) {
+        set(structureSlicePatch(updated));
+      }
+    }
+    await refreshVolumeAfterAssetChange(client, gen, { refreshPreview: true });
+  };
+
   const handleFatalWorkerReset = (rawError: string, code?: string) => {
     resetWorkspaceState('error');
     h.reportProblem(rawError, 'WASM engine');
+    // Reloading the library respawns the engine, which settles the fonts in flight: a panic
+    // quarantines them, and a second out-of-memory abort with the same fonts does too.
+    if (code === 'wasm_panic' || code === 'wasm_oom') refreshAssetsAfterReset();
     const isOom =
       code === 'wasm_oom' ||
       (code === undefined &&
@@ -497,6 +541,7 @@ export function createProjectSlice(
       resetWorkspaceState('error');
     }
     h.reportProblem(rawError, 'Local Native server');
+    refreshAssetsAfterReset();
     if (hadProject && get().client?.info.capabilities.draftRecovery) {
       void discoverRecoverableDrafts(false).then((drafts) => {
         if (drafts.length > 0 && !rt.disposed) {
@@ -1829,6 +1874,39 @@ export function createProjectSlice(
           );
         }
         return removedAll;
+      });
+      return ok === true;
+    },
+
+    reenableQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
+      const gen = get().projectGen;
+      const ok = await h.runAction(async (client) => {
+        const reenabled = await client.reenableQuarantinedFont(idOrDigest);
+        await refreshAfterFontQuarantineChange(client, gen);
+        h.pushToast(
+          reenabled ? 'ok' : 'warn',
+          deps.i18n.t(reenabled ? 'toast.fontReenabled' : 'toast.fontReenableFailed', {
+            name: displayName,
+          }),
+        );
+        return reenabled;
+      });
+      return ok === true;
+    },
+
+    removeQuarantinedFont: async (idOrDigest: string, displayName: string): Promise<boolean> => {
+      const gen = get().projectGen;
+      const ok = await h.runAction(async (client) => {
+        if (!client.removeLocalAsset) return false;
+        const removed = await client.removeLocalAsset('fonts', idOrDigest);
+        await refreshAfterFontQuarantineChange(client, gen);
+        h.pushToast(
+          removed ? 'neutral' : 'warn',
+          deps.i18n.t(removed ? 'toast.assetRemoved' : 'toast.assetRemoveFailed', {
+            id: displayName,
+          }),
+        );
+        return removed;
       });
       return ok === true;
     },

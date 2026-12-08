@@ -968,6 +968,11 @@ fn handle_test_print(
     };
     let Some(result) = with_session(stream, state, sid, &srv, cors_origin, |server| {
         server.sync_library();
+        let _font_guard =
+            state
+                .host
+                .assets()
+                .begin_compile_guard(&server.session, Some(args.volume_id), &[]);
         server.session.execute(CoreCommand::ExportTestPrint(args))
     })?
     else {

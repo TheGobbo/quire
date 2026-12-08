@@ -541,7 +541,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<LocalAssetsMcpArgs>(
             transport,
             "local_assets",
-            "List, install, or remove persistent local fonts (`.ttf`/`.otf`/`.ttc`/`.zip`), initials, ornaments, and full-page artwork.",
+            "List, install, remove, or re-enable quarantined persistent local fonts (`.ttf`/`.otf`/`.ttc`/`.zip`), initials, ornaments, and full-page artwork.",
             false,
         ),
         tool_def::<GetTracesArgs>(

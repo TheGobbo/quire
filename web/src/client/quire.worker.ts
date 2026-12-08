@@ -2,16 +2,25 @@
 import initWasm, {
   WasmQuireSession,
   extract_fonts_from_zip,
+  font_bytes_digest,
+  font_quarantine_finish_owner,
+  font_quarantine_promote_dead_owners,
+  font_quarantine_record_oom,
+  font_quarantine_reenable,
+  font_quarantine_remove,
+  font_quarantine_set_owner_in_flight,
   inspect_font_families,
   quire_version,
 } from '../wasm-pkg/quire_wasm.js';
 import {
   extractOversizeErrorDetails,
   QuireError,
+  type ActiveFontRef,
   type OversizeErrorDetails,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
 } from './types';
+import { normalizedAssetKey } from './fontQuarantine';
 
 interface ExtractedFontEntry {
   filename: string;
@@ -123,10 +132,49 @@ let cachedDefaultFonts: Uint8Array[] = [];
  * bytes, or null when they could not be read. `listLocalAssets` reports both from this one map.
  */
 const registeredUserFonts = new Map<string, string[] | null>();
+/** Core SHA-256 digest of each registered user font file, keyed like `registeredUserFonts`. */
+const registeredUserFontDigests = new Map<string, string>();
+/**
+ * Digests the host quarantined after a compile crash. A quarantined library font is listed but
+ * never handed to the core, so bytes that crash the font parser cannot crash the next boot.
+ */
+let quarantinedDigests = new Set<string>();
 
-// mirrors crates/quire-cli/src/assets/mod.rs::normalized_fs_key (NFC -> lowercase -> NFC)
-function normalizedAssetKey(name: string): string {
-  return name.normalize('NFC').toLowerCase().normalize('NFC');
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function applyQuarantinedDigests(s: WasmQuireSession, digests: unknown): void {
+  const next = new Set<string>();
+  if (Array.isArray(digests)) {
+    for (const d of digests) {
+      if (typeof d === 'string' && d.trim()) next.add(d.trim().toLowerCase());
+    }
+  }
+  quarantinedDigests = next;
+  s.set_quarantined_font_digests(JSON.stringify(Array.from(next)));
+}
+
+/**
+ * Registers one user font file with the core unless its digest is quarantined. Returns the face
+ * count, or `null` when the file was recorded as quarantined without being parsed.
+ */
+function registerUserFontFile(s: WasmQuireSession, name: string, bytes: Uint8Array): number | null {
+  const digest = font_bytes_digest(bytes);
+  if (quarantinedDigests.has(digest)) {
+    registeredUserFonts.set(name, null);
+    registeredUserFontDigests.set(name, digest);
+    return null;
+  }
+  const faces = s.add_user_font_bytes(name, bytes);
+  if (faces > 0) {
+    registeredUserFonts.set(name, parseFontFamilies(bytes));
+    registeredUserFontDigests.set(name, digest);
+  }
+  return faces;
+}
+
+function forgetRegisteredFont(name: string): void {
+  registeredUserFonts.delete(name);
+  registeredUserFontDigests.delete(name);
 }
 
 function findRegisteredFontName(filename: string): string | undefined {
@@ -259,14 +307,12 @@ function rebuildWorkerFonts(
 ): void {
   s.clear_fonts();
   registeredUserFonts.clear();
+  registeredUserFontDigests.clear();
   for (const buf of cachedDefaultFonts) {
     s.add_font_bytes(buf);
   }
   for (const font of userFonts) {
-    const faces = s.add_user_font_bytes(font.id, font.bytes);
-    if (faces > 0) {
-      registeredUserFonts.set(font.id, parseFontFamilies(font.bytes));
-    }
+    registerUserFontFile(s, font.id, font.bytes);
   }
 }
 
@@ -302,7 +348,10 @@ async function handleCall(
 
   switch (method) {
     case 'hydrateBrowserAssets': {
-      const items = args[0];
+      const [items, initialQuarantinedDigests] = args;
+      if (initialQuarantinedDigests !== undefined) {
+        applyQuarantinedDigests(s, initialQuarantinedDigests);
+      }
       if (!Array.isArray(items)) {
         return { value: undefined };
       }
@@ -330,10 +379,7 @@ async function handleCall(
         if (!bytes || bytes.byteLength === 0) continue;
         try {
           if (item.category === 'fonts') {
-            const faces = s.add_user_font_bytes(item.id, bytes);
-            if (faces > 0) {
-              registeredUserFonts.set(item.id, parseFontFamilies(bytes));
-            }
+            registerUserFontFile(s, item.id, bytes);
           } else if (
             item.category === 'initials' ||
             item.category === 'ornaments' ||
@@ -882,23 +928,28 @@ async function handleCall(
         }
         const added: Array<{ filename: string; bytes: Uint8Array }> = [];
         const replacedNames: string[] = [];
+        const supersededDigests: string[] = [];
         let overwroteExisting = false;
         for (const item of rawFonts) {
           const rawBytes =
             item.bytes instanceof Uint8Array ? item.bytes : new Uint8Array(item.bytes);
           // Copy into a dedicated buffer so transferring back to the main thread never touches WASM memory.
           const owned = new Uint8Array(rawBytes);
-          const faces = s.add_user_font_bytes(item.filename, owned);
-          if (faces > 0) {
-            const existing = findRegisteredFontName(item.filename);
+          const existing = findRegisteredFontName(item.filename);
+          const previousDigest = existing ? registeredUserFontDigests.get(existing) : undefined;
+          const faces = registerUserFontFile(s, item.filename, owned);
+          if (faces === null || faces > 0) {
             if (existing) {
               overwroteExisting = true;
               if (existing !== item.filename) {
-                registeredUserFonts.delete(existing);
+                forgetRegisteredFont(existing);
                 replacedNames.push(existing);
               }
+              const nextDigest = registeredUserFontDigests.get(item.filename);
+              if (previousDigest && previousDigest !== nextDigest) {
+                supersededDigests.push(previousDigest);
+              }
             }
-            registeredUserFonts.set(item.filename, parseFontFamilies(owned));
             added.push({ filename: item.filename, bytes: owned });
           }
         }
@@ -913,6 +964,7 @@ async function handleCall(
             extracted: added,
             replacedNames,
             overwroteExisting,
+            supersededDigests,
           },
           transfer: added.map((f) => f.bytes.buffer),
         };
@@ -926,17 +978,18 @@ async function handleCall(
           'asset_exists',
         );
       }
-      const faces = s.add_user_font_bytes(filename, bytes);
+      const previousDigest = existing ? registeredUserFontDigests.get(existing) : undefined;
+      const faces = registerUserFontFile(s, filename, bytes);
       if (faces === 0) {
         throw new Error('No valid TTF/OTF/TTC font faces found in file');
       }
       const replacedNames: string[] = [];
       const overwroteExisting = existing !== undefined;
       if (existing && existing !== filename) {
-        registeredUserFonts.delete(existing);
+        forgetRegisteredFont(existing);
         replacedNames.push(existing);
       }
-      registeredUserFonts.set(filename, parseFontFamilies(bytes));
+      const nextDigest = registeredUserFontDigests.get(filename);
       return {
         value: {
           families: JSON.parse(s.font_families()) as string[],
@@ -944,6 +997,8 @@ async function handleCall(
           skippedVariableCount: 0,
           replacedNames,
           overwroteExisting,
+          supersededDigests:
+            previousDigest && previousDigest !== nextDigest ? [previousDigest] : [],
         },
       };
     }
@@ -951,6 +1006,63 @@ async function handleCall(
       const [remainingFonts] = args as [Array<{ id: string; bytes: Uint8Array }>];
       rebuildWorkerFonts(s, remainingFonts);
       return { value: JSON.parse(s.font_families()) as string[] };
+    }
+    case 'setQuarantinedFontDigests': {
+      // With `userFonts`, the library is rebuilt so a re-enabled font is handed to the core again.
+      const [digests, userFonts] = args as [
+        string[],
+        Array<{ id: string; bytes: Uint8Array }> | undefined,
+      ];
+      applyQuarantinedDigests(s, digests);
+      if (Array.isArray(userFonts)) {
+        rebuildWorkerFonts(s, userFonts);
+      }
+      return { value: JSON.parse(s.font_families()) as string[] };
+    }
+    case 'ping': {
+      return { value: true };
+    }
+    case 'activeUserFontRefs': {
+      // Runs in worker FIFO order after every earlier message, so the refs match the state the
+      // compile will see without holding the cross-tab quarantine state lock while queued.
+      const [volumeId, extraFamilies] = args as [number | null, string[]];
+      const refsJson = s.active_user_font_refs(
+        volumeId ?? undefined,
+        extraFamilies.length > 0 ? JSON.stringify(extraFamilies) : undefined,
+      );
+      return { value: JSON.parse(refsJson) as ActiveFontRef[] };
+    }
+    case 'setCompileFontOwnerInFlight': {
+      const [stateJson, ownerId, refs] = args as [string, string, ActiveFontRef[]];
+      return {
+        value: {
+          state_json: font_quarantine_set_owner_in_flight(stateJson, ownerId, JSON.stringify(refs)),
+        },
+      };
+    }
+    case 'finishCompileFontOwner': {
+      const [stateJson, ownerId, clearOom] = args as [string, string, boolean];
+      return { value: { state_json: font_quarantine_finish_owner(stateJson, ownerId, clearOom) } };
+    }
+    case 'promoteDeadFontOwners': {
+      const [stateJson, liveOwners] = args as [string, string[]];
+      return {
+        value: JSON.parse(font_quarantine_promote_dead_owners(stateJson, JSON.stringify(liveOwners))),
+      };
+    }
+    case 'recordOomFontOwners': {
+      const [stateJson, ownerIds] = args as [string, string[]];
+      return {
+        value: JSON.parse(font_quarantine_record_oom(stateJson, JSON.stringify(ownerIds))),
+      };
+    }
+    case 'reenableQuarantinedFont': {
+      const [stateJson, query] = args as [string, string];
+      return { value: JSON.parse(font_quarantine_reenable(stateJson, query)) };
+    }
+    case 'removeQuarantinedFontRecord': {
+      const [stateJson, query] = args as [string, string];
+      return { value: JSON.parse(font_quarantine_remove(stateJson, query)) };
     }
     case 'registerCraftAsset': {
       const [category, assetId, mime, bytes, overwrite = true] = args as [
@@ -1005,6 +1117,34 @@ async function handleCall(
       return { value: replacedId };
     }
     case 'removeLocalAsset': {
+      if (args[0] === 'fonts') {
+        // Font files live in the client's library; the worker drops its records and any
+        // archive-embedded font with a matching digest. The client rebuilds the library after.
+        const [, fontId, extraDigests] = args as ['fonts', string, string[] | undefined];
+        const key = normalizedAssetKey(fontId);
+        const digests = new Set<string>(
+          (extraDigests ?? []).map((d) => d.toLowerCase()),
+        );
+        if (SHA256_HEX_RE.test(fontId)) digests.add(fontId.toLowerCase());
+        const removedNames: string[] = [];
+        for (const [name, digest] of registeredUserFontDigests) {
+          if (name === fontId || normalizedAssetKey(name) === key || digests.has(digest)) {
+            removedNames.push(name);
+          }
+        }
+        for (const name of removedNames) {
+          const digest = registeredUserFontDigests.get(name);
+          if (digest) digests.add(digest);
+          forgetRegisteredFont(name);
+        }
+        let removedArchive = false;
+        for (const digest of digests) {
+          if (s.remove_archive_font_by_digest(digest)) removedArchive = true;
+        }
+        return {
+          value: { removedNames, removedDigests: Array.from(digests), removedArchive },
+        };
+      }
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
       const existing = findRegisteredCraftAsset(category, assetId);
       const removedLocal = existing !== undefined && registeredCustomAssets[category].delete(existing);
@@ -1031,6 +1171,7 @@ async function handleCall(
           pages: Array.from(pages).sort(),
           loaded_font_families: JSON.parse(s.font_families()),
           font_families: fontFamilies,
+          font_digests: Object.fromEntries(registeredUserFontDigests),
         },
       };
     }
