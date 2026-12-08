@@ -745,7 +745,7 @@ export class LocalHttpQuireClient implements QuireClient {
   ): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
     const args: Record<string, unknown> = { upload_id: uploadId, filename };
-    if (options?.mode) args.mode = options.mode;
+    if (options?.mode) args.combine_mode = options.mode;
     if (options?.target_volume_id != null) args.target_volume_id = options.target_volume_id;
     if (options?.new_volume_title?.trim()) args.new_volume_title = options.new_volume_title.trim();
     return this.callTool<StructureReport>('append_manuscript', args);
@@ -1231,11 +1231,11 @@ export class LocalHttpQuireClient implements QuireClient {
     volumeId: number,
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array }> {
     const diag = await this.callTool<BookDiagnostics>('compile_book', { volume_id: volumeId });
-    if (!diag.reading_pdf_download_url) {
-      throw new Error('Server did not return reading_pdf_download_url');
+    if (!diag.download_url) {
+      throw new Error('Server did not return compile_book download_url');
     }
-    this.compiledPdfUrls.set(volumeId, diag.reading_pdf_download_url);
-    const pdfBytes = await this.fetchBinary(diag.reading_pdf_download_url);
+    this.compiledPdfUrls.set(volumeId, diag.download_url);
+    const pdfBytes = await this.fetchBinary(diag.download_url);
     return { diagnostics: diag, pdfBytes };
   }
 
@@ -1411,7 +1411,7 @@ export class LocalHttpQuireClient implements QuireClient {
       filename?: string;
       filename_ext: string;
       mime_type: string;
-      byte_length?: number;
+      bytes?: number;
       hidden_images_omitted?: number;
       download_url?: string;
       warnings?: string[];
@@ -1426,7 +1426,7 @@ export class LocalHttpQuireClient implements QuireClient {
       filename: res.filename,
       filename_ext: res.filename_ext,
       mime_type: res.mime_type,
-      byte_length: res.byte_length ?? bytes.byteLength,
+      byte_length: res.bytes ?? bytes.byteLength,
       hidden_images_omitted: res.hidden_images_omitted ?? 0,
       warnings: res.warnings ?? [],
       structured_warnings: res.structured_warnings ?? [],
@@ -1451,14 +1451,14 @@ export class LocalHttpQuireClient implements QuireClient {
     const res = await this.callTool<{
       name: string;
       preset_json: string;
-      byte_length?: number;
+      bytes?: number;
       warnings?: string[];
       structured_warnings?: StructuredWarning[];
     }>('craft_preset', payload);
     return {
       name: res.name,
       preset_json: res.preset_json,
-      byte_length: res.byte_length ?? new TextEncoder().encode(res.preset_json).byteLength,
+      byte_length: res.bytes ?? new TextEncoder().encode(res.preset_json).byteLength,
       warnings: res.warnings ?? [],
       structured_warnings: res.structured_warnings ?? [],
     };

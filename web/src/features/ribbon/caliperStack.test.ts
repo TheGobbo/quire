@@ -45,23 +45,29 @@ describe('caliperStack', () => {
     expect(defaultMatch).not.toBeNull();
     expect(Number(defaultMatch![1])).toBe(DEFAULT_PAPER_CALIPER_MM);
 
-    const modelBoundsMatch = /!\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&vol\.paper_caliper_mm\)/.exec(
-      modelRust,
+    const boundsRust = readFileSync(
+      path.join(repoRoot, 'crates/quire-core/src/model/bounds.rs'),
+      'utf8',
     );
-    expect(modelBoundsMatch).not.toBeNull();
-    expect(Number(modelBoundsMatch![1])).toBe(CALIPER_MIN_MM);
-    expect(Number(modelBoundsMatch![2])).toBe(CALIPER_MAX_MM);
+    const boundConst = (name: string): number => {
+      const m = new RegExp(`pub const ${name}: f64 = ([0-9.]+);`).exec(boundsRust);
+      expect(m, `bounds.rs missing ${name}`).not.toBeNull();
+      return Number(m![1]);
+    };
+    expect(boundConst('PAPER_CALIPER_MIN_MM')).toBe(CALIPER_MIN_MM);
+    expect(boundConst('PAPER_CALIPER_MAX_MM')).toBe(CALIPER_MAX_MM);
+
+    // Both validators must check against the bounds.rs constants, not their own literals.
+    expect(modelRust.replace(/\s+/g, '')).toContain(
+      '(bounds::PAPER_CALIPER_MIN_MM..=bounds::PAPER_CALIPER_MAX_MM).contains(&vol.paper_caliper_mm)',
+    );
 
     const layoutOpsRust = readFileSync(
       path.join(repoRoot, 'crates/quire-core/src/session/layout_ops.rs'),
       'utf8',
     );
-    const opsBoundsMatch =
-      /patch\.paper_caliper_mm[\s\S]*?!\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&v\)/.exec(
-        layoutOpsRust,
-      );
-    expect(opsBoundsMatch).not.toBeNull();
-    expect(Number(opsBoundsMatch![1])).toBe(CALIPER_MIN_MM);
-    expect(Number(opsBoundsMatch![2])).toBe(CALIPER_MAX_MM);
+    expect(layoutOpsRust).toMatch(
+      /patch\.paper_caliper_mm[\s\S]*?!\(PAPER_CALIPER_MIN_MM\.\.=PAPER_CALIPER_MAX_MM\)\s*\.contains\(&v\)/,
+    );
   });
 });

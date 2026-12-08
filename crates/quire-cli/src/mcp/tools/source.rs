@@ -1,5 +1,3 @@
-use std::fs;
-
 use serde_json::{Value, json};
 
 use quire_core::command::reject_some;
@@ -16,7 +14,7 @@ use crate::mcp::args::{
     ProjectArchiveAction, ProjectArchiveMcpArgs, ReplaceManuscriptAction,
     ReplaceManuscriptSourceMcpArgs,
 };
-use crate::mcp::io::{ensure_parent_dir, resolve_input_bytes, resolve_input_bytes_opt};
+use crate::mcp::io::{resolve_input_bytes_opt, resolve_output_path, write_output_file};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -37,10 +35,7 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: ImportSourceMcpArgs = parse_args(args)?;
-        let has_single = parsed.path.is_some()
-            || parsed.upload_id.is_some()
-            || parsed.base64_data.is_some()
-            || parsed.filename.is_some();
+        let has_single = parsed.input.has_any();
         let has_files = parsed.files.is_some();
         let has_bundle = parsed.bundle_upload_id.is_some() || parsed.bundle_path.is_some();
 
@@ -84,14 +79,7 @@ impl McpServer {
                 let mut file_idx = 0usize;
                 let stream = files.into_iter().map(|entry| {
                     file_idx += 1;
-                    let (fname_opt, bytes) = match resolve_input_bytes_opt(
-                        entry.path.as_deref(),
-                        entry.upload_id.as_deref(),
-                        entry.base64_data.as_deref(),
-                        entry.filename.as_deref(),
-                        http_ctx,
-                        None,
-                    ) {
+                    let (fname_opt, bytes) = match entry.resolve_bytes_opt(http_ctx, None) {
                         Ok(pair) => pair,
                         Err(mcp_err) => {
                             let msg = mcp_err.structured.message.clone();
@@ -107,7 +95,7 @@ impl McpServer {
                         )));
                     }
                     // Default missing filename to extension-less `part-NN` so binary formats
-                    // (DOCX/EPUB) and HTML sniff cleanly by magic bytes (`W4D-13`).
+                    // (DOCX/EPUB) and HTML sniff cleanly by magic bytes.
                     let fname = fname_opt.unwrap_or_else(|| format!("part-{file_idx:02}"));
                     Ok((fname, bytes))
                 });
@@ -155,14 +143,7 @@ impl McpServer {
                     ("title", parsed.title.is_some()),
                 ],
             )?;
-            let (filename_opt, bytes) = resolve_input_bytes_opt(
-                parsed.path.as_deref(),
-                parsed.upload_id.as_deref(),
-                parsed.base64_data.as_deref(),
-                parsed.filename.as_deref(),
-                http_ctx,
-                None,
-            )?;
+            let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
             self.session
                 .import_with_registry(&registry, filename_opt.as_deref(), bytes)?
         };
@@ -183,21 +164,14 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: AppendManuscriptMcpArgs = parse_args(args)?;
-        let (filename_opt, bytes) = resolve_input_bytes_opt(
-            parsed.path.as_deref(),
-            parsed.upload_id.as_deref(),
-            parsed.base64_data.as_deref(),
-            parsed.filename.as_deref(),
-            http_ctx,
-            None,
-        )?;
+        let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
         let registry = full_importer_registry();
         let report = self.session.append_manuscript_with_registry(
             &registry,
             filename_opt.as_deref(),
             bytes,
             AppendOptions {
-                mode: parsed.mode.unwrap_or_default(),
+                mode: parsed.combine_mode.unwrap_or_default(),
                 target_volume_id: parsed.target_volume_id,
                 new_volume_title: parsed.new_volume_title,
             },
@@ -224,14 +198,7 @@ impl McpServer {
                         ("source_digest", parsed.source_digest.is_some()),
                     ],
                 )?;
-                let (filename_opt, bytes) = resolve_input_bytes_opt(
-                    parsed.path.as_deref(),
-                    parsed.upload_id.as_deref(),
-                    parsed.base64_data.as_deref(),
-                    parsed.filename.as_deref(),
-                    http_ctx,
-                    None,
-                )?;
+                let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
                 let registry = full_importer_registry();
                 let report = self.session.stage_replace_manuscript(
                     &registry,
@@ -255,12 +222,9 @@ impl McpServer {
                             parsed.image_conflict_policy.is_some(),
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
-                        ("path", parsed.path.is_some()),
-                        ("upload_id", parsed.upload_id.is_some()),
-                        ("base64_data", parsed.base64_data.is_some()),
-                        ("filename", parsed.filename.is_some()),
                     ],
                 )?;
+                parsed.input.reject_unexpected("action 'apply'")?;
                 let stage_id = parsed.stage_id.ok_or_else(|| {
                     McpToolError::invalid_input("missing required string field 'stage_id'")
                 })?;
@@ -291,10 +255,6 @@ impl McpServer {
                             parsed.image_conflict_policy.is_some(),
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
-                        ("path", parsed.path.is_some()),
-                        ("upload_id", parsed.upload_id.is_some()),
-                        ("base64_data", parsed.base64_data.is_some()),
-                        ("filename", parsed.filename.is_some()),
                         (
                             "expected_state_version",
                             parsed.expected_state_version.is_some(),
@@ -302,6 +262,7 @@ impl McpServer {
                         ("source_digest", parsed.source_digest.is_some()),
                     ],
                 )?;
+                parsed.input.reject_unexpected("action 'discard'")?;
                 let discarded = self
                     .session
                     .discard_replace_manuscript_matching(parsed.stage_id.as_deref());
@@ -318,33 +279,19 @@ impl McpServer {
         let parsed: ProjectArchiveMcpArgs = parse_args(args)?;
         match parsed.action {
             ProjectArchiveAction::Save => {
-                reject_some(
-                    "action 'save'",
-                    &[
-                        ("upload_id", parsed.upload_id.is_some()),
-                        ("base64_data", parsed.base64_data.is_some()),
-                        ("filename", parsed.filename.is_some()),
-                    ],
+                parsed.input.reject_unexpected("action 'save'")?;
+                let output_path = resolve_output_path(
+                    parsed.output_path.as_deref(),
+                    http_ctx,
+                    true,
+                    "use the returned download_url",
                 )?;
-                let path = parsed.path.as_deref();
-                if path.is_some() && http_ctx.is_some() {
-                    return Err(McpToolError::invalid_input(
-                        "server filesystem 'path' is disabled over HTTP; use the returned download_url",
-                    ));
-                }
-                if path.is_none() && http_ctx.is_none() {
-                    return Err(McpToolError::invalid_input(
-                        "path is required in stdio mode",
-                    ));
-                }
                 let embed_system_fonts = parsed.include_system_fonts.unwrap_or(true);
                 let exported = self
                     .session
                     .export_project_archive_with_options(embed_system_fonts)?;
-                if let Some(p) = path {
-                    ensure_parent_dir(p)?;
-                    fs::write(p, &exported.bytes)
-                        .map_err(|e| McpToolError::io_error(format!("write '{p}': {e}")))?;
+                if let Some(p) = output_path {
+                    write_output_file(p, &exported.bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.project_download_slug("project.quire");
@@ -359,7 +306,7 @@ impl McpServer {
                     None
                 };
                 Ok(json!({
-                    "saved_path": path,
+                    "output_path": output_path,
                     "download_url": download_url,
                     "bytes": exported.bytes.len(),
                     "warnings": exported.warnings,
@@ -369,19 +316,15 @@ impl McpServer {
             ProjectArchiveAction::Load => {
                 reject_some(
                     "action 'load'",
-                    &[(
-                        "include_system_fonts",
-                        parsed.include_system_fonts.is_some(),
-                    )],
+                    &[
+                        ("output_path", parsed.output_path.is_some()),
+                        (
+                            "include_system_fonts",
+                            parsed.include_system_fonts.is_some(),
+                        ),
+                    ],
                 )?;
-                let (_, bytes) = resolve_input_bytes(
-                    parsed.path.as_deref(),
-                    parsed.upload_id.as_deref(),
-                    parsed.base64_data.as_deref(),
-                    parsed.filename.as_deref(),
-                    http_ctx,
-                    "project.quire",
-                )?;
+                let (_, bytes) = parsed.input.resolve_bytes(http_ctx, "project.quire")?;
                 let report = self.session.load_project_archive(&bytes)?;
                 self.active_bookshelf_id = None;
                 self.cached_source_pdf_token = None;

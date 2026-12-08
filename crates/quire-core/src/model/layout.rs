@@ -3,23 +3,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{
+    CHAPTER_BREAK_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_MAX_MM, CHAPTER_BREAK_SPACE_MIN_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM, CHAPTER_OVERRIDE_LEADING_MAX_PT,
     CHAPTER_OVERRIDE_LEADING_MIN_PT, CHAPTER_OVERRIDE_TRACKING_MAX_EM,
-    CHAPTER_OVERRIDE_TRACKING_MIN_EM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_GAP_MAX_MM,
-    DROP_CAP_GAP_MIN_MM, DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX, DROP_CAP_LINES_MIN,
-    IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN, IMAGE_CONTRAST_MAX, IMAGE_CONTRAST_MIN,
-    IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN, IMAGE_WIDTH_DEFAULT_PCT, IMAGE_WIDTH_MAX_PCT,
-    IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX, IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM,
-    MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
-    MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, PAGE_ARTWORK_ZOOM_MAX,
-    PAGE_ARTWORK_ZOOM_MIN, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX, TOC_DEPTH_MIN,
+    CHAPTER_OVERRIDE_TRACKING_MIN_EM, CHAPTER_TOP_SPACE_DEFAULT_MM, CHAPTER_TOP_SPACE_MAX_MM,
+    CHAPTER_TOP_SPACE_MIN_MM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_GAP_MAX_MM, DROP_CAP_GAP_MIN_MM,
+    DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX, DROP_CAP_LINES_MIN, FONT_SIZE_DEFAULT_PT,
+    FONT_SIZE_MAX_PT, FONT_SIZE_MIN_PT, IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN,
+    IMAGE_CONTRAST_MAX, IMAGE_CONTRAST_MIN, IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN,
+    IMAGE_WIDTH_DEFAULT_PCT, IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX,
+    IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM, INDENT_MAX_EM, INDENT_MIN_EM, LEADING_DEFAULT_PT,
+    MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_MIN_MM, MARGIN_OUTER_DEFAULT_MM,
+    MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
+    MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
+    PAGE_ARTWORK_ZOOM_MAX, PAGE_ARTWORK_ZOOM_MIN, SCENE_BREAK_HEIGHT_DEFAULT_MM,
+    SCENE_BREAK_HEIGHT_MAX_MM, SCENE_BREAK_HEIGHT_MIN_MM, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX,
+    TOC_DEPTH_MIN, TRIM_HEIGHT_DEFAULT_MM, TRIM_HEIGHT_MAX_MM, TRIM_HEIGHT_MIN_MM,
+    TRIM_WIDTH_DEFAULT_MM, TRIM_WIDTH_MAX_MM, TRIM_WIDTH_MIN_MM,
 };
 use super::work::{AssetId, AssetStore, Caption, NodeId};
 
 /// Reading / binding progression of physical pages across spreads and signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PageDirection {
@@ -33,6 +41,7 @@ pub enum PageDirection {
 /// Base horizontal writing direction for inline text shaping and paragraph layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum TextDirection {
@@ -58,6 +67,7 @@ pub enum SourceWritingMode {
 /// How each chapter begins relative to the preceding page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ChapterStart {
@@ -86,6 +96,7 @@ pub enum ChapterHeadingStyle {
 /// Vertical placement of a custom chapter-heading ornament relative to the chapter title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ChapterHeadingOrnamentPosition {
@@ -203,6 +214,7 @@ pub fn format_f64_compact(v: f64) -> String {
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = "Drop-cap style."))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DropCapStyle {
@@ -243,7 +255,6 @@ fn woodcut_assets_by_letter_schema(_gen: &mut schemars::SchemaGenerator) -> sche
         "type": "object",
         "patternProperties": {
             "^.$": {
-                "description": "Stable identifier for a binary asset (image, woodcut initial, ornament).",
                 "type": "string"
             }
         },
@@ -299,6 +310,7 @@ pub struct ChapterOverride {
 /// Print-oriented image placement & B&W laser prep specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImagePlacement {
@@ -311,6 +323,7 @@ pub enum ImagePlacement {
 /// Lossless quarter-turn clockwise rotation applied during typesetting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageRotation {
@@ -361,6 +374,7 @@ impl ImageRotation {
 /// Horizontal alignment of an inline illustration within the body text column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageAlignment {
@@ -373,6 +387,7 @@ pub enum ImageAlignment {
 /// How full-page artwork or a full-page plate fits its page box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PageArtworkFit {
@@ -388,6 +403,7 @@ pub enum PageArtworkFit {
 /// Framing and orientation for full-page custom artwork (title, divider, or end page).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct PageArtworkFraming {
@@ -398,15 +414,24 @@ pub struct PageArtworkFraming {
     /// Scale multiplier (`0.25..=3.0`, default `1.0`). Under `cover` fit, values below `1.0`
     /// clamp to `1.0` so the artwork always fills the page with no empty gaps.
     #[serde(default = "default_one_f64")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.25, max = 3.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.25, max = 3.0), description = "")
+    )]
     pub zoom: f64,
     /// Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_x: f64,
     /// Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_y: f64,
 }
 
@@ -425,19 +450,29 @@ impl Default for PageArtworkFraming {
 /// Partial patch for `PageArtworkFraming` so updating one field preserves unrelated fields.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct PageArtworkFramingPatch {
     pub fit: Option<PageArtworkFit>,
     pub rotation: Option<ImageRotation>,
     /// Scale multiplier (`0.25..=3.0`; default `1.0`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.25, max = 3.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.25, max = 3.0), description = "")
+    )]
     pub zoom: Option<f64>,
     /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_x: Option<f64>,
     /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_y: Option<f64>,
 }
 
@@ -595,15 +630,15 @@ fn default_true() -> bool {
 }
 
 fn default_chapter_top_space() -> f64 {
-    14.0
+    CHAPTER_TOP_SPACE_DEFAULT_MM
 }
 
 fn default_chapter_break_space() -> f64 {
-    12.0
+    CHAPTER_BREAK_SPACE_DEFAULT_MM
 }
 
 fn default_scene_break_height_mm() -> f64 {
-    10.0
+    SCENE_BREAK_HEIGHT_DEFAULT_MM
 }
 
 fn default_chapter_heading_ornament_height_mm() -> f64 {
@@ -626,27 +661,50 @@ where
 /// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schemars",
+    schemars(description = "Partial image settings patch.")
+)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ImageSpecPatch {
     pub placement: Option<ImagePlacement>,
     pub grayscale: Option<bool>,
     /// Linear contrast multiplier (`1.0` = unchanged, `>1.0` = punchier B&W; `0.1..=5.0`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 5.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.1, max = 5.0), description = "Contrast multiplier.")
+    )]
     pub contrast: Option<f64>,
     /// Brightness offset (`-1.0..=1.0`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "Brightness offset.")
+    )]
     pub brightness: Option<f64>,
     /// Inline width percentage of text column (`5..=100`; default `85`). Does not change
     /// `cap_to_natural_size`, so a capped image prints at the lower of the two widths.
-    #[cfg_attr(feature = "schemars", schemars(range(min = 5.0, max = 100.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 5.0, max = 100.0), description = "Inline column width %.")
+    )]
     pub width_percent: Option<f64>,
     /// Cap inline raster images at their 150 DPI natural width (default `true`). Stays on until
     /// set to `false`; setting `width_percent` alone leaves it unchanged.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Cap inline raster width at natural size.")
+    )]
     pub cap_to_natural_size: Option<bool>,
     /// Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
     #[serde(default, deserialize_with = "deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<String>",
+            description = "Caption: null restores source, '' hides."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub caption_override: Option<Option<String>>,
     /// Per-occurrence caption overrides keyed by `"{node_id}:{block_idx}"`.
@@ -656,7 +714,10 @@ pub struct ImageSpecPatch {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<BTreeMap<String, Option<String>>>")
+        schemars(
+            with = "Option<BTreeMap<String, Option<String>>>",
+            description = "Per-occurrence captions keyed by 'node_id:block_idx' (null clears)."
+        )
     )]
     #[cfg_attr(
         feature = "ts-rs",
@@ -664,19 +725,31 @@ pub struct ImageSpecPatch {
     )]
     pub occurrence_caption_overrides: Option<Option<BTreeMap<String, Option<String>>>>,
     /// Quarter-turn clockwise rotation (`deg0`, `deg90`, `deg180`, `deg270`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub rotation: Option<ImageRotation>,
     /// Horizontal alignment in the text column for `Inline` placement (`left`, `center`, `right`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub alignment: Option<ImageAlignment>,
     /// Page fit mode for `FullPagePlate` placement (`margins`, `contain`, `cover`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub plate_fit: Option<PageArtworkFit>,
     /// Crop zoom multiplier inside the image frame (`1.0..=3.0`; default `1.0`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 3.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 1.0, max = 3.0), description = "")
+    )]
     pub zoom: Option<f64>,
     /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_x: Option<f64>,
     /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -1.0, max = 1.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -1.0, max = 1.0), description = "")
+    )]
     pub offset_y: Option<f64>,
 }
 
@@ -943,9 +1016,10 @@ impl Default for ImageSpec {
     }
 }
 
-/// Single-page binder insert kind (`BP-5`).
+/// Single-page binder insert kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AddedPageKind {
@@ -960,7 +1034,7 @@ pub enum AddedPageKind {
 }
 
 impl AddedPageKind {
-    /// Core default page start rule for each added page kind (`BP-5`).
+    /// Core default page start rule for each added page kind.
     pub const fn default_starts_on(self) -> AddedPageStart {
         match self {
             Self::Credits => AddedPageStart::NextPage,
@@ -991,9 +1065,10 @@ impl AddedPageKind {
     }
 }
 
-/// How an added binder page starts relative to preceding content (`BP-5`).
+/// How an added binder page starts relative to preceding content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AddedPageStart {
@@ -1002,9 +1077,10 @@ pub enum AddedPageStart {
     NextPage,
 }
 
-/// Legal book-boundary slot for a single-page binder insert (`BP-5`).
+/// Legal book-boundary slot for a single-page binder insert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(tag = "slot", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AddedPagePosition {
@@ -1016,14 +1092,18 @@ pub enum AddedPagePosition {
     BeforeEnd,
 }
 
-/// User-added single-page binder insert (`BP-5`): half-title, title verso / credits / colophon,
-/// dedication, epigraph, or blank leaf, optionally carrying custom full-page artwork.
+/// User-added single-page binder insert (half-title, credits/verso, dedication, epigraph, or blank leaf).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct AddedPage {
     /// Stable identifier within the volume (`1..=64` ASCII `[A-Za-z0-9_-]`; empty string auto-assigns on patch).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Stable ID (`[A-Za-z0-9_-]{1,64}`; empty auto-assigns).")
+    )]
     pub id: String,
     pub kind: AddedPageKind,
     pub position: AddedPagePosition,
@@ -1323,15 +1403,19 @@ impl LayoutSpec {
         check_assets: bool,
         asset_exists: impl Fn(&AssetId) -> bool,
     ) -> Result<(), String> {
-        if !self.trim_width_mm.is_finite() || !(50.0..=500.0).contains(&self.trim_width_mm) {
+        if !self.trim_width_mm.is_finite()
+            || !(TRIM_WIDTH_MIN_MM..=TRIM_WIDTH_MAX_MM).contains(&self.trim_width_mm)
+        {
             return Err(format!(
-                "trim_width_mm must be between 50 and 500 mm (got {})",
+                "trim_width_mm must be between {TRIM_WIDTH_MIN_MM} and {TRIM_WIDTH_MAX_MM} mm (got {})",
                 format_f64_compact(self.trim_width_mm)
             ));
         }
-        if !self.trim_height_mm.is_finite() || !(50.0..=600.0).contains(&self.trim_height_mm) {
+        if !self.trim_height_mm.is_finite()
+            || !(TRIM_HEIGHT_MIN_MM..=TRIM_HEIGHT_MAX_MM).contains(&self.trim_height_mm)
+        {
             return Err(format!(
-                "trim_height_mm must be between 50 and 600 mm (got {})",
+                "trim_height_mm must be between {TRIM_HEIGHT_MIN_MM} and {TRIM_HEIGHT_MAX_MM} mm (got {})",
                 format_f64_compact(self.trim_height_mm)
             ));
         }
@@ -1341,9 +1425,9 @@ impl LayoutSpec {
             ("margin_top_mm", self.margin_top_mm),
             ("margin_bottom_mm", self.margin_bottom_mm),
         ] {
-            if !val.is_finite() || val < 0.0 {
+            if !val.is_finite() || val < MARGIN_MIN_MM {
                 return Err(format!(
-                    "{name} must be finite and >= 0 (got {})",
+                    "{name} must be finite and >= {MARGIN_MIN_MM} (got {})",
                     format_f64_compact(val)
                 ));
             }
@@ -1364,9 +1448,11 @@ impl LayoutSpec {
                 format_f64_compact(self.trim_height_mm)
             ));
         }
-        if !self.font_size_pt.is_finite() || !(4.0..=72.0).contains(&self.font_size_pt) {
+        if !self.font_size_pt.is_finite()
+            || !(FONT_SIZE_MIN_PT..=FONT_SIZE_MAX_PT).contains(&self.font_size_pt)
+        {
             return Err(format!(
-                "font_size_pt must be between 4 and 72 pt (got {})",
+                "font_size_pt must be between {FONT_SIZE_MIN_PT} and {FONT_SIZE_MAX_PT} pt (got {})",
                 format_f64_compact(self.font_size_pt)
             ));
         }
@@ -1380,25 +1466,28 @@ impl LayoutSpec {
                 format_f64_compact(self.font_size_pt)
             ));
         }
-        if !self.indent_em.is_finite() || !(0.0..=10.0).contains(&self.indent_em) {
+        if !self.indent_em.is_finite() || !(INDENT_MIN_EM..=INDENT_MAX_EM).contains(&self.indent_em)
+        {
             return Err(format!(
-                "indent_em must be between 0 and 10 em (got {})",
+                "indent_em must be between {INDENT_MIN_EM} and {INDENT_MAX_EM} em (got {})",
                 format_f64_compact(self.indent_em)
             ));
         }
         if !self.chapter_break_space_mm.is_finite()
-            || !(0.0..=100.0).contains(&self.chapter_break_space_mm)
+            || !(CHAPTER_BREAK_SPACE_MIN_MM..=CHAPTER_BREAK_SPACE_MAX_MM)
+                .contains(&self.chapter_break_space_mm)
         {
             return Err(format!(
-                "chapter_break_space_mm must be between 0 and 100 mm (got {})",
+                "chapter_break_space_mm must be between {CHAPTER_BREAK_SPACE_MIN_MM} and {CHAPTER_BREAK_SPACE_MAX_MM} mm (got {})",
                 format_f64_compact(self.chapter_break_space_mm)
             ));
         }
         if !self.chapter_top_space_mm.is_finite()
-            || !(0.0..=120.0).contains(&self.chapter_top_space_mm)
+            || !(CHAPTER_TOP_SPACE_MIN_MM..=CHAPTER_TOP_SPACE_MAX_MM)
+                .contains(&self.chapter_top_space_mm)
         {
             return Err(format!(
-                "chapter_top_space_mm must be between 0 and 120 mm (got {})",
+                "chapter_top_space_mm must be between {CHAPTER_TOP_SPACE_MIN_MM} and {CHAPTER_TOP_SPACE_MAX_MM} mm (got {})",
                 format_f64_compact(self.chapter_top_space_mm)
             ));
         }
@@ -1411,16 +1500,17 @@ impl LayoutSpec {
                 .contains(&self.chapter_heading_ornament_height_mm)
         {
             return Err(format!(
-                "chapter_heading_ornament_height_mm must be between 3 and 30 mm (got {})",
+                "chapter_heading_ornament_height_mm must be between {CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM} and {CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM} mm (got {})",
                 format_f64_compact(self.chapter_heading_ornament_height_mm)
             ));
         }
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         if !self.scene_break_height_mm.is_finite()
-            || !(4.0..=35.0).contains(&self.scene_break_height_mm)
+            || !(SCENE_BREAK_HEIGHT_MIN_MM..=SCENE_BREAK_HEIGHT_MAX_MM)
+                .contains(&self.scene_break_height_mm)
         {
             return Err(format!(
-                "scene_break_height_mm must be between 4 and 35 mm (got {})",
+                "scene_break_height_mm must be between {SCENE_BREAK_HEIGHT_MIN_MM} and {SCENE_BREAK_HEIGHT_MAX_MM} mm (got {})",
                 format_f64_compact(self.scene_break_height_mm)
             ));
         }
@@ -1589,15 +1679,15 @@ impl LayoutSpec {
 impl Default for LayoutSpec {
     fn default() -> Self {
         Self {
-            trim_width_mm: 148.0,
-            trim_height_mm: 210.0,
-            margin_inner_mm: 18.0,
-            margin_outer_mm: 14.0,
-            margin_top_mm: 16.0,
-            margin_bottom_mm: 18.0,
+            trim_width_mm: TRIM_WIDTH_DEFAULT_MM,
+            trim_height_mm: TRIM_HEIGHT_DEFAULT_MM,
+            margin_inner_mm: MARGIN_INNER_DEFAULT_MM,
+            margin_outer_mm: MARGIN_OUTER_DEFAULT_MM,
+            margin_top_mm: MARGIN_TOP_DEFAULT_MM,
+            margin_bottom_mm: MARGIN_BOTTOM_DEFAULT_MM,
             font_family: "Liberation Serif".to_string(),
-            font_size_pt: 10.0,
-            leading_pt: 13.5,
+            font_size_pt: FONT_SIZE_DEFAULT_PT,
+            leading_pt: LEADING_DEFAULT_PT,
             indent_em: INDENT_DEFAULT_EM,
             text_direction: TextDirection::Ltr,
             page_direction: PageDirection::Ltr,

@@ -20,7 +20,7 @@ use crate::mcp::args::{
     ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
     PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
-use crate::mcp::io::{ensure_parent_dir, resolve_input_bytes_opt, trim_size_slug};
+use crate::mcp::io::{ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -78,17 +78,17 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: PreviewChapterMcpArgs = parse_args(args)?;
-        if parsed.output_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url / page_download_urls",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            false,
+            "download via returned download_url / page_download_urls",
+        )?;
         let inline_svg = parsed
             .inline_svg
-            .unwrap_or(http_ctx.is_none() && parsed.output_path.is_none());
+            .unwrap_or(http_ctx.is_none() && output_path.is_none());
         let format = parsed.format;
         let volume_id = parsed.volume_id;
-        let output_path = parsed.output_path.as_deref();
 
         let preview =
             match self
@@ -114,9 +114,7 @@ impl McpServer {
                     .as_deref()
                     .ok_or_else(|| McpToolError::internal("preview did not produce PDF bytes"))?;
                 if let Some(path) = output_path {
-                    ensure_parent_dir(path)?;
-                    fs::write(path, bytes)
-                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+                    write_output_file(path, bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.volume_download_slug(
@@ -228,13 +226,13 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: CompileBookMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
-        let write_raw_pdf_path = parsed.write_raw_pdf_path.as_deref();
         // Fail fast before compiling if HTTP client requests a server filesystem path.
-        if write_raw_pdf_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'write_raw_pdf_path' is disabled over HTTP; use the returned reading_pdf_download_url",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            false,
+            "use the returned download_url",
+        )?;
         let diag = match self
             .session
             .execute(CoreCommand::CompileBook(CompileBookArgs { volume_id }))?
@@ -244,10 +242,8 @@ impl McpServer {
         };
         let mut val = to_json(&diag)?;
         if let Some(pdf) = self.session.compiled_pdf(volume_id) {
-            if let Some(out_path) = write_raw_pdf_path {
-                ensure_parent_dir(out_path)?;
-                fs::write(out_path, pdf)
-                    .map_err(|e| McpToolError::io_error(format!("write '{out_path}': {e}")))?;
+            if let Some(out_path) = output_path {
+                write_output_file(out_path, pdf)?;
             }
             if let Some(ctx) = http_ctx {
                 let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
@@ -290,7 +286,7 @@ impl McpServer {
                 };
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert(
-                        "reading_pdf_download_url".into(),
+                        "download_url".into(),
                         json!(format!("{}/api/files/{token}", ctx.base_url)),
                     );
                 }
@@ -306,17 +302,12 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: ImposePdfMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
-        let output_path = parsed.output_path.as_deref();
-        if output_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
-            ));
-        }
-        if output_path.is_none() && http_ctx.is_none() {
-            return Err(McpToolError::invalid_input(
-                "output_path is required in stdio mode",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
         match self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
             volume_id,
             signature_index: parsed.signature_index,
@@ -327,9 +318,7 @@ impl McpServer {
                 signature_count,
             } => {
                 if let Some(path) = output_path {
-                    ensure_parent_dir(path)?;
-                    fs::write(path, &zip_bytes)
-                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+                    write_output_file(path, &zip_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let fname = self.volume_download_slug(volume_id, "signatures.zip");
@@ -352,9 +341,7 @@ impl McpServer {
                 structured_warnings,
             } => {
                 if let Some(path) = output_path {
-                    ensure_parent_dir(path)?;
-                    fs::write(path, &imposed.pdf_bytes)
-                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+                    write_output_file(path, &imposed.pdf_bytes)?;
                 }
                 let download_url = if let Some(ctx) = http_ctx {
                     let sheet_tag = self
@@ -398,17 +385,12 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: ExportTestPrintMcpArgs = parse_args(args)?;
-        let output_path = parsed.output_path.as_deref();
-        if output_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
-            ));
-        }
-        if output_path.is_none() && http_ctx.is_none() {
-            return Err(McpToolError::invalid_input(
-                "output_path is required in stdio mode",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
         let volume_id = parsed.volume_id;
         let imposed_sheet = parsed.imposed_sheet;
         let pdf_bytes =
@@ -424,9 +406,7 @@ impl McpServer {
                 _ => unreachable!(),
             };
         if let Some(path) = output_path {
-            ensure_parent_dir(path)?;
-            fs::write(path, &pdf_bytes)
-                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+            write_output_file(path, &pdf_bytes)?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let suffix = if imposed_sheet {
@@ -456,17 +436,12 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: ExportManuscriptMcpArgs = parse_args(args)?;
-        let output_path = parsed.output_path.as_deref();
-        if output_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
-            ));
-        }
-        if output_path.is_none() && http_ctx.is_none() {
-            return Err(McpToolError::invalid_input(
-                "output_path is required in stdio mode",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
         let modified_utc = parsed.modified_utc.or_else(current_utc_rfc3339);
         let core_args = ExportManuscriptArgs {
             format: parsed.format,
@@ -532,9 +507,7 @@ impl McpServer {
                 };
                 return Err(McpToolError::invalid_input(msg));
             }
-            ensure_parent_dir(path)?;
-            fs::write(path, &bytes)
-                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+            write_output_file(path, &bytes)?;
         }
 
         let suffix = match (format, filename_ext.as_str()) {
@@ -563,7 +536,6 @@ impl McpServer {
             "filename": filename,
             "filename_ext": filename_ext,
             "mime_type": mime_type,
-            "byte_length": bytes.len(),
             "bytes": bytes.len(),
             "hidden_images_omitted": hidden_images_omitted,
             "output_path": output_path,
@@ -586,16 +558,15 @@ impl McpServer {
                     &[
                         ("apply_direction", parsed.apply_direction.is_some()),
                         ("preset_json", parsed.preset_json.is_some()),
-                        ("path", parsed.path.is_some()),
-                        ("upload_id", parsed.upload_id.is_some()),
                     ],
                 )?;
-                let output_path = parsed.output_path.as_deref();
-                if output_path.is_some() && http_ctx.is_some() {
-                    return Err(McpToolError::invalid_input(
-                        "server filesystem 'output_path' is disabled over HTTP; download via returned download_url or read preset_json",
-                    ));
-                }
+                parsed.input.reject_unexpected("action 'export'")?;
+                let output_path = resolve_output_path(
+                    parsed.output_path.as_deref(),
+                    http_ctx,
+                    false,
+                    "download via returned download_url or read preset_json",
+                )?;
                 let exported =
                     match self
                         .session
@@ -609,9 +580,7 @@ impl McpServer {
                         _ => unreachable!(),
                     };
                 if let Some(path) = output_path {
-                    ensure_parent_dir(path)?;
-                    fs::write(path, exported.preset_json.as_bytes())
-                        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+                    write_output_file(path, exported.preset_json.as_bytes())?;
                 }
                 let slug = slugify_ascii(&exported.name, 64);
                 let filename = if slug.is_empty() {
@@ -634,7 +603,7 @@ impl McpServer {
                     "name": exported.name,
                     "filename": filename,
                     "preset_json": exported.preset_json,
-                    "byte_length": exported.byte_length,
+                    "bytes": exported.byte_length,
                     "output_path": output_path,
                     "download_url": download_url,
                     "warnings": exported.warnings,
@@ -651,35 +620,29 @@ impl McpServer {
                         ("output_path", parsed.output_path.is_some()),
                     ],
                 )?;
-                if parsed.path.is_some() && http_ctx.is_some() {
+                if parsed.input.path.is_some() && http_ctx.is_some() {
                     return Err(McpToolError::invalid_input(
-                        "server filesystem 'path' is disabled over HTTP for security; pass inline 'preset_json' (<= 256 KiB) or 'upload_id' from POST /api/upload",
+                        "server filesystem 'path' is disabled over HTTP for security; pass inline 'preset_json' (<= 256 KiB), 'upload_id' from POST /api/upload, or 'base64_data'",
                     ));
                 }
-                let sources = usize::from(parsed.preset_json.is_some())
-                    + usize::from(parsed.path.is_some())
-                    + usize::from(parsed.upload_id.is_some());
-                if sources == 0 {
+                if parsed.preset_json.is_some() && parsed.input.has_any() {
                     return Err(McpToolError::invalid_input(
-                        "action 'apply' requires one of 'preset_json', 'upload_id', or 'path' (stdio only)",
-                    ));
-                }
-                if sources > 1 {
-                    return Err(McpToolError::invalid_input(
-                        "conflicting preset sources; pass exactly one of 'preset_json', 'upload_id', or 'path'",
+                        "conflicting preset sources; pass either 'preset_json' or a file input, not both",
                     ));
                 }
                 let preset_json = if let Some(inline) = parsed.preset_json {
                     inline
+                } else if !parsed.input.has_source() {
+                    let hint = if http_ctx.is_some() {
+                        "action 'apply' requires one of 'preset_json', 'upload_id', or 'base64_data'"
+                    } else {
+                        "action 'apply' requires one of 'preset_json', 'path', or 'base64_data'"
+                    };
+                    return Err(McpToolError::invalid_input(hint));
                 } else {
-                    let (_, raw_bytes) = resolve_input_bytes_opt(
-                        parsed.path.as_deref(),
-                        parsed.upload_id.as_deref(),
-                        None,
-                        Some("preset.quire-preset.json"),
-                        http_ctx,
-                        Some("preset.quire-preset.json"),
-                    )?;
+                    let (_, raw_bytes) = parsed
+                        .input
+                        .resolve_bytes_opt(http_ctx, Some("preset.quire-preset.json"))?;
                     if raw_bytes.len() > MAX_PRESET_JSON_BYTES {
                         return Err(McpToolError::invalid_input(format!(
                             "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
@@ -716,17 +679,12 @@ impl McpServer {
     ) -> Result<Value, McpToolError> {
         let parsed: GenerateCalibrationSheetMcpArgs = parse_args(args)?;
         let volume_id = parsed.volume_id;
-        let output_path = parsed.output_path.as_deref();
-        if output_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'output_path' is disabled over HTTP; download via returned download_url",
-            ));
-        }
-        if output_path.is_none() && http_ctx.is_none() {
-            return Err(McpToolError::invalid_input(
-                "output_path is required in stdio mode",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
         let pdf = match self.session.execute(CoreCommand::GenerateCalibrationSheet(
             GenerateCalibrationSheetArgs { volume_id },
         ))? {
@@ -734,9 +692,7 @@ impl McpServer {
             _ => unreachable!(),
         };
         if let Some(path) = output_path {
-            ensure_parent_dir(path)?;
-            fs::write(path, &pdf)
-                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+            write_output_file(path, &pdf)?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let sheet_tag = volume_id

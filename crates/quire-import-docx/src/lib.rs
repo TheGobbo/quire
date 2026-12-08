@@ -17,6 +17,7 @@ use quire_core::importer::{ImportContext, ImportError, Importer};
 use quire_core::model::{
     AssetStore, PageDirection, SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
+use quire_core::policy::{MAX_TITLE_CHARS, truncate_title};
 
 use notes::load_notes_part;
 use numbering::{NumberingTable, parse_numbering_xml};
@@ -27,8 +28,6 @@ use opc::{
 use parser::{DocxParseContext, DocxStats, parse_document_body};
 use styles::{StyleSheet, parse_styles_xml};
 use tree::build_tree_from_items;
-
-const MAX_TITLE_CHARS: usize = 500;
 
 /// Book-subset `.docx` importer supporting Transitional and Strict OOXML produced by Microsoft
 /// Word, Google Docs, LibreOffice Writer, Apple Pages, Scrivener, and Pandoc (`Wave 4D`).
@@ -318,10 +317,7 @@ impl Importer for DocxImporter {
             .title
             .or(built.inferred_title)
             .unwrap_or(fallback_title);
-        if work_title.chars().count() > MAX_TITLE_CHARS {
-            let orig_len = work_title.chars().count();
-            let mut truncated: String = work_title.chars().take(MAX_TITLE_CHARS - 1).collect();
-            truncated.push('…');
+        if let Some((truncated, orig_len)) = truncate_title(&work_title) {
             work_title = truncated;
             ctx.warnings
                 .push_structured_summary(StructuredWarning::import_title_truncated(

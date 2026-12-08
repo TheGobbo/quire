@@ -10,9 +10,12 @@ pub mod importer;
 pub mod impose;
 pub mod model;
 pub mod pdf;
+pub mod policy;
 pub mod session;
 pub mod sha256;
 pub mod structure;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod trace;
 pub mod typeset;
 mod warning_classify;

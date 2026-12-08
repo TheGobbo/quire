@@ -487,10 +487,25 @@ describe('quire-core mirror parity', () => {
       return { min: Number(minMatch![1]), max: Number(maxMatch![1]) };
     };
 
-    const parseRange = (src: string, pattern: RegExp): [number, number] => {
-      const m = pattern.exec(src);
-      expect(m, `Missing Rust bound matching ${pattern}`).not.toBeNull();
-      return [Number(m![1]), Number(m![2])];
+    // validate() must name the bounds.rs constants, and the UI literals must sit inside their
+    // values, so drift on either side of the contract fails here.
+    const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
+    const boundConst = (name: string): number => {
+      const m = new RegExp(`pub const ${name}: f64 = (-?[0-9.]+);`).exec(boundsRust);
+      expect(m, `bounds.rs missing ${name}`).not.toBeNull();
+      return Number(m![1]);
+    };
+    const validatedRange = (
+      src: string,
+      field: string,
+      minConst: string,
+      maxConst: string,
+    ): [number, number] => {
+      expect(
+        src.replace(/\s+/g, ''),
+        `validate() should check ${field} against ${minConst}..=${maxConst}`,
+      ).toContain(`(${minConst}..=${maxConst}).contains(&self.${field})`);
+      return [boundConst(minConst), boundConst(maxConst)];
     };
 
     const assertWithin = (ui: { min: number; max: number }, [rMin, rMax]: [number, number], label: string) => {
@@ -501,34 +516,40 @@ describe('quire-core mirror parity', () => {
     // TypesetTab.tsx bounds vs LayoutSpec::validate()
     assertWithin(
       readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-width'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_width_mm\)/),
+      validatedRange(layoutRust, 'trim_width_mm', 'TRIM_WIDTH_MIN_MM', 'TRIM_WIDTH_MAX_MM'),
       'trim_width_mm',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-trim-height'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_height_mm\)/),
+      validatedRange(layoutRust, 'trim_height_mm', 'TRIM_HEIGHT_MIN_MM', 'TRIM_HEIGHT_MAX_MM'),
       'trim_height_mm',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-font-size'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.font_size_pt\)/),
+      validatedRange(layoutRust, 'font_size_pt', 'FONT_SIZE_MIN_PT', 'FONT_SIZE_MAX_PT'),
       'font_size_pt',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/TypesetTab.tsx', 'input-indent'),
-      parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.indent_em\)/),
+      validatedRange(layoutRust, 'indent_em', 'INDENT_MIN_EM', 'INDENT_MAX_EM'),
       'indent_em',
     );
     // LayoutSpec::validate() requires every page margin >= 0 and horizontal/vertical sums to leave
     // at least `minTextMm` on the page. Verify the Rust anchors and that UI bounds respect >= 0.
-    expect(layoutRust).toContain('if !val.is_finite() || val < 0.0');
+    expect(layoutRust).toContain('if !val.is_finite() || val < MARGIN_MIN_MM');
+    const marginMinMm = boundConst('MARGIN_MIN_MM');
     const minTextMatch = /self\.margin_inner_mm \+ self\.margin_outer_mm > self\.trim_width_mm - ([0-9.]+)/.exec(layoutRust);
     expect(minTextMatch).not.toBeNull();
     const minTextMm = Number(minTextMatch![1]);
-    const trimWidthBounds = parseRange(layoutRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.trim_width_mm\)/);
+    const trimWidthBounds = validatedRange(
+      layoutRust,
+      'trim_width_mm',
+      'TRIM_WIDTH_MIN_MM',
+      'TRIM_WIDTH_MAX_MM',
+    );
     for (const tid of ['input-margin-inner', 'input-margin-outer', 'input-margin-top', 'input-margin-bottom']) {
       const b = readBounds('web/src/features/ribbon/TypesetTab.tsx', tid);
-      expect(b.min, tid).toBeGreaterThanOrEqual(0);
+      expect(b.min, tid).toBeGreaterThanOrEqual(marginMinMm);
       expect(b.max, tid).toBeLessThanOrEqual((trimWidthBounds[1] - minTextMm) / 2);
     }
 
@@ -602,6 +623,23 @@ describe('quire-core mirror parity', () => {
       'split-target-pages',
       'targetBounds',
     );
+    assertReadsContractBound(
+      'web/src/features/panels/AssetsDialog.tsx',
+      'assets-ornament-height-',
+      'sceneBreakBounds',
+    );
+    const assetsSrc = readRust('web/src/features/panels/AssetsDialog.tsx');
+    expect(assetsSrc).toContain(
+      'const sceneBreakBounds = volumeSettings?.bounds.layout.scene_break_height_mm;',
+    );
+    const ornamentIdx = assetsSrc.indexOf('assets-ornament-height-');
+    const ornamentInput = assetsSrc.slice(assetsSrc.lastIndexOf('<Q', ornamentIdx), ornamentIdx);
+    expect(ornamentInput, 'ornament height default should come from ContractBounds').toContain(
+      '?? sceneBreakBounds.default}',
+    );
+    expect(ornamentInput, 'ornament height input should not hardcode numeric bounds').not.toMatch(
+      /\b(?:value|min|max)=\{[^}]*?\b\d+(?:\.\d+)?\}/,
+    );
 
     // SheetControls.tsx + ImposeOptionsDialog.tsx + ImposeDraftFields.tsx vs ImpositionSpec::validate()
     const maxSheetsMatch = /pub const MAX_SHEETS_PER_SIGNATURE: usize = (\d+);/.exec(impRust);
@@ -613,12 +651,12 @@ describe('quire-core mirror parity', () => {
 
     assertWithin(
       readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-width'),
-      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_width_mm\)/),
+      validatedRange(impRust, 'sheet_width_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
       'sheet_width_mm',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-height'),
-      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_height_mm\)/),
+      validatedRange(impRust, 'sheet_height_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
       'sheet_height_mm',
     );
     expect(readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheets-per-sig')).toEqual({
@@ -630,17 +668,17 @@ describe('quire-core mirror parity', () => {
     );
     assertWithin(
       readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheet-margin'),
-      parseRange(impRust, /\(([0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.sheet_margin_mm\)/),
+      validatedRange(impRust, 'sheet_margin_mm', 'SHEET_MARGIN_MIN_MM', 'SHEET_MARGIN_MAX_MM'),
       'sheet_margin_mm',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-x'),
-      parseRange(impRust, /\((-?[0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.back_offset_x_mm\)/),
+      validatedRange(impRust, 'back_offset_x_mm', 'BACK_OFFSET_MIN_MM', 'BACK_OFFSET_MAX_MM'),
       'back_offset_x_mm',
     );
     assertWithin(
       readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-y'),
-      parseRange(impRust, /\((-?[0-9.]+)\.\.=([0-9.]+)\)\.contains\(&self\.back_offset_y_mm\)/),
+      validatedRange(impRust, 'back_offset_y_mm', 'BACK_OFFSET_MIN_MM', 'BACK_OFFSET_MAX_MM'),
       'back_offset_y_mm',
     );
     assertWithin(
@@ -733,5 +771,31 @@ describe('quire-core mirror parity', () => {
     expect(MANUSCRIPT_ACCEPT).toContain(
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
+  });
+
+  it('keeps HttpQuireClient MCP wire names aligned with crates/quire-cli/src/mcp', () => {
+    const argsRust = readRust('crates/quire-cli/src/mcp/args.rs');
+    const outputRust = readRust('crates/quire-cli/src/mcp/tools/output.rs');
+    const httpClientTs = readRust('web/src/client/httpClient.ts');
+    const typesTs = readRust('web/src/client/types.ts');
+
+    // `combine_mode` is standardized across both import_source and append_manuscript.
+    const combineModeFields = argsRust.match(/pub\(super\)\s+combine_mode:\s*Option<CombineMode>/g);
+    expect(combineModeFields?.length).toBe(2);
+    expect(httpClientTs).toContain('args.combine_mode = options.mode');
+    expect(httpClientTs).not.toMatch(/callTool\([^)]*'append_manuscript'[\s\S]{0,120}\bmode\s*:/);
+
+    // `compile_book` returns `download_url` and `export_manuscript` returns `bytes` + `download_url`.
+    expect(outputRust).toContain('"download_url".into()');
+    expect(outputRust).toContain('"bytes": exported.byte_length');
+    expect(httpClientTs).toContain('diag.download_url');
+    expect(httpClientTs).toContain('res.bytes');
+    expect(typesTs).toContain('download_url?: string');
+
+    // Retired legacy wire names must not reappear in the HTTP client or its types.
+    for (const retired of ['reading_pdf_download_url', 'write_raw_pdf_path', 'write_path']) {
+      expect(httpClientTs).not.toContain(retired);
+      expect(typesTs).not.toContain(retired);
+    }
   });
 });

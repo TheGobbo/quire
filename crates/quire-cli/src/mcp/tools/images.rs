@@ -13,7 +13,9 @@ use quire_core::images::{AssetBatchPayload, MAX_IMAGE_ASSET_BYTES, StagedBatchFi
 use crate::mcp::args::{
     ExportBookAssetsZipMcpArgs, ReplaceAssetBatchAction, ReplaceBookAssetMcpArgs,
 };
-use crate::mcp::io::{ensure_parent_dir, guess_image_mime_from_filename, resolve_input_bytes_opt};
+use crate::mcp::io::{
+    guess_image_mime_from_filename, resolve_input_bytes_opt, resolve_output_path, write_output_file,
+};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -58,14 +60,7 @@ impl McpServer {
                         "missing required argument 'asset_id' (or pass batch_action: 'stage'|'apply'|'discard')",
                     )
                 })?;
-                let (filename_opt, bytes) = resolve_input_bytes_opt(
-                    parsed.path.as_deref(),
-                    parsed.upload_id.as_deref(),
-                    parsed.base64_data.as_deref(),
-                    parsed.filename.as_deref(),
-                    http_ctx,
-                    None,
-                )?;
+                let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
                 let mime = parsed
                     .mime
                     .as_deref()
@@ -101,9 +96,7 @@ impl McpServer {
                         "'asset_id', 'batch_id', 'selected_asset_ids', and 'expected_state_version' are not valid for batch_action='stage'",
                     ));
                 }
-                let has_single_input = parsed.path.is_some()
-                    || parsed.upload_id.is_some()
-                    || parsed.base64_data.is_some();
+                let has_single_input = parsed.input.has_source();
                 let payload = if let Some(files) = parsed.files {
                     if has_single_input {
                         return Err(McpToolError::invalid_input(
@@ -181,14 +174,9 @@ impl McpServer {
                     }
                     AssetBatchPayload::Files(staged)
                 } else {
-                    let (fname_opt, bytes) = resolve_input_bytes_opt(
-                        parsed.path.as_deref(),
-                        parsed.upload_id.as_deref(),
-                        parsed.base64_data.as_deref(),
-                        parsed.filename.as_deref(),
-                        http_ctx,
-                        Some("illustrations.zip"),
-                    )?;
+                    let (fname_opt, bytes) = parsed
+                        .input
+                        .resolve_bytes_opt(http_ctx, Some("illustrations.zip"))?;
                     if bytes.len() > MAX_BATCH_INPUT_BYTES {
                         return Err(McpToolError::invalid_input(format!(
                             "batch ZIP archive exceeds the {} MiB limit",
@@ -213,11 +201,8 @@ impl McpServer {
             Some(ReplaceAssetBatchAction::Apply) => {
                 if parsed.asset_id.is_some()
                     || parsed.files.is_some()
-                    || parsed.path.is_some()
-                    || parsed.upload_id.is_some()
-                    || parsed.base64_data.is_some()
+                    || parsed.input.has_any()
                     || parsed.mime.is_some()
-                    || parsed.filename.is_some()
                     || parsed.volume_id.is_some()
                 {
                     return Err(McpToolError::invalid_input(
@@ -243,11 +228,8 @@ impl McpServer {
             Some(ReplaceAssetBatchAction::Discard) => {
                 if parsed.asset_id.is_some()
                     || parsed.files.is_some()
-                    || parsed.path.is_some()
-                    || parsed.upload_id.is_some()
-                    || parsed.base64_data.is_some()
+                    || parsed.input.has_any()
                     || parsed.mime.is_some()
-                    || parsed.filename.is_some()
                     || parsed.volume_id.is_some()
                     || parsed.selected_asset_ids.is_some()
                     || parsed.expected_state_version.is_some()
@@ -276,17 +258,12 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: ExportBookAssetsZipMcpArgs = parse_args(args)?;
-        let write_path = parsed.write_path.as_deref();
-        if write_path.is_some() && http_ctx.is_some() {
-            return Err(McpToolError::invalid_input(
-                "server filesystem 'write_path' is disabled over HTTP; download via returned download_url",
-            ));
-        }
-        if write_path.is_none() && http_ctx.is_none() {
-            return Err(McpToolError::invalid_input(
-                "write_path is required in stdio mode",
-            ));
-        }
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            true,
+            "download via returned download_url",
+        )?;
         let (zip_bytes, asset_count) =
             match self.session.execute(CoreCommand::ExportBookAssetsZip)? {
                 CoreOutput::BookAssetsZip {
@@ -295,10 +272,8 @@ impl McpServer {
                 } => (zip_bytes, asset_count),
                 _ => unreachable!(),
             };
-        if let Some(path) = write_path {
-            ensure_parent_dir(path)?;
-            fs::write(path, &zip_bytes)
-                .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        if let Some(path) = output_path {
+            write_output_file(path, &zip_bytes)?;
         }
         let download_url = if let Some(ctx) = http_ctx {
             let fname = self.project_download_slug("illustrations.zip");
@@ -310,7 +285,7 @@ impl McpServer {
             None
         };
         Ok(json!({
-            "write_path": write_path,
+            "output_path": output_path,
             "download_url": download_url,
             "bytes": zip_bytes.len(),
             "asset_count": asset_count

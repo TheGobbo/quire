@@ -180,6 +180,10 @@ pub enum PhysicalSplitsCommand {
 #[serde(deny_unknown_fields)]
 pub struct ToggleNodeExcludedArgs {
     /// Literary node ID to exclude from (or restore into) physical print volumes.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Content node ID to toggle.")
+    )]
     pub node_id: NodeId,
 }
 
@@ -195,9 +199,14 @@ pub struct ReadChapterArgs {
     pub limit: usize,
     /// Block text format: `plain` (default) or `markup` (populates lossless canonical `markup` alongside plain `text`).
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "plain or markup."))]
     pub format: TextFormat,
     /// Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Include structured inline AST.")
+    )]
     pub include_inlines: bool,
 }
 
@@ -303,11 +312,19 @@ pub struct SetTypographyArgs {
     pub volume_id: u32,
     #[serde(default)]
     pub patch: TypographyPatch,
-    /// Preview page-count, sheet, blank, and book-pages impact without mutating state (`BP-6`).
+    /// Preview page-count, sheet, blank, and book-pages impact without mutating state.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Preview without mutating.")
+    )]
     pub dry_run: bool,
     /// Optional optimistic lock matching `state_version` (`StalePreview` on mismatch).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Optimistic state_version guard.")
+    )]
     pub expected_state_version: Option<u64>,
 }
 
@@ -386,8 +403,12 @@ pub struct PreviewChapterArgs {
     /// Optional named special-page selector (`title_page`, `divider_page`, `added_page`, `end_page`).
     #[serde(default)]
     pub page_kind: Option<PreviewPageKind>,
-    /// Required when `page_kind == "added_page"`: ID of the user-added binder page to preview (`BP-5`).
+    /// Required when `page_kind == "added_page"`: ID of the user-added binder page to preview.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Added-page ID when page_kind='added_page'.")
+    )]
     pub added_page_id: Option<String>,
 }
 
@@ -449,6 +470,7 @@ pub struct GenerateCalibrationSheetArgs {
 #[serde(deny_unknown_fields)]
 pub struct SetMemoryProfileArgs {
     /// Memory vs. speed profile (`low_memory`, `balanced`, or `fast`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub profile: MemoryProfile,
 }
 
@@ -458,6 +480,10 @@ pub struct SetMemoryProfileArgs {
 pub struct SetCompileLimitArgs {
     /// Estimated page ceiling override: `null` resets to profile default, `0` disables the ceiling (at user's own risk), or a positive integer raises the cap.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Page cap: null resets default, 0 disables, positive sets cap.")
+    )]
     pub max_pages: Option<usize>,
 }
 
@@ -467,12 +493,17 @@ pub struct SetCompileLimitArgs {
 pub struct GetTracesArgs {
     /// Clear the ring buffer after returning the report.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Clear trace buffer after reading.")
+    )]
     pub clear: bool,
 }
 
 /// Flat helper payload used by MCP clients for `organize_literary`, validated into `OrganizeLiteraryCommand`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[serde(deny_unknown_fields)]
 pub struct OrganizeLiteraryMcpArgs {
     pub action: OrganizeLiteraryAction,
@@ -543,6 +574,7 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
 /// Flat helper payload used by MCP clients for `set_physical_splits`, validated into `PhysicalSplitsCommand`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[serde(deny_unknown_fields)]
 pub struct SetPhysicalSplitsMcpArgs {
     pub mode: SplitMode,
@@ -550,25 +582,55 @@ pub struct SetPhysicalSplitsMcpArgs {
     pub splits: Option<Vec<PhysicalSplitSpec>>,
     /// Optional list of node or container IDs to split (`mode='auto'` only; omitted keeps currently included chapters).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Auto-mode subset of node IDs.")
+    )]
     pub node_ids: Option<Vec<NodeId>>,
     /// Target estimated pages per physical volume in `mode='auto'` (default: `300`, range `24..=1200`).
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 24, max = 1200)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 24, max = 1200),
+            description = "Auto-mode target pages per book."
+        )
+    )]
     pub target_pages: Option<usize>,
     /// Base title for generated volumes in `mode='auto'` (defaults to book title).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Auto-mode base volume title.")
+    )]
     pub title_prefix: Option<String>,
     /// Subtitle template supporting `{n}`, `{total}`, and `{volume}` placeholders (default: `"Book {n}"`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Subtitle pattern with {n}/{total}/{volume}.")
+    )]
     pub subtitle_pattern: Option<String>,
     /// Keep top-level Part/Volume containers intact when auto-splitting (default: `false`; packs whole groups up to `target_pages`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Auto-mode: keep containers intact.")
+    )]
     pub respect_containers: Option<bool>,
     /// Preview split estimates and suggestions without mutating the project (default: `false`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Preview without mutating.")
+    )]
     pub dry_run: Option<bool>,
     /// Optional optimistic lock matching `state_version` from a prior dry run (`StalePreview` on mismatch).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Optimistic state_version guard.")
+    )]
     pub expected_state_version: Option<u64>,
 }
 
@@ -621,6 +683,7 @@ impl TryFrom<SetPhysicalSplitsMcpArgs> for PhysicalSplitsCommand {
 /// Flat helper payload used by MCP clients for `edit_text`, validated into `EditTextCommand`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[serde(deny_unknown_fields)]
 pub struct EditTextMcpArgs {
     pub action: EditTextAction,
@@ -630,17 +693,33 @@ pub struct EditTextMcpArgs {
     pub block_index: Option<usize>,
     /// Block indices for atomic multi-block deletion (`delete_blocks`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Block indices for delete_blocks.")
+    )]
     pub block_indices: Option<Vec<usize>>,
     #[serde(default)]
     pub new_text: Option<String>,
     /// Input text format for `edit_block`: `plain` (default) or `markup` (`<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "edit_block format: plain or canonical markup.")
+    )]
     pub format: Option<TextFormat>,
     /// Semantic block alignment update for `edit_block` on paragraphs/headings (`inherit` clears override, or `left`, `center`, `right`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "edit_block alignment (inherit/left/center/right).")
+    )]
     pub align: Option<BlockAlignPatch>,
     /// Optional node or container IDs to scope `replace` / `smart_typography`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Scope node IDs for replace/smart_typography.")
+    )]
     pub scope_node_ids: Option<Vec<NodeId>>,
     #[serde(default)]
     pub find: Option<String>,
@@ -648,30 +727,57 @@ pub struct EditTextMcpArgs {
     pub replace: Option<String>,
     /// Case-sensitive `replace` matching (default: `true`).
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "Case-sensitive match."))]
     pub case_sensitive: Option<bool>,
     /// Match `replace` only where the find text does not continue a word on either edge (default: `false`).
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "Whole-word matching."))]
     pub whole_word: Option<bool>,
     /// Also apply `replace` to chapter/node titles (default: `false`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Include titles in replace.")
+    )]
     pub include_titles: Option<bool>,
     /// `smart_typography` rules to run (omit for all).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Rules subset (omit for all).")
+    )]
     pub rules: Option<Vec<SmartRule>>,
     /// Which changed items to return as samples (default: first 20 of the scope).
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = "Sample paging window."))]
     pub samples: Option<SampleWindow>,
-    /// Specific change occurrences to exclude from `replace` or `smart_typography` (`ED-1`).
+    /// Specific change occurrences to exclude from `replace` or `smart_typography`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Change occurrences to exclude.")
+    )]
     pub skip: Option<Vec<ChangeOccurrence>>,
-    /// Apply ONLY these specific change occurrences in `replace` or `smart_typography` (`ED-1`).
+    /// Apply ONLY these specific change occurrences in `replace` or `smart_typography`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Apply only these change occurrences.")
+    )]
     pub only: Option<Vec<ChangeOccurrence>>,
     /// Preview `replace` or `smart_typography` diffs without modifying text (default: `false`).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Preview without mutating.")
+    )]
     pub dry_run: Option<bool>,
     /// Optional optimistic lock matching `state_version` from a prior dry run (`StalePreview` on mismatch).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Optimistic state_version guard.")
+    )]
     pub expected_state_version: Option<u64>,
 }
 

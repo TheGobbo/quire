@@ -21,6 +21,7 @@ use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, is_rtl_language, primary_lang_subtag,
 };
+use quire_core::policy::{MAX_TITLE_CHARS, truncate_title};
 
 pub use standalone_html::HtmlImporter;
 
@@ -682,13 +683,10 @@ impl Importer for EpubImporter {
         }
         if work.metadata.title.is_empty() {
             work.metadata.title = "Untitled".to_string();
-        } else if work.metadata.title.chars().count() > 500 {
-            let orig_len = work.metadata.title.chars().count();
-            let mut truncated: String = work.metadata.title.chars().take(499).collect();
-            truncated.push('…');
+        } else if let Some((truncated, orig_len)) = truncate_title(&work.metadata.title) {
             work.metadata.title = truncated;
             import_warnings.push_summary(format!(
-                "EPUB metadata title was overly long ({orig_len} chars) and was truncated to 500 characters for safe typesetting"
+                "EPUB metadata title was overly long ({orig_len} chars) and was truncated to {MAX_TITLE_CHARS} characters for safe typesetting"
             ));
         }
 

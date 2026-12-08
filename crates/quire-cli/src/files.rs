@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use quire_core::policy::MAX_SAFE_FILENAME_LEN;
+
 use crate::host::HostOpError;
 
 /// Maximum size of a single stored upload/download artifact (272 MiB; accommodates full
@@ -17,7 +19,6 @@ pub const MAX_STORED_FILES: usize = 256;
 pub const MAX_STORE_TOTAL_BYTES: usize = 768 * 1024 * 1024;
 /// Maximum lifetime of an uploaded or downloadable temp artifact before eviction (1 hour).
 pub const MAX_FILE_AGE: Duration = Duration::from_secs(60 * 60);
-const MAX_SAFE_FILENAME_LEN: usize = 80;
 
 struct StoreInner {
     entries: HashMap<String, StoredFile>,

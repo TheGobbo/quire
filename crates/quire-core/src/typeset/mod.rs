@@ -48,9 +48,10 @@ use markup::{
     collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page, emit_title_page,
 };
 
-/// Named special-page selector accepted by `preview_chapter` (`BP-1`, `BP-5` / Book Pages).
+/// Named special-page selector accepted by `preview_chapter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewPageKind {
@@ -92,6 +93,10 @@ const MAX_PREVIEW_EST_PAGES: f64 = 150.0;
 ///   faster re-previews and re-compiles at higher peak memory usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schemars",
+    schemars(description = "Memory vs. speed profile.")
+)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProfile {

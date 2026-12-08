@@ -25,6 +25,7 @@ serde_path_to_error = "0.1.20"
 unicode-normalization.workspace = true
 
 [dev-dependencies]
+quire-core = { workspace = true, features = ["testkit"] }
 zip.workspace = true
 
 [lints]

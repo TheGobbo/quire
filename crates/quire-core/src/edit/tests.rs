@@ -4,6 +4,7 @@ use super::replace::{
 use super::smarten::{RuleMask, SmartPass};
 use super::*;
 use crate::model::LiteraryNode;
+use crate::testkit::run_seeded;
 
 fn exact() -> ReplaceOptions {
     ReplaceOptions {
@@ -839,47 +840,9 @@ fn smart_rule_subsets_commute_on_combinatorial_touching_patterns() {
         ".",
         ")",
     ];
-    // Deterministic PRNG over 3- to 5-token concatenations to catch cross-rule edge cases.
-    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
-    let mut next_u64 = || {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        seed
-    };
     let langs = [None, Some("de"), Some("fr"), Some("pl"), Some("he")];
-    let mut samples = Vec::with_capacity(600);
-    for _ in 0..400 {
-        let count = 3 + (next_u64() as usize % 3);
-        let mut s = String::new();
-        for _ in 0..count {
-            s.push_str(tokens[next_u64() as usize % tokens.len()]);
-        }
-        samples.push(s);
-    }
-    // Plus all 2-token pairs of the most quote-dense tokens.
-    let dense = [
-        "\"",
-        "'",
-        "''",
-        "'''",
-        "“",
-        "”",
-        "5",
-        "a",
-        "s",
-        "ר",
-        "https://x.co",
-        "--",
-        "...",
-    ];
-    for &a in &dense {
-        for &b in &dense {
-            samples.push(format!("{a}{b}"));
-        }
-    }
-    for lang in langs {
-        for sample in &samples {
+    let check_sample = |sample: &str| {
+        for lang in langs {
             let full = smarten_text_for_lang(sample, lang);
             assert_eq!(
                 smarten_text_for_lang(&full, lang),
@@ -888,7 +851,7 @@ fn smart_rule_subsets_commute_on_combinatorial_touching_patterns() {
             );
             // Check single-rule chains (forward & reverse) and complement 2-pass splits.
             for order in [all.to_vec(), all.iter().rev().copied().collect()] {
-                let mut text = sample.clone();
+                let mut text = sample.to_string();
                 for rule in order {
                     let once = smarten_with(&text, lang, &[rule]);
                     assert_eq!(
@@ -920,6 +883,39 @@ fn smart_rule_subsets_commute_on_combinatorial_touching_patterns() {
                     "{b:?} then {a:?} != full on {sample:?} ({lang:?})"
                 );
             }
+        }
+    };
+
+    // Deterministic 3- to 5-token concatenations to catch cross-rule edge cases.
+    run_seeded("smarten_invariants", 1, |_seed, rng| {
+        for _ in 0..400 {
+            let count = 3 + rng.range(3);
+            let mut s = String::new();
+            for _ in 0..count {
+                s.push_str(rng.choose(&tokens));
+            }
+            check_sample(&s);
+        }
+    });
+    // Plus all 2-token pairs of the most quote-dense tokens.
+    let dense = [
+        "\"",
+        "'",
+        "''",
+        "'''",
+        "“",
+        "”",
+        "5",
+        "a",
+        "s",
+        "ר",
+        "https://x.co",
+        "--",
+        "...",
+    ];
+    for &a in &dense {
+        for &b in &dense {
+            check_sample(&format!("{a}{b}"));
         }
     }
 }

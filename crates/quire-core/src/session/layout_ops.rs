@@ -7,7 +7,7 @@ use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
 use crate::model::bounds::{
     MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NUDGE_MAX_LEADING_PT, NUDGE_MAX_TRACKING_EM,
-    NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM,
+    NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM, PAPER_CALIPER_MAX_MM, PAPER_CALIPER_MIN_MM,
 };
 use crate::model::{
     AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
@@ -720,9 +720,10 @@ impl QuireSession {
                     next_imp.source_rotation = v;
                 }
                 if let Some(v) = patch.paper_caliper_mm {
-                    if !v.is_finite() || !(0.04..=0.4).contains(&v) {
+                    if !v.is_finite() || !(PAPER_CALIPER_MIN_MM..=PAPER_CALIPER_MAX_MM).contains(&v)
+                    {
                         return Err(SessionError::InvalidInput(format!(
-                            "paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                            "paper_caliper_mm must be between {PAPER_CALIPER_MIN_MM} and {PAPER_CALIPER_MAX_MM} mm (got {})",
                             format_f64_compact(v)
                         )));
                     }

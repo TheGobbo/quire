@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{
-    SEWING_MARGIN_MAX_MM, SEWING_MARGIN_MIN_MM, SEWING_STATIONS_MIN, SEWING_TAPE_MAX_MM,
-    SEWING_TAPE_MIN_MM, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM, SHEETS_PER_SIG_MIN,
+    BACK_OFFSET_MAX_MM, BACK_OFFSET_MIN_MM, SEWING_MARGIN_MAX_MM, SEWING_MARGIN_MIN_MM,
+    SEWING_STATIONS_MIN, SEWING_TAPE_MAX_MM, SEWING_TAPE_MIN_MM, SHEET_DIM_MAX_MM,
+    SHEET_DIM_MIN_MM, SHEET_HEIGHT_DEFAULT_MM, SHEET_MARGIN_MAX_MM, SHEET_MARGIN_MIN_MM,
+    SHEET_WIDTH_DEFAULT_MM, SHEETS_PER_SIG_MIN,
 };
 use super::layout::{PageDirection, format_f64_compact};
 
@@ -503,15 +505,19 @@ impl ImpositionSpec {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !self.sheet_width_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_width_mm) {
+        if !self.sheet_width_mm.is_finite()
+            || !(SHEET_DIM_MIN_MM..=SHEET_DIM_MAX_MM).contains(&self.sheet_width_mm)
+        {
             return Err(format!(
-                "sheet_width_mm must be between 100 and 1000 mm (got {})",
+                "sheet_width_mm must be between {SHEET_DIM_MIN_MM} and {SHEET_DIM_MAX_MM} mm (got {})",
                 format_f64_compact(self.sheet_width_mm)
             ));
         }
-        if !self.sheet_height_mm.is_finite() || !(100.0..=1000.0).contains(&self.sheet_height_mm) {
+        if !self.sheet_height_mm.is_finite()
+            || !(SHEET_DIM_MIN_MM..=SHEET_DIM_MAX_MM).contains(&self.sheet_height_mm)
+        {
             return Err(format!(
-                "sheet_height_mm must be between 100 and 1000 mm (got {})",
+                "sheet_height_mm must be between {SHEET_DIM_MIN_MM} and {SHEET_DIM_MAX_MM} mm (got {})",
                 format_f64_compact(self.sheet_height_mm)
             ));
         }
@@ -543,21 +549,27 @@ impl ImpositionSpec {
                 format_f64_compact(self.creep_mm)
             ));
         }
-        if !self.back_offset_x_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_x_mm) {
+        if !self.back_offset_x_mm.is_finite()
+            || !(BACK_OFFSET_MIN_MM..=BACK_OFFSET_MAX_MM).contains(&self.back_offset_x_mm)
+        {
             return Err(format!(
-                "back_offset_x_mm must be between -25 and 25 mm (got {})",
+                "back_offset_x_mm must be between {BACK_OFFSET_MIN_MM} and {BACK_OFFSET_MAX_MM} mm (got {})",
                 format_f64_compact(self.back_offset_x_mm)
             ));
         }
-        if !self.back_offset_y_mm.is_finite() || !(-25.0..=25.0).contains(&self.back_offset_y_mm) {
+        if !self.back_offset_y_mm.is_finite()
+            || !(BACK_OFFSET_MIN_MM..=BACK_OFFSET_MAX_MM).contains(&self.back_offset_y_mm)
+        {
             return Err(format!(
-                "back_offset_y_mm must be between -25 and 25 mm (got {})",
+                "back_offset_y_mm must be between {BACK_OFFSET_MIN_MM} and {BACK_OFFSET_MAX_MM} mm (got {})",
                 format_f64_compact(self.back_offset_y_mm)
             ));
         }
-        if !self.sheet_margin_mm.is_finite() || !(0.0..=40.0).contains(&self.sheet_margin_mm) {
+        if !self.sheet_margin_mm.is_finite()
+            || !(SHEET_MARGIN_MIN_MM..=SHEET_MARGIN_MAX_MM).contains(&self.sheet_margin_mm)
+        {
             return Err(format!(
-                "sheet_margin_mm must be between 0 and 40 mm (got {})",
+                "sheet_margin_mm must be between {SHEET_MARGIN_MIN_MM} and {SHEET_MARGIN_MAX_MM} mm (got {})",
                 format_f64_compact(self.sheet_margin_mm)
             ));
         }

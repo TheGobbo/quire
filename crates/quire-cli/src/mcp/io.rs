@@ -10,7 +10,67 @@ use quire_core::model::LayoutSpec;
 
 use crate::files::MAX_FILE_BYTES;
 
+use super::args::FileInputArg;
 use super::{HttpContext, McpServer, McpToolError};
+
+impl FileInputArg {
+    pub(super) fn resolve_bytes(
+        &self,
+        http_ctx: Option<&HttpContext>,
+        default_filename: &str,
+    ) -> Result<(String, Vec<u8>), McpToolError> {
+        resolve_input_bytes(
+            self.path.as_deref(),
+            self.upload_id.as_deref(),
+            self.base64_data.as_deref(),
+            self.filename.as_deref(),
+            http_ctx,
+            default_filename,
+        )
+    }
+
+    pub(super) fn resolve_bytes_opt(
+        &self,
+        http_ctx: Option<&HttpContext>,
+        default_filename: Option<&str>,
+    ) -> Result<(Option<String>, Vec<u8>), McpToolError> {
+        resolve_input_bytes_opt(
+            self.path.as_deref(),
+            self.upload_id.as_deref(),
+            self.base64_data.as_deref(),
+            self.filename.as_deref(),
+            http_ctx,
+            default_filename,
+        )
+    }
+}
+
+/// Validates a local `output_path` against the active transport: always forbidden over HTTP,
+/// and required over stdio when `required_in_stdio` is true.
+pub(super) fn resolve_output_path<'a>(
+    output_path: Option<&'a str>,
+    http_ctx: Option<&HttpContext>,
+    required_in_stdio: bool,
+    http_hint: &str,
+) -> Result<Option<&'a str>, McpToolError> {
+    if output_path.is_some() && http_ctx.is_some() {
+        return Err(McpToolError::invalid_input(format!(
+            "server filesystem 'output_path' is disabled over HTTP; {http_hint}"
+        )));
+    }
+    if required_in_stdio && output_path.is_none() && http_ctx.is_none() {
+        return Err(McpToolError::invalid_input(
+            "output_path is required in stdio mode",
+        ));
+    }
+    Ok(output_path)
+}
+
+/// Creates parent directories as needed and writes `bytes` to `path`.
+pub(super) fn write_output_file(path: &str, bytes: &[u8]) -> Result<(), McpToolError> {
+    ensure_parent_dir(path)?;
+    fs::write(path, bytes).map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))
+}
 
 impl McpServer {
     pub(super) fn volume_download_slug(&self, volume_id: u32, suffix: &str) -> String {

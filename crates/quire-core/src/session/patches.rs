@@ -210,6 +210,7 @@ pub struct RedoReport {
 pub struct TocPatch {
     pub enabled: Option<bool>,
     /// TOC heading (default: `'Contents'`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub title: Option<String>,
     pub style: Option<TocStyle>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 3)))]
@@ -222,59 +223,117 @@ pub struct TocPatch {
 #[serde(deny_unknown_fields)]
 pub struct TypographyPatch {
     /// Page trim width in mm (A5 default: 148).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 500.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 50.0, max = 500.0), description = "Trim width in mm.")
+    )]
     pub trim_width_mm: Option<f64>,
     /// Page trim height in mm (A5 default: 210).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 50.0, max = 600.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 50.0, max = 600.0), description = "Trim height in mm.")
+    )]
     pub trim_height_mm: Option<f64>,
     /// Spine gutter margin in mm (default: 18).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 480.0), description = "Spine margin in mm.")
+    )]
     pub margin_inner_mm: Option<f64>,
     /// Fore-edge margin in mm (default: 14).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 480.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 480.0), description = "Outer margin in mm.")
+    )]
     pub margin_outer_mm: Option<f64>,
     /// Top margin in mm (default: 16).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 580.0), description = "Top margin in mm.")
+    )]
     pub margin_top_mm: Option<f64>,
     /// Bottom margin in mm (default: 18).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 580.0), description = "Bottom margin in mm.")
+    )]
     pub margin_bottom_mm: Option<f64>,
     pub font_family: Option<String>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 72.0)))]
     pub font_size_pt: Option<f64>,
     /// Exact baseline-to-baseline leading in pt (default: 13.5).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 288.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 4.0, max = 288.0), description = "Baseline leading in pt.")
+    )]
     pub leading_pt: Option<f64>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 10.0)))]
     pub indent_em: Option<f64>,
     /// Base horizontal text direction (`"ltr"` or `"rtl"`).
+    #[cfg_attr(feature = "schemars", schemars(description = "Text direction."))]
     pub text_direction: Option<TextDirection>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `imposition.page_direction`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Binding progression (synced with imposition).")
+    )]
     pub page_direction: Option<PageDirection>,
     /// Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub chapter_start: Option<ChapterStart>,
     /// Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0.0, max = 100.0),
+            description = "Same-page chapter gap in mm."
+        )
+    )]
     pub chapter_break_space_mm: Option<f64>,
     /// Top sink above chapter heading on fresh pages in mm (default: 14).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 120.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0.0, max = 120.0),
+            description = "Top sink above heading in mm."
+        )
+    )]
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
     /// Optional display font family for chapter headings, dividers, and Contents title (`null` matches body font).
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<String>",
+            description = "Heading font (null = body font)."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub chapter_heading_font: Option<Option<String>>,
     /// Optional custom ornament image asset printed above or below chapter headings (`null` clears).
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<AssetId>",
+            description = "Heading ornament asset (null clears)."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub chapter_heading_ornament_asset: Option<Option<AssetId>>,
     /// Placement of `chapter_heading_ornament_asset` relative to chapter headings (`"above"` or `"below"`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub chapter_heading_ornament_position: Option<ChapterHeadingOrnamentPosition>,
     /// Height in mm for custom chapter-heading ornament image (`3..=30`; default `8`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 30.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 3.0, max = 30.0),
+            description = "Heading ornament height in mm."
+        )
+    )]
     pub chapter_heading_ornament_height_mm: Option<f64>,
     pub include_title_page: Option<bool>,
     pub justify: Option<bool>,
@@ -283,18 +342,36 @@ pub struct TypographyPatch {
     pub running_headers: Option<bool>,
     pub page_number_position: Option<PageNumberPosition>,
     /// Shorthand for `toc.enabled`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Shorthand for toc.enabled.")
+    )]
     pub include_toc: Option<bool>,
     /// Full TOC customization (`enabled`, `title`, `style`, `depth`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub toc: Option<TocPatch>,
     pub scene_break_glyph: Option<String>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<AssetId>",
+            description = "Scene-break ornament asset (null clears)."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub scene_break_asset: Option<Option<AssetId>>,
     /// Height in mm for custom scene-break ornament image (`4..=35`; default `10`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 35.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 4.0, max = 35.0),
+            description = "Scene-break ornament height in mm."
+        )
+    )]
     pub scene_break_height_mm: Option<f64>,
     /// Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
+    #[cfg_attr(feature = "schemars", schemars(description = "Volume title."))]
     pub title: Option<String>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
@@ -306,13 +383,27 @@ pub struct TypographyPatch {
     pub author_line: Option<Option<String>>,
     /// Full-page custom artwork replacing the auto-generated Title page (`null` clears).
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<AssetId>",
+            description = "Title-page artwork asset (null clears)."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub title_page_asset: Option<Option<AssetId>>,
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `title_page_asset`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Framing for title_page_asset.")
+    )]
     pub title_page_framing: Option<PageArtworkFramingPatch>,
     /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Container NodeId -> divider artwork asset (null clears).")
+    )]
     #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, AssetId | null>")
@@ -321,11 +412,16 @@ pub struct TypographyPatch {
     /// Map of container `NodeId` -> partial framing patch (`null` resets that divider's framing).
     #[serde(default)]
     #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Container NodeId -> divider framing patch (null resets).")
+    )]
+    #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, PageArtworkFramingPatch | null>")
     )]
     pub divider_page_framings: BTreeMap<NodeId, Option<PageArtworkFramingPatch>>,
     /// Toggle optional End-of-Volume / Colophon closing page.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub include_end_page: Option<bool>,
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
@@ -340,15 +436,31 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub end_page_asset: Option<Option<AssetId>>,
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Framing for end_page_asset.")
+    )]
     pub end_page_framing: Option<PageArtworkFramingPatch>,
-    /// Replaces the volume's ordered list of user-added single-page binder inserts (`BP-5`).
+    /// Replaces the volume's ordered list of user-added single-page binder inserts.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Replaces ordered single-page binder inserts.")
+    )]
     pub added_pages: Option<Vec<AddedPage>>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Clear existing chapter_overrides before applying entries.")
+    )]
     pub clear_chapter_overrides: Option<bool>,
     /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "NodeId -> chapter override patch (null removes).")
+    )]
     #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, ChapterOverridePatch | null>")
@@ -356,6 +468,10 @@ pub struct TypographyPatch {
     pub chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
     /// Per-chapter block indices kept attached to the following block (`null` or `[]` clears that node).
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "NodeId -> keep-with-next block indices (null/[] clears).")
+    )]
     #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, Array<number> | null>")
@@ -366,6 +482,7 @@ pub struct TypographyPatch {
 /// Partial patch merged onto an existing `ChapterOverride` entry (omitted fields stay unchanged).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverridePatch {
@@ -386,13 +503,31 @@ pub struct ChapterOverridePatch {
 pub struct SewingMarksPatch {
     pub mode: Option<SewingMarksMode>,
     /// Total sewing stations along the spine (`2..=12`; outer 2 are kettle stitches).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 12)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 2, max = 12),
+            description = "Total stations incl. 2 kettle stitches."
+        )
+    )]
     pub stations: Option<usize>,
     /// Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks (`2..=60`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 2.0, max = 60.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 2.0, max = 60.0),
+            description = "Head/tail kettle-stitch inset mm."
+        )
+    )]
     pub margin_mm: Option<f64>,
     /// Linen sewing tape width (mm); `0` prints single holes, `>0` prints paired holes straddling each tape (`0..=25`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 25.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0.0, max = 25.0),
+            description = "Tape width mm (0 = single holes)."
+        )
+    )]
     pub tape_width_mm: Option<f64>,
     pub style: Option<SewingMarkStyle>,
 }
@@ -403,81 +538,160 @@ pub struct SewingMarksPatch {
 #[serde(deny_unknown_fields)]
 pub struct ImpositionPatch {
     /// Print sheet width in mm (A4 landscape default: 297).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 100.0, max = 1000.0), description = "Sheet width in mm.")
+    )]
     pub sheet_width_mm: Option<f64>,
     /// Print sheet height in mm (A4 landscape default: 210).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 100.0, max = 1000.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 100.0, max = 1000.0), description = "Sheet height in mm.")
+    )]
     pub sheet_height_mm: Option<f64>,
     /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            description = "Fold format (folio 2-up, quarto 4-up, octavo 8-up, sextodecimo 16-up)."
+        )
+    )]
     pub format: Option<ImpositionFormat>,
     /// Folded sheets per signature (default: 4).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 64)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 1, max = 64), description = "")
+    )]
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
     /// Pad the final signature with blank sheets so all signatures share the exact same sheet count.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Pad final signature to equal sheets.")
+    )]
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(schema_with = "crate::model::imposition::custom_signatures_schema")
+        schemars(
+            schema_with = "crate::model::imposition::custom_signatures_schema",
+            description = "Explicit sheets-per-signature list (null = auto)."
+        )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "Array<number> | null"))]
     pub custom_signatures: Option<Option<Vec<usize>>>,
     pub flip_edge: Option<FlipEdge>,
     /// Duplex interleaving or single-sided manual duplex output order.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub duplex_mode: Option<DuplexMode>,
     /// Reverse back-side order for `manual_duplex` / `backs_only` paper re-feeding.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Reverse backs for manual_duplex/backs_only.")
+    )]
     pub reverse_manual_backs: Option<bool>,
     /// Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 15.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 15.0), description = "Total inward creep mm.")
+    )]
     pub creep_mm: Option<f64>,
     /// `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "manual uses creep_mm; auto derives from paper_caliper_mm.")
+    )]
     pub creep_mode: Option<CreepMode>,
     /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -25.0, max = 25.0), description = "Back horizontal offset mm.")
+    )]
     pub back_offset_x_mm: Option<f64>,
     /// Duplex back-side vertical registration offset (mm) measured upright on BACK (`-25..=25`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = -25.0, max = 25.0), description = "Back vertical offset mm.")
+    )]
     pub back_offset_y_mm: Option<f64>,
     /// Outer non-printing perimeter margin inset (mm) on the printer sheet (`0..=40`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.0, max = 40.0), description = "Outer sheet margin mm.")
+    )]
     pub sheet_margin_mm: Option<f64>,
     /// `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub scaling_mode: Option<ScalingMode>,
     /// Hug spine/head folds or center each page in its cell.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub page_positioning: Option<PagePositioning>,
     pub fold_marks: Option<bool>,
     pub trim_marks: Option<bool>,
     pub collation_marks: Option<bool>,
     /// Print subtle head/tail boundary ticks on the outer spine fold.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub spine_bounds_marks: Option<bool>,
     /// Ink tone for bindery marks (`black`, `dark_gray`, `light_gray`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub mark_tone: Option<MarkTone>,
     /// Stroke pattern for fold, trim, and spine-bound lines (`solid`, `dashed`, `dotted`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub mark_line_style: Option<MarkLineStyle>,
     /// Kettle-stitch and needle-station piercing guides along the signature fold.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub sewing_marks: Option<SewingMarksPatch>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `layout.page_direction`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Binding progression (synced with layout).")
+    )]
     pub page_direction: Option<PageDirection>,
     /// Where printer padding blank pages are placed relative to text.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub blank_placement: Option<BlankPlacement>,
     /// Extra blank endleaves (1 leaf = 2 pages) before the first page (`0..=8`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0, max = 8),
+            description = "Leading blank leaves (2 pp each)."
+        )
+    )]
     pub front_flyleaves: Option<usize>,
     /// Extra blank endleaves (1 leaf = 2 pages) after the last page (`0..=8`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0, max = 8),
+            description = "Trailing blank leaves (2 pp each)."
+        )
+    )]
     pub back_flyleaves: Option<usize>,
     /// Optional 1-based source page range filter (e.g. `'1-16'` or `'1-8, 25-32'`); pass `null` for all pages.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            with = "Option<String>",
+            description = "1-based page range (e.g. '1-16, 25-32'; null = all)."
+        )
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub page_range: Option<Option<String>>,
     /// Quarter turn for imported PDF source pages (ignored for EPUB projects).
+    #[cfg_attr(feature = "schemars", schemars(description = "PDF-only source turn."))]
     pub source_rotation: Option<SourceRotation>,
     /// Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.04, max = 0.4)))]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(
+            range(min = 0.04, max = 0.4),
+            description = "Single-leaf thickness in mm."
+        )
+    )]
     pub paper_caliper_mm: Option<f64>,
 }
 

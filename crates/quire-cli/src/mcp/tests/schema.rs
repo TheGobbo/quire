@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::schema::tool_definitions;
-use crate::mcp::{HttpContext, McpServer};
+use crate::mcp::{HttpContext, McpServer, McpTransport};
 
 use super::temp_mcp_host;
 
@@ -50,11 +50,6 @@ fn prop_allows_null(schema: &Value) -> bool {
 fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls() {
     let (tmp, host) = temp_mcp_host("schema");
     let mut srv = McpServer::with_host(host, false);
-    let resp = srv
-        .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, None)
-        .expect("tools/list response");
-    let tools = resp["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 32, "expected 32 unified MCP tools");
 
     let files = Arc::new(FileStore::new().unwrap());
     let http_ctx = HttpContext {
@@ -63,89 +58,166 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
         files: files.clone(),
     };
 
-    for tool in tools {
-        let name = tool["name"].as_str().expect("tool name");
-        let schema = &tool["inputSchema"];
-        assert_eq!(
-            schema["type"], "object",
-            "tool '{name}' top-level inputSchema must have type=object: {schema}"
+    for ctx in [None, Some(&http_ctx)] {
+        let resp = srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, ctx)
+            .expect("tools/list response");
+        let tools = resp["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 32, "expected 32 unified MCP tools");
+
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let schema = &tool["inputSchema"];
+            assert_eq!(
+                schema["type"], "object",
+                "tool '{name}' top-level inputSchema must have type=object: {schema}"
+            );
+            assert_eq!(
+                schema["additionalProperties"],
+                Value::Bool(false),
+                "tool '{name}' top-level inputSchema must pin additionalProperties=false"
+            );
+            assert!(
+                schema.get("description").is_none(),
+                "tool '{name}' root inputSchema must not leak a struct description: {schema}"
+            );
+            let props = schema["properties"]
+                .as_object()
+                .expect("tool inputSchema must have properties object");
+            assert_clean_mcp_schema(schema, name);
+
+            // Build a schema-valid payload that fills EVERY nullable optional property with `null`
+            // (as strict function-calling clients do) alongside minimal valid required fields.
+            let mut null_args = Map::new();
+            for (k, prop_schema) in props {
+                if prop_allows_null(prop_schema) {
+                    null_args.insert(k.clone(), Value::Null);
+                }
+            }
+            if ctx.is_none()
+                && schema
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .is_some_and(|r| r.iter().any(|v| v == "output_path"))
+            {
+                null_args.insert(
+                    "output_path".into(),
+                    json!(tmp.join("probe.out").to_string_lossy()),
+                );
+            }
+            match name {
+                "organize_literary" => {
+                    null_args.insert("action".into(), json!("ungroup"));
+                    null_args.insert("node_id".into(), json!(1));
+                }
+                "set_physical_splits" => {
+                    null_args.insert("mode".into(), json!("auto"));
+                }
+                "toggle_node_excluded" | "read_chapter" => {
+                    null_args.insert("node_id".into(), json!(1));
+                }
+                "edit_text" => {
+                    null_args.insert("action".into(), json!("smart_typography"));
+                }
+                "configure_image" => {
+                    null_args.insert("asset_id".into(), json!("img-1"));
+                    null_args.insert("spec".into(), json!({}));
+                }
+                "replace_book_asset" => {
+                    null_args.insert("asset_id".into(), json!("img-1"));
+                    null_args.insert("base64_data".into(), json!("QUFB"));
+                }
+                "set_memory_profile" => {
+                    null_args.insert("profile".into(), json!("balanced"));
+                }
+                "project_archive" => {
+                    null_args.insert("action".into(), json!("save"));
+                    if ctx.is_none() {
+                        null_args.insert(
+                            "output_path".into(),
+                            json!(tmp.join("probe.quire").to_string_lossy()),
+                        );
+                    }
+                }
+                "bookshelf" | "local_assets" => {
+                    null_args.insert("action".into(), json!("list"));
+                }
+                "import_source" => {
+                    null_args.insert("base64_data".into(), json!("QUFB"));
+                }
+                "export_manuscript" => {
+                    null_args.insert("format".into(), json!("epub"));
+                }
+                "craft_preset" => {
+                    null_args.insert("action".into(), json!("export"));
+                }
+                "replace_manuscript_source" => {
+                    null_args.insert("action".into(), json!("discard"));
+                }
+                _ => {}
+            }
+
+            // Unknown fields must reach the unknown-argument guard on every tool (all required
+            // fields are populated above, so required-field checks cannot mask a regression).
+            let mut bogus_args = null_args.clone();
+            bogus_args.insert("__unknown_field__".into(), json!(1));
+            let bogus_err = srv
+                .dispatch_tool(name, &Value::Object(bogus_args), ctx)
+                .expect_err(&format!("tool '{name}' must reject unknown fields"));
+            assert_eq!(
+                bogus_err.structured.code,
+                quire_core::error::ErrorCode::InvalidInput.as_str(),
+                "tool '{name}' unknown field must map to invalid_input"
+            );
+            assert!(
+                bogus_err.structured.message.contains("unknown argument"),
+                "tool '{name}' must reject unknown field via unknown-argument check, got: {}",
+                bogus_err.structured.message
+            );
+
+            if let Err(err) = srv.dispatch_tool(name, &Value::Object(null_args), ctx) {
+                assert!(
+                    !err.structured.message.starts_with("unknown tool:"),
+                    "tool '{name}' is listed in tools/list but missing from dispatch_tool"
+                );
+                assert!(
+                    !err.structured.message.contains("invalid type: null")
+                        && !err.structured.message.contains("invalid argument")
+                        && !err.structured.message.contains("missing required argument")
+                        && !err.structured.message.contains("unknown argument")
+                        && !err.structured.message.contains("unexpected argument")
+                        && !err.structured.message.contains("unknown field"),
+                    "tool '{name}' rejected schema-advertised null optional property: {}",
+                    err.structured.message
+                );
+            }
+        }
+
+        // Nested FileInputArg items inside `import_source.files` must also reject unknown fields.
+        let nested_err = srv
+            .dispatch_tool(
+                "import_source",
+                &json!({ "files": [{ "base64_data": "QUFB", "__unknown_field__": 1 }] }),
+                ctx,
+            )
+            .expect_err("import_source.files[] must reject unknown fields");
+        assert!(
+            nested_err.structured.message.contains("unknown argument"),
+            "unexpected nested unknown-field error: {}",
+            nested_err.structured.message
         );
-        let props = schema["properties"]
-            .as_object()
-            .expect("tool inputSchema must have properties object");
-        assert_clean_mcp_schema(schema, name);
-
-        // Build a schema-valid payload that fills EVERY nullable optional property with `null`
-        // (as strict function-calling clients do) alongside minimal valid required fields.
-        let mut null_args = Map::new();
-        for (k, prop_schema) in props {
-            if prop_allows_null(prop_schema) {
-                null_args.insert(k.clone(), Value::Null);
-            }
-        }
-        match name {
-            "organize_literary" => {
-                null_args.insert("action".into(), json!("ungroup"));
-                null_args.insert("node_id".into(), json!(1));
-            }
-            "set_physical_splits" => {
-                null_args.insert("mode".into(), json!("auto"));
-            }
-            "toggle_node_excluded" | "read_chapter" => {
-                null_args.insert("node_id".into(), json!(1));
-            }
-            "edit_text" => {
-                null_args.insert("action".into(), json!("smart_typography"));
-            }
-            "configure_image" => {
-                null_args.insert("asset_id".into(), json!("img-1"));
-                null_args.insert("spec".into(), json!({}));
-            }
-            "replace_book_asset" => {
-                null_args.insert("asset_id".into(), json!("img-1"));
-                null_args.insert("base64_data".into(), json!("QUFB"));
-            }
-            "set_memory_profile" => {
-                null_args.insert("profile".into(), json!("balanced"));
-            }
-            "project_archive" => {
-                null_args.insert("action".into(), json!("save"));
-            }
-            "bookshelf" | "local_assets" => {
-                null_args.insert("action".into(), json!("list"));
-            }
-            "import_source" => {
-                null_args.insert("base64_data".into(), json!("QUFB"));
-            }
-            "export_manuscript" => {
-                null_args.insert("format".into(), json!("epub"));
-            }
-            "craft_preset" => {
-                null_args.insert("action".into(), json!("export"));
-            }
-            "replace_manuscript_source" => {
-                null_args.insert("action".into(), json!("discard"));
-            }
-            _ => {}
-        }
-
-        if let Err(err) = srv.dispatch_tool(name, &Value::Object(null_args), Some(&http_ctx)) {
-            assert!(
-                !err.structured.message.starts_with("unknown tool:"),
-                "tool '{name}' is listed in tools/list but missing from dispatch_tool"
-            );
-            assert!(
-                !err.structured.message.contains("invalid type: null")
-                    && !err.structured.message.contains("invalid argument")
-                    && !err.structured.message.contains("missing required argument")
-                    && !err.structured.message.contains("unknown argument")
-                    && !err.structured.message.contains("unexpected argument")
-                    && !err.structured.message.contains("unknown field"),
-                "tool '{name}' rejected schema-advertised null optional property: {}",
-                err.structured.message
-            );
-        }
     }
+
+    // Defense in depth: verify serde itself rejects unknown fields even on flatten structs.
+    let serde_err = serde_json::from_value::<crate::mcp::args::ImportSourceMcpArgs>(
+        json!({ "base64_data": "QUFB", "__unknown_field__": 1 }),
+    )
+    .expect_err("serde must reject unknown fields on flattened outer structs");
+    assert!(
+        serde_err.to_string().contains("unknown field"),
+        "unexpected serde unknown-field error: {serde_err}"
+    );
+
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -154,7 +226,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
 fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds() {
     let (tmp, host) = temp_mcp_host("schema-parity");
     let mut srv = McpServer::with_host(host, false);
-    let tools_val = tool_definitions();
+    let tools_val = tool_definitions(McpTransport::Stdio);
     let tools = tools_val.as_array().expect("tools array");
 
     // 1. Every nullable enum field across ALL 26 tools must include `null` in `enum`.
@@ -416,7 +488,7 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, SewingMarksSpec,
     };
 
-    let tools = tool_definitions();
+    let tools = tool_definitions(McpTransport::Stdio);
     let tool_props = |name: &str| -> &Map<String, Value> {
         tools
             .as_array()
@@ -681,4 +753,253 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
             );
         }
     }
+}
+
+#[test]
+fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
+    // Calibrated ceiling for compact `tools/list` JSON (pre-diet baseline: 65,482 B on both
+    // transports; measured post-diet: 39,037 B stdio / 38,330 B HTTP; headroom for minor edits).
+    const MAX_TOOLS_LIST_BYTES: usize = 42_000;
+    const HTTP_FORBIDDEN: &[&str] = &[
+        "path",
+        "output_path",
+        "write_path",
+        "write_raw_pdf_path",
+        "bundle_path",
+    ];
+    const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id"];
+    const STDIO_REQUIRED_OUTPUT_TOOLS: &[&str] = &[
+        "impose_pdf",
+        "export_test_print",
+        "export_manuscript",
+        "export_book_assets_zip",
+        "generate_calibration_sheet",
+    ];
+
+    fn check_forbidden_props(val: &Value, forbidden: &[&str], path: &str, hits: &mut Vec<String>) {
+        match val {
+            Value::Object(map) => {
+                if let Some(Value::Object(props)) = map.get("properties") {
+                    for k in props.keys() {
+                        if forbidden.contains(&k.as_str()) {
+                            hits.push(format!("{path}.properties.{k}"));
+                        }
+                    }
+                }
+                if let Some(Value::Array(req)) = map.get("required") {
+                    for item in req {
+                        if let Some(k) = item.as_str()
+                            && forbidden.contains(&k)
+                        {
+                            hits.push(format!("{path}.required[{k}]"));
+                        }
+                    }
+                }
+                for (k, v) in map {
+                    check_forbidden_props(v, forbidden, &format!("{path}.{k}"), hits);
+                }
+            }
+            Value::Array(arr) => {
+                for (idx, item) in arr.iter().enumerate() {
+                    check_forbidden_props(item, forbidden, &format!("{path}[{idx}]"), hits);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Matches internal tracking/finding IDs in parenthetical refs, e.g. `(BP-11)`, `(`W4D-02`)`,
+    // `(X9-42)`, while allowing standard technical identifiers like `(UTF-8)` or `(SHA-256)`.
+    fn find_ticket_ref(text: &str) -> Option<String> {
+        const TECH_PREFIXES: &[&str] = &["UTF", "SHA", "ISO", "PDF", "RFC", "CRC", "CSS", "XML"];
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'(' {
+                let mut j = i + 1;
+                if bytes.get(j) == Some(&b'`') {
+                    j += 1;
+                }
+                let prefix_start = j;
+                if bytes.get(j).is_some_and(u8::is_ascii_uppercase) {
+                    j += 1;
+                    while bytes
+                        .get(j)
+                        .is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                        && j - prefix_start < 6
+                    {
+                        j += 1;
+                    }
+                    let prefix = &text[prefix_start..j];
+                    if bytes.get(j) == Some(&b'-') {
+                        let digit_start = j + 1;
+                        let mut k = digit_start;
+                        while bytes.get(k).is_some_and(u8::is_ascii_digit) {
+                            k += 1;
+                        }
+                        if k > digit_start {
+                            if bytes.get(k).is_some_and(u8::is_ascii_alphabetic) {
+                                k += 1;
+                            }
+                            let token = &text[prefix_start..k];
+                            let mut after = k;
+                            if bytes.get(after) == Some(&b'`') {
+                                after += 1;
+                            }
+                            let closed = bytes.get(after).is_some_and(|b| {
+                                matches!(b, b')' | b',' | b';' | b':' | b' ' | b'/')
+                            });
+                            if closed && !TECH_PREFIXES.contains(&prefix) {
+                                return Some(token.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    // Self-test: the detector catches unseen prefixes while allowing technical standards.
+    assert_eq!(find_ticket_ref("note (X9-42)"), Some("X9-42".into()));
+    assert_eq!(find_ticket_ref("see (`AB-7b`, ok)"), Some("AB-7b".into()));
+    assert_eq!(find_ticket_ref("valid (UTF-8) and (SHA-256)"), None);
+
+    fn check_descriptions(val: &Value, path: &str, hits: &mut Vec<String>) {
+        match val {
+            Value::Object(map) => {
+                if let Some(Value::String(desc)) = map.get("description")
+                    && let Some(pat) = find_ticket_ref(desc)
+                {
+                    hits.push(format!("{path}: matched '{pat}' in {desc:?}"));
+                }
+                for (k, v) in map {
+                    check_descriptions(v, &format!("{path}.{k}"), hits);
+                }
+            }
+            Value::Array(arr) => {
+                for (idx, item) in arr.iter().enumerate() {
+                    check_descriptions(item, &format!("{path}[{idx}]"), hits);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (tmp, host) = temp_mcp_host("transport-ratchets");
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-ratchet".into(),
+        files: files.clone(),
+    };
+
+    for (label, transport, ctx, forbidden) in [
+        ("http", McpTransport::Http, Some(&http_ctx), HTTP_FORBIDDEN),
+        ("stdio", McpTransport::Stdio, None, STDIO_FORBIDDEN),
+    ] {
+        let init = srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, ctx)
+            .expect("initialize response");
+        let instructions = init["result"]["instructions"]
+            .as_str()
+            .expect("initialize instructions");
+        assert!(
+            find_ticket_ref(instructions).is_none(),
+            "{label} instructions contain internal ticket ref: {instructions}"
+        );
+        for covered in [
+            "replace_manuscript_source",
+            "craft_preset",
+            "export_manuscript",
+        ] {
+            assert!(
+                instructions.contains(covered),
+                "{label} instructions should cover '{covered}'"
+            );
+        }
+        match transport {
+            McpTransport::Http => {
+                assert!(instructions.contains("upload_id"));
+                assert!(instructions.contains("download_url"));
+                assert!(!instructions.contains("output_path"));
+            }
+            McpTransport::Stdio => {
+                assert!(instructions.contains("output_path"));
+                assert!(instructions.contains("`path`"));
+                assert!(!instructions.contains("upload_id"));
+            }
+        }
+
+        let list = srv
+            .handle_message(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, ctx)
+            .expect("tools/list response");
+        let tools_val = &list["result"]["tools"];
+        let tools = tools_val.as_array().expect("tools array");
+        assert_eq!(tools.len(), 32);
+
+        let mut forbidden_hits = Vec::new();
+        check_forbidden_props(tools_val, forbidden, label, &mut forbidden_hits);
+        assert!(
+            forbidden_hits.is_empty(),
+            "{label} tools/list advertised transport-illegal fields: {forbidden_hits:?}"
+        );
+
+        let mut ticket_hits = Vec::new();
+        check_descriptions(tools_val, label, &mut ticket_hits);
+        assert!(
+            ticket_hits.is_empty(),
+            "{label} tools/list leaked internal ticket refs:\n{}",
+            ticket_hits.join("\n")
+        );
+
+        if transport == McpTransport::Stdio {
+            for req_tool in STDIO_REQUIRED_OUTPUT_TOOLS {
+                let tool = tools
+                    .iter()
+                    .find(|t| t["name"] == *req_tool)
+                    .unwrap_or_else(|| panic!("missing tool '{req_tool}'"));
+                let schema = &tool["inputSchema"];
+                let required = schema["required"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("stdio tool '{req_tool}' missing required array"));
+                assert!(
+                    required.iter().any(|v| v == "output_path"),
+                    "stdio export tool '{req_tool}' must require output_path: {required:?}"
+                );
+                assert_eq!(
+                    schema["properties"]["output_path"]["type"], "string",
+                    "stdio export tool '{req_tool}' output_path must be non-nullable string"
+                );
+            }
+        }
+
+        let compact = serde_json::to_string(tools_val).expect("serialize compact tools/list");
+        if compact.len() > MAX_TOOLS_LIST_BYTES {
+            let mut per_tool: Vec<(usize, &str)> = tools
+                .iter()
+                .map(|t| {
+                    (
+                        serde_json::to_string(t).unwrap().len(),
+                        t["name"].as_str().unwrap_or("?"),
+                    )
+                })
+                .collect();
+            per_tool.sort_by_key(|a| std::cmp::Reverse(a.0));
+            let breakdown: Vec<String> = per_tool
+                .iter()
+                .map(|(sz, name)| format!("  {sz:5} B  {name}"))
+                .collect();
+            panic!(
+                "{label} compact tools/list is {} B (ceiling {MAX_TOOLS_LIST_BYTES} B):\n{}",
+                compact.len(),
+                breakdown.join("\n")
+            );
+        }
+    }
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
 }

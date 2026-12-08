@@ -89,7 +89,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
 
     let compile_path = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"compile_book","arguments":{"write_raw_pdf_path":"/tmp/x.pdf"}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"compile_book","arguments":{"output_path":"/tmp/x.pdf"}}}"#,
             Some(&http_ctx),
         )
         .unwrap();
@@ -117,7 +117,7 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
 
     let export_zip_path = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":602,"method":"tools/call","params":{"name":"export_book_assets_zip","arguments":{"write_path":"/tmp/out.zip"}}}"#,
+            r#"{"jsonrpc":"2.0","id":602,"method":"tools/call","params":{"name":"export_book_assets_zip","arguments":{"output_path":"/tmp/out.zip"}}}"#,
             Some(&http_ctx),
         )
         .unwrap();

@@ -15,18 +15,27 @@ use super::{
     image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
 };
 
-/// Stable identifier of one change occurrence inside a node's title or block (`ED-1`).
+/// Stable identifier of one change occurrence inside a node's title or block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct ChangeOccurrence {
     pub node_id: NodeId,
     /// `None` means the node's title; `Some(idx)` means block index `idx`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "null for title, else block index.")
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
     /// 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "0-based change ordinal.")
+    )]
     pub ordinal: usize,
 }
 
@@ -189,11 +198,13 @@ pub struct NodeMatchCount {
 /// (capped at [`MAX_SAMPLE_LIMIT`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct SampleWindow {
     /// Only this node's items.
     #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub node_id: Option<NodeId>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
@@ -202,12 +213,20 @@ pub struct SampleWindow {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 200)))]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub limit: usize,
-    /// Optional inclusive starting block index filter (`ED-2`).
+    /// Optional inclusive starting block index filter.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Inclusive start block index.")
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_start: Option<usize>,
-    /// Optional exclusive ending block index filter (`ED-2`).
+    /// Optional exclusive ending block index filter.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "Exclusive end block index.")
+    )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_end: Option<usize>,
 }

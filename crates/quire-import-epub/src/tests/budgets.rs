@@ -381,7 +381,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         );
     }
 
-    // 8. DirStack overflow past MAX_ANCESTOR_DEPTH (256) preserves RTL context after unwinding.
+    // 8. DirStack overflow past MAX_NESTING_DEPTH (256) preserves RTL context after unwinding.
     let mut body_dir = String::new();
     for _ in 0..280 {
         body_dir.push_str(r#"<div dir="rtl">"#);
@@ -1385,4 +1385,64 @@ fn epub3_nav_container_arena_caps_count_and_title_bytes() {
         Some(MAX_TOC_CONTAINERS - 1)
     );
     assert_eq!(toc.entries[MAX_TOC_CONTAINERS].container_id, None);
+}
+
+#[test]
+fn seeded_xhtml_nesting_never_panics_and_preserves_outer_direction() {
+    use quire_core::testkit::run_seeded;
+
+    const MALFORMED_FRAGMENTS: &[&str] = &[
+        "<div>",
+        "</div>",
+        "<span>",
+        "</span>",
+        "<p>Alpha</p>",
+        "<p><em>Beta</em> <strong>Gamma</strong></p>",
+        "<blockquote><p>Quote</p></blockquote>",
+        "<br/>",
+        "</section>",
+        "<div dir=\"rtl\"><p>Rtl</p></div>",
+        "<section>",
+    ];
+    const CONTAINERS: &[&str] = &["div", "section", "blockquote"];
+
+    run_seeded("epub_xhtml_nesting", 16, |_seed, rng| {
+        // 1. Arbitrary malformed fragments must either parse cleanly or return Err, never panic.
+        let mut malformed = String::new();
+        for _ in 0..(8 + rng.range(24)) {
+            malformed.push_str(rng.choose(MALFORMED_FRAGMENTS));
+        }
+        let epub = build_single_chapter_epub(&malformed, false);
+        let _ = EpubImporter.import(&epub);
+
+        // 2. Balanced randomized nesting inside an RTL container must preserve outer LTR alignment.
+        let mut balanced = String::from("<div dir=\"rtl\">");
+        let mut stack: Vec<&str> = Vec::new();
+        for _ in 0..(8 + rng.range(20)) {
+            if stack.len() < 8 && rng.bool_pct(45) {
+                let tag = *rng.choose(CONTAINERS);
+                balanced.push_str(&format!("<{tag}>"));
+                stack.push(tag);
+            } else if !stack.is_empty() && rng.bool_pct(45) {
+                let tag = stack.pop().unwrap();
+                balanced.push_str(&format!("</{tag}>"));
+            } else {
+                balanced.push_str("<p><em>Prose</em> item.</p>");
+            }
+        }
+        while let Some(tag) = stack.pop() {
+            balanced.push_str(&format!("</{tag}>"));
+        }
+        balanced.push_str("</div><p style=\"text-align: end\">TailMarker</p>");
+        let blocks = import_chapter_blocks(&balanced);
+        let tail = blocks
+            .iter()
+            .find(|b| b.plain_text() == "TailMarker")
+            .unwrap_or_else(|| panic!("parser lost trailing content for body={balanced:?}"));
+        assert_eq!(
+            tail.align(),
+            Some(TextAlign::Right),
+            "outer LTR text-align:end drifted after balanced RTL nesting"
+        );
+    });
 }

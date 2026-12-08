@@ -30,6 +30,7 @@ use crate::model::{
     NodeKind, PageDirection, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work,
     image_source_caption, is_rtl_language,
 };
+use crate::policy::MAX_SAFE_FILENAME_LEN;
 
 fn default_true() -> bool {
     true
@@ -684,7 +685,6 @@ pub(crate) fn canonical_export_image_mime_ext(
 /// `.ttc`, `.woff2`) separately from the sanitized and length-bounded stem so non-ASCII filenames
 /// (such as `游明朝.ttf`) and long names never lose their extension (`W4E-11`).
 pub(crate) fn sanitize_font_zip_member_name(raw: &str, idx: usize, bytes: &[u8]) -> String {
-    const MAX_STEM_LEN: usize = 80;
     let base = raw
         .rsplit(['/', '\\'])
         .next()
@@ -710,9 +710,9 @@ pub(crate) fn sanitize_font_zip_member_name(raw: &str, idx: usize, bytes: &[u8])
         },
         None => (base, magic_ext),
     };
-    let mut clean = String::with_capacity(raw_stem.len().min(MAX_STEM_LEN));
+    let mut clean = String::with_capacity(raw_stem.len().min(MAX_SAFE_FILENAME_LEN));
     for ch in raw_stem.chars() {
-        if clean.len() >= MAX_STEM_LEN {
+        if clean.len() >= MAX_SAFE_FILENAME_LEN {
             break;
         }
         if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {

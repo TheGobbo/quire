@@ -14,10 +14,8 @@ use crate::importer::budget::{
     ImportWarningLog, MAX_IMPORT_PATH_BYTES, MAX_IMPORT_TEXT_BYTES, short_path,
 };
 
-/// Per-entry decompressed byte limit inside an imported archive (64 MiB).
-pub const MAX_IMPORT_ENTRY_BYTES: usize = 64 * 1024 * 1024;
-/// Aggregate decompressed byte budget across an import (256 MiB).
-pub const MAX_IMPORT_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+use crate::policy::{MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
+
 /// Maximum number of ZIP central-directory entries accepted in a single archive.
 pub const MAX_IMPORT_ZIP_ENTRIES: usize = 20_000;
 
@@ -499,7 +497,7 @@ impl Default for ZipBudget {
 impl ZipBudget {
     pub fn new() -> Self {
         Self {
-            remaining_total: MAX_IMPORT_TOTAL_BYTES,
+            remaining_total: MAX_ARCHIVE_TOTAL_BYTES,
         }
     }
 }
@@ -599,7 +597,7 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     let file = archive
         .by_name(actual_name)
         .map_err(|e| ImportError::InvalidArchive(format!("{}: {e}", short_path(&normalized))))?;
-    let allowed = MAX_IMPORT_ENTRY_BYTES.min(budget.remaining_total);
+    let allowed = MAX_ARCHIVE_ENTRY_BYTES.min(budget.remaining_total);
     let start_len = out.len();
     let mut limited = file.take(allowed.saturating_add(1) as u64);
     let read_res = limited.read_to_end(out);
@@ -615,14 +613,14 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     }
     if read_bytes > allowed {
         budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
-        if read_bytes > MAX_IMPORT_ENTRY_BYTES {
+        if read_bytes > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(ImportError::InvalidArchive(format!(
-                "{}: entry exceeds per-entry decompressed size limit ({MAX_IMPORT_ENTRY_BYTES} bytes)",
+                "{}: entry exceeds per-entry decompressed size limit ({MAX_ARCHIVE_ENTRY_BYTES} bytes)",
                 short_path(&normalized)
             )));
         }
         return Err(ImportError::InvalidArchive(format!(
-            "{}: archive exceeds aggregate decompressed size limit ({MAX_IMPORT_TOTAL_BYTES} bytes total)",
+            "{}: archive exceeds aggregate decompressed size limit ({MAX_ARCHIVE_TOTAL_BYTES} bytes total)",
             short_path(&normalized)
         )));
     }
@@ -729,14 +727,14 @@ pub fn decode_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
 }
 
 /// Decodes standalone HTML/XHTML bytes allowing inline `data:image/...;base64,...` image payloads
-/// up to the archive ceiling (`MAX_IMPORT_TOTAL_BYTES`, 256 MiB) while still capping the non-image
-/// HTML markup and prose at `MAX_IMPORT_TEXT_BYTES` (48 MiB, `R4-18`).
+/// up to the archive ceiling (`MAX_ARCHIVE_TOTAL_BYTES`, 256 MiB) while still capping the non-image
+/// HTML markup and prose at `MAX_IMPORT_TEXT_BYTES` (48 MiB).
 pub fn decode_html_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
     let raw_limit_msg = format!(
         "HTML source exceeds total import size limit (maximum {} MiB including embedded images); reduce embedded image sizes or split the source",
-        MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)
+        MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
     );
-    let decoded = decode_text_bytes_bounded(raw, MAX_IMPORT_TOTAL_BYTES, &raw_limit_msg)?;
+    let decoded = decode_text_bytes_bounded(raw, MAX_ARCHIVE_TOTAL_BYTES, &raw_limit_msg)?;
     let non_image_bytes = count_html_non_data_image_bytes(&decoded);
     if non_image_bytes > MAX_IMPORT_TEXT_BYTES {
         return Err(ImportError::InvalidStructure(format!(

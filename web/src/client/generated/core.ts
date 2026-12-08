@@ -762,11 +762,11 @@ export type SampleWindow = {
  */
 node_id?: NodeId, offset?: number, limit?: number, 
 /**
- * Optional inclusive starting block index filter (`ED-2`).
+ * Optional inclusive starting block index filter.
  */
 block_start?: number | null, 
 /**
- * Optional exclusive ending block index filter (`ED-2`).
+ * Optional exclusive ending block index filter.
  */
 block_end?: number | null, };
 
@@ -1102,7 +1102,7 @@ include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: 
  */
 end_page_framing?: PageArtworkFramingPatch, 
 /**
- * Replaces the volume's ordered list of user-added single-page binder inserts (`BP-5`).
+ * Replaces the volume's ordered list of user-added single-page binder inserts.
  */
 added_pages?: Array<AddedPage>, drop_cap?: DropCapStyle, 
 /**
@@ -1463,7 +1463,7 @@ export type ReplaceManuscriptStageOptions = {
  */
 preserve_nudges: boolean, 
 /**
- * Conflict policy for book illustrations previously replaced in Quire (`OD-11`).
+ * Conflict policy for book illustrations previously replaced in Quire.
  */
 image_conflict_policy: ReplaceImageConflictPolicy, 
 /**

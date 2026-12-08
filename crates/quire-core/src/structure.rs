@@ -8,9 +8,13 @@ use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, Block, ChapterStart,
     ContractBounds, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, NodeKind,
     PhysicalBook, Project, TocConfig, TocStyle, Work,
-    bounds::{SPLIT_TARGET_PAGES_MAX, SPLIT_TARGET_PAGES_MIN},
+    bounds::{
+        MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
+        SPLIT_TARGET_PAGES_MIN,
+    },
     validate_text_field,
 };
+use crate::policy::MAX_TITLE_CHARS;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -246,7 +250,7 @@ pub fn group_literary_nodes(
     if title.trim().is_empty() {
         return Err("container title must not be empty".into());
     }
-    validate_text_field(&title, "title", 500)?;
+    validate_text_field(&title, "title", MAX_TITLE_CHARS)?;
     if member_ids.is_empty() {
         return Err("member_ids must not be empty".into());
     }
@@ -427,7 +431,7 @@ pub fn update_node_metadata(
         if t.trim().is_empty() {
             return Err("node title must not be empty".into());
         }
-        validate_text_field(t, "title", 500)?;
+        validate_text_field(t, "title", MAX_TITLE_CHARS)?;
     }
     let node = work
         .find_node_mut(node_id)
@@ -552,12 +556,12 @@ fn build_draft_volumes(
         } else {
             spec.title
         };
-        validate_text_field(&title, "split.title", 500)?;
+        validate_text_field(&title, "split.title", MAX_TITLE_CHARS)?;
         if let Some(ref sub) = spec.subtitle {
-            validate_text_field(sub, "split.subtitle", 500)?;
+            validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         }
         if let Some(ref auth) = spec.author_line {
-            validate_text_field(auth, "split.author_line", 300)?;
+            validate_text_field(auth, "split.author_line", MAX_PAGE_TITLE_CHARS)?;
         }
         if spec.node_ids.is_empty() {
             return Err(format!("physical book {} has empty node_ids", idx + 1));
@@ -626,7 +630,7 @@ fn build_draft_volumes(
             }),
         };
         if let Some(ref sub) = resolved_subtitle {
-            validate_text_field(sub, "split.subtitle", 500)?;
+            validate_text_field(sub, "split.subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         }
 
         let prev = inherited_volume_index(

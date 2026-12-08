@@ -514,13 +514,14 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     );
 
     let reexport_path = tmp.join("reexported.quire");
-    session_b
+    let saved_res = session_b
         .dispatch_tool(
             "project_archive",
-            &json!({ "action": "save", "path": reexport_path.to_str().unwrap() }),
+            &json!({ "action": "save", "output_path": reexport_path.to_str().unwrap() }),
             None,
         )
         .expect("re-export archive from session B");
+    assert_eq!(saved_res["output_path"], reexport_path.to_str().unwrap());
     let mut session_c = McpServer::with_host(Arc::clone(&host), false);
     session_c
         .dispatch_tool(

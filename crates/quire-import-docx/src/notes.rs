@@ -14,8 +14,9 @@ use quire_core::importer::budget::{
 use quire_core::importer::postprocess::normalize_inlines as trim_inlines;
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
 use quire_core::model::Inline;
+use quire_core::policy::{MAX_FOOTNOTE_DEFS, MAX_NESTING_DEPTH};
 
-use crate::opc::{MAX_XML_DEPTH, RelMap, attr_value_capped, local_name, skip_subtree};
+use crate::opc::{RelMap, attr_value_capped, local_name, skip_subtree};
 use crate::parser::{DocxStats, RunParserEnv, parse_paragraph_inlines_in_note};
 use crate::styles::StyleSheet;
 
@@ -32,9 +33,6 @@ pub(crate) struct ParsedNote {
 
 /// Pre-parsed footnote or endnote definitions keyed by OOXML `w:id`.
 pub(crate) type NoteMap = HashMap<String, ParsedNote>;
-
-/// Maximum note definitions stored per part (`L8`).
-const MAX_NOTE_DEFS: usize = 10_000;
 
 /// Loads and parses `word/footnotes.xml` or `word/endnotes.xml`, skipping built-in OOXML
 /// separator entries (`id = -1`, `id = 0`, `w:type="separator"` / `"continuationSeparator"`),
@@ -89,9 +87,9 @@ fn parse_notes_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -104,7 +102,7 @@ fn parse_notes_xml(
                             "separator" | "continuationSeparator" | "continuationNotice"
                         );
                     if !is_separator
-                        && notes.len() >= MAX_NOTE_DEFS
+                        && notes.len() >= MAX_FOOTNOTE_DEFS
                         && !notes.contains_key(&note_id)
                     {
                         omitted_over_cap = omitted_over_cap.saturating_add(1);
@@ -120,9 +118,9 @@ fn parse_notes_xml(
                         match reader.read_event() {
                             Ok(Event::Start(inner)) => {
                                 depth += 1;
-                                if depth > MAX_XML_DEPTH {
+                                if depth > MAX_NESTING_DEPTH {
                                     return Err(ImportError::InvalidStructure(format!(
-                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                                     )));
                                 }
                                 content_budget.add_xml_element()?;
@@ -142,9 +140,9 @@ fn parse_notes_xml(
                                 }
                             }
                             Ok(Event::Empty(_)) => {
-                                if depth + 1 > MAX_XML_DEPTH {
+                                if depth + 1 > MAX_NESTING_DEPTH {
                                     return Err(ImportError::InvalidStructure(format!(
-                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                                     )));
                                 }
                                 content_budget.add_xml_element()?;
@@ -193,9 +191,9 @@ fn parse_notes_xml(
                 }
             }
             Ok(Event::Empty(_)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -215,7 +213,7 @@ fn parse_notes_xml(
             "footnote"
         };
         warnings.push_summary(format!(
-            "{}: {omitted_over_cap} {kind_label} definition(s) exceeded the {MAX_NOTE_DEFS}-note limit and were omitted",
+            "{}: {omitted_over_cap} {kind_label} definition(s) exceeded the {MAX_FOOTNOTE_DEFS}-note limit and were omitted",
             short_path(part_path)
         ));
     }
@@ -228,11 +226,11 @@ mod tests {
 
     #[test]
     fn emits_summary_warning_when_note_definitions_exceed_cap() {
-        let mut xml = String::with_capacity((MAX_NOTE_DEFS + 3) * 64 + 128);
+        let mut xml = String::with_capacity((MAX_FOOTNOTE_DEFS + 3) * 64 + 128);
         xml.push_str(
             r#"<?xml version="1.0" encoding="UTF-8"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
         );
-        for id in 1..=(MAX_NOTE_DEFS + 2) {
+        for id in 1..=(MAX_FOOTNOTE_DEFS + 2) {
             xml.push_str(&format!(
                 r#"<w:footnote w:id="{id}"><w:p><w:r><w:t>n</w:t></w:r></w:p></w:footnote>"#
             ));
@@ -256,7 +254,7 @@ mod tests {
         )
         .expect("parse footnotes past cap");
 
-        assert_eq!(map.len(), MAX_NOTE_DEFS);
+        assert_eq!(map.len(), MAX_FOOTNOTE_DEFS);
         let msgs = warnings.into_vec();
         assert!(
             msgs.iter()

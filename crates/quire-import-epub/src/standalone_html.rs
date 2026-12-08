@@ -15,6 +15,7 @@ use quire_core::model::{
     WorkMetadata, is_rtl_language,
 };
 use quire_core::pdf::is_pdf_bytes;
+use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 
 use crate::css::{CssAlignRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
@@ -23,8 +24,6 @@ use crate::xhtml::{
     parse_xhtml_sections, strip_duplicate_leading_headings,
 };
 
-const MAX_HTML_VALIDATION_DEPTH: usize = 256;
-const MAX_TITLE_CHARS: usize = 500;
 const MAX_ECHOED_TAG_CHARS: usize = 32;
 
 /// Standalone XHTML and clean HTML importer (`.html`, `.xhtml`, `.htm`), specifically targeting
@@ -110,10 +109,7 @@ impl Importer for HtmlImporter {
             .clone()
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| fallback_title.clone());
-        if title.chars().count() > MAX_TITLE_CHARS {
-            let orig_len = title.chars().count();
-            let mut truncated: String = title.chars().take(MAX_TITLE_CHARS - 1).collect();
-            truncated.push('…');
+        if let Some((truncated, orig_len)) = truncate_title(&title) {
             title = truncated;
             ctx.warnings
                 .push_structured_summary(StructuredWarning::import_title_truncated(
@@ -342,9 +338,9 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
                         stack.pop();
                     }
                 }
-                if stack.len() >= MAX_HTML_VALIDATION_DEPTH {
+                if stack.len() >= MAX_NESTING_DEPTH {
                     return Err(ImportError::Parse(format!(
-                        "{}: HTML nesting exceeds maximum depth ({MAX_HTML_VALIDATION_DEPTH}); simplify or convert via .epub first",
+                        "{}: HTML nesting exceeds maximum depth ({MAX_NESTING_DEPTH}); simplify or convert via .epub first",
                         short_path(source_label)
                     )));
                 }

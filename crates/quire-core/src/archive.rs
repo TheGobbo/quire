@@ -13,12 +13,10 @@ use crate::model::{
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
-/// Per-entry decompressed byte limit for manifest and asset entries in `.quire` archives (64 MiB).
-pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+pub use crate::policy::{MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
+
 /// Dedicated byte limit for `source.pdf` inside a PDF `.quire` archive (128 MiB, matching upload cap).
 pub const MAX_ARCHIVE_SOURCE_PDF_BYTES: usize = MAX_SOURCE_PDF_BYTES;
-/// Total decompressed byte budget across an entire `.quire` archive (256 MiB).
-pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]

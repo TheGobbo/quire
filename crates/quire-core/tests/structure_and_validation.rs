@@ -1417,14 +1417,7 @@ fn ungroup_refuses_direct_blocks_or_reclassified_leaves_and_ids_stay_monotonic()
 #[test]
 fn randomized_structure_sequences_always_preserve_reloadable_validity() {
     use quire_core::archive::import_project_archive;
-
-    let mut seed: u64 = 0x5EED_CAFE_1234_5678;
-    let mut next_rand = || -> u64 {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        seed >> 16
-    };
+    use quire_core::testkit::run_seeded;
 
     let kinds = [
         NodeKind::Part,
@@ -1435,73 +1428,9 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
         NodeKind::BackMatter,
     ];
 
-    let mut session = common::make_session(make_flat_work(6, 12), false).unwrap();
-    let original_leaf_ids: Vec<NodeId> = session
-        .project()
-        .unwrap()
-        .work()
-        .unwrap()
-        .reading_order_nodes()
-        .into_iter()
-        .map(|n| n.id)
-        .collect();
-    let mut allocated_ids: std::collections::HashSet<NodeId> =
-        original_leaf_ids.iter().copied().collect();
-
-    for step in 0..80 {
-        let all_ids: Vec<NodeId> = session
-            .project()
-            .unwrap()
-            .work()
-            .unwrap()
-            .node_map()
-            .keys()
-            .copied()
-            .collect();
-        let op = next_rand() % 3;
-        match op {
-            0 => {
-                // Group a random slice of top-level or nested siblings.
-                let tree_ids: Vec<NodeId> = session
-                    .project()
-                    .unwrap()
-                    .work()
-                    .unwrap()
-                    .tree
-                    .iter()
-                    .map(|n| n.id)
-                    .collect();
-                if !tree_ids.is_empty() {
-                    let start = (next_rand() as usize) % tree_ids.len();
-                    let len = 1 + ((next_rand() as usize) % (tree_ids.len() - start).min(3));
-                    let kind = kinds[(next_rand() as usize) % 3];
-                    if let Ok(new_id) = session.group_literary(
-                        kind,
-                        format!("G{step}"),
-                        &tree_ids[start..start + len],
-                    ) {
-                        assert!(
-                            allocated_ids.insert(new_id),
-                            "group_literary reused NodeId {} at step {step}",
-                            new_id.0
-                        );
-                    }
-                }
-            }
-            1 => {
-                // Attempt ungroup on any existing node (leaves, reclassified leaves, or containers).
-                let target = all_ids[(next_rand() as usize) % all_ids.len()];
-                let _ = session.ungroup_literary(target);
-            }
-            _ => {
-                // Attempt update (rename and/or reclassify) on any existing node.
-                let target = all_ids[(next_rand() as usize) % all_ids.len()];
-                let kind = kinds[(next_rand() as usize) % kinds.len()];
-                let _ = session.update_node(target, Some(format!("N{step}")), Some(kind));
-            }
-        }
-
-        let current_leaves: Vec<NodeId> = session
+    run_seeded("structure_sequences", 1, |_seed, rng| {
+        let mut session = common::make_session(make_flat_work(6, 12), false).unwrap();
+        let original_leaf_ids: Vec<NodeId> = session
             .project()
             .unwrap()
             .work()
@@ -1510,23 +1439,88 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
             .into_iter()
             .map(|n| n.id)
             .collect();
-        assert_eq!(
-            current_leaves, original_leaf_ids,
-            "leaf nodes must stay intact and in reading order at step {step}"
-        );
-        session
-            .project()
-            .unwrap()
-            .validate()
-            .unwrap_or_else(|e| panic!("project invalid at step {step}: {e}"));
+        let mut allocated_ids: std::collections::HashSet<NodeId> =
+            original_leaf_ids.iter().copied().collect();
 
-        if step % 16 == 15 {
-            let bytes = export_project_archive(session.project().unwrap()).unwrap();
-            let reloaded = import_project_archive(&bytes)
-                .unwrap_or_else(|e| panic!("archive reload failed at step {step}: {e}"));
-            reloaded.validate().unwrap();
+        for step in 0..80 {
+            let all_ids: Vec<NodeId> = session
+                .project()
+                .unwrap()
+                .work()
+                .unwrap()
+                .node_map()
+                .keys()
+                .copied()
+                .collect();
+            match rng.range(3) {
+                0 => {
+                    // Group a random slice of top-level or nested siblings.
+                    let tree_ids: Vec<NodeId> = session
+                        .project()
+                        .unwrap()
+                        .work()
+                        .unwrap()
+                        .tree
+                        .iter()
+                        .map(|n| n.id)
+                        .collect();
+                    if !tree_ids.is_empty() {
+                        let start = rng.range(tree_ids.len());
+                        let len = 1 + rng.range((tree_ids.len() - start).min(3));
+                        let kind = *rng.choose(&kinds[..3]);
+                        if let Ok(new_id) = session.group_literary(
+                            kind,
+                            format!("G{step}"),
+                            &tree_ids[start..start + len],
+                        ) {
+                            assert!(
+                                allocated_ids.insert(new_id),
+                                "group_literary reused NodeId {} at step {step}",
+                                new_id.0
+                            );
+                        }
+                    }
+                }
+                1 => {
+                    // Attempt ungroup on any existing node (leaves, reclassified leaves, or containers).
+                    let target = *rng.choose(&all_ids);
+                    let _ = session.ungroup_literary(target);
+                }
+                _ => {
+                    // Attempt update (rename and/or reclassify) on any existing node.
+                    let target = *rng.choose(&all_ids);
+                    let kind = *rng.choose(&kinds);
+                    let _ = session.update_node(target, Some(format!("N{step}")), Some(kind));
+                }
+            }
+
+            let current_leaves: Vec<NodeId> = session
+                .project()
+                .unwrap()
+                .work()
+                .unwrap()
+                .reading_order_nodes()
+                .into_iter()
+                .map(|n| n.id)
+                .collect();
+            assert_eq!(
+                current_leaves, original_leaf_ids,
+                "leaf nodes must stay intact and in reading order at step {step}"
+            );
+            session
+                .project()
+                .unwrap()
+                .validate()
+                .unwrap_or_else(|e| panic!("project invalid at step {step}: {e}"));
+
+            if step % 16 == 15 {
+                let bytes = export_project_archive(session.project().unwrap()).unwrap();
+                let reloaded = import_project_archive(&bytes)
+                    .unwrap_or_else(|e| panic!("archive reload failed at step {step}: {e}"));
+                reloaded.validate().unwrap();
+            }
         }
-    }
+    });
 }
 
 #[test]
@@ -3647,5 +3641,130 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
             vec![NodeId(1), NodeId(2), NodeId(3)]
         );
         sess.project().unwrap().validate().unwrap();
+    }
+}
+
+#[test]
+fn cargo_lock_single_version_for_font_crates() {
+    const FONT_CRATES: [&str; 4] = ["skrifa", "read-fonts", "ttf-parser", "subsetter"];
+    let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
+        .expect("read workspace Cargo.lock");
+    let field = |block: &str, key: &str| {
+        block.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix(key)?
+                .trim_start()
+                .strip_prefix("= \"")?
+                .strip_suffix('"')
+                .map(str::to_owned)
+        })
+    };
+    let mut versions: std::collections::BTreeMap<&str, Vec<String>> =
+        FONT_CRATES.iter().map(|&name| (name, Vec::new())).collect();
+    for block in lock.split("[[package]]").skip(1) {
+        let (Some(name), Some(version)) = (field(block, "name"), field(block, "version")) else {
+            continue;
+        };
+        if let Some(found) = versions.get_mut(name.as_str()) {
+            found.push(version);
+        }
+    }
+    let non_single: Vec<_> = versions.iter().filter(|(_, v)| v.len() != 1).collect();
+    assert!(
+        non_single.is_empty(),
+        "each font parsing crate must appear once in Cargo.lock so every font check agrees; \
+         Cargo.lock has: {versions:?}"
+    );
+}
+
+/// Names of `const` items or `as` aliases declared in literal-free code.
+fn declared_consts_or_aliases(code: &str) -> Vec<(&'static str, String)> {
+    let words: Vec<&str> = code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .filter_map(|pair| match pair[0] {
+            "const" => Some(("const", pair[1].to_string())),
+            "as" => Some(("alias", pair[1].to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn safety_policy_constants_single_source() {
+    use quire_core::testkit::{collect_prod_rs_files, lex_rust_production};
+
+    // Former local names count too, so a renamed duplicate or re-export alias cannot slip back in.
+    const POLICY_NAMES: &[&str] = &[
+        "MAX_TITLE_CHARS",
+        "MAX_TABLE_COLUMNS",
+        "MAX_FOOTNOTE_DEFS",
+        "MAX_NOTE_DEFS",
+        "MAX_NESTING_DEPTH",
+        "MAX_XML_DEPTH",
+        "MAX_ANCESTOR_DEPTH",
+        "MAX_HTML_VALIDATION_DEPTH",
+        "MAX_SAFE_FILENAME_LEN",
+        "MAX_FONT_BASENAME_LEN",
+        "MAX_STEM_LEN",
+        "MAX_ARCHIVE_ENTRY_BYTES",
+        "MAX_ARCHIVE_TOTAL_BYTES",
+        "MAX_IMPORT_ENTRY_BYTES",
+        "MAX_IMPORT_TOTAL_BYTES",
+    ];
+
+    let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let policy = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/policy.rs");
+    let mut files = Vec::new();
+    for krate in std::fs::read_dir(&crates_dir).expect("read crates dir") {
+        let src = krate.expect("crate entry").path().join("src");
+        if src.is_dir() {
+            collect_prod_rs_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 50, "scanned only {} files", files.len());
+
+    let policy_src = std::fs::read_to_string(&policy).expect("read policy.rs");
+    let (policy_code, _) = lex_rust_production(&policy_src);
+    let policy_consts: Vec<String> = declared_consts_or_aliases(&policy_code)
+        .into_iter()
+        .filter(|(kind, _)| *kind == "const")
+        .map(|(_, name)| name)
+        .collect();
+    let mut duplicates = Vec::new();
+    for path in files
+        .iter()
+        .filter(|p| !p.ends_with("quire-core/src/policy.rs"))
+    {
+        let src = std::fs::read_to_string(path).expect("read source");
+        let (code, _) = lex_rust_production(&src);
+        for (kind, name) in declared_consts_or_aliases(&code) {
+            if POLICY_NAMES.contains(&name.as_str()) {
+                let rel = path.strip_prefix(&crates_dir).unwrap_or(path);
+                duplicates.push(format!("crates/{}: {kind} {name}", rel.display()));
+            }
+        }
+    }
+    assert!(
+        duplicates.is_empty(),
+        "hard safety limits live only in quire-core/src/policy.rs; import them from there:\n{}",
+        duplicates.join("\n")
+    );
+    for name in [
+        "MAX_TITLE_CHARS",
+        "MAX_TABLE_COLUMNS",
+        "MAX_FOOTNOTE_DEFS",
+        "MAX_NESTING_DEPTH",
+        "MAX_SAFE_FILENAME_LEN",
+        "MAX_ARCHIVE_ENTRY_BYTES",
+        "MAX_ARCHIVE_TOTAL_BYTES",
+    ] {
+        assert!(
+            policy_consts.iter().any(|c| c == name),
+            "policy.rs must declare {name}"
+        );
     }
 }

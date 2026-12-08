@@ -56,6 +56,7 @@ use splice::{plain_text_of_inlines, splice_inlines_preserving_structure};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[serde(rename_all = "snake_case")]
 pub enum TextFormat {
     #[default]
@@ -67,6 +68,7 @@ pub enum TextFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[serde(rename_all = "snake_case")]
 pub enum BlockAlignPatch {
     Inherit,

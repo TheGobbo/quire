@@ -29,6 +29,7 @@ use quire_core::importer::zip_io::{file_stem, resolve_href};
 use quire_core::model::{
     Block, Inline, NodeKind, OrderedListStyle, SourceWritingMode, TextDirection,
 };
+use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::css::{
     CssAlignRules, OriginAllocator, OriginId, css_declares_vertical_rl, css_rule_limit_warning,
@@ -39,7 +40,7 @@ use crate::opf::{
 };
 
 use super::align::{
-    AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack, MAX_ANCESTOR_DEPTH,
+    AlignSource, AlignStack, AncestorStack, ComplexCssRuleCache, DirStack,
     collect_relevant_ancestor_class_ids, is_align_container_tag, resolve_element_align,
     sync_origins,
 };
@@ -594,7 +595,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         let mut opened_notes_container_here = false;
         if let Some(ref mut nc) = self.notes_container {
             if !is_void {
-                if nc.tags.len() >= MAX_ANCESTOR_DEPTH {
+                if nc.tags.len() >= MAX_NESTING_DEPTH {
                     nc.overflow += 1;
                 } else {
                     nc.tags.push(tag.clone());
@@ -610,7 +611,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             opened_notes_container_here = true;
         }
         if !is_void && let Some(norm) = notes_enclosing_container_tag(&tag) {
-            if self.container_tags.len() >= MAX_ANCESTOR_DEPTH {
+            if self.container_tags.len() >= MAX_NESTING_DEPTH {
                 self.container_tags_overflow += 1;
             } else {
                 self.container_tags.push(norm);
@@ -621,7 +622,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         // into dedicated sections so adjacent real text (Half Title / final chapter) stays intact.
         if !self.pg_boilerplate_tags.is_empty() {
             if !is_void {
-                if self.pg_boilerplate_tags.len() >= MAX_ANCESTOR_DEPTH {
+                if self.pg_boilerplate_tags.len() >= MAX_NESTING_DEPTH {
                     self.pg_boilerplate_overflow += 1;
                 } else {
                     self.pg_boilerplate_tags.push(tag.clone());
@@ -637,7 +638,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
         if self.input.isolate_preface_container && self.pg_boilerplate_tags.is_empty() {
             if !self.preface_tags.is_empty() {
                 if !is_void {
-                    if self.preface_tags.len() >= MAX_ANCESTOR_DEPTH {
+                    if self.preface_tags.len() >= MAX_NESTING_DEPTH {
                         self.preface_overflow += 1;
                     } else {
                         self.preface_tags.push(tag.clone());

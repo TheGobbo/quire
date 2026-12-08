@@ -229,7 +229,7 @@ export type {
 
 /** Core `BookDiagnostics` plus the optional HTTP download link attached by `quire serve`. */
 export type BookDiagnostics = CoreBookDiagnostics & {
-  reading_pdf_download_url?: string;
+  download_url?: string;
 };
 
 /** Core `ChapterPreview` plus optional per-page HTTP download links attached by `quire serve`. */

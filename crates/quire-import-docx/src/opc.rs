@@ -13,9 +13,8 @@ use quire_core::importer::budget::{
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, parent_dir, percent_decode, read_zip_string,
 };
+use quire_core::policy::MAX_NESTING_DEPTH;
 
-/// Maximum XML element nesting depth tolerated across any OOXML part (`L5`).
-pub(crate) const MAX_XML_DEPTH: usize = 256;
 /// Maximum attribute value byte length decoded by `attr_value` (`L5`/`L8`).
 /// Strictly larger than `MAX_IMPORT_PATH_BYTES` (2048) so oversized OPC target paths still
 /// trigger `resolve_opc_target`'s explicit path-limit error.
@@ -48,7 +47,7 @@ pub(crate) fn truncate_str_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Skips an entire XML element subtree while enforcing `MAX_XML_DEPTH` and `ImportContentBudget`.
+/// Skips an entire XML element subtree while enforcing `MAX_NESTING_DEPTH` and `ImportContentBudget`.
 pub(crate) fn skip_subtree(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
@@ -60,17 +59,17 @@ pub(crate) fn skip_subtree(
         match reader.read_event() {
             Ok(Event::Start(_)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
             }
             Ok(Event::Empty(_)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -416,9 +415,9 @@ pub(crate) fn parse_rels_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -427,9 +426,9 @@ pub(crate) fn parse_rels_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -512,18 +511,18 @@ pub(crate) fn parse_content_types_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
                 handle_content_type_elem(&e, &mut ct)?;
             }
             Ok(Event::Empty(e)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "[Content_Types].xml: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -608,9 +607,9 @@ pub(crate) fn parse_core_properties_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -743,9 +742,9 @@ pub(crate) fn count_comments_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -781,9 +780,9 @@ pub(crate) fn header_footer_has_content(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;

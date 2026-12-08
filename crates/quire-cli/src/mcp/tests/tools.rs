@@ -270,16 +270,19 @@ fn mcp_replace_book_asset_and_export_book_assets_zip_roundtrip() {
         "Stored ZIP must contain exact replaced SVG bytes"
     );
 
-    // Export ZIP over stdio with write_path writes file to disk.
+    // Export ZIP over stdio with output_path writes file to disk.
     let disk_zip = tmp.join("all-illustrations.zip");
     let zip_stdio = srv
         .dispatch_tool(
             "export_book_assets_zip",
-            &json!({ "write_path": disk_zip.to_string_lossy() }),
+            &json!({ "output_path": disk_zip.to_string_lossy() }),
             None,
         )
         .expect("export_book_assets_zip over stdio");
-    assert_eq!(zip_stdio["write_path"], disk_zip.to_string_lossy().as_ref());
+    assert_eq!(
+        zip_stdio["output_path"],
+        disk_zip.to_string_lossy().as_ref()
+    );
     assert_eq!(zip_stdio["asset_count"], 1);
     assert_eq!(zip_stdio["bytes"], zip_bytes.len());
     assert_eq!(fs::read(&disk_zip).unwrap(), zip_bytes);
@@ -748,7 +751,7 @@ fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
     let (tmp, host) = temp_mcp_host("heading-hooks");
     let mut srv = McpServer::with_host(host, false);
 
-    let tools = crate::mcp::schema::tool_definitions();
+    let tools = crate::mcp::schema::tool_definitions(crate::mcp::McpTransport::Stdio);
     let set_typo = tools
         .as_array()
         .expect("tools array")
@@ -1281,7 +1284,11 @@ fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
             bytes.starts_with(magic),
             "{fmt} bytes did not start with expected magic"
         );
-        assert_eq!(res["byte_length"].as_u64().unwrap() as usize, bytes.len());
+        assert_eq!(res["bytes"].as_u64().unwrap() as usize, bytes.len());
+        assert!(
+            res.get("byte_length").is_none(),
+            "export_manuscript should report bytes without duplicate byte_length"
+        );
     }
 
     // 3. Over stdio, `output_path` is required and writes bytes directly to disk.
@@ -1488,6 +1495,14 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
             .unwrap()
             .contains("/api/files/")
     );
+    assert_eq!(
+        exported_http["bytes"].as_u64().unwrap() as usize,
+        preset_json.len()
+    );
+    assert!(
+        exported_http.get("byte_length").is_none(),
+        "craft_preset export should report bytes instead of byte_length"
+    );
 
     // 3. Stdio export writes `.quire-preset.json` to disk, and stdio apply reads it via `path`.
     let preset_file = tmp.join("house.quire-preset.json");
@@ -1569,7 +1584,7 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     );
     assert_eq!(pdf_view.paper_caliper_mm, 0.14);
 
-    // Inline `preset_json` works over HTTP too.
+    // Inline `preset_json` and `base64_data` both work over HTTP too.
     let applied_inline = srv
         .dispatch_tool(
             "craft_preset",
@@ -1578,6 +1593,19 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
         )
         .expect("apply preset inline on PDF");
     assert_eq!(applied_inline["pdf_imposition_only"], true);
+
+    let applied_b64 = srv
+        .dispatch_tool(
+            "craft_preset",
+            &json!({
+                "action": "apply",
+                "base64_data": encode_base64(preset_json.as_bytes()),
+                "filename": "house.quire-preset.json"
+            }),
+            Some(&http_ctx),
+        )
+        .expect("apply preset via base64_data on PDF");
+    assert_eq!(applied_b64["pdf_imposition_only"], true);
 
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);

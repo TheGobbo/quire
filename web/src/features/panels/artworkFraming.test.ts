@@ -252,15 +252,28 @@ describe('artworkFraming', () => {
     expect(framingDefault).toContain(`offset_x: ${DEFAULT_PAGE_FRAMING.offset_x}.0`);
     expect(framingDefault).toContain(`offset_y: ${DEFAULT_PAGE_FRAMING.offset_y}.0`);
 
+    // LayoutSpec::default() takes each value from a bounds.rs constant; the fallback must match it.
     const fallback = imagePreviewLayout(null);
+    const boundsRust = readFileSync(
+      path.join(repoRoot, 'crates/quire-core/src/model/bounds.rs'),
+      'utf8',
+    );
     const layoutDefault = layoutRust.slice(layoutRust.indexOf('impl Default for LayoutSpec'));
-    expect(layoutDefault).toContain(`trim_width_mm: ${fallback.trim_width_mm}.0`);
-    expect(layoutDefault).toContain(`trim_height_mm: ${fallback.trim_height_mm}.0`);
-    expect(layoutDefault).toContain(`margin_inner_mm: ${fallback.margin_inner_mm}.0`);
-    expect(layoutDefault).toContain(`margin_outer_mm: ${fallback.margin_outer_mm}.0`);
-    expect(layoutDefault).toContain(`margin_top_mm: ${fallback.margin_top_mm}.0`);
-    expect(layoutDefault).toContain(`margin_bottom_mm: ${fallback.margin_bottom_mm}.0`);
-    expect(layoutDefault).toContain(`font_size_pt: ${fallback.font_size_pt}.0`);
-    expect(layoutDefault).toContain(`leading_pt: ${fallback.leading_pt}`);
+    const defaults: Array<[keyof typeof fallback, string]> = [
+      ['trim_width_mm', 'TRIM_WIDTH_DEFAULT_MM'],
+      ['trim_height_mm', 'TRIM_HEIGHT_DEFAULT_MM'],
+      ['margin_inner_mm', 'MARGIN_INNER_DEFAULT_MM'],
+      ['margin_outer_mm', 'MARGIN_OUTER_DEFAULT_MM'],
+      ['margin_top_mm', 'MARGIN_TOP_DEFAULT_MM'],
+      ['margin_bottom_mm', 'MARGIN_BOTTOM_DEFAULT_MM'],
+      ['font_size_pt', 'FONT_SIZE_DEFAULT_PT'],
+      ['leading_pt', 'LEADING_DEFAULT_PT'],
+    ];
+    for (const [field, constName] of defaults) {
+      expect(layoutDefault).toContain(`${field}: ${constName},`);
+      const m = new RegExp(`pub const ${constName}: f64 = ([0-9.]+);`).exec(boundsRust);
+      expect(m, `bounds.rs missing ${constName}`).not.toBeNull();
+      expect(fallback[field], field).toBe(Number(m![1]));
+    }
   });
 });

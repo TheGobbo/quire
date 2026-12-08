@@ -7,11 +7,10 @@ use quick_xml::events::{BytesStart, Event};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::model::{NodeKind, TextAlign};
+use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::numbering::MAX_NUM_ID_BYTES;
-use crate::opc::{
-    MAX_XML_DEPTH, attr_value_capped, attr_value_trimmed_capped, local_name, skip_subtree,
-};
+use crate::opc::{attr_value_capped, attr_value_trimmed_capped, local_name, skip_subtree};
 
 /// Maximum `w:basedOn` style inheritance hops followed before breaking cleanly (`L5`).
 const MAX_BASED_ON_DEPTH: usize = 16;
@@ -659,9 +658,9 @@ pub(crate) fn parse_styles_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -719,9 +718,9 @@ pub(crate) fn parse_styles_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;

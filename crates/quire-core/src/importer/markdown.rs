@@ -19,13 +19,11 @@ use crate::model::{
     SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
 use crate::pdf::is_pdf_bytes;
+use crate::policy::{MAX_FOOTNOTE_DEFS, MAX_TABLE_COLUMNS, MAX_TITLE_CHARS, truncate_title};
 use crate::warning_classify::{ImportSplitRule, StructuredWarning, WarningCode};
 
 const MAX_QUOTE_DEPTH: usize = 8;
 const MAX_INLINE_DEPTH: usize = 16;
-const MAX_FOOTNOTE_DEFS: usize = 10_000;
-const MAX_TITLE_CHARS: usize = 500;
-const MAX_TABLE_COLUMNS: usize = 64;
 const MAX_HTML_TAG_NAME_BYTES: usize = 16;
 
 /// Deterministic CommonMark book-subset importer (`.md`, `.markdown`).
@@ -188,10 +186,7 @@ fn import_markdown_bytes(
     )?;
 
     // Truncate overly long titles safely (matching EpubImporter).
-    if work_title.chars().count() > MAX_TITLE_CHARS {
-        let orig_len = work_title.chars().count();
-        let mut truncated: String = work_title.chars().take(MAX_TITLE_CHARS - 1).collect();
-        truncated.push('…');
+    if let Some((truncated, orig_len)) = truncate_title(&work_title) {
         work_title = truncated;
         ctx.warnings
             .push_structured_summary(StructuredWarning::import_title_truncated(

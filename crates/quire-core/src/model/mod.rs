@@ -490,10 +490,15 @@ impl Project {
         if !seen_vol_ids.insert(vol.id) {
             return Err(format!("duplicate physical volume id {}", vol.id));
         }
-        if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+        if !vol.paper_caliper_mm.is_finite()
+            || !(bounds::PAPER_CALIPER_MIN_MM..=bounds::PAPER_CALIPER_MAX_MM)
+                .contains(&vol.paper_caliper_mm)
+        {
             return Err(format!(
-                "volume {} paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                "volume {} paper_caliper_mm must be between {} and {} mm (got {})",
                 vol.id,
+                bounds::PAPER_CALIPER_MIN_MM,
+                bounds::PAPER_CALIPER_MAX_MM,
                 format_f64_compact(vol.paper_caliper_mm)
             ));
         }

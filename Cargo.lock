@@ -1924,6 +1924,7 @@ dependencies = [
  "comemo",
  "image",
  "lopdf",
+ "quire-core",
  "schemars",
  "serde",
  "serde_json",

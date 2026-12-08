@@ -320,7 +320,7 @@ fn every_tool_error_carries_meta_quire_error() {
         ("redo", json!({}), None, "no_project"),
         (
             "project_archive",
-            json!({ "action": "save", "path": missing_path }),
+            json!({ "action": "save", "output_path": missing_path }),
             None,
             "no_project",
         ),
@@ -396,10 +396,10 @@ fn compile_book_download_is_named_after_the_volume_trim_size() {
         let out = srv
             .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http))
             .expect("compile_book over HTTP");
-        let token = out["reading_pdf_download_url"]
+        let token = out["download_url"]
             .as_str()
             .and_then(|url| url.rsplit('/').next())
-            .expect("reading_pdf_download_url")
+            .expect("download_url")
             .to_string();
         files
             .get_for_session(&token, &http.session_id)
@@ -582,7 +582,7 @@ fn host_io_failures_map_to_io_error_code() {
     let archive_err = call(
         &mut srv,
         "project_archive",
-        json!({ "action": "save", "path": dir_target.to_str().unwrap() }),
+        json!({ "action": "save", "output_path": dir_target.to_str().unwrap() }),
         None,
     );
     let archive_structured = assert_structured_error(&archive_err, "project_archive write I/O");

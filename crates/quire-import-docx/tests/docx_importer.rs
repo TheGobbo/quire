@@ -3195,3 +3195,34 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         }
     ));
 }
+
+#[test]
+fn seeded_docx_paragraph_and_run_sequences_import_without_panic() {
+    use quire_core::testkit::run_seeded;
+
+    const BLOCKS: &[&str] = &[
+        "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr><w:r><w:t>Chapter Heading</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Plain prose paragraph.</w:t></w:r></w:p>",
+        "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r><w:r><w:t xml:space=\"preserve\"> and </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>italic</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>Note</w:t></w:r><w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>1</w:t></w:r></w:p>",
+        "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>* * *</w:t></w:r></w:p>",
+        "<w:p/>",
+    ];
+
+    run_seeded("docx_paragraph_sequences", 16, |_seed, rng| {
+        let mut body = String::from(BLOCKS[0]);
+        let count = 4 + rng.range(12);
+        for _ in 0..count {
+            body.push_str(rng.choose(BLOCKS));
+        }
+        body.push_str("<w:p><w:r><w:t>Closing line.</w:t></w:r></w:p>");
+        let docx = DocxBuilder::new().build_with_body(&body);
+        let work = DocxImporter
+            .import(&docx)
+            .expect("randomized well-formed DOCX must import cleanly");
+        assert!(
+            !work.reading_order_nodes().is_empty(),
+            "imported DOCX must produce at least one reading-order node"
+        );
+    });
+}

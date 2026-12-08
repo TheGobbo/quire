@@ -1,0 +1,86 @@
+//! Hard safety limits shared by the core, the importers, and the adapters.
+//!
+//! Each limit is declared once here. Every limit is a resource bound against hostile or broken
+//! input, not a style rule. Calibration notes give conservative engineering headroom estimates
+//! above typical books; tighten or widen only with measured corpus evidence.
+
+/// Maximum characters allowed in a work or volume title.
+///
+/// Importers truncate longer source titles with `…` via [`truncate_title`]; explicit structure
+/// edits (`structure.rs`) reject titles above this length.
+///
+/// Calibration: estimated long real titles with subtitles stay under ~250 characters; 500 keeps
+/// ~2x headroom while bounding title-page and running-header layout cost.
+pub const MAX_TITLE_CHARS: usize = 500;
+
+/// Maximum table columns kept per imported table; wider rows are truncated with a warning.
+///
+/// Calibration: book tables rarely pass 12 columns and wide reference tables reach about 30.
+/// 64 keeps twice that while bounding per-row cell allocation.
+pub const MAX_TABLE_COLUMNS: usize = 64;
+
+/// Maximum footnote or endnote definitions kept from one source part.
+///
+/// Calibration: heavily annotated scholarly editions carry about 3,000 notes. 10,000 keeps
+/// three times that while bounding note-map memory.
+pub const MAX_FOOTNOTE_DEFS: usize = 10_000;
+
+/// Maximum element nesting depth tracked in XML, XHTML, and HTML sources.
+///
+/// Depending on the format, deeper nesting is either rejected (DOCX / standalone HTML validation)
+/// or degraded through overflow depth counters without growing ancestor stacks (EPUB XHTML).
+///
+/// Calibration: estimated real EPUB, HTML, and OOXML parts nest well below 40 levels; 256 keeps
+/// >6x headroom while bounding stack and ancestor-tracking memory.
+pub const MAX_NESTING_DEPTH: usize = 256;
+
+/// Maximum length of a sanitized file name or stem written to disk or into an archive.
+///
+/// Calibration: real book and font file names stay under 60 characters. 80 leaves room for a
+/// suffix and stays far below the 255-byte file name limit on every supported OS.
+pub const MAX_SAFE_FILENAME_LEN: usize = 80;
+
+/// Per-entry decompressed byte limit for archive entries (`.quire`, EPUB, DOCX, ZIP imports).
+///
+/// Calibration: the largest single image or font in real books is about 20 MiB. 64 MiB keeps
+/// three times that while bounding one decompression allocation.
+pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
+/// Total decompressed byte budget across one archive.
+///
+/// Calibration: heavily illustrated EPUBs reach about 100 MiB decompressed. 256 MiB keeps over
+/// twice that and stays within browser WASM memory.
+pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+/// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
+///
+/// Returns the truncated title and the original character count, or `None` when the title
+/// already fits.
+pub fn truncate_title(title: &str) -> Option<(String, usize)> {
+    let orig_chars = title.chars().count();
+    if orig_chars <= MAX_TITLE_CHARS {
+        return None;
+    }
+    let mut truncated: String = title.chars().take(MAX_TITLE_CHARS - 1).collect();
+    truncated.push('…');
+    Some((truncated, orig_chars))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_title_keeps_fitting_titles_and_caps_longer_ones_at_the_limit() {
+        assert_eq!(truncate_title(""), None);
+        assert_eq!(truncate_title(&"é".repeat(MAX_TITLE_CHARS)), None);
+        for extra in [1, 2, 500] {
+            let long = "é".repeat(MAX_TITLE_CHARS + extra);
+            let (truncated, orig) = truncate_title(&long).expect("over the limit");
+            assert_eq!(orig, MAX_TITLE_CHARS + extra);
+            assert_eq!(truncated.chars().count(), MAX_TITLE_CHARS);
+            assert!(truncated.ends_with('…'));
+            assert!(long.starts_with(truncated.trim_end_matches('…')));
+        }
+    }
+}

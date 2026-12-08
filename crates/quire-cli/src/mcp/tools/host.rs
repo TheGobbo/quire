@@ -5,7 +5,6 @@ use quire_core::command::{
 };
 
 use crate::mcp::args::{LocalAssetsAction, LocalAssetsCategory, LocalAssetsMcpArgs};
-use crate::mcp::io::resolve_input_bytes;
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -44,12 +43,9 @@ impl McpServer {
                         ("category", parsed.category.is_some()),
                         ("asset_id", parsed.asset_id.is_some()),
                         ("overwrite", parsed.overwrite.is_some()),
-                        ("path", parsed.path.is_some()),
-                        ("upload_id", parsed.upload_id.is_some()),
-                        ("base64_data", parsed.base64_data.is_some()),
-                        ("filename", parsed.filename.is_some()),
                     ],
                 )?;
+                parsed.input.reject_unexpected("action 'list'")?;
                 let listing = assets.list();
                 let library = if http_ctx.is_some() {
                     json!({
@@ -80,14 +76,7 @@ impl McpServer {
                     ));
                 }
                 let overwrite = parsed.overwrite.unwrap_or(false);
-                let (filename, bytes) = resolve_input_bytes(
-                    parsed.path.as_deref(),
-                    parsed.upload_id.as_deref(),
-                    parsed.base64_data.as_deref(),
-                    parsed.filename.as_deref(),
-                    http_ctx,
-                    "font.ttf",
-                )?;
+                let (filename, bytes) = parsed.input.resolve_bytes(http_ctx, "font.ttf")?;
                 let report =
                     assets.install_font_upload(&mut self.session, &filename, bytes, overwrite)?;
                 // Host filesystem locations are reported to the local stdio client only.
@@ -122,14 +111,7 @@ impl McpServer {
                     McpToolError::invalid_input("missing required string field 'asset_id'")
                 })?;
                 let overwrite = parsed.overwrite.unwrap_or(false);
-                let (filename, bytes) = resolve_input_bytes(
-                    parsed.path.as_deref(),
-                    parsed.upload_id.as_deref(),
-                    parsed.base64_data.as_deref(),
-                    parsed.filename.as_deref(),
-                    http_ctx,
-                    "asset.png",
-                )?;
+                let (filename, bytes) = parsed.input.resolve_bytes(http_ctx, "asset.png")?;
                 let (saved_path, new_rev) = assets.install_craft_asset_bytes(
                     &mut self.session,
                     &mut self.library_craft_ids,
@@ -151,14 +133,9 @@ impl McpServer {
             LocalAssetsAction::Remove => {
                 reject_some(
                     "action 'remove'",
-                    &[
-                        ("overwrite", parsed.overwrite.is_some()),
-                        ("path", parsed.path.is_some()),
-                        ("upload_id", parsed.upload_id.is_some()),
-                        ("base64_data", parsed.base64_data.is_some()),
-                        ("filename", parsed.filename.is_some()),
-                    ],
+                    &[("overwrite", parsed.overwrite.is_some())],
                 )?;
+                parsed.input.reject_unexpected("action 'remove'")?;
                 let category = parsed
                     .category
                     .ok_or_else(|| {

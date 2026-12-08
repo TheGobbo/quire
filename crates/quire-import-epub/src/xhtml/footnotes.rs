@@ -11,10 +11,10 @@ use quire_core::importer::budget::{
 use quire_core::importer::postprocess::{collapse_ws, normalize_inlines};
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::Inline;
+use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::opf::{attr_value, local_name};
 
-use super::align::MAX_ANCESTOR_DEPTH;
 use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
 use super::tags::{
     has_class_token, is_body_content_tag, is_hidden_element, is_html_void_tag, is_skipped_tag,
@@ -386,7 +386,7 @@ pub(super) fn prescan_xhtml(
                     } else {
                         if !is_void {
                             if !html_footnotes_tags.is_empty() {
-                                if html_footnotes_tags.len() >= MAX_ANCESTOR_DEPTH {
+                                if html_footnotes_tags.len() >= MAX_NESTING_DEPTH {
                                     html_footnotes_overflow += 1;
                                 } else {
                                     html_footnotes_tags.push(tag.clone());

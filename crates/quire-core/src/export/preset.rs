@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
-use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
+use crate::model::bounds::{
+    DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT, PAPER_CALIPER_MAX_MM, PAPER_CALIPER_MIN_MM,
+};
 use crate::model::{
     AssetId, AssetStore, BlankPlacement, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
     ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM, DropCapStyle, DuplexMode, FlipEdge,
@@ -1150,9 +1152,11 @@ pub(crate) fn prepare_preset_application(
 
     // Validate every updated volume's LayoutSpec, TocConfig, ImpositionSpec, and caliper before commit.
     for vol in &next_volumes {
-        if !vol.paper_caliper_mm.is_finite() || !(0.04..=0.4).contains(&vol.paper_caliper_mm) {
+        if !vol.paper_caliper_mm.is_finite()
+            || !(PAPER_CALIPER_MIN_MM..=PAPER_CALIPER_MAX_MM).contains(&vol.paper_caliper_mm)
+        {
             return Err(SessionError::InvalidInput(format!(
-                "paper_caliper_mm must be between 0.04 and 0.4 mm (got {})",
+                "paper_caliper_mm must be between {PAPER_CALIPER_MIN_MM} and {PAPER_CALIPER_MAX_MM} mm (got {})",
                 crate::model::format_f64_compact(vol.paper_caliper_mm)
             )));
         }

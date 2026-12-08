@@ -5,8 +5,9 @@ use quick_xml::events::{BytesStart, Event};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
+use quire_core::policy::MAX_NESTING_DEPTH;
 
-use crate::opc::{MAX_XML_DEPTH, attr_value_capped, attr_value_trimmed_capped, local_name};
+use crate::opc::{attr_value_capped, attr_value_trimmed_capped, local_name};
 
 /// Maximum OOXML outline/list level index (`0..=8`, 9 levels total).
 pub(crate) const MAX_ILVL: u8 = 8;
@@ -283,9 +284,9 @@ pub(crate) fn parse_numbering_xml(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -325,9 +326,9 @@ pub(crate) fn parse_numbering_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;

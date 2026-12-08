@@ -15,7 +15,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::postprocess::normalize_heading_compare;
-use crate::importer::zip_io::{MAX_IMPORT_TOTAL_BYTES, ZipBudget};
+use crate::importer::zip_io::ZipBudget;
 use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, Block, DropCapStyle, ImageSpec, LiteraryNode, NodeId,
@@ -30,10 +30,10 @@ use super::{AssetDeltaSnapshot, ProjectSnapshot, QuireSession, StructureReport, 
 const MAX_DISPLAY_ITEMS: usize = 50;
 
 /// How staged Replace Manuscript Source resolves illustrations that were previously replaced in
-/// Quire (`replace_book_asset` / Replace All) when the incoming manuscript carries different bytes
-/// (`OD-11`).
+/// Quire when the incoming manuscript carries different bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReplaceImageConflictPolicy {
@@ -44,12 +44,11 @@ pub enum ReplaceImageConflictPolicy {
     OverwriteWithIncoming,
 }
 
-/// How staged Replace Manuscript Source handles layout chrome slots (`title_page_asset`,
-/// `end_page_asset`, `divider_page_assets`, `added_pages`, `scene_break_asset`,
-/// `chapter_heading_ornament_asset`, woodcut `drop_cap`, `chapter_overrides[].drop_cap_asset`)
-/// that referenced an old book asset absent from the incoming manuscript.
+/// How staged Replace Manuscript Source handles layout chrome slots referencing an old book asset
+/// absent from the incoming manuscript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ChromeAssetPolicy {
@@ -72,7 +71,7 @@ pub struct ReplaceManuscriptStageOptions {
     /// (default `false`: reset nudges because edited prose changes line wraps).
     #[serde(default)]
     pub preserve_nudges: bool,
-    /// Conflict policy for book illustrations previously replaced in Quire (`OD-11`).
+    /// Conflict policy for book illustrations previously replaced in Quire.
     #[serde(default)]
     pub image_conflict_policy: ReplaceImageConflictPolicy,
     /// Handling for layout chrome slots referencing unmatched old book assets.
@@ -753,10 +752,10 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             self.require_editable_work("replace_manuscript_source")?;
-            if bytes.len() > MAX_IMPORT_TOTAL_BYTES {
+            if bytes.len() > MAX_ARCHIVE_TOTAL_BYTES {
                 return Err(SessionError::InvalidInput(format!(
                     "replacement manuscript exceeds maximum {} MiB limit",
-                    MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)
+                    MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
                 )));
             }
             let importer = match registry.sniff(filename, &bytes) {
@@ -1988,10 +1987,10 @@ impl QuireSession {
                     }
                 }
             }
-            if staged_bytes > MAX_IMPORT_TOTAL_BYTES {
+            if staged_bytes > MAX_ARCHIVE_TOTAL_BYTES {
                 return Err(SessionError::InvalidInput(format!(
                     "staged replacement image payload exceeds maximum {} MiB limit",
-                    MAX_IMPORT_TOTAL_BYTES / (1024 * 1024)
+                    MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
                 )));
             }
 

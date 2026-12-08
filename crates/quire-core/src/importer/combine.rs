@@ -18,9 +18,9 @@ use crate::model::{
     PhysicalBook, Project, SourceFormat, SourceWritingMode, Work, WorkMetadata,
     is_auto_excluded_boilerplate, is_rtl_language, primary_lang_subtag, validate_text_field,
 };
+use crate::policy::{MAX_TITLE_CHARS, truncate_title};
 use crate::warning_classify::StructuredWarning;
 
-const MAX_TITLE_CHARS: usize = 500;
 const MAX_BUNDLE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// Maximum byte length of a manifest `filename` inside a combine batch `.zip` (`W4D-22`).
 const MAX_BUNDLE_FILENAME_BYTES: usize = 256;
@@ -31,6 +31,7 @@ const MAX_BUNDLE_ZIP_OVERHEAD_BYTES: usize = 4 * 1024 * 1024;
 /// Controls how multiple literary source files are arranged in the merged or appended literary tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CombineMode {
@@ -575,10 +576,7 @@ pub fn merge_works_fallible(
         .map(ToString::to_string)
         .or(first_title)
         .unwrap_or_else(|| "Combined Series".to_string());
-    if title.chars().count() > MAX_TITLE_CHARS {
-        let orig_len = title.chars().count();
-        let mut truncated: String = title.chars().take(MAX_TITLE_CHARS - 1).collect();
-        truncated.push('…');
+    if let Some((truncated, orig_len)) = truncate_title(&title) {
         title = truncated;
         combined_warnings.push_structured_summary(StructuredWarning::import_title_truncated(
             orig_len,

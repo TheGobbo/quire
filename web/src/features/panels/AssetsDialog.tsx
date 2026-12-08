@@ -343,6 +343,7 @@ export function AssetsDialog() {
   const canTypeset = Boolean(structure?.capabilities.can_typeset);
   const woodcutActive = volumeSettings?.layout.drop_cap.mode === 'woodcut_images';
   const artworkDiagnostics = volumeSettings?.artwork_diagnostics;
+  const sceneBreakBounds = volumeSettings?.bounds.layout.scene_break_height_mm;
 
   const fonts = localAssets?.fonts ?? [];
   const initials = localAssets?.initials ?? [];
@@ -1001,13 +1002,13 @@ export function AssetsDialog() {
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
                       <div className={styles.ribbonRow}>
-                        {canTypeset && isUsed && (
+                        {canTypeset && isUsed && sceneBreakBounds && (
                           <QNumberInput
                             ariaLabel={t('assets.ornamentHeightAria')}
                             title={t('assets.ornamentHeightTip')}
-                            value={volumeSettings?.layout.scene_break_height_mm ?? 10}
-                            min={4}
-                            max={35}
+                            value={volumeSettings?.layout.scene_break_height_mm ?? sceneBreakBounds.default}
+                            min={sceneBreakBounds.min}
+                            max={sceneBreakBounds.max}
                             step={1}
                             unit={t('unit.mm')}
                             width={46}

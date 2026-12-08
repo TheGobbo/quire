@@ -7,7 +7,7 @@
 //!   `CssAlignRules::complex_revision` increments so `SectionParser` clears `AncestorStack`'s
 //!   document-local cache and refreshes the root `<html>` frame before evaluating body elements.
 //! - **Depth & scan bounds:** `AncestorStack`, `AlignStack`, and `DirStack` all cap live frames at
-//!   `MAX_ANCESTOR_DEPTH` (256), track deeper nesting via `overflow_depth`, and maintain per-tag
+//!   `MAX_NESTING_DEPTH` (256), track deeper nesting via `overflow_depth`, and maintain per-tag
 //!   position indices so mismatched closing tags reject without linear 256-frame scans.
 //! - **Metering:** Every ancestor push, hash rebuild, bucket scan, and selector probe charges the
 //!   shared `ImportContentBudget` complex-CSS budget; once exhausted, `AncestorStack` clears its
@@ -19,6 +19,7 @@ use quick_xml::events::BytesStart;
 
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::model::{Block, TextAlign, TextDirection};
+use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::css::{
     CssAlignRules, CssAlignValue, CssComplexRule, InternedSimpleSelector, MAX_CSS_TAG_BYTES,
@@ -28,8 +29,6 @@ use crate::opf::attr_value;
 
 use super::BlockAlignOrigin;
 
-/// Maximum open element nesting depth tracked for CSS alignment inheritance and selector matching.
-pub(super) const MAX_ANCESTOR_DEPTH: usize = 256;
 /// Maximum number of stylesheet-referenced distinct classes tracked on a single element.
 const MAX_ELEMENT_CLASSES: usize = 64;
 /// Maximum cached entries per rule cache before evicting the cache.
@@ -276,7 +275,7 @@ impl AncestorStack {
     }
 
     fn push_ctx(&mut self, ctx: ElementContext) {
-        if self.stack.len() >= MAX_ANCESTOR_DEPTH {
+        if self.stack.len() >= MAX_NESTING_DEPTH {
             self.overflow_depth += 1;
             return;
         }
@@ -418,7 +417,7 @@ impl AncestorStack {
             }
         }
         let (anchor_offset, slice) = best_anchor?;
-        let mut pos_buf = [0usize; MAX_ANCESTOR_DEPTH];
+        let mut pos_buf = [0usize; MAX_NESTING_DEPTH];
         let pos_len = slice.len();
         pos_buf[..pos_len].copy_from_slice(slice);
         let positions = &pos_buf[..pos_len];
@@ -735,7 +734,7 @@ impl AlignStack {
         let Some(align_tag) = AlignTag::from_tag(tag) else {
             return eff;
         };
-        if self.frames.len() >= MAX_ANCESTOR_DEPTH {
+        if self.frames.len() >= MAX_NESTING_DEPTH {
             self.overflow_depth += 1;
             return eff;
         }
@@ -776,7 +775,7 @@ impl AlignStack {
 }
 
 /// Depth-bounded `dir="rtl"|"ltr"` (and inline `direction`) stack with the same
-/// `MAX_ANCESTOR_DEPTH` overflow contract as `AncestorStack` and `AlignStack`, indexed by tag name
+/// `MAX_NESTING_DEPTH` overflow contract as `AncestorStack` and `AlignStack`, indexed by tag name
 /// so mismatched closing tags reject in O(log D) without scanning 256 frames. Stays empty (zero
 /// work per tag) until a `dir` or `direction` override is active in scope.
 #[derive(Debug, Default)]
@@ -791,7 +790,7 @@ impl DirStack {
         if self.frames.is_empty() && dir.is_none() {
             return;
         }
-        if self.frames.len() >= MAX_ANCESTOR_DEPTH {
+        if self.frames.len() >= MAX_NESTING_DEPTH {
             self.overflow_depth += 1;
             return;
         }
@@ -1047,11 +1046,11 @@ mod tests {
 
     /// Start tags that are never closed, and end tags that name no open element, are both
     /// free for an EPUB to send by the million. Each stack stops growing at
-    /// `MAX_ANCESTOR_DEPTH`, counts what it could not hold, and still unwinds to empty.
+    /// `MAX_NESTING_DEPTH`, counts what it could not hold, and still unwinds to empty.
     #[test]
     fn stacks_stay_bounded_under_unclosed_and_mismatched_tags() {
         const FLOOD: usize = 10_000;
-        let overflow = FLOOD + 1 - MAX_ANCESTOR_DEPTH;
+        let overflow = FLOOD + 1 - MAX_NESTING_DEPTH;
 
         let mut dirs = DirStack::default();
         dirs.push("div", Some(TextDirection::Rtl));
@@ -1059,10 +1058,10 @@ mod tests {
             dirs.push("span", None);
             dirs.truncate_to_last_tag("section");
         }
-        assert_eq!(dirs.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(dirs.frames.len(), MAX_NESTING_DEPTH);
         assert_eq!(
             dirs.tag_positions.values().map(Vec::len).sum::<usize>(),
-            MAX_ANCESTOR_DEPTH
+            MAX_NESTING_DEPTH
         );
         // Each mismatched close released one overflow slot instead of a frame.
         assert_eq!(dirs.overflow_depth, 0);
@@ -1070,7 +1069,7 @@ mod tests {
         for _ in 0..FLOOD {
             dirs.push("span", None);
         }
-        assert_eq!(dirs.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(dirs.frames.len(), MAX_NESTING_DEPTH);
         assert_eq!(dirs.overflow_depth, FLOOD);
         dirs.truncate_to_last_tag("body");
         dirs.truncate_to_last_tag("div");
@@ -1081,15 +1080,15 @@ mod tests {
             aligns.push("div", AlignEntry::Inherit);
             aligns.truncate_to_last_tag("section");
         }
-        assert_eq!(aligns.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(aligns.frames.len(), MAX_NESTING_DEPTH);
         assert_eq!(aligns.overflow_depth, 0);
         for _ in 0..FLOOD {
             aligns.push("div", AlignEntry::Inherit);
         }
-        assert_eq!(aligns.frames.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(aligns.frames.len(), MAX_NESTING_DEPTH);
         assert_eq!(
             aligns.tag_positions.iter().map(Vec::len).sum::<usize>(),
-            MAX_ANCESTOR_DEPTH
+            MAX_NESTING_DEPTH
         );
         assert_eq!(aligns.overflow_depth, FLOOD);
 
@@ -1098,15 +1097,15 @@ mod tests {
         for _ in 0..=FLOOD {
             ancestors.push("span", Vec::new(), &mut budget);
         }
-        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH);
-        assert_eq!(ancestors.frame_hashes.len(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(ancestors.depth(), MAX_NESTING_DEPTH);
+        assert_eq!(ancestors.frame_hashes.len(), MAX_NESTING_DEPTH);
         assert_eq!(ancestors.overflow_depth, overflow);
         for _ in 0..overflow {
             ancestors.truncate_to_last_tag("section", &budget);
         }
-        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH);
+        assert_eq!(ancestors.depth(), MAX_NESTING_DEPTH);
         assert_eq!(ancestors.overflow_depth, 0);
         ancestors.truncate_to_last_tag("span", &budget);
-        assert_eq!(ancestors.depth(), MAX_ANCESTOR_DEPTH - 1);
+        assert_eq!(ancestors.depth(), MAX_NESTING_DEPTH - 1);
     }
 }

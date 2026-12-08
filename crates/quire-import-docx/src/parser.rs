@@ -20,20 +20,19 @@ use quire_core::importer::postprocess::{
 };
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, guess_mime, read_zip_into};
 use quire_core::model::{AssetId, AssetStore, Block, Inline, TextAlign};
+use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TABLE_COLUMNS};
 
 use crate::notes::NoteMap;
 use crate::numbering::{HeadingNumberingTracker, NumberingTable};
 use crate::opc::{
-    ContentTypes, MAX_XML_DEPTH, RelMap, RelTarget, attr_value, attr_value_capped,
-    attr_value_qualified, decode_xml_ref, local_name, skip_subtree,
+    ContentTypes, RelMap, RelTarget, attr_value, attr_value_capped, attr_value_qualified,
+    decode_xml_ref, local_name, skip_subtree,
 };
 use crate::styles::{
     MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, StyleSheet, VertAlign,
     apply_p_pr_tag, parse_ooxml_bool,
 };
 
-/// Maximum table columns preserved per table (matches `MarkdownImporter`, `L5`/`L8`).
-pub(crate) const MAX_TABLE_COLUMNS: usize = 64;
 const MAX_FIELD_INSTR_BYTES: usize = 256;
 /// Maximum distinct BCP-47 language tags tracked in `DocxStats::lang_counts` (`L8`).
 const MAX_DISTINCT_LANGS: usize = 128;
@@ -616,9 +615,9 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -689,9 +688,9 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if depth + 1 > MAX_XML_DEPTH {
+                if depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -824,9 +823,9 @@ fn parse_sect_pr(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -848,9 +847,9 @@ fn parse_sect_pr(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -1267,9 +1266,9 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -1437,9 +1436,9 @@ fn parse_raw_paragraph<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -1563,9 +1562,9 @@ fn parse_run<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -1675,9 +1674,9 @@ fn parse_run<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -1968,9 +1967,9 @@ fn parse_ruby(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -2039,9 +2038,9 @@ fn parse_drawing<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2061,9 +2060,9 @@ fn parse_drawing<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2227,9 +2226,9 @@ fn parse_pict<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2243,9 +2242,9 @@ fn parse_pict<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2321,9 +2320,9 @@ fn extract_omath_text(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;
@@ -2376,9 +2375,9 @@ fn parse_table<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2403,9 +2402,9 @@ fn parse_table<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(_)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2498,9 +2497,9 @@ fn parse_table_row<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2534,9 +2533,9 @@ fn parse_table_row<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2585,9 +2584,9 @@ fn parse_table_cell<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2626,9 +2625,9 @@ fn parse_table_cell<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(e)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2706,9 +2705,9 @@ fn extract_nested_table_content<R: Read + std::io::Seek>(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2736,9 +2735,9 @@ fn extract_nested_table_content<R: Read + std::io::Seek>(
                 }
             }
             Ok(Event::Empty(_)) => {
-                if *depth + 1 > MAX_XML_DEPTH {
+                if *depth + 1 > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}",
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
                         ctx.part_path
                     )));
                 }
@@ -2838,9 +2837,9 @@ pub(crate) fn parse_paragraph_inlines_in_note(
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 *depth += 1;
-                if *depth > MAX_XML_DEPTH {
+                if *depth > MAX_NESTING_DEPTH {
                     return Err(ImportError::InvalidStructure(format!(
-                        "{part_path}: XML nesting exceeds maximum depth of {MAX_XML_DEPTH}"
+                        "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
                     )));
                 }
                 content_budget.add_xml_element()?;

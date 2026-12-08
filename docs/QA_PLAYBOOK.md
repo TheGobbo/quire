@@ -415,7 +415,7 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
    must be refused, and the server must recover once they close.
 5. **Loopback bind & HTTP path guards.** Verify `quire serve --host 0.0.0.0`, `--host ::`, and a
    LAN IP exit immediately with an error before binding. Over HTTP, host file paths (`path`,
-   `write_raw_pdf_path`) must be refused, and requests with non-loopback `Host` or `Origin`
+   `output_path`) must be refused, and requests with non-loopback `Host` or `Origin`
    headers must return `403`.
 6. **Undo/redo walks.** From a fresh import, apply 20 to 50 random mutating calls, saving
    `inspect_structure` and `get_volume_settings` after each. Undo all of them and compare with

@@ -20,7 +20,7 @@ describe('fontSummary', () => {
       ),
       'utf8',
     );
-    const match = /font_family: "([^"]+)"\.to_string\(\),\n\s+font_size_pt: 10\.0,/.exec(rust);
+    const match = /font_family: "([^"]+)"\.to_string\(\),\n\s+font_size_pt: FONT_SIZE_DEFAULT_PT,/.exec(rust);
     expect(match).not.toBeNull();
     expect(match![1]).toBe(DEFAULT_FONT_FAMILY);
   });

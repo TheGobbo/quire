@@ -23,6 +23,7 @@ use crate::model::{
     TextDirection, Work, image_source_caption, is_cjk_traditionally_vertical_language,
     is_rtl_language, primary_lang_subtag,
 };
+use crate::policy::MAX_SAFE_FILENAME_LEN;
 use crate::sha256::sha256_bytes;
 
 use super::font_validate::{
@@ -2534,7 +2535,6 @@ const MAX_FONT_ZIP_ENTRIES: usize = 512;
 const MAX_FONT_ZIP_FILES: usize = 64;
 const MAX_FONT_FILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_ZIP_TOTAL_BYTES: usize = 96 * 1024 * 1024;
-const MAX_FONT_BASENAME_LEN: usize = 80;
 
 #[derive(Debug, Clone)]
 pub struct ExtractedFontFile {
@@ -2686,7 +2686,7 @@ fn sanitize_zip_font_basename(raw_base: &str) -> Option<String> {
     if trimmed_stem.is_empty() {
         return None;
     }
-    let max_stem = MAX_FONT_BASENAME_LEN.saturating_sub(ext.len() + 1).max(1);
+    let max_stem = MAX_SAFE_FILENAME_LEN.saturating_sub(ext.len() + 1).max(1);
     let capped: String = trimmed_stem.chars().take(max_stem).collect();
     let final_stem = capped.trim_end_matches(['.', '-']);
     if final_stem.is_empty() {
@@ -2700,7 +2700,7 @@ fn disambiguate_font_filename(basename: &str, used_lower: &mut HashSet<String>) 
     let mut n = 2usize;
     loop {
         let suffix = format!("-{n}");
-        let max_stem = MAX_FONT_BASENAME_LEN
+        let max_stem = MAX_SAFE_FILENAME_LEN
             .saturating_sub(ext.len() + 1 + suffix.len())
             .max(1);
         let prefix: String = stem.chars().take(max_stem).collect();

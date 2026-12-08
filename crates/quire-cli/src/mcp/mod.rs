@@ -27,22 +27,46 @@ use self::schema::tool_definitions;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
-const MCP_INSTRUCTIONS: &str = "\
-Quire is a local-first craft bookbinding engine that turns manuscripts (EPUB, Word .docx, HTML, Markdown, plain text, or pre-typeset PDF) into \
-imposed, print-ready Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum McpTransport {
+    Stdio,
+    Http,
+}
 
-Recommended workflow:
-1. Import a book with `import_source` (.epub, .docx, .html/.xhtml, .md, or .txt for full typesetting, or .pdf for direct signature imposition; combine multiple literary files in order with `files` or a Stored batch `.zip` via `bundle_upload_id`; stdio: local `path` or `base64_data`; HTTP: `upload_id` from `POST /api/upload` or `base64_data` + `filename`), append a manuscript to an open literary book without renumbering existing nodes via `append_manuscript`, or resume a saved book from the local `bookshelf` (`list`/`open`).
-2. Inspect structure & boilerplate with `inspect_structure` and `get_volume_settings`. Note: for imported PDFs (`source_kind: 'pdf'`), skip steps 3-6 and configure imposition directly with `set_imposition`, `compile_book`, and `impose_pdf`.
-3. Optionally group/ungroup chapters into literary containers (`organize_literary`: `group`, `ungroup`, `update`), exclude/restore individual leaf nodes (`toggle_node_excluded`), and split into bindable physical books (`set_physical_splits`: `explicit` expands container IDs and enforces reading order; `auto` uses layout-aware page estimates and supports `respect_containers: true`).
-4. Clean text (`edit_text`: `edit_block`, `delete_block`, `delete_blocks`, `replace` with `dry_run`/`include_titles`/`whole_word`, or `smart_typography` with `dry_run: true` and optional `rules`; page samples per chapter with `samples`) and inspect, configure, export, or replace book illustrations (`inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`). Revert or reapply edits anytime with `undo` / `redo`.
-5. Customize craft typography (`set_typography`: `text_direction` = ltr|rtl, `page_direction` = ltr|rtl for left/right-bound books, `chapter_start` = recto|next_page|same_page, `toc`, `chapter_heading_style`, `page_number_position`, margins, fonts, `drop_cap`, `clear_chapter_overrides`) and imposition (`set_imposition`: `page_direction`, `creep_mm` or `creep_mode` = auto to derive creep from `paper_caliper_mm`, flip_edge, marks, calibration offsets).
-6. For instant before/after typography checks, use `preview_chapter` (compiles only 1 chapter, 1..=20 pages as vector SVG or compact PDF) or `export_test_print` (1-page trim-size reading PDF or 1-sheet physical sample) before compiling the full volume.
-7. Compile & diagnose (`compile_book`) for exact pages, spine thickness, blank versos, short 1-4 line trailing pages, layout/glyph/gutter warnings, and signature fit. Tune memory/cache behavior with `set_memory_profile` (and `set_compile_limit` if needed). Use `nudge_trailing_pages` (supports `dry_run: true`) to pull back short trailing pages cleanly.
-8. Export imposed sheets with `impose_pdf` (returns `scale_factor` & `warnings`) and a 1-sheet registration test with `generate_calibration_sheet`. Over HTTP (`quire serve`), host filesystem paths are disabled and outputs include direct `download_url` links.
-9. Persist work across restarts on the local `bookshelf` (`save`/`open`/`list`/`delete` with rolling checkpoints), export a portable `.quire` archive via `project_archive`, and inspect privacy-safe execution traces via `get_traces`.
+impl McpTransport {
+    pub(super) fn from_http_ctx(http_ctx: Option<&HttpContext>) -> Self {
+        if http_ctx.is_some() {
+            Self::Http
+        } else {
+            Self::Stdio
+        }
+    }
+}
 
-All tool arguments and patch/config objects reject unknown keys and wrong types strictly; check `tools/list` schemas or `get_volume_settings` for exact field names.";
+const MCP_WORKFLOW_CORE: &str = "\
+Quire is a local-first craft bookbinding engine turning manuscripts (EPUB, DOCX, HTML, Markdown, plain text, or pre-typeset PDF) into imposed Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
+
+Workflow:
+1. Open a project with `import_source` (single file, multi-file `files`, or Stored batch `.zip`), append via `append_manuscript`, stage/apply a source refresh via `replace_manuscript_source`, or resume from `bookshelf` (`list`/`open`) or `project_archive` (`load`).
+2. Inspect tree, capabilities, and settings with `inspect_structure` and `get_volume_settings`. For PDF projects (`source_kind: 'pdf'`), skip steps 3-5 and go straight to `set_imposition`, `compile_book`, and `impose_pdf`.
+3. Organize and partition: `organize_literary`, `toggle_node_excluded`, and `set_physical_splits` (`explicit` or `auto`, with `dry_run` + `expected_state_version`).
+4. Proof text and art: `read_chapter`, `edit_text` (`edit_block`, `delete_block`, `delete_blocks`, `replace`, `smart_typography`), `inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`, and `undo`/`redo`.
+5. Style and preview: `set_typography`, `set_imposition`, `craft_preset` (`export`/`apply` reusable `.quire-preset.json` recipes), `local_assets`, `preview_chapter`, and `export_test_print`.
+6. Compile, refine, and export: `compile_book`, `nudge_trailing_pages`, `impose_pdf`, `generate_calibration_sheet`, `export_manuscript` (`epub`, `docx`, `markdown`, `typst_bundle`), `set_memory_profile`, `set_compile_limit`, `project_archive` (`save`), `bookshelf` (`save`), and `get_traces`.
+
+All tool inputs strictly reject unknown fields and wrong types.";
+
+const MCP_IO_STDIO: &str = "\n\nTransport (stdio): pass file inputs via local `path` or `base64_data` (+ optional `filename`); write file outputs to local `output_path` (required on export-only tools).";
+
+const MCP_IO_HTTP: &str = "\n\nTransport (HTTP): host filesystem paths are disabled. Pass file inputs via `upload_id` (from `POST /api/upload`) or `base64_data` (+ optional `filename`); exported and compiled files return `download_url` (or `page_download_urls`).";
+
+pub(super) fn mcp_instructions(transport: McpTransport) -> String {
+    let suffix = match transport {
+        McpTransport::Stdio => MCP_IO_STDIO,
+        McpTransport::Http => MCP_IO_HTTP,
+    };
+    format!("{MCP_WORKFLOW_CORE}{suffix}")
+}
 
 pub fn env_verbose_enabled() -> bool {
     env::var("QUIRE_LOG")
@@ -313,6 +337,7 @@ impl McpServer {
 
         let id = id?;
 
+        let transport = McpTransport::from_http_ctx(http_ctx);
         match method {
             "initialize" => Some(json_rpc_ok(
                 id,
@@ -325,11 +350,14 @@ impl McpServer {
                         "name": "quire",
                         "version": QUIRE_VERSION
                     },
-                    "instructions": MCP_INSTRUCTIONS
+                    "instructions": mcp_instructions(transport)
                 }),
             )),
             "ping" => Some(json_rpc_ok(id, json!({}))),
-            "tools/list" => Some(json_rpc_ok(id, json!({ "tools": tool_definitions() }))),
+            "tools/list" => Some(json_rpc_ok(
+                id,
+                json!({ "tools": tool_definitions(transport) }),
+            )),
             "tools/call" => {
                 if !params.is_object() {
                     return Some(json_rpc_error(

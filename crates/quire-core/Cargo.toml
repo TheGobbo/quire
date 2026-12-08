@@ -24,9 +24,13 @@ schemars = { version = "1.2.3", optional = true }
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings", "serde-compat"], optional = true }
 ttf-parser = "0.25.1"
 
+[dev-dependencies]
+quire-core = { path = ".", features = ["testkit"] }
+
 [lints]
 workspace = true
 
 [features]
 schemars = ["dep:schemars"]
 ts-rs = ["dep:ts-rs"]
+testkit = []

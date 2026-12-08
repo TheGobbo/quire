@@ -105,29 +105,38 @@ export async function expectStill(locator: Locator) {
     .toBe(true);
 }
 
-/** The draft snapshot kept in IndexedDB (both runtimes keep it in the browser), or null. */
-async function readDraftMeta(page: Page): Promise<{ title: string; savedAtUnix: number } | null> {
+/** All draft metadata snapshots kept in IndexedDB (both runtimes keep them in the browser). */
+async function readDraftMetas(page: Page): Promise<Array<{ title: string; savedAtUnix: number }>> {
   return page.evaluate(async () => {
     const DB_NAME = 'quire-browser-drafts';
     // Opening a database that does not exist yet would create it at version 1 and block the
     // app's own upgrade, so look before opening.
     const known = await indexedDB.databases();
-    if (!known.some((db) => db.name === DB_NAME)) return null;
-    return new Promise<{ title: string; savedAtUnix: number } | null>((resolve) => {
+    if (!known.some((db) => db.name === DB_NAME)) return [];
+    return new Promise<Array<{ title: string; savedAtUnix: number }>>((resolve) => {
       const open = indexedDB.open(DB_NAME);
-      open.onerror = () => resolve(null);
+      open.onerror = () => resolve([]);
       open.onsuccess = () => {
         const db = open.result;
-        const done = (meta: { title: string; savedAtUnix: number } | null) => {
+        const done = (metas: Array<{ title: string; savedAtUnix: number }>) => {
           db.close();
-          resolve(meta);
+          resolve(metas);
         };
-        if (!db.objectStoreNames.contains('draft_meta')) return done(null);
-        const get = db.transaction('draft_meta', 'readonly').objectStore('draft_meta').get('active-project');
-        get.onerror = () => done(null);
-        get.onsuccess = () => {
-          const meta = get.result as { title: string; savedAtUnix: number } | undefined;
-          done(meta ? { title: meta.title, savedAtUnix: meta.savedAtUnix } : null);
+        if (!db.objectStoreNames.contains('draft_meta')) return done([]);
+        const getAll = db.transaction('draft_meta', 'readonly').objectStore('draft_meta').getAll();
+        getAll.onerror = () => done([]);
+        getAll.onsuccess = () => {
+          const rows = Array.isArray(getAll.result)
+            ? (getAll.result as Array<{ title?: unknown; savedAtUnix?: unknown }>)
+            : [];
+          done(
+            rows
+              .filter(
+                (r): r is { title: string; savedAtUnix: number } =>
+                  typeof r?.title === 'string' && typeof r?.savedAtUnix === 'number',
+              )
+              .map((r) => ({ title: r.title, savedAtUnix: r.savedAtUnix })),
+          );
         };
       };
     });
@@ -142,8 +151,8 @@ export async function waitForDraftSaved(page: Page, title: string, sinceUnix = 0
   await expect
     .poll(
       async () => {
-        const meta = await readDraftMeta(page);
-        return meta !== null && meta.title === title && meta.savedAtUnix >= sinceUnix;
+        const metas = await readDraftMetas(page);
+        return metas.some((meta) => meta.title === title && meta.savedAtUnix >= sinceUnix);
       },
       { timeout: 30_000 },
     )

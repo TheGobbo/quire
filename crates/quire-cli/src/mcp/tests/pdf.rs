@@ -217,7 +217,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         .dispatch_tool("compile_book", &json!({ "volume_id": 1 }), Some(&http_ctx))
         .expect("second http compile");
     assert_eq!(
-        c1["reading_pdf_download_url"], c2["reading_pdf_download_url"],
+        c1["download_url"], c2["download_url"],
         "PDF compile_book must reuse cached FileStore token"
     );
     store.cleanup();

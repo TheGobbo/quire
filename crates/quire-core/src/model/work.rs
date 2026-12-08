@@ -16,14 +16,14 @@ pub const MAX_TREE_DEPTH: usize = 16;
 /// Stable identifier for a node in the literary hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(transparent))]
+#[cfg_attr(feature = "schemars", schemars(transparent, description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct NodeId(pub u32);
 
 /// Stable identifier for a binary asset (image, woodcut initial, ornament).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(transparent))]
+#[cfg_attr(feature = "schemars", schemars(transparent, description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct AssetId(pub String);
 
