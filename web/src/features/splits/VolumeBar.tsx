@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SplitSuggestion, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
-import type { LeafNodeEntry } from '@/state/structureTree';
+import { type LeafNodeEntry, nodeDisplayTitle } from '@/state/structureTree';
 import {
   DRAG_HIT_TARGET_PX,
   QPendingSpinner,
@@ -122,7 +122,7 @@ function SplitHandle({
 
   const valueText = useMemo(() => {
     const beforePart = leaf
-      ? t('structure.splitBefore', { title: leaf.node.title })
+      ? t('structure.splitBefore', { title: nodeDisplayTitle(leaf.node) })
       : '';
     const withGroup = groupInfo?.groupTitle ? `${beforePart}, ${groupInfo.groupTitle}` : beforePart;
     const pA = volA
@@ -735,7 +735,7 @@ export function VolumeBar({
         {readout && readoutLeaf && (
           <>
             <span className={styles.readoutChapter}>
-              {t('structure.splitBefore', { title: readoutLeaf.node.title })}
+              {t('structure.splitBefore', { title: nodeDisplayTitle(readoutLeaf.node) })}
             </span>
             {readoutGroup && <span>· {readoutGroup}</span>}
             {readout.refusal ? (

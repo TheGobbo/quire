@@ -3775,3 +3775,756 @@ fn safety_policy_constants_single_source() {
         );
     }
 }
+
+#[test]
+fn merge_with_previous_and_split_at_heading_state_machine_invariants() {
+    use quire_core::command::{CoreCommand, CoreOutput, OrganizeLiteraryCommand};
+    use quire_core::error::ErrorCode;
+    use quire_core::impose::{ImpositionSpec, generate_calibration_sheet_pdf};
+    use quire_core::testkit::run_seeded;
+
+    let project_snapshot = |session: &QuireSession| -> serde_json::Value {
+        let proj = session.project().unwrap();
+        let work = proj.work().unwrap();
+        serde_json::json!({
+            "tree": work.tree,
+            "volumes": proj.volumes,
+            "image_overrides": proj.image_overrides,
+        })
+    };
+
+    // 1. Pre-Typeset PDF projects reject both MergeWithPrevious and SplitAtHeading cleanly
+    //    with `UnsupportedForPdf` and zero undo mutation.
+    let pdf_bytes = generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
+    let mut pdf_session = QuireSession::new();
+    pdf_session
+        .import_pdf(Some("sample.pdf"), pdf_bytes)
+        .expect("import pdf");
+    let pdf_merge_err = pdf_session
+        .merge_literary_with_previous(NodeId(1))
+        .expect_err("PDF merge must fail");
+    assert_eq!(pdf_merge_err.code(), ErrorCode::UnsupportedForPdf);
+    let pdf_split_err = pdf_session
+        .split_literary_at_heading(NodeId(1), 0)
+        .expect_err("PDF split must fail");
+    assert_eq!(pdf_split_err.code(), ErrorCode::UnsupportedForPdf);
+    assert_eq!(pdf_session.undo_depth(), 0);
+
+    // 2. Seeded state-machine invariants across multi-volume trees, containers, untitled chapters,
+    //    keep_with_next_blocks, and occurrence_caption_overrides.
+    run_seeded("merge_split_state_machine", 48, |seed, rng| {
+        let mut tree = Vec::new();
+        let mut next_id = 1u32;
+        let group_count = 1 + rng.range(3);
+        let with_parts = rng.bool_pct(40);
+        for g in 0..group_count {
+            let chap_count = 2 + rng.range(3);
+            let mut chaps = Vec::with_capacity(chap_count);
+            for c in 0..chap_count {
+                let id = NodeId(next_id);
+                next_id += 1;
+                let title = if rng.bool_pct(30) {
+                    String::new()
+                } else {
+                    format!("Ch {g}.{c}")
+                };
+                let mut blocks = vec![Block::paragraph(vec![Inline::Text(format!(
+                    "Lead {seed:x} {g} {c}."
+                ))])];
+                if rng.bool_pct(75) {
+                    blocks.push(Block::heading(
+                        2,
+                        vec![Inline::Text(format!("Sub {g}.{c}"))],
+                    ));
+                    blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                        "Tail {seed:x} {g} {c}."
+                    ))]));
+                }
+                chaps.push(LiteraryNode {
+                    id,
+                    kind: NodeKind::Chapter,
+                    title,
+                    blocks,
+                    children: Vec::new(),
+                });
+            }
+            if with_parts {
+                let pid = NodeId(next_id);
+                next_id += 1;
+                tree.push(LiteraryNode {
+                    id: pid,
+                    kind: NodeKind::Part,
+                    title: format!("Part {}", g + 1),
+                    blocks: Vec::new(),
+                    children: chaps,
+                });
+            } else {
+                tree.extend(chaps);
+            }
+        }
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Boundary Machine".into(),
+                ..Default::default()
+            },
+            tree,
+            assets: AssetStore::default(),
+            next_node_id: Some(next_id),
+            ..Default::default()
+        };
+        let mut session = common::make_session(work, false).unwrap();
+
+        // Partition leaves into 2 physical volumes when >= 3 leaves exist to test split safety.
+        let leaves: Vec<NodeId> = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        if leaves.len() >= 3 {
+            let cut = 1 + rng.range(leaves.len() - 1);
+            session
+                .set_physical_splits(vec![
+                    PhysicalSplitSpec {
+                        title: "Vol I".into(),
+                        subtitle: None,
+                        author_line: None,
+                        node_ids: leaves[..cut].to_vec(),
+                        include_toc: None,
+                        toc: None,
+                    },
+                    PhysicalSplitSpec {
+                        title: "Vol II".into(),
+                        subtitle: None,
+                        author_line: None,
+                        node_ids: leaves[cut..].to_vec(),
+                        include_toc: None,
+                        toc: None,
+                    },
+                ])
+                .expect("setup 2 volumes");
+        }
+
+        // Attach a keep_with_next_blocks entry on the first leaf with >= 3 blocks.
+        if let Some(target_leaf) = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .find(|n| n.blocks.len() >= 3)
+            .map(|n| n.id)
+        {
+            let vol_id = session
+                .project()
+                .unwrap()
+                .volumes
+                .iter()
+                .find(|v| v.node_ids.contains(&target_leaf))
+                .map_or(1, |v| v.id);
+            let mut kwn = std::collections::BTreeMap::new();
+            kwn.insert(target_leaf, Some(vec![2usize]));
+            session
+                .set_typography(
+                    vol_id,
+                    TypographyPatch {
+                        keep_with_next_blocks: kwn,
+                        ..Default::default()
+                    },
+                )
+                .expect("set keep_with_next");
+        }
+
+        // Error invariants: non-heading split and first-leaf merge fail without pushing undo.
+        let undo_before_errs = session.undo_depth();
+        let proj_before_errs = project_snapshot(&session);
+        let first_leaf = leaves[0];
+        let err_first = session
+            .merge_literary_with_previous(first_leaf)
+            .expect_err("first leaf cannot merge with previous");
+        assert_eq!(err_first.code(), ErrorCode::InvalidInput);
+        let err_para = session
+            .split_literary_at_heading(first_leaf, 0)
+            .expect_err("paragraph block 0 cannot split");
+        assert_eq!(err_para.code(), ErrorCode::InvalidInput);
+        assert_eq!(session.undo_depth(), undo_before_errs);
+        assert_eq!(project_snapshot(&session), proj_before_errs);
+
+        // Find a leaf with a heading block at index 1 and verify Split -> Undo == exact original,
+        // Redo == post-split, and MergeWithPrevious(SplitAtHeading) preserves all blocks & validates!
+        let splittable = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .find_map(|n| {
+                n.blocks
+                    .iter()
+                    .enumerate()
+                    .find(|(_, b)| matches!(b, Block::Heading { .. }))
+                    .map(|(idx, _)| (n.id, idx, n.blocks.clone()))
+            });
+        if let Some((nid, heading_idx, orig_blocks)) = splittable {
+            let before_split = project_snapshot(&session);
+            let CoreOutput::LiterarySplit(split_rep) = session
+                .execute(CoreCommand::OrganizeLiterary(
+                    OrganizeLiteraryCommand::SplitAtHeading {
+                        node_id: nid,
+                        block_index: heading_idx,
+                    },
+                ))
+                .expect("split at heading")
+            else {
+                panic!("expected LiterarySplit");
+            };
+            let created_node_id = split_rep.created_node_id;
+            session
+                .project()
+                .unwrap()
+                .validate()
+                .expect("post-split project must validate");
+            let after_split = project_snapshot(&session);
+
+            // Undo restores exact pre-split project; Redo restores exact post-split project.
+            session.undo().expect("undo split");
+            assert_eq!(project_snapshot(&session), before_split);
+            session.redo().expect("redo split");
+            assert_eq!(project_snapshot(&session), after_split);
+
+            // Merging the newly split chapter back into its predecessor preserves every block!
+            let CoreOutput::LiteraryMerged(merge_rep) = session
+                .execute(CoreCommand::OrganizeLiterary(
+                    OrganizeLiteraryCommand::MergeWithPrevious {
+                        node_id: created_node_id,
+                    },
+                ))
+                .expect("merge split chapter back into predecessor")
+            else {
+                panic!("expected LiteraryMerged");
+            };
+            assert_eq!(merge_rep.target_node_id, nid);
+            session
+                .project()
+                .unwrap()
+                .validate()
+                .expect("post-merge project must validate");
+            assert_eq!(
+                session
+                    .project()
+                    .unwrap()
+                    .work()
+                    .unwrap()
+                    .find_node(nid)
+                    .unwrap()
+                    .blocks,
+                orig_blocks,
+                "MergeWithPrevious(SplitAtHeading) must conserve blocks losslessly"
+            );
+
+            // Undo of merge restores exact post-split project.
+            session.undo().expect("undo merge");
+            assert_eq!(project_snapshot(&session), after_split);
+        }
+
+        // Also test merging a later leaf (including across volume boundary if sole node in Vol II).
+        let current_leaves: Vec<NodeId> = session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        if let Some(&merge_cand) = current_leaves.iter().rev().find(|&&id| {
+            // Check has a leaf predecessor in the same sibling list.
+            fn has_leaf_prev(nodes: &[LiteraryNode], target: NodeId) -> bool {
+                if let Some(pos) = nodes.iter().position(|n| n.id == target) {
+                    return pos > 0
+                        && nodes[pos].children.is_empty()
+                        && nodes[pos - 1].children.is_empty();
+                }
+                nodes.iter().any(|n| has_leaf_prev(&n.children, target))
+            }
+            has_leaf_prev(&session.project().unwrap().work().unwrap().tree, id)
+        }) {
+            let before_merge = project_snapshot(&session);
+            session
+                .merge_literary_with_previous(merge_cand)
+                .expect("merge valid leaf candidate");
+            session
+                .project()
+                .unwrap()
+                .validate()
+                .expect("project must validate after cross-volume or tail merge");
+            session.undo().expect("undo tail merge");
+            assert_eq!(project_snapshot(&session), before_merge);
+        }
+    });
+
+    // 3. Guard against splitting an untitled chapter at block 0 (would leave phantom empty node)
+    //    and verify `occurrence_caption_overrides` remap across SplitAtHeading + MergeWithPrevious.
+    let mut img_assets = AssetStore::default();
+    let img_id = img_assets.insert(
+        "plate.svg",
+        "image/svg+xml",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#.to_vec(),
+    );
+    let untitled_work = Work {
+        metadata: WorkMetadata {
+            title: "Untitled Split Guard".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: String::new(),
+            blocks: vec![
+                Block::heading(2, vec![Inline::Text("First Heading".into())]),
+                Block::paragraph(vec![Inline::Text("Body prose.".into())]),
+                Block::heading(2, vec![Inline::Text("Second Heading".into())]),
+                Block::Image {
+                    asset_id: img_id.clone(),
+                    alt: "Plate".into(),
+                    caption: Some("Initial".into()),
+                },
+            ],
+            children: Vec::new(),
+        }],
+        assets: img_assets,
+        ..Default::default()
+    };
+    let mut guard_session = common::make_session(untitled_work, false).unwrap();
+    let phantom_err = guard_session
+        .split_literary_at_heading(NodeId(1), 0)
+        .expect_err("splitting untitled node at block 0 must fail");
+    assert_eq!(phantom_err.code(), ErrorCode::InvalidInput);
+    assert_eq!(guard_session.undo_depth(), 0);
+
+    let mut occ = std::collections::BTreeMap::new();
+    occ.insert("1:3".to_string(), Some("Moved Plate".to_string()));
+    guard_session
+        .configure_image(
+            img_id.clone(),
+            ImageSpecPatch {
+                occurrence_caption_overrides: Some(Some(occ)),
+                ..Default::default()
+            },
+        )
+        .expect("configure occurrence caption override");
+    let split_rep = guard_session
+        .split_literary_at_heading(NodeId(1), 2)
+        .expect("split at second heading");
+    let split_id = split_rep.created_node_id;
+    assert_eq!(split_rep.title, "Second Heading");
+    let after_split_occ = &guard_session
+        .project()
+        .unwrap()
+        .image_overrides
+        .get(&img_id)
+        .unwrap()
+        .occurrence_caption_overrides;
+    assert_eq!(
+        after_split_occ
+            .get(&format!("{}:0", split_id.0))
+            .map(String::as_str),
+        Some("Moved Plate"),
+        "image occurrence override must follow block to split chapter index 0: {after_split_occ:?}"
+    );
+    let merged_back = guard_session
+        .merge_literary_with_previous(split_id)
+        .expect("merge back into chapter 1");
+    assert_eq!(merged_back.target_node_id, NodeId(1));
+    let after_merge_occ = &guard_session
+        .project()
+        .unwrap()
+        .image_overrides
+        .get(&img_id)
+        .unwrap()
+        .occurrence_caption_overrides;
+    assert_eq!(
+        after_merge_occ.get("1:3").map(String::as_str),
+        Some("Moved Plate"),
+        "image occurrence override must remap back to 1:3 after merge: {after_merge_occ:?}"
+    );
+
+    // 4. Inclusion symmetry guard: merging an included chapter with an excluded preceding chapter
+    //    (or vice versa) is refused cleanly without mutating volumes or pushing undo, and
+    //    `NodeSummary.can_merge_with_previous` reflects the exact same rule (even when windowed).
+    let mut excl_session = common::make_session(make_flat_work(3, 50), false).unwrap();
+    excl_session
+        .toggle_node_excluded(NodeId(1))
+        .expect("exclude chapter 1");
+    let report = excl_session.inspect_structure(0, 10).unwrap();
+    assert!(!report.tree[1].can_merge_with_previous);
+    assert!(report.tree[2].can_merge_with_previous);
+    let windowed = excl_session.inspect_structure(2, 10).unwrap();
+    assert_eq!(windowed.tree.len(), 1);
+    assert!(windowed.tree[0].can_merge_with_previous);
+    let undo_depth = excl_session.undo_depth();
+    let excl_err = excl_session
+        .merge_literary_with_previous(NodeId(2))
+        .expect_err("merging included ch2 into excluded ch1 must fail");
+    assert_eq!(excl_err.code(), ErrorCode::InvalidInput);
+    assert_eq!(excl_session.undo_depth(), undo_depth);
+    excl_session
+        .toggle_node_excluded(NodeId(2))
+        .expect("exclude chapter 2");
+    assert!(excl_session.inspect_structure(0, 10).unwrap().tree[1].can_merge_with_previous);
+    excl_session
+        .merge_literary_with_previous(NodeId(2))
+        .expect("merging two excluded siblings succeeds");
+
+    // 5. `ReadableBlock.can_split_chapter` reflects the exact split guards: false for block 0 of
+    //    an untitled chapter, for an empty trailing heading, and for headings over MAX_TITLE_CHARS;
+    //    rejected splits never mutate `work.next_node_id`.
+    let mut split_guard_work = Work::default();
+    split_guard_work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: String::new(),
+        blocks: vec![
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("First Heading".into())],
+                align: None,
+            },
+            Block::Paragraph {
+                content: vec![Inline::Text("Body paragraph.".into())],
+                align: None,
+            },
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("Second Heading".into())],
+                align: None,
+            },
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text(
+                    "X".repeat(quire_core::policy::MAX_TITLE_CHARS + 5),
+                )],
+                align: None,
+            },
+            Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("   ".into())],
+                align: None,
+            },
+        ],
+        children: vec![],
+    });
+    let mut split_guard_sess = common::make_session(split_guard_work, false).unwrap();
+    let view = split_guard_sess.read_chapter(NodeId(1), 0, 10).unwrap();
+    assert_eq!(
+        view.blocks
+            .iter()
+            .map(|b| b.can_split_chapter)
+            .collect::<Vec<_>>(),
+        vec![false, false, true, false, false]
+    );
+    let next_before = split_guard_sess
+        .project()
+        .unwrap()
+        .work()
+        .unwrap()
+        .next_node_id;
+    let overlong_err = split_guard_sess
+        .split_literary_at_heading(NodeId(1), 3)
+        .expect_err("heading exceeding MAX_TITLE_CHARS must be rejected rather than truncated");
+    assert_eq!(overlong_err.code(), ErrorCode::InvalidInput);
+    assert_eq!(
+        split_guard_sess
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .next_node_id,
+        next_before,
+        "failed split must not mutate work.next_node_id"
+    );
+
+    // 6. Merging the sole chapter of Book 2 into Book 1 reports `removed_volume_id: Some(2)`,
+    //    and Undo restores Book 2 cleanly.
+    let mut multi_vol_sess = common::make_session(make_flat_work(2, 50), false).unwrap();
+    multi_vol_sess
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Book 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Book 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .expect("split into two physical books");
+    let merge_rep = multi_vol_sess
+        .merge_literary_with_previous(NodeId(2))
+        .expect("merge sole chapter of Book 2 into Book 1");
+    assert_eq!(merge_rep.removed_volume_id, Some(2));
+    assert_eq!(multi_vol_sess.project().unwrap().volumes.len(), 1);
+    multi_vol_sess.undo().expect("undo merge restoring Book 2");
+    assert_eq!(multi_vol_sess.project().unwrap().volumes.len(), 2);
+
+    // 7. Untitled FrontMatter uses its own Section ordinal without shifting untitled Chapters.
+    let mut matter_work = Work::default();
+    matter_work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::FrontMatter,
+        title: String::new(),
+        blocks: vec![],
+        children: vec![],
+    });
+    matter_work.tree.push(LiteraryNode {
+        id: NodeId(2),
+        kind: NodeKind::Chapter,
+        title: String::new(),
+        blocks: vec![],
+        children: vec![],
+    });
+    let resolved = matter_work.resolved_titles();
+    assert_eq!(
+        resolved.get(&NodeId(1)).map(String::as_str),
+        Some("Section 1")
+    );
+    assert_eq!(
+        resolved.get(&NodeId(2)).map(String::as_str),
+        Some("Chapter 1")
+    );
+
+    // 8. Replace Source preserves exclusions on untitled chapters via opening prose fingerprints
+    //    even when a new chapter is inserted (changing chapter counts), and append_manuscript
+    //    clears stale work-level structure_decision.
+    use quire_core::importer::Importer;
+    let reg = quire_core::importer::ImporterRegistry::new()
+        .with_importer(quire_core::importer::MarkdownImporter);
+    let mut rep_sess = quire_core::session::QuireSession::new();
+    let initial_md = b"# \n\nDistinct opening alpha prose.\n\n# \n\nDistinct opening beta prose.\n";
+    let init_report = rep_sess
+        .import_with_registry(&reg, Some("book.md"), initial_md.to_vec())
+        .expect("import untitled manuscript");
+    assert!(init_report.structure_decision.is_some());
+    let beta_id = init_report.tree[1].id;
+    rep_sess
+        .toggle_node_excluded(beta_id)
+        .expect("exclude second untitled chapter");
+    let updated_md = b"# \n\nDistinct opening alpha prose.\n\n# \n\nDistinct opening beta prose.\n\n# Added\n\nNew gamma prose.\n";
+    let stage = rep_sess
+        .stage_replace_manuscript(
+            &reg,
+            Some("book.md"),
+            updated_md.to_vec(),
+            quire_core::session::ReplaceManuscriptStageOptions::default(),
+        )
+        .expect("stage replace with inserted chapter");
+    assert_eq!(stage.matched_chapters, 2);
+    assert_eq!(stage.removed_chapters.len(), 0);
+    assert_eq!(stage.added_chapters, vec!["Added".to_string()]);
+    rep_sess
+        .apply_replace_manuscript(quire_core::session::ApplyReplaceManuscriptArgs {
+            stage_id: stage.stage_id,
+            expected_state_version: stage.state_version,
+            source_digest: stage.source_digest,
+        })
+        .expect("apply replace");
+    let after_replace = rep_sess.inspect_structure(0, 10).unwrap();
+    let included: Vec<NodeId> = after_replace.volumes[0].node_ids.clone();
+    assert!(
+        !included.contains(&after_replace.tree[1].id),
+        "excluded untitled beta chapter must stay excluded after inserting a third chapter"
+    );
+
+    let after_append = rep_sess
+        .append_manuscript_with_registry(
+            &reg,
+            Some("extra.md"),
+            b"# Extra\n\nAppended prose.\n".to_vec(),
+            quire_core::importer::AppendOptions::default(),
+        )
+        .expect("append manuscript");
+    assert!(
+        after_append.structure_decision.is_none(),
+        "append_manuscript must clear stale single-import structure_decision"
+    );
+
+    // 8b. Identity invariant on Replace Source: untitled Parts and untitled Chapters retain their
+    //     container identity, divider artwork, and exclusions across both byte-identical and
+    //     count-changing re-imports (zero `lost_containers`).
+    let mut part_sess = quire_core::session::QuireSession::new();
+    let untitled_parts_md = concat!(
+        "# \n\n",
+        "## \n\nFirst part opening alpha prose.\n\n",
+        "## \n\nFirst part opening beta prose.\n\n",
+        "# \n\n",
+        "## \n\nSecond part opening gamma prose.\n\n",
+        "## \n\nSecond part opening delta prose.\n",
+    );
+    let init_parts = part_sess
+        .import_with_registry(
+            &reg,
+            Some("parts.md"),
+            untitled_parts_md.as_bytes().to_vec(),
+        )
+        .expect("import untitled parts manuscript");
+    assert_eq!(init_parts.tree.len(), 2);
+    let part1_id = init_parts.tree[0].id;
+    let part2_id = init_parts.tree[1].id;
+    assert_eq!(init_parts.tree[0].title, "");
+    assert_eq!(init_parts.tree[1].title, "");
+    part_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                added_pages: Some(vec![
+                    quire_core::model::AddedPage {
+                        id: "after-part-1".into(),
+                        kind: quire_core::model::AddedPageKind::Epigraph,
+                        position: quire_core::model::AddedPagePosition::AfterDivider {
+                            node_id: part1_id,
+                        },
+                        starts_on: quire_core::model::AddedPageStart::Recto,
+                        name: "Part 1 Epigraph".into(),
+                        heading: None,
+                        text: Some("Opening motto.".into()),
+                        source: None,
+                        asset_id: None,
+                        framing: quire_core::model::PageArtworkFraming::default(),
+                        list_in_contents: false,
+                        enabled: true,
+                    },
+                    quire_core::model::AddedPage {
+                        id: "after-part-2".into(),
+                        kind: quire_core::model::AddedPageKind::Epigraph,
+                        position: quire_core::model::AddedPagePosition::AfterDivider {
+                            node_id: part2_id,
+                        },
+                        starts_on: quire_core::model::AddedPageStart::Recto,
+                        name: "Part 2 Epigraph".into(),
+                        heading: None,
+                        text: Some("Second motto.".into()),
+                        source: None,
+                        asset_id: None,
+                        framing: quire_core::model::PageArtworkFraming::default(),
+                        list_in_contents: false,
+                        enabled: true,
+                    },
+                ]),
+                ..Default::default()
+            },
+        )
+        .expect("attach AfterDivider pages to untitled parts");
+
+    let identical_stage = part_sess
+        .stage_replace_manuscript(
+            &reg,
+            Some("parts.md"),
+            untitled_parts_md.as_bytes().to_vec(),
+            quire_core::session::ReplaceManuscriptStageOptions::default(),
+        )
+        .expect("stage identical untitled parts re-import");
+    assert!(
+        identical_stage.lost_containers.is_empty(),
+        "identical re-import must not lose untitled parts: {:?}",
+        identical_stage.lost_containers
+    );
+    assert_eq!(identical_stage.matched_chapters, 4);
+
+    let expanded_parts_md =
+        format!("{untitled_parts_md}\n## Added Epilogue\n\nNew closing prose.\n");
+    let expanded_stage = part_sess
+        .stage_replace_manuscript(
+            &reg,
+            Some("parts.md"),
+            expanded_parts_md.into_bytes(),
+            quire_core::session::ReplaceManuscriptStageOptions::default(),
+        )
+        .expect("stage count-changing untitled parts re-import");
+    assert!(
+        expanded_stage.lost_containers.is_empty(),
+        "count-changing re-import must preserve untitled parts via matched descendant leaves: {:?}",
+        expanded_stage.lost_containers
+    );
+    assert_eq!(expanded_stage.matched_chapters, 4);
+    part_sess
+        .apply_replace_manuscript(quire_core::session::ApplyReplaceManuscriptArgs {
+            stage_id: expanded_stage.stage_id,
+            expected_state_version: expanded_stage.state_version,
+            source_digest: expanded_stage.source_digest,
+        })
+        .expect("apply expanded untitled parts replace");
+    let preserved_pages = &part_sess.project().unwrap().volumes[0].layout.added_pages;
+    assert_eq!(preserved_pages.len(), 2);
+    assert_eq!(
+        preserved_pages[0].position,
+        quire_core::model::AddedPagePosition::AfterDivider { node_id: part1_id }
+    );
+    assert_eq!(
+        preserved_pages[1].position,
+        quire_core::model::AddedPagePosition::AfterDivider { node_id: part2_id }
+    );
+
+    // 9. Plain text with explicit H1PartsH2Chapters reports PlainTextHashHeadings, not Markdown,
+    //    and Markdown with explicit H1PartsH2Chapters on an H1-only document downgrades the
+    //    recorded split_rule to MarkdownH1Chapters when zero parts are produced.
+    let txt_work = quire_core::importer::PlainTextImporter
+        .import_with_policy(
+            b"# One\n\nAlpha.\n\n# Two\n\nBeta.\n",
+            quire_core::importer::StructurePolicy::H1PartsH2Chapters,
+        )
+        .expect("import plain text");
+    assert_eq!(
+        txt_work.structure_decision.as_ref().unwrap().split_rule,
+        quire_core::diagnostics::ImportSplitRule::PlainTextHashHeadings
+    );
+    let md_h1_only_two_tier = quire_core::importer::MarkdownImporter
+        .import_with_policy(
+            b"# Alpha\n\nBody one.\n\n# Beta\n\nBody two.\n",
+            quire_core::importer::StructurePolicy::H1PartsH2Chapters,
+        )
+        .expect("import H1-only markdown under H1PartsH2Chapters");
+    let dec = md_h1_only_two_tier.structure_decision.as_ref().unwrap();
+    assert_eq!(dec.part_count, 0);
+    assert_eq!(dec.part_level, None);
+    assert_eq!(dec.chapter_level, Some(1));
+    assert_eq!(
+        dec.split_rule,
+        quire_core::diagnostics::ImportSplitRule::MarkdownH1Chapters
+    );
+
+    // 10. Forward-compatible lenient deserialization of `Work.structure_decision`: unknown enum
+    //     variants deserialize to `None` instead of breaking archive loading.
+    let raw_future_work = serde_json::json!({
+        "metadata": { "title": "Future Archive", "authors": [] },
+        "tree": [],
+        "assets": { "items": {} },
+        "structure_decision": {
+            "policy": "future_policy_v9",
+            "split_rule": "future_rule_v9",
+            "heading_counts": [1, 2, 0, 0, 0, 0],
+            "part_count": 0,
+            "chapter_count": 2,
+            "untitled_chapters": 0,
+            "untitled_parts": 0,
+            "dropped_empty_subheadings": 0,
+            "preamble": "future_preamble"
+        }
+    });
+    let loaded: Work =
+        serde_json::from_value(raw_future_work).expect("lenient Work deserialization must succeed");
+    assert!(loaded.structure_decision.is_none());
+}

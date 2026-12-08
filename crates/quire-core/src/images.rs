@@ -1511,6 +1511,17 @@ pub fn collect_image_occurrences(
     overrides: &BTreeMap<AssetId, ImageSpec>,
     out: &mut BTreeMap<AssetId, Vec<ImageOccurrenceCaption>>,
 ) {
+    collect_image_occurrences_with_title(node, &node.title, overrides, out);
+}
+
+/// Collects every figure occurrence of every referenced image in `node` using `display_title`
+/// so untitled chapters carry their resolved display label in Illustrations (`DA-12`).
+pub fn collect_image_occurrences_with_title(
+    node: &LiteraryNode,
+    display_title: &str,
+    overrides: &BTreeMap<AssetId, ImageSpec>,
+    out: &mut BTreeMap<AssetId, Vec<ImageOccurrenceCaption>>,
+) {
     fn walk(
         node_id: NodeId,
         node_title: &str,
@@ -1564,7 +1575,7 @@ pub fn collect_image_occurrences(
         }
     }
 
-    walk(node.id, &node.title, &node.blocks, &[], overrides, out);
+    walk(node.id, display_title, &node.blocks, &[], overrides, out);
 }
 
 /// Inspects each referenced image asset (see `collect_source_captions`).

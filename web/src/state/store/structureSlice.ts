@@ -1,9 +1,12 @@
-import type { NodeKind, PhysicalSplitSpec, VolumeEstimate } from '@/client/types';
+import type { NodeKind, PhysicalSplitSpec, QuireClient, VolumeEstimate } from '@/client/types';
+import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
 import {
   collectLeafIds,
+  findNodeDisplayTitle,
   findNodeSummary,
   firstLeafIdOf,
   isBareBookNumber,
+  nodeDisplayTitle,
 } from '@/state/structureTree';
 import { readChapterBlocks, volumeSpec } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -25,6 +28,8 @@ export type StructureSliceActions = Pick<
   | 'organizeGroup'
   | 'ungroupLiterary'
   | 'updateNode'
+  | 'mergeNodeWithPrevious'
+  | 'splitChapterAtHeading'
 >;
 
 export function createStructureSlice(
@@ -35,6 +40,74 @@ export function createStructureSlice(
   h: RuntimeHelpers,
   internals: StoreInternals,
 ): StructureSliceActions {
+  /**
+   * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
+   * and re-reads its text. Text drafts are keyed by block index, so a boundary change refuses to
+   * run while any draft is open rather than leave drafts pointing at moved blocks.
+   */
+  const changeChapterBoundary = async <R>(
+    run: (client: QuireClient) => Promise<R>,
+    describe: (res: R) => {
+      action: string;
+      nodeIds: number[];
+      selectId: number;
+      toast: string;
+    },
+  ): Promise<boolean> => {
+    const state = get();
+    if (!state.structure || !state.capabilities.can_typeset) return false;
+    if (Object.keys(state.textDrafts).length > 0) {
+      h.pushToast('warn', deps.i18n.t('structure.saveDraftsFirst'));
+      return false;
+    }
+    const ok = await h.withStructuralLock(() =>
+      h.runAction(async (client) => {
+        const gen = get().projectGen;
+        await h.waitForPendingPatches();
+        if (gen !== get().projectGen) return false;
+        const outcome = describe(await run(client));
+        if (gen !== get().projectGen) return false;
+        h.recordUndoScope(outcome.action, outcome.nodeIds);
+        const refreshed = await internals.refreshStructureAndSettings();
+        if (!refreshed || gen !== get().projectGen) return false;
+        const selectId = outcome.selectId;
+        set({ selectedNodeId: selectId });
+        if (get().canvasView === 'edit' || get().activeChapter !== null) {
+          const ch = await readChapterBlocks(client, selectId, 80);
+          if (gen !== get().projectGen) return false;
+          if (get().selectedNodeId === selectId) set({ activeChapter: ch });
+        }
+        await internals.invalidateCompiled(true, refreshed.volumeId, selectId);
+        const cur = get();
+        if (cur.editTool.skippedKeys.length > 0) {
+          const invalidByNode = new Map<number, ReadonlySet<string> | null>();
+          for (const nid of outcome.nodeIds) invalidByNode.set(nid, null);
+          const { nextSkipped, prunedCount, prunedNodeIds } = pruneSkippedKeysForNodes(
+            cur.editTool.skippedKeys,
+            invalidByNode,
+          );
+          if (prunedCount > 0) {
+            const firstPruned = prunedNodeIds[0];
+            const chapterTitle = cur.structure
+              ? (findNodeDisplayTitle(cur.structure.tree, firstPruned) ??
+                findNodeDisplayTitle(cur.structure.tree, selectId))
+              : null;
+            cur.patchEditTool({
+              skippedKeys: nextSkipped,
+              skipsResetChapter: chapterTitle,
+            });
+          }
+        }
+        if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          cur.triggerEditToolRescan(null);
+        }
+        h.pushToast('ok', outcome.toast);
+        return true;
+      }),
+    );
+    return ok === true;
+  };
+
   return {
     setPhysicalSplits: async (
       specs: PhysicalSplitSpec[],
@@ -171,8 +244,9 @@ export function createStructureSlice(
       if (!cur || !state.capabilities.can_split_volumes) return false;
       if (rt.togglingExclude.has(nodeId)) return false;
       rt.togglingExclude.add(nodeId);
+      const found = findNodeSummary(cur.tree, nodeId);
       const nodeTitle =
-        findNodeSummary(cur.tree, nodeId)?.title ??
+        (found && nodeDisplayTitle(found)) ||
         deps.i18n.t('structure.sectionFallback', { id: nodeId });
       try {
         const ok = await h.runAction(
@@ -284,5 +358,34 @@ export function createStructureSlice(
       );
       return ok === true;
     },
+
+    mergeNodeWithPrevious: (nodeId: number) =>
+      changeChapterBoundary(
+        (client) => client.mergeLiteraryWithPrevious(nodeId),
+        (res) => ({
+          action: 'merge_literary_with_previous',
+          nodeIds: [res.target_node_id, res.merged_node_id],
+          selectId: res.target_node_id,
+          toast:
+            res.removed_volume_id != null
+              ? deps.i18n.t('toast.mergedWithPreviousRemovedBook', {
+                  volume: res.removed_volume_id,
+                })
+              : deps.i18n.t('toast.mergedWithPrevious'),
+        }),
+      ),
+
+    splitChapterAtHeading: (nodeId: number, blockIndex: number) =>
+      changeChapterBoundary(
+        (client) => client.splitLiteraryAtHeading(nodeId, blockIndex),
+        (res) => ({
+          action: 'split_literary_at_heading',
+          nodeIds: [res.original_node_id, res.created_node_id],
+          selectId: res.created_node_id,
+          toast: res.title.trim()
+            ? deps.i18n.t('toast.splitAtHeading', { title: res.title.trim() })
+            : deps.i18n.t('toast.splitAtHeadingUntitled'),
+        }),
+      ),
   };
 }

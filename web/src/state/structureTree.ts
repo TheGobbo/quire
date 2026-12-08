@@ -12,6 +12,14 @@ export interface SiblingGroup {
   children: NodeSummary[];
 }
 
+/**
+ * The label to show for a node: its own title, else the core's numbered label for an untitled
+ * node ("Chapter 3"). Rename fields still edit the raw `title`.
+ */
+export function nodeDisplayTitle(node: { title: string; display_title?: string | null }): string {
+  return node.title.trim() || node.display_title?.trim() || '';
+}
+
 /** Depth-first lookup of a literary node by id. */
 export function findNodeSummary(nodes: NodeSummary[], id: number | null): NodeSummary | null {
   if (id === null) return null;
@@ -21,6 +29,12 @@ export function findNodeSummary(nodes: NodeSummary[], id: number | null): NodeSu
     if (found) return found;
   }
   return null;
+}
+
+/** The display label of node `id` (`null` when it is not in `nodes`). */
+export function findNodeDisplayTitle(nodes: NodeSummary[], id: number | null): string | null {
+  const node = findNodeSummary(nodes, id);
+  return node ? nodeDisplayTitle(node) : null;
 }
 
 /** Ids of content-bearing (leaf) nodes in reading order. */
@@ -80,7 +94,7 @@ export function collectLeafNodes(
       out.push({ node: n, ancestors });
     }
     if (n.children.length > 0) {
-      collectLeafNodes(n.children, [...ancestors, n.title], out);
+      collectLeafNodes(n.children, [...ancestors, nodeDisplayTitle(n)], out);
     }
   }
   return out;
@@ -98,7 +112,7 @@ export function collectSiblingGroups(
   const walk = (list: NodeSummary[], prefix: string[]) => {
     for (const n of list) {
       if (n.children.length > 0) {
-        const path = [...prefix, n.title];
+        const path = [...prefix, nodeDisplayTitle(n)];
         groups.push({ parentId: n.id, label: path.join(' › '), children: n.children });
         walk(n.children, path);
       }

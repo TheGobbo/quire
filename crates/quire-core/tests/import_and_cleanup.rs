@@ -1275,3 +1275,382 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         "rejected lengthening replace_text must leave prose paragraph intact"
     );
 }
+
+#[test]
+fn outline_invariants_and_markdown_export_roundtrip() {
+    use quire_core::export::markdown::export_markdown;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::importer::{Importer, MarkdownImporter, StructurePolicy};
+    use quire_core::model::Project;
+    use quire_core::testkit::run_seeded;
+
+    #[derive(Clone, Debug)]
+    enum SynItem {
+        Heading {
+            level: u8,
+            title: String,
+            pandoc_attr: Option<String>,
+        },
+        Para(String),
+    }
+
+    fn render_md(items: &[SynItem]) -> String {
+        let mut out = String::new();
+        for item in items {
+            match item {
+                SynItem::Heading {
+                    level,
+                    title,
+                    pandoc_attr,
+                } => {
+                    for _ in 0..*level {
+                        out.push('#');
+                    }
+                    if !title.is_empty() {
+                        out.push(' ');
+                        out.push_str(title);
+                    }
+                    if let Some(attr) = pandoc_attr {
+                        out.push(' ');
+                        out.push_str(attr);
+                    }
+                    out.push_str("\n\n");
+                }
+                SynItem::Para(text) => {
+                    out.push_str(text);
+                    out.push_str("\n\n");
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_prose_tokens(nodes: &[LiteraryNode], out: &mut Vec<String>) {
+        for n in nodes {
+            for b in &n.blocks {
+                if let Block::Paragraph { .. } = b {
+                    out.push(b.plain_text());
+                }
+            }
+            collect_prose_tokens(&n.children, out);
+        }
+    }
+
+    fn assert_tree_invariants(work: &Work, expected_prose: &[String]) {
+        work.validate().expect("imported work must pass validation");
+
+        // 1. Zero prose loss: every paragraph token appears in exact source order.
+        let mut actual_prose = Vec::new();
+        collect_prose_tokens(&work.tree, &mut actual_prose);
+        assert_eq!(
+            actual_prose, expected_prose,
+            "prose must be conserved verbatim in order: tree={:#?}",
+            work.tree
+        );
+
+        // 2. Zero phantom leaf nodes (both empty-titled and empty-bodied), zero raw Pandoc attrs.
+        fn walk(nodes: &[LiteraryNode], resolved: &std::collections::HashMap<NodeId, String>) {
+            for n in nodes {
+                if n.children.is_empty() {
+                    assert!(
+                        !(n.title.trim().is_empty() && n.blocks.is_empty()),
+                        "phantom empty-title empty-body leaf: {n:?}"
+                    );
+                }
+                assert!(
+                    !n.title.contains("{#") && !n.title.contains("{."),
+                    "raw Pandoc attribute leaked into node title: {:?}",
+                    n.title
+                );
+                assert!(
+                    !resolved[&n.id].trim().is_empty(),
+                    "every node must have a non-empty resolved display title: {n:?}"
+                );
+                for b in &n.blocks {
+                    if let Block::Heading { .. } = b {
+                        let txt = b.plain_text();
+                        assert!(
+                            !txt.trim().is_empty(),
+                            "empty subheading leaked into chapter blocks: {n:?}"
+                        );
+                        assert!(
+                            !txt.contains("{#") && !txt.contains("{."),
+                            "raw Pandoc attribute leaked into subheading: {txt:?}"
+                        );
+                    }
+                }
+                walk(&n.children, resolved);
+            }
+        }
+        let resolved = work.resolved_titles();
+        walk(&work.tree, &resolved);
+
+        // 3. StructureDecision counts match the emitted tree.
+        let dec = work
+            .structure_decision
+            .as_ref()
+            .expect("Markdown import must attach StructureDecision");
+        let (mut parts, mut chapters, mut untitled_parts, mut untitled_chapters) = (0, 0, 0, 0);
+        fn count_nodes(
+            nodes: &[LiteraryNode],
+            parts: &mut usize,
+            chapters: &mut usize,
+            up: &mut usize,
+            uc: &mut usize,
+        ) {
+            for n in nodes {
+                if n.children.is_empty() {
+                    *chapters += 1;
+                    *uc += usize::from(n.title.trim().is_empty());
+                } else {
+                    *parts += 1;
+                    *up += usize::from(n.title.trim().is_empty());
+                    count_nodes(&n.children, parts, chapters, up, uc);
+                }
+            }
+        }
+        count_nodes(
+            &work.tree,
+            &mut parts,
+            &mut chapters,
+            &mut untitled_parts,
+            &mut untitled_chapters,
+        );
+        assert_eq!(dec.part_count, parts, "part_count mismatch");
+        assert_eq!(dec.chapter_count, chapters, "chapter_count mismatch");
+        assert_eq!(
+            dec.untitled_parts, untitled_parts,
+            "untitled_parts mismatch"
+        );
+        assert_eq!(
+            dec.untitled_chapters, untitled_chapters,
+            "untitled_chapters mismatch"
+        );
+    }
+
+    fn tree_shape(nodes: &[LiteraryNode]) -> Vec<(NodeKind, String, Vec<String>, Vec<usize>)> {
+        let mut out = Vec::new();
+        fn walk(
+            nodes: &[LiteraryNode],
+            depth: usize,
+            out: &mut Vec<(NodeKind, String, Vec<String>, Vec<usize>)>,
+        ) {
+            for n in nodes {
+                let paras: Vec<String> = n
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Paragraph { .. } => Some(b.plain_text()),
+                        _ => None,
+                    })
+                    .collect();
+                out.push((
+                    n.kind,
+                    n.title.clone(),
+                    paras,
+                    vec![depth, n.children.len()],
+                ));
+                walk(&n.children, depth + 1, out);
+            }
+        }
+        walk(nodes, 0, &mut out);
+        out
+    }
+
+    // 1. Exhaustive small outlines over levels 1..=2, titled/empty, and body presence.
+    let small_cases: &[&[SynItem]] = &[
+        // Empty subheadings below titled chapters stay dropped and counted, never phantom leaves.
+        &[
+            SynItem::Heading {
+                level: 1,
+                title: "Chapter One".into(),
+                pandoc_attr: None,
+            },
+            SynItem::Heading {
+                level: 2,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("Body alpha.".into()),
+            SynItem::Heading {
+                level: 1,
+                title: "Chapter Two".into(),
+                pandoc_attr: None,
+            },
+            SynItem::Heading {
+                level: 2,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("Body beta.".into()),
+        ],
+        // Mixed titled front-matter + untitled chapters never collapse into the titled node.
+        &[
+            SynItem::Heading {
+                level: 1,
+                title: "Prologue".into(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("Opening prose.".into()),
+            SynItem::Heading {
+                level: 1,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("First untitled prose.".into()),
+            SynItem::Heading {
+                level: 1,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("Second untitled prose.".into()),
+            SynItem::Heading {
+                level: 1,
+                title: "Colophon".into(),
+                pandoc_attr: Some("{#colophon .unnumbered}".into()),
+            },
+            SynItem::Para("Printed in small caps.".into()),
+        ],
+        // Untitled Parts with titled chapters count untitled_parts and round-trip cleanly.
+        &[
+            SynItem::Heading {
+                level: 1,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Heading {
+                level: 2,
+                title: "Dawn".into(),
+                pandoc_attr: Some("{#dawn data-part=\"One\"}".into()),
+            },
+            SynItem::Para("Morning light.".into()),
+            SynItem::Heading {
+                level: 1,
+                title: String::new(),
+                pandoc_attr: None,
+            },
+            SynItem::Heading {
+                level: 2,
+                title: "Dusk".into(),
+                pandoc_attr: None,
+            },
+            SynItem::Para("Evening light.".into()),
+        ],
+    ];
+    for case in small_cases {
+        let md = render_md(case);
+        let expected_prose: Vec<String> = case
+            .iter()
+            .filter_map(|it| match it {
+                SynItem::Para(p) => Some(p.clone()),
+                SynItem::Heading { .. } => None,
+            })
+            .collect();
+        let work = MarkdownImporter
+            .import_with_policy(md.as_bytes(), StructurePolicy::Auto)
+            .expect("small outline import");
+        assert_tree_invariants(&work, &expected_prose);
+
+        let mut export_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown);
+        export_args.include_excluded = true;
+        let exported = export_markdown(&Project::from_work(work.clone()), &export_args)
+            .expect("export small outline");
+        let reimported = MarkdownImporter
+            .import_with_policy(&exported.bytes, StructurePolicy::Auto)
+            .expect("reimport small outline");
+        assert_eq!(tree_shape(&work.tree), tree_shape(&reimported.tree));
+    }
+
+    // 2. Seeded randomized outline generator covering levels 1..=3, titled/empty headings,
+    //    front/back-matter names, Pandoc attrs, all explicit policies, and Markdown round-trips.
+    const TITLES: &[&str] = &[
+        "", "", "Prologue", "Preface", "Colophon", "Epilogue", "Alpha", "Beta", "Gamma", "Delta",
+    ];
+    const ATTRS: &[Option<&str>] = &[
+        None,
+        None,
+        None,
+        Some("{#sec .unnumbered}"),
+        Some("{.chapter data-note=\"part one\"}"),
+    ];
+    const POLICIES: &[StructurePolicy] = &[
+        StructurePolicy::Auto,
+        StructurePolicy::H1PartsH2Chapters,
+        StructurePolicy::H1Chapters,
+        StructurePolicy::H2Chapters,
+        StructurePolicy::SingleChapter,
+    ];
+
+    run_seeded("outline_invariants_and_md_roundtrip", 120, |seed, rng| {
+        let len = 3 + rng.range(12);
+        let mut items = Vec::with_capacity(len + 1);
+        let mut expected_prose = Vec::new();
+        let mut para_seq = 0usize;
+        for _ in 0..len {
+            if rng.bool_pct(55) {
+                let level = (1 + rng.range(3)) as u8;
+                let title = (*rng.choose(TITLES)).to_string();
+                let pandoc_attr = rng.choose(ATTRS).map(str::to_string);
+                items.push(SynItem::Heading {
+                    level,
+                    title,
+                    pandoc_attr,
+                });
+            } else {
+                para_seq += 1;
+                let text = format!("Token_{seed:x}_{para_seq}.");
+                expected_prose.push(text.clone());
+                items.push(SynItem::Para(text));
+            }
+        }
+        // Guarantee at least one readable paragraph so the document is non-empty.
+        if expected_prose.is_empty() {
+            let text = format!("Tail_{seed:x}.");
+            expected_prose.push(text.clone());
+            items.push(SynItem::Para(text));
+        }
+
+        let md = render_md(&items);
+        let policy = *rng.choose(POLICIES);
+        let work = MarkdownImporter
+            .import_with_policy(md.as_bytes(), policy)
+            .expect("generated markdown must import cleanly");
+        assert_tree_invariants(&work, &expected_prose);
+        let dec = work.structure_decision.as_ref().unwrap();
+        assert_eq!(dec.policy, policy);
+
+        // Chapter-level heading conservation law: when splitting at level L without consuming a
+        // leading H1 title, every non-empty-section chapter heading yields a chapter boundary.
+        if policy == StructurePolicy::H1Chapters && dec.chapter_level == Some(1) {
+            let h1_count = items
+                .iter()
+                .filter(|it| matches!(it, SynItem::Heading { level: 1, .. }))
+                .count();
+            let preamble_extra =
+                usize::from(dec.preamble != quire_core::importer::PreambleDecision::None);
+            assert_eq!(
+                dec.chapter_count + dec.dropped_empty_sections,
+                h1_count + preamble_extra,
+                "H1 chapter heading conservation violated: items={items:?}, dec={dec:?}"
+            );
+        }
+        if policy == StructurePolicy::SingleChapter {
+            assert_eq!(work.tree.len(), 1);
+            assert!(work.tree[0].children.is_empty());
+        }
+
+        // Lossless Markdown export -> re-import preserves tree shape and prose.
+        let mut export_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown);
+        export_args.include_excluded = true;
+        let exported = export_markdown(&Project::from_work(work.clone()), &export_args)
+            .expect("export generated work to markdown");
+        let reimported = MarkdownImporter
+            .import_with_policy(&exported.bytes, StructurePolicy::Auto)
+            .expect("reimport exported markdown");
+        assert_eq!(
+            tree_shape(&work.tree),
+            tree_shape(&reimported.tree),
+            "markdown export round-trip altered tree shape for seed 0x{seed:x}"
+        );
+    });
+}

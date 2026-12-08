@@ -13,10 +13,11 @@ import {
   imageRoleLabel,
   imageWarningHint,
   type InspectorWarning,
+  structureDecisionRows,
   warningActionsFor,
 } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
-import { findNodeSummary } from '@/state/structureTree';
+import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QCollapsibleSection, QScrollCue, useVerticalScrollEdges } from '@/ui';
 import {
@@ -44,7 +45,7 @@ function collectChapterMaps(nodes: readonly NodeSummary[]): {
   const walk = (list: readonly NodeSummary[]) => {
     for (const node of list) {
       if (node.children.length === 0) {
-        titles.set(node.id, node.title);
+        titles.set(node.id, nodeDisplayTitle(node));
         if (node.opening_letter) openingLetters.set(node.id, node.opening_letter);
       } else {
         walk(node.children);
@@ -195,6 +196,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
         (structure.import_warnings?.length ?? 0) > 0),
   );
 
+  const structureDecision = isPdfProject ? null : (structure?.structure_decision ?? null);
+  const decisionRows = useMemo(
+    () => (structureDecision ? structureDecisionRows(structureDecision, i18n) : []),
+    [structureDecision, i18n],
+  );
+
   const handleCopyImportReport = useCallback(async () => {
     if (!structure || isPdfProject) return;
     const report = buildImportReport(structure, i18n);
@@ -246,7 +253,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     const maps = collectChapterMaps(structure?.tree ?? []);
     // Enrich with compiled chapter metrics (covers chapters beyond a truncated tree window + CI-6).
     for (const ch of diagnostics?.chapters ?? []) {
-      maps.titles.set(ch.node_id, ch.title);
+      if (ch.title.trim() || !maps.titles.has(ch.node_id)) maps.titles.set(ch.node_id, ch.title);
       if (ch.opening_letter) maps.openingLetters.set(ch.node_id, ch.opening_letter);
     }
     return maps;
@@ -524,7 +531,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           setPageDesignTarget({
             kind: 'divider_page',
             nodeId: img.node_id,
-            title: findNodeSummary(structure?.tree ?? [], img.node_id)?.title ?? '',
+            title: nodeDisplayTitle(
+              findNodeSummary(structure?.tree ?? [], img.node_id) ?? { title: '' },
+            ),
           });
         }
         return;
@@ -979,6 +988,23 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           headTestId="inspector-tab-warnings"
           bodyTestId="inspector-section-warnings"
         >
+          {decisionRows.length > 0 && (
+            <section
+              className={styles.structureDecision}
+              aria-label={t('inspector.structureDecision')}
+              data-testid="inspector-structure-decision"
+            >
+              <h4 className={styles.structureDecisionTitle}>{t('inspector.structureDecision')}</h4>
+              <dl className={styles.structureDecisionList}>
+                {decisionRows.map((row) => (
+                  <div key={row.label} className={styles.structureDecisionRow}>
+                    <dt>{row.label}</dt>
+                    <dd>{row.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          )}
           {hasImportWarnings && (
             <div className={styles.importReportBar}>
               <QButton

@@ -692,7 +692,7 @@ export function formatSourceFormatLabel(format: SourceFormat, t: Translate): str
   return String(_exhaustive);
 }
 
-function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
+export function formatImportSplitRule(rule: ImportSplitRule, t: Translate): string {
   switch (rule) {
     case 'single_chapter':
       return t('import.splitRule.single_chapter');
@@ -1088,6 +1088,19 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         return t('warn.importStructurePartsAndChapters', { format, parts, chapters, rule });
       }
       return t('warn.importStructureChapters', { format, chapters, rule });
+    }
+    case 'import_untitled_headings': {
+      const { untitled_chapters: chapterCount, untitled_parts: partCount } = detail;
+      if (partCount > 0 && chapterCount > 0) {
+        return t('warn.importUntitledPartsAndChapters', {
+          parts: tp('warn.importPartsCount', partCount, { count: fi(partCount) }),
+          chapters: tp('warn.importChaptersCount', chapterCount, { count: fi(chapterCount) }),
+        });
+      }
+      if (partCount > 0) {
+        return tp('warn.importUntitledParts', partCount, { count: fi(partCount) });
+      }
+      return tp('warn.importUntitledChapters', chapterCount, { count: fi(chapterCount) });
     }
     case 'epub_remote_spine_item_omitted':
       return t('warn.epubRemoteSpineItemOmitted', { idref: detail.idref, url: detail.url });

@@ -47,6 +47,8 @@ impl McpServer {
                 "restored_children": restored_children
             })),
             CoreOutput::LiteraryUpdated { node_id } => Ok(json!({ "updated": node_id.0 })),
+            CoreOutput::LiteraryMerged(report) => to_json(report),
+            CoreOutput::LiterarySplit(report) => to_json(report),
             _ => unreachable!(),
         }
     }

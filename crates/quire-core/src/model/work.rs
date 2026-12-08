@@ -781,6 +781,273 @@ fn skip_map<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<(), A::Erro
     Ok(())
 }
 
+fn deserialize_lenient_structure_decision<'de, D>(
+    deserializer: D,
+) -> Result<Option<Box<crate::importer::StructureDecision>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use crate::importer::{PreambleDecision, StructureDecision, StructurePolicy};
+
+    struct LenientOptU8(Option<u8>);
+    impl<'de> Deserialize<'de> for LenientOptU8 {
+        fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = LenientOptU8;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("an optional u8")
+                }
+                fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(u8::try_from(v).ok()))
+                }
+                fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(u8::try_from(v).ok()))
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_some<D3: serde::Deserializer<'de>>(
+                    self,
+                    d: D3,
+                ) -> Result<Self::Value, D3::Error> {
+                    d.deserialize_any(self)
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    seq: A,
+                ) -> Result<Self::Value, A::Error> {
+                    skip_seq(seq)?;
+                    Ok(LenientOptU8(None))
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    skip_map(map)?;
+                    Ok(LenientOptU8(None))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct LenientHeadingCounts(Option<[usize; 6]>);
+    impl<'de> Deserialize<'de> for LenientHeadingCounts {
+        fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = LenientHeadingCounts;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("6 heading counts")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                    self,
+                    mut seq: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut out = [0usize; 6];
+                    let mut idx = 0usize;
+                    let mut ok = true;
+                    while let Some(v) = seq.next_element::<LenientOptUsize>()? {
+                        if idx < 6 {
+                            match v.0 {
+                                Some(n) => out[idx] = n,
+                                None => ok = false,
+                            }
+                        }
+                        idx += 1;
+                    }
+                    Ok(LenientHeadingCounts((ok && idx == 6).then_some(out)))
+                }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                    Ok(LenientHeadingCounts(None))
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    skip_map(map)?;
+                    Ok(LenientHeadingCounts(None))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Option<Box<StructureDecision>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional StructureDecision")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut policy: Option<StructurePolicy> = None;
+            let mut split_rule: Option<ImportSplitRule> = None;
+            let mut part_level: Option<u8> = None;
+            let mut chapter_level: Option<u8> = None;
+            let mut heading_counts: Option<[usize; 6]> = None;
+            let mut part_count: Option<usize> = None;
+            let mut chapter_count: Option<usize> = None;
+            let mut untitled_chapters: Option<usize> = None;
+            let mut untitled_parts: Option<usize> = None;
+            let mut dropped_empty_subheadings: Option<usize> = None;
+            let mut dropped_empty_sections: usize = 0;
+            let mut preamble: Option<PreambleDecision> = Some(PreambleDecision::None);
+
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "policy" => {
+                        policy = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                            StructurePolicy::deserialize(serde::de::value::StrDeserializer::<
+                                serde::de::value::Error,
+                            >::new(&s))
+                            .ok()
+                        });
+                    }
+                    "split_rule" => {
+                        split_rule = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                            ImportSplitRule::deserialize(serde::de::value::StrDeserializer::<
+                                serde::de::value::Error,
+                            >::new(&s))
+                            .ok()
+                        });
+                    }
+                    "part_level" => part_level = map.next_value::<LenientOptU8>()?.0,
+                    "chapter_level" => chapter_level = map.next_value::<LenientOptU8>()?.0,
+                    "heading_counts" => {
+                        heading_counts = map.next_value::<LenientHeadingCounts>()?.0;
+                    }
+                    "part_count" => part_count = map.next_value::<LenientOptUsize>()?.0,
+                    "chapter_count" => chapter_count = map.next_value::<LenientOptUsize>()?.0,
+                    "untitled_chapters" => {
+                        untitled_chapters = map.next_value::<LenientOptUsize>()?.0;
+                    }
+                    "untitled_parts" => untitled_parts = map.next_value::<LenientOptUsize>()?.0,
+                    "dropped_empty_subheadings" => {
+                        dropped_empty_subheadings = map.next_value::<LenientOptUsize>()?.0;
+                    }
+                    "dropped_empty_sections" => {
+                        dropped_empty_sections =
+                            map.next_value::<LenientOptUsize>()?.0.unwrap_or(0);
+                    }
+                    "preamble" => {
+                        preamble = map.next_value::<LenientOptString>()?.0.and_then(|s| {
+                            PreambleDecision::deserialize(serde::de::value::StrDeserializer::<
+                                serde::de::value::Error,
+                            >::new(&s))
+                            .ok()
+                        });
+                    }
+                    _ => {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+            }
+
+            let (
+                Some(policy),
+                Some(split_rule),
+                Some(heading_counts),
+                Some(part_count),
+                Some(chapter_count),
+                Some(untitled_chapters),
+                Some(untitled_parts),
+                Some(dropped_empty_subheadings),
+                Some(preamble),
+            ) = (
+                policy,
+                split_rule,
+                heading_counts,
+                part_count,
+                chapter_count,
+                untitled_chapters,
+                untitled_parts,
+                dropped_empty_subheadings,
+                preamble,
+            )
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Box::new(StructureDecision {
+                policy,
+                split_rule,
+                part_level,
+                chapter_level,
+                heading_counts,
+                part_count,
+                chapter_count,
+                untitled_chapters,
+                untitled_parts,
+                dropped_empty_subheadings,
+                dropped_empty_sections,
+                preamble,
+            })))
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            skip_seq(seq)?;
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(V)
+}
+
 fn deserialize_lenient_source_format<'de, D>(
     deserializer: D,
 ) -> Result<Option<SourceFormat>, D::Error>
@@ -1003,6 +1270,8 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
             SplitRule,
             PartCount,
             ChapterCount,
+            UntitledChapters,
+            UntitledParts,
             RightBound,
             Family,
             Reason,
@@ -1048,6 +1317,8 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             "split_rule" => Field::SplitRule,
                             "part_count" => Field::PartCount,
                             "chapter_count" => Field::ChapterCount,
+                            "untitled_chapters" => Field::UntitledChapters,
+                            "untitled_parts" => Field::UntitledParts,
                             "right_bound" => Field::RightBound,
                             "family" => Field::Family,
                             "reason" => Field::Reason,
@@ -1098,6 +1369,8 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                 let mut split_rule: Option<ImportSplitRule> = None;
                 let mut part_count: Option<usize> = None;
                 let mut chapter_count: Option<usize> = None;
+                let mut untitled_chapters: Option<usize> = None;
+                let mut untitled_parts: Option<usize> = None;
                 let mut right_bound: Option<bool> = None;
                 let mut family: Option<String> = None;
                 let mut reason: Option<TypstFontSkipReason> = None;
@@ -1156,6 +1429,12 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                         Field::PartCount => part_count = map.next_value::<LenientOptUsize>()?.0,
                         Field::ChapterCount => {
                             chapter_count = map.next_value::<LenientOptUsize>()?.0;
+                        }
+                        Field::UntitledChapters => {
+                            untitled_chapters = map.next_value::<LenientOptUsize>()?.0;
+                        }
+                        Field::UntitledParts => {
+                            untitled_parts = map.next_value::<LenientOptUsize>()?.0;
                         }
                         Field::RightBound => right_bound = map.next_value::<LenientOptBool>()?.0,
                         Field::Family => family = map.next_value::<LenientOptString>()?.0,
@@ -1416,6 +1695,15 @@ impl<'de> Deserialize<'de> for LenientImportWarningDetail {
                             _ => None,
                         }
                     }
+                    Some("import_untitled_headings") => match (untitled_chapters, untitled_parts) {
+                        (Some(untitled_chapters), Some(untitled_parts)) => {
+                            Some(WarningDetail::ImportUntitledHeadings {
+                                untitled_chapters,
+                                untitled_parts,
+                            })
+                        }
+                        _ => None,
+                    },
                     Some("epub_remote_spine_item_omitted") => idref.zip(url).map(|(idref, url)| {
                         WarningDetail::EpubRemoteSpineItemOmitted { idref, url }
                     }),
@@ -1716,6 +2004,76 @@ pub struct Work {
     /// even when Word/EPUB renumbers media filenames (`W4F-04`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replaced_asset_source_hashes: BTreeMap<AssetId, String>,
+    /// Observable record of how the importer normalized headings into `self.tree` (`DA-12`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_lenient_structure_decision"
+    )]
+    pub structure_decision: Option<Box<crate::importer::StructureDecision>>,
+}
+
+/// Derives a language-localized fallback display/typeset label for an untitled literary node
+/// (`node.title.trim().is_empty()`) without mutating the canonical AST (`DA-12`).
+pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usize) -> String {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    match kind {
+        NodeKind::Part => match primary.as_str() {
+            "pt" | "por" | "es" | "spa" | "it" | "ita" => format!("Parte {ordinal}"),
+            "fr" | "fra" | "fre" => format!("Partie {ordinal}"),
+            "de" | "deu" | "ger" => format!("Teil {ordinal}"),
+            "nl" | "nld" | "dut" => format!("Deel {ordinal}"),
+            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}部"),
+            "ko" | "kor" => format!("제{ordinal}부"),
+            "" | "en" | "eng" => format!("Part {ordinal}"),
+            _ => ordinal.to_string(),
+        },
+        NodeKind::Volume => match primary.as_str() {
+            "es" | "spa" => format!("Volumen {ordinal}"),
+            "de" | "deu" | "ger" => format!("Band {ordinal}"),
+            "nl" | "nld" | "dut" => format!("Deel {ordinal}"),
+            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}巻"),
+            "ko" | "kor" => format!("제{ordinal}권"),
+            "" | "en" | "eng" | "pt" | "por" | "fr" | "fra" | "fre" | "it" | "ita" => {
+                format!("Volume {ordinal}")
+            }
+            _ => ordinal.to_string(),
+        },
+        NodeKind::Book => match primary.as_str() {
+            "pt" | "por" => format!("Livro {ordinal}"),
+            "es" | "spa" | "it" | "ita" => format!("Libro {ordinal}"),
+            "fr" | "fra" | "fre" => format!("Livre {ordinal}"),
+            "de" | "deu" | "ger" => format!("Buch {ordinal}"),
+            "nl" | "nld" | "dut" => format!("Boek {ordinal}"),
+            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}書"),
+            "ko" | "kor" => format!("제{ordinal}권"),
+            "" | "en" | "eng" => format!("Book {ordinal}"),
+            _ => ordinal.to_string(),
+        },
+        NodeKind::Chapter => match primary.as_str() {
+            "pt" | "por" | "es" | "spa" => format!("Capítulo {ordinal}"),
+            "fr" | "fra" | "fre" => format!("Chapitre {ordinal}"),
+            "de" | "deu" | "ger" => format!("Kapitel {ordinal}"),
+            "it" | "ita" => format!("Capitolo {ordinal}"),
+            "nl" | "nld" | "dut" => format!("Hoofdstuk {ordinal}"),
+            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}章"),
+            "ko" | "kor" => format!("제{ordinal}장"),
+            "" | "en" | "eng" => format!("Chapter {ordinal}"),
+            _ => ordinal.to_string(),
+        },
+        NodeKind::FrontMatter | NodeKind::BackMatter => match primary.as_str() {
+            "pt" | "por" => format!("Seção {ordinal}"),
+            "es" | "spa" => format!("Sección {ordinal}"),
+            "fr" | "fra" | "fre" => format!("Section {ordinal}"),
+            "de" | "deu" | "ger" => format!("Abschnitt {ordinal}"),
+            "it" | "ita" => format!("Sezione {ordinal}"),
+            "nl" | "nld" | "dut" => format!("Sectie {ordinal}"),
+            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}節"),
+            "ko" | "kor" => format!("제{ordinal}절"),
+            "" | "en" | "eng" => format!("Section {ordinal}"),
+            _ => ordinal.to_string(),
+        },
+    }
 }
 
 impl Work {
@@ -1732,6 +2090,110 @@ impl Work {
         self.detected_language
             .as_deref()
             .or(self.metadata.language.as_deref())
+    }
+
+    /// Resolves display/typeset titles for every node in `self.tree` in a single `O(N)` pass.
+    /// Titled nodes keep their exact `node.title`; untitled nodes (`node.title.trim().is_empty()`)
+    /// receive sequential language-localized fallback labels (`"Chapter 1"`, `"Part 1"`, etc.).
+    pub fn resolved_titles(&self) -> HashMap<NodeId, String> {
+        #[derive(Default)]
+        struct Counters {
+            part: usize,
+            volume: usize,
+            book: usize,
+            chapter: usize,
+            matter: usize,
+        }
+        fn walk(
+            nodes: &[LiteraryNode],
+            lang: Option<&str>,
+            counters: &mut Counters,
+            out: &mut HashMap<NodeId, String>,
+        ) {
+            for node in nodes {
+                let is_untitled = node.title.trim().is_empty();
+                let ord = match node.kind {
+                    NodeKind::Part => {
+                        counters.part += 1;
+                        counters.part
+                    }
+                    NodeKind::Volume => {
+                        counters.volume += 1;
+                        counters.volume
+                    }
+                    NodeKind::Book => {
+                        counters.book += 1;
+                        counters.book
+                    }
+                    NodeKind::Chapter => {
+                        counters.chapter += 1;
+                        counters.chapter
+                    }
+                    NodeKind::FrontMatter | NodeKind::BackMatter => {
+                        if is_untitled {
+                            counters.matter += 1;
+                            counters.matter
+                        } else {
+                            0
+                        }
+                    }
+                };
+                let resolved = if is_untitled {
+                    localized_untitled_label(lang, node.kind, ord)
+                } else {
+                    node.title.clone()
+                };
+                out.insert(node.id, resolved);
+                if !node.children.is_empty() {
+                    walk(&node.children, lang, counters, out);
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        walk(
+            &self.tree,
+            self.effective_language(),
+            &mut Counters::default(),
+            &mut out,
+        );
+        out
+    }
+
+    /// Resolves the display/typeset title for a single node (empty string if not found).
+    pub fn resolved_node_title(&self, node_id: NodeId) -> String {
+        if let Some(node) = self.find_node(node_id)
+            && !node.title.trim().is_empty()
+        {
+            return node.title.clone();
+        }
+        self.resolved_titles().remove(&node_id).unwrap_or_default()
+    }
+
+    /// Builds a single-pass `O(N)` map from every `NodeId` to its ancestor container trail
+    /// using pre-resolved display/typeset titles (`DA-12`).
+    pub fn resolved_ancestor_containers_map<'a>(
+        &self,
+        resolved: &'a HashMap<NodeId, String>,
+    ) -> HashMap<NodeId, Vec<(NodeId, &'a str)>> {
+        fn walk<'a>(
+            nodes: &[LiteraryNode],
+            resolved: &'a HashMap<NodeId, String>,
+            path: &mut Vec<(NodeId, &'a str)>,
+            out: &mut HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+        ) {
+            for node in nodes {
+                out.entry(node.id).or_insert_with(|| path.clone());
+                if !node.children.is_empty() {
+                    let title = resolved.get(&node.id).map(String::as_str).unwrap_or("");
+                    path.push((node.id, title));
+                    walk(&node.children, resolved, path, out);
+                    path.pop();
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        walk(&self.tree, resolved, &mut Vec::new(), &mut out);
+        out
     }
     /// Flattens all content-bearing nodes in reading order.
     pub fn reading_order_nodes(&self) -> Vec<&LiteraryNode> {

@@ -18,6 +18,7 @@ export const DEFAULT_REPLACE_STAGE_OPTIONS: ReplaceManuscriptStageOptions = {
   preserve_nudges: false,
   image_conflict_policy: 'preserve_quire_replaced',
   chrome_asset_policy: 'promote_to_custom',
+  structure_policy: 'auto',
 };
 
 export function buildApplyReplaceArgs(

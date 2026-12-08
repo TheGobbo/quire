@@ -439,6 +439,7 @@ mod tests {
         let mut warnings = ImportWarningLog::new();
         let mut ctx = ImportContext {
             filename,
+            structure_policy: quire_core::importer::StructurePolicy::Auto,
             content_budget: &mut content_budget,
             zip_budget: &mut zip_budget,
             warnings: &mut warnings,

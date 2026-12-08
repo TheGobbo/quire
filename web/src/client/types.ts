@@ -18,8 +18,11 @@ import type {
   ImpositionSpec,
   ImageDiagnostic,
   ImageSpecPatch,
+  LiteraryMergeReport,
+  LiterarySplitReport,
   ManuscriptExportReport,
   MemoryProfile,
+  NodeId,
   NodeKind,
   NudgeReport,
   OversizeErrorDetails,
@@ -37,6 +40,7 @@ import type {
   SmartRule,
   SourceKind,
   SplitPreviewReport,
+  StructurePolicy,
   StructureReport,
   StructuredWarning,
   TextFormat,
@@ -135,6 +139,8 @@ export type {
   LayoutSpec,
   LeafSplitEstimate,
   LightTableGeometry,
+  LiteraryMergeReport,
+  LiterarySplitReport,
   MarkBox,
   MarkLine,
   MarkLineStyle,
@@ -160,6 +166,7 @@ export type {
   PlacedCellGeometry,
   PlainInlineSpan,
   PlainSpanKind,
+  PreambleDecision,
   PresetApplied,
   PresetAssetRef,
   PresetDirectionSpec,
@@ -204,6 +211,8 @@ export type {
   SplitSuggestion,
   SplitSuggestionVolume,
   SplitsMigrationStatus,
+  StructureDecision,
+  StructurePolicy,
   StructureReport,
   StructuredError,
   StructuredWarning,
@@ -297,6 +306,19 @@ export interface ExportedArchive {
   warnings: string[];
   structured_warnings: StructuredWarning[];
 }
+
+/** Request shape of an options DTO whose `structure_policy` the core defaults to `auto`. */
+type WithDefaultStructurePolicy<T extends { structure_policy: StructurePolicy }> = Omit<
+  T,
+  'structure_policy'
+> & { structure_policy?: StructurePolicy };
+
+export type CombineInput = WithDefaultStructurePolicy<CombineOptions>;
+export type AppendInput = WithDefaultStructurePolicy<AppendOptions>;
+
+export type LiteraryMergeResult = LiteraryMergeReport;
+
+export type LiterarySplitResult = LiterarySplitReport;
 
 export type ExportManuscriptInput = Partial<Omit<ExportManuscriptArgs, 'format'>> & {
   format: ExportManuscriptFormat;
@@ -437,15 +459,19 @@ export interface QuireClient {
   closeProject(): Promise<void>;
   dispose(): Promise<void>;
 
-  importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  importManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport>;
   importManuscripts(
     files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
-    options?: CombineOptions,
+    options?: CombineInput,
   ): Promise<StructureReport>;
   appendManuscript(
     filename: string,
     bytes: Uint8Array,
-    options?: AppendOptions,
+    options?: AppendInput,
   ): Promise<StructureReport>;
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport>;
   inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
@@ -458,6 +484,8 @@ export interface QuireClient {
   ): Promise<number>;
   ungroupLiterary(containerId: number): Promise<number>;
   updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void>;
+  mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult>;
+  splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult>;
 
   setPhysicalSplits(
     specs: PhysicalSplitSpec[],

@@ -59,8 +59,24 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     boilerplate_candidates: [],
     tree_truncated: false,
     tree: [
-      { id: 1, kind: 'chapter', title: 'Chapter 1', word_count: 600, block_count: 3, children: [] },
-      { id: 2, kind: 'chapter', title: 'Chapter 2', word_count: 600, block_count: 3, children: [] },
+      {
+        id: 1,
+        kind: 'chapter',
+        title: 'Chapter 1',
+        word_count: 600,
+        block_count: 3,
+        can_merge_with_previous: false,
+        children: [],
+      },
+      {
+        id: 2,
+        kind: 'chapter',
+        title: 'Chapter 2',
+        word_count: 600,
+        block_count: 3,
+        can_merge_with_previous: true,
+        children: [],
+      },
     ],
     ...overrides,
   };
@@ -195,6 +211,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
         preserve_nudges: Boolean(opts?.preserve_nudges),
         image_conflict_policy: opts?.image_conflict_policy ?? 'preserve_quire_replaced',
         chrome_asset_policy: opts?.chrome_asset_policy ?? 'promote_to_custom',
+        structure_policy: opts?.structure_policy ?? 'auto',
       },
       before_chapters: 2,
       after_chapters: 3,
@@ -292,6 +309,15 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
     organizeLiteraryGroup: vi.fn(async () => 99),
     ungroupLiterary: vi.fn(async () => 2),
     updateNode: vi.fn(async () => undefined),
+    mergeLiteraryWithPrevious: vi.fn(async (nodeId: number) => ({
+      merged_node_id: nodeId,
+      target_node_id: nodeId - 1,
+    })),
+    splitLiteraryAtHeading: vi.fn(async (nodeId: number) => ({
+      original_node_id: nodeId,
+      created_node_id: 99,
+      title: 'Second Half',
+    })),
     getVolumeSettings: vi.fn(async () => currentSettings),
     setTypography: vi.fn(async (_volId, patch) => {
       currentSettings = applyOptimisticTypography(currentSettings, patch);

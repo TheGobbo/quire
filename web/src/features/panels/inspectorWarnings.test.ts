@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ChapterView, ImageDiagnostic, WarningCode } from '@/client/types';
+import type { ChapterView, ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
@@ -15,6 +15,7 @@ import {
   imageRoleLabel,
   imageWarningHint,
   inferInitialLetter,
+  structureDecisionRows,
   toStructuredList,
   warningActionsFor,
 } from './inspectorWarnings';
@@ -582,6 +583,83 @@ describe('inspectorWarnings', () => {
       const report = buildImportReport(mockStructure, loc);
       expect(report).toContain('Field Notes');
       expect(report).not.toBe(enReport);
+      expect(report).not.toContain('—');
+    }
+  });
+
+  it('reads out a structure decision, showing only the rows that carry information', () => {
+    const decision: StructureDecision = {
+      policy: 'auto',
+      split_rule: 'markdown_h1_chapters',
+      part_level: null,
+      chapter_level: 1,
+      heading_counts: [3, 0, 0, 0, 0, 0],
+      part_count: 0,
+      chapter_count: 3,
+      untitled_chapters: 0,
+      untitled_parts: 0,
+      dropped_empty_subheadings: 0,
+      dropped_empty_sections: 0,
+      preamble: 'none',
+    };
+    const labels = (d: StructureDecision) => structureDecisionRows(d, enI18n).map((r) => r.label);
+    expect(structureDecisionRows(decision, enI18n)).toEqual([
+      { label: t('inspector.structureRule'), value: t('import.splitRule.markdown_h1_chapters') },
+      { label: t('inspector.structureChapters'), value: '3' },
+    ]);
+
+    const full: StructureDecision = {
+      ...decision,
+      policy: 'h1_parts_h2_chapters',
+      split_rule: 'markdown_parts_and_chapters',
+      part_count: 2,
+      chapter_count: 1200,
+      untitled_chapters: 4,
+      untitled_parts: 1,
+      dropped_empty_subheadings: 2,
+      dropped_empty_sections: 1,
+      preamble: 'front_matter',
+    };
+    expect(labels(full)).toEqual([
+      t('inspector.structureRule'),
+      t('inspector.structurePolicy'),
+      t('inspector.structureParts'),
+      t('inspector.structureChapters'),
+      t('inspector.structureUntitledParts'),
+      t('inspector.structureUntitledChapters'),
+      t('inspector.structureDroppedSubheadings'),
+      t('inspector.structureDroppedSections'),
+      t('inspector.structurePreamble'),
+    ]);
+    const fullRows = structureDecisionRows(full, enI18n);
+    expect(fullRows[1].value).toBe(t('import.structurePolicy.h1_parts_h2_chapters'));
+    expect(fullRows[7].value).toBe('1');
+    expect(fullRows[8].value).toBe(t('structure.kind.front_matter'));
+    expect(structureDecisionRows({ ...full, preamble: 'chapter' }, enI18n)[8].value).toBe(
+      t('structure.kind.chapter'),
+    );
+
+    const mockStructure = {
+      title: 'Field Notes',
+      source_format: 'markdown' as const,
+      chapter_count: 1200,
+      total_words: 420,
+      asset_count: 0,
+      structured_import_warnings: [],
+      structure_decision: full,
+    };
+    const enReport = buildImportReport(mockStructure, enI18n);
+    expect(enReport).toContain(`${t('inspector.structureDecision')}\n`);
+    expect(enReport).toContain(
+      `- ${t('inspector.structureRule')}: ${t('import.splitRule.markdown_parts_and_chapters')}`,
+    );
+    expect(enReport).toContain(`- ${t('inspector.structureUntitledChapters')}: 4`);
+    expect(buildImportReport({ ...mockStructure, structure_decision: null }, enI18n)).not.toContain(
+      t('inspector.structureDecision'),
+    );
+    for (const loc of [ptI18n, esI18n, frI18n, deI18n]) {
+      const report = buildImportReport(mockStructure, loc);
+      expect(report).toContain(loc.t('inspector.structureDecision'));
       expect(report).not.toContain('—');
     }
   });

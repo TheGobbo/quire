@@ -1,4 +1,4 @@
-import { BookMarked, EyeOff, FolderPlus, FolderMinus, Pencil, Split } from '@/ui/icons';
+import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } from '@/ui/icons';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { NodeKind, NodeSummary } from '@/client/types';
 import {
@@ -6,6 +6,7 @@ import {
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
+  nodeDisplayTitle,
 } from '@/state/structureTree';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -131,6 +132,7 @@ export function useStructureDialogController(): StructureDialogController {
   const [renameOpen, setRenameOpen] = useState(false);
   const rename = useDirtyForm(EMPTY_RENAME_FORM, renameFormDiffers);
   const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
+  const [renamePlaceholder, setRenamePlaceholder] = useState<string | undefined>(undefined);
 
   const [groupPending, runGroup] = useInFlight();
   const [renamePending, runRename] = useInFlight();
@@ -200,6 +202,7 @@ export function useStructureDialogController(): StructureDialogController {
     for (const v of structure?.volumes ?? []) {
       for (const nid of v.node_ids ?? []) assigned.add(nid);
     }
+    setRenamePlaceholder(selectedNode.display_title ?? undefined);
     rename.reset({
       title: selectedNode.title,
       kind: selectedNode.kind,
@@ -216,11 +219,19 @@ export function useStructureDialogController(): StructureDialogController {
       const ok = await organizeGroup(groupKind, groupTitle.trim(), groupSelectionInfo.orderedIds);
       if (ok) setGroupOpen(false);
     });
+  const renameTitleInvalid = rename.initial.title.trim() !== '' && !renameTitle.trim();
+  const renameHasChanges =
+    renameTitle.trim() !== rename.initial.title.trim() ||
+    renameKind !== rename.initial.kind ||
+    (!rename.initial.container && renameIncluded !== rename.initial.included);
+
   const submitRename = () =>
     runRename(async () => {
       const title = renameTitle.trim();
-      if (selectedNodeId === null || !title || !rename.dirty) return;
       const was = rename.initial;
+      if (selectedNodeId === null || !renameHasChanges || (was.title.trim() !== '' && !title)) {
+        return;
+      }
       const titleChanged = title !== was.title.trim();
       const kindChanged = renameKind !== was.kind;
       if (titleChanged || kindChanged) {
@@ -366,7 +377,7 @@ export function useStructureDialogController(): StructureDialogController {
             </QButton>
             <QButton
               variant="primary"
-              disabled={!renameTitle.trim() || !rename.dirty}
+              disabled={renameTitleInvalid || !renameHasChanges}
               busy={renamePending}
               testId="confirm-rename-node"
               onClick={submitRename}
@@ -379,6 +390,7 @@ export function useStructureDialogController(): StructureDialogController {
         <QInput
           label={t('structure.nodeTitle')}
           value={renameTitle}
+          placeholder={renamePlaceholder}
           testId="rename-node-title"
           onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
           onEnter={() => void submitRename()}
@@ -427,6 +439,9 @@ export function StructureTab({
     openSplitEditor,
     ungroupLiterary,
     excludeBoilerplate,
+    canTypeset,
+    hasTextDrafts,
+    mergeNodeWithPrevious,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     canSplitVolumes: s.capabilities.can_split_volumes,
@@ -436,6 +451,9 @@ export function StructureTab({
     openSplitEditor: s.openSplitEditor,
     ungroupLiterary: s.ungroupLiterary,
     excludeBoilerplate: s.excludeBoilerplate,
+    canTypeset: s.capabilities.can_typeset,
+    hasTextDrafts: Object.keys(s.textDrafts).length > 0,
+    mergeNodeWithPrevious: s.mergeNodeWithPrevious,
   }));
 
   const { openGroup, openRename } = dialogController;
@@ -443,6 +461,7 @@ export function StructureTab({
   const [splitPending, runSplit] = useInFlight();
   const [ungroupPending, runUngroup] = useInFlight();
   const [excludePending, runExclude] = useInFlight();
+  const [mergePending, runMerge] = useInFlight();
 
   const hasProject = Boolean(structure);
   const selectedNode = useMemo(
@@ -450,6 +469,12 @@ export function StructureTab({
     [structure, selectedNodeId],
   );
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
+  const canMerge = Boolean(canTypeset && selectedNode?.can_merge_with_previous);
+  const mergeTip = !canMerge
+    ? t('tip.mergePreviousUnavailable')
+    : hasTextDrafts
+      ? t('structure.saveDraftsFirst')
+      : t('tip.mergePrevious');
   const boilerplateCount = useMemo(() => {
     const candidates = structure?.boilerplate_candidates ?? [];
     if (candidates.length === 0) return 0;
@@ -570,6 +595,21 @@ export function StructureTab({
           </QButton>
           <QButton
             variant="ribbon"
+            icon={<Merge />}
+            title={mergeTip}
+            disabled={!canMerge || hasTextDrafts || structuralBusy}
+            busy={mergePending}
+            testId="ribbon-merge-previous"
+            onClick={() => {
+              if (selectedNodeId !== null) {
+                void runMerge(() => mergeNodeWithPrevious(selectedNodeId));
+              }
+            }}
+          >
+            {t('structure.mergePrevious')}
+          </QButton>
+          <QButton
+            variant="ribbon"
             icon={<Pencil />}
             title={t('tip.renameNode')}
             disabled={!selectedNode || structuralBusy}
@@ -599,7 +639,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
     >
       <div className={styles.nodePickerMain}>
         <QCheckbox
-          label={node.title}
+          label={nodeDisplayTitle(node)}
           checked={checked}
           testId={`group-member-${node.id}`}
           onChange={(next) => onToggle(node.id, next)}

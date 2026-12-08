@@ -1,6 +1,7 @@
 pub mod budget;
 pub mod combine;
 pub mod markdown;
+pub mod outline;
 pub mod plaintext;
 pub mod postprocess;
 pub mod zip_io;
@@ -11,6 +12,7 @@ pub use combine::{
     merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 pub use markdown::MarkdownImporter;
+pub use outline::{PreambleDecision, StructureDecision, StructurePolicy};
 pub use plaintext::PlainTextImporter;
 
 use thiserror::Error;
@@ -45,6 +47,7 @@ pub enum ImportError {
 /// content budget and one aggregate ZIP inflate budget.
 pub struct ImportContext<'a> {
     pub filename: Option<&'a str>,
+    pub structure_policy: StructurePolicy,
     pub content_budget: &'a mut ImportContentBudget,
     pub zip_budget: &'a mut ZipBudget,
     pub warnings: &'a mut ImportWarningLog,
@@ -75,11 +78,21 @@ pub trait Importer: Send + Sync {
     /// (`structured_import_warnings` and legacy `import_warnings`) so direct `import()` callers
     /// never lose warnings.
     fn import(&self, bytes: &[u8]) -> Result<Work, ImportError> {
+        self.import_with_policy(bytes, StructurePolicy::Auto)
+    }
+
+    /// Single-file entrypoint with an explicit [`StructurePolicy`].
+    fn import_with_policy(
+        &self,
+        bytes: &[u8],
+        structure_policy: StructurePolicy,
+    ) -> Result<Work, ImportError> {
         let mut content_budget = ImportContentBudget::new();
         let mut zip_budget = ZipBudget::new();
         let mut warnings = ImportWarningLog::new();
         let mut ctx = ImportContext {
             filename: None,
+            structure_policy,
             content_budget: &mut content_budget,
             zip_budget: &mut zip_budget,
             warnings: &mut warnings,

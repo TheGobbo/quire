@@ -1138,6 +1138,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
             title: 'Appended Chapter',
             word_count: 100,
             block_count: 1,
+            can_merge_with_previous: true,
             children: [],
           },
         ],

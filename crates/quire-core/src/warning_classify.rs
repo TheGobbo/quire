@@ -417,6 +417,10 @@ pub enum WarningDetail {
         part_count: usize,
         chapter_count: usize,
     },
+    ImportUntitledHeadings {
+        untitled_chapters: usize,
+        untitled_parts: usize,
+    },
     EpubRemoteSpineItemOmitted {
         idref: String,
         url: String,
@@ -952,6 +956,34 @@ impl StructuredWarning {
                 split_rule,
                 part_count,
                 chapter_count,
+            }),
+        )
+    }
+
+    pub fn import_untitled_headings(untitled_chapters: usize, untitled_parts: usize) -> Self {
+        let message = match (untitled_parts, untitled_chapters) {
+            (0, 1) => {
+                "1 chapter had an empty heading and was kept untitled (numbered at display and typeset time).".to_string()
+            }
+            (0, c) => format!(
+                "{c} chapters had empty headings and were kept untitled (numbered at display and typeset time)."
+            ),
+            (1, 0) => {
+                "1 part had an empty heading and was kept untitled (numbered at display and typeset time).".to_string()
+            }
+            (p, 0) => format!(
+                "{p} parts had empty headings and were kept untitled (numbered at display and typeset time)."
+            ),
+            (p, c) => format!(
+                "{p} part(s) and {c} chapter(s) had empty headings and were kept untitled (numbered at display and typeset time)."
+            ),
+        };
+        Self::new(
+            WarningCode::General,
+            message,
+            Some(WarningDetail::ImportUntitledHeadings {
+                untitled_chapters,
+                untitled_parts,
             }),
         )
     }
@@ -3372,6 +3404,10 @@ mod tests {
                 split_rule: ImportSplitRule::MarkdownPartsAndChapters,
                 part_count: 2,
                 chapter_count: 8,
+            },
+            WarningDetail::ImportUntitledHeadings {
+                untitled_chapters: 3,
+                untitled_parts: 1,
             },
             WarningDetail::EpubRemoteSpineItemOmitted {
                 idref: "ext".into(),

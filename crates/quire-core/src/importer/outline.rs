@@ -1,0 +1,895 @@
+//! Format-agnostic Outline IR and shared tree builder (`DA-12`).
+//!
+//! Shared by Markdown, DOCX (standard headings), and Plain Text importers so all three apply
+//! identical chapter-boundary rules with zero global empty-heading suppression heuristics and
+//! zero English titles synthesized into the canonical AST. `StructurePolicy::Auto` picks the
+//! split tier (`TwoTier` / `FlatH1` / `FlatH2` / `Single`) from heading levels and H1/H2
+//! container shape (independent of metadata title, so stale frontmatter or `core.xml` titles
+//! never flip the split tier), while empty headings obey pure local rules (chapter-level empty
+//! headings stay `title: ""`; empty subheadings below chapter level are dropped and counted in
+//! `StructureDecision`).
+
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostics::{ImportSplitRule, StructuredWarning};
+use crate::importer::ImportError;
+use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
+use crate::importer::postprocess::classify_node;
+use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, SourceFormat, TextAlign};
+
+/// Maximum block count for an opening preamble to classify as `NodeKind::FrontMatter`.
+pub const PREAMBLE_FRONT_MATTER_MAX_BLOCKS: usize = 4;
+/// Maximum word count for an opening preamble to classify as `NodeKind::FrontMatter`.
+pub const PREAMBLE_FRONT_MATTER_MAX_WORDS: usize = 120;
+
+/// Explicit chapter-splitting policy passed into manuscript imports (`DA-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum StructurePolicy {
+    #[default]
+    Auto,
+    H1PartsH2Chapters,
+    H1Chapters,
+    H2Chapters,
+    SingleChapter,
+}
+
+/// How preamble blocks preceding the first split heading were classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PreambleDecision {
+    #[default]
+    None,
+    FrontMatter,
+    Chapter,
+}
+
+/// Observable decision record capturing how headings were normalized into `Work.tree` (`DA-12`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct StructureDecision {
+    pub policy: StructurePolicy,
+    pub split_rule: ImportSplitRule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub part_level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_level: Option<u8>,
+    pub heading_counts: [usize; 6],
+    pub part_count: usize,
+    pub chapter_count: usize,
+    pub untitled_chapters: usize,
+    pub untitled_parts: usize,
+    pub dropped_empty_subheadings: usize,
+    #[serde(default)]
+    pub dropped_empty_sections: usize,
+    #[serde(default)]
+    pub preamble: PreambleDecision,
+}
+
+/// Format-agnostic outline item fed by Markdown, DOCX, and Plain Text parsers into [`build_outline_tree`].
+#[derive(Debug, Clone)]
+pub enum OutlineItem {
+    Heading {
+        level: u8,
+        title: String,
+        inlines: Vec<Inline>,
+        align: Option<TextAlign>,
+        explicit_kind: Option<NodeKind>,
+        footnotes: Vec<Inline>,
+    },
+    Block {
+        block: Block,
+        align_explicit: bool,
+    },
+}
+
+/// Document-level context passed alongside an [`OutlineItem`] stream to [`build_outline_tree`].
+pub struct OutlineMeta<'a> {
+    pub source_format: SourceFormat,
+    pub explicit_title: Option<&'a str>,
+    pub fallback_title: &'a str,
+    pub format_policy_hint: Option<StructurePolicy>,
+}
+
+/// Result of [`build_outline_tree`].
+pub struct OutlineTreeResult {
+    pub tree: Vec<LiteraryNode>,
+    pub decision: StructureDecision,
+    pub no_headings: bool,
+    pub inferred_title: Option<String>,
+    pub explicit_align: HashMap<NodeId, HashSet<usize>>,
+}
+
+/// Classifies preamble blocks before the first split heading using one shared rule across
+/// Markdown, DOCX, Plain Text, and single-file EPUB splitting.
+pub fn classify_preamble_kind(
+    blocks: &[Block],
+    fallback_title: &str,
+) -> (NodeKind, PreambleDecision) {
+    let words: usize = blocks.iter().map(Block::word_count).sum();
+    if blocks.len() <= PREAMBLE_FRONT_MATTER_MAX_BLOCKS && words <= PREAMBLE_FRONT_MATTER_MAX_WORDS
+    {
+        (NodeKind::FrontMatter, PreambleDecision::FrontMatter)
+    } else {
+        let kind = classify_node("", fallback_title, true);
+        let dec = if kind == NodeKind::FrontMatter {
+            PreambleDecision::FrontMatter
+        } else {
+            PreambleDecision::Chapter
+        };
+        (kind, dec)
+    }
+}
+
+/// Extracts visible heading text (collapsed whitespace, excluding footnote bodies) and any
+/// attached `Inline::Footnote` nodes in one pass so chapter/part headings never embed `[note]`
+/// into titles or drop footnotes when promoted into structural `LiteraryNode`s.
+pub fn split_heading_title_and_footnotes(inlines: &[Inline]) -> (String, Vec<Inline>) {
+    fn walk(inlines: &[Inline], title_out: &mut String, footnotes: &mut Vec<Inline>) {
+        for inl in inlines {
+            match inl {
+                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                    title_out.push_str(s);
+                }
+                Inline::Emphasis(children) | Inline::Strong(children) => {
+                    walk(children, title_out, footnotes);
+                }
+                Inline::Ruby { base, .. } => title_out.push_str(base),
+                Inline::LineBreak => title_out.push(' '),
+                Inline::Footnote(children) => footnotes.push(Inline::Footnote(children.clone())),
+            }
+        }
+    }
+    let mut raw = String::new();
+    let mut footnotes = Vec::new();
+    walk(inlines, &mut raw, &mut footnotes);
+    (crate::importer::postprocess::collapse_ws(&raw), footnotes)
+}
+
+/// Extracts `Inline::Footnote` nodes recursively from heading inlines without building a title string.
+pub fn extract_footnotes(inlines: &[Inline]) -> Vec<Inline> {
+    fn walk(inlines: &[Inline], out: &mut Vec<Inline>) {
+        for inline in inlines {
+            match inline {
+                Inline::Emphasis(children) | Inline::Strong(children) => walk(children, out),
+                Inline::Footnote(children) => out.push(Inline::Footnote(children.clone())),
+                Inline::Text(_)
+                | Inline::Superscript(_)
+                | Inline::Subscript(_)
+                | Inline::Ruby { .. }
+                | Inline::LineBreak => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(inlines, &mut out);
+    out
+}
+
+/// Emits the standard structured import summary, untitled-heading notice, and no-heading notice.
+pub fn emit_structure_decision_warnings(
+    format: SourceFormat,
+    decision: &StructureDecision,
+    no_headings: bool,
+    warnings: &mut ImportWarningLog,
+) {
+    if decision.untitled_chapters > 0 || decision.untitled_parts > 0 {
+        warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
+            decision.untitled_chapters,
+            decision.untitled_parts,
+        ));
+    }
+    warnings.push_structured_summary(StructuredWarning::import_structure_summary(
+        format,
+        decision.split_rule,
+        decision.part_count,
+        decision.chapter_count,
+    ));
+    if no_headings {
+        warnings
+            .push_structured_summary(StructuredWarning::import_no_headings_single_chapter(format));
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitMode {
+    TwoTier,
+    FlatH1,
+    FlatH2,
+    Single,
+}
+
+impl SplitMode {
+    const fn levels(self) -> (Option<u8>, Option<u8>) {
+        match self {
+            Self::TwoTier => (Some(1), Some(2)),
+            Self::FlatH1 => (None, Some(1)),
+            Self::FlatH2 => (None, Some(2)),
+            Self::Single => (None, None),
+        }
+    }
+
+    const fn split_rule(self, format: SourceFormat) -> ImportSplitRule {
+        match (format, self) {
+            (_, Self::Single) => ImportSplitRule::SingleChapter,
+            (SourceFormat::Docx, Self::TwoTier) => ImportSplitRule::DocxPartsAndChapters,
+            (SourceFormat::Docx, Self::FlatH1) => ImportSplitRule::DocxH1Chapters,
+            (SourceFormat::Docx, Self::FlatH2) => ImportSplitRule::DocxH2Chapters,
+            (SourceFormat::PlainText, Self::TwoTier | Self::FlatH1 | Self::FlatH2) => {
+                ImportSplitRule::PlainTextHashHeadings
+            }
+            (_, Self::TwoTier) => ImportSplitRule::MarkdownPartsAndChapters,
+            (_, Self::FlatH1) => ImportSplitRule::MarkdownH1Chapters,
+            (_, Self::FlatH2) => ImportSplitRule::MarkdownH2Chapters,
+        }
+    }
+}
+
+struct OutlineCounts {
+    heading_counts: [usize; 6],
+    h1_positions: Vec<usize>,
+    h2_count: usize,
+    h1_with_h2_and_prose: usize,
+    part_container_h1_count: usize,
+    prose_only_chapter_h1_count: usize,
+    h1_with_body: usize,
+    h2_with_body: usize,
+}
+
+fn analyze_outline(items: &[OutlineItem]) -> OutlineCounts {
+    let mut heading_counts = [0usize; 6];
+    let mut h1_positions = Vec::new();
+    let (mut h2_count, mut h2_with_body, mut in_h2, mut h2_has_block) = (0, 0, false, false);
+
+    for (idx, item) in items.iter().enumerate() {
+        match item {
+            OutlineItem::Heading { level, .. } => {
+                let c = (*level).clamp(1, 6);
+                heading_counts[(c - 1) as usize] += 1;
+                if c <= 2 {
+                    h2_with_body += usize::from(in_h2 && h2_has_block);
+                    in_h2 = c == 2;
+                    h2_has_block = false;
+                }
+                if c == 1 {
+                    h1_positions.push(idx);
+                } else if c == 2 {
+                    h2_count += 1;
+                }
+            }
+            OutlineItem::Block { .. } if in_h2 => h2_has_block = true,
+            OutlineItem::Block { .. } => {}
+        }
+    }
+    h2_with_body += usize::from(in_h2 && h2_has_block);
+
+    let (
+        mut h1_with_h2_and_prose,
+        mut part_container_h1_count,
+        mut prose_only_chapter_h1_count,
+        mut h1_with_body,
+    ) = (0, 0, 0, 0);
+    for (k, &start) in h1_positions.iter().enumerate() {
+        let end = h1_positions.get(k + 1).copied().unwrap_or(items.len());
+        let slice = &items[start + 1..end];
+        let has_any_body = slice
+            .iter()
+            .any(|it| matches!(it, OutlineItem::Block { .. }));
+        h1_with_body += usize::from(has_any_body);
+        let is_prose_chapter = has_any_body
+            && matches!(
+                &items[start],
+                OutlineItem::Heading { title, .. }
+                    if title.is_empty() || classify_node("", title, k == 0) == NodeKind::Chapter
+            );
+
+        if let Some(h2_rel) = slice
+            .iter()
+            .position(|it| matches!(it, OutlineItem::Heading { level: 2, .. }))
+        {
+            let has_direct_prose = slice[..h2_rel]
+                .iter()
+                .any(|it| matches!(it, OutlineItem::Block { .. }));
+            let (mut titled_h2s, mut sub_h2s, mut active, mut has_blk) = (0, 0, false, false);
+            for it in &slice[h2_rel..] {
+                match it {
+                    OutlineItem::Heading {
+                        level: 2, title, ..
+                    } => {
+                        sub_h2s += usize::from(active && has_blk);
+                        titled_h2s += usize::from(!title.is_empty());
+                        active = true;
+                        has_blk = false;
+                    }
+                    OutlineItem::Block { .. } if active => has_blk = true,
+                    _ => {}
+                }
+            }
+            sub_h2s += usize::from(active && has_blk);
+            if has_direct_prose {
+                h1_with_h2_and_prose += 1;
+            } else if titled_h2s >= 1 || sub_h2s >= 2 {
+                part_container_h1_count += 1;
+            } else if is_prose_chapter {
+                prose_only_chapter_h1_count += 1;
+            }
+        } else if is_prose_chapter {
+            prose_only_chapter_h1_count += 1;
+        }
+    }
+
+    OutlineCounts {
+        heading_counts,
+        h1_positions,
+        h2_count,
+        h1_with_h2_and_prose,
+        part_container_h1_count,
+        prose_only_chapter_h1_count,
+        h1_with_body,
+        h2_with_body,
+    }
+}
+
+#[derive(Default)]
+struct NodeBlocks {
+    blocks: Vec<Block>,
+    explicit_align_indices: Vec<usize>,
+}
+
+impl NodeBlocks {
+    fn push_block(&mut self, block: Block, align_explicit: bool) {
+        if align_explicit {
+            self.explicit_align_indices.push(self.blocks.len());
+        }
+        self.blocks.push(block);
+    }
+
+    fn push_footnotes(&mut self, footnotes: Vec<Inline>) {
+        if !footnotes.is_empty() {
+            self.blocks.push(Block::Paragraph {
+                content: footnotes,
+                align: None,
+            });
+        }
+    }
+
+    /// Returns `true` when an empty subheading was dropped.
+    fn push_subheading(
+        &mut self,
+        source_level: u8,
+        chapter_level: u8,
+        title: &str,
+        inlines: Vec<Inline>,
+        align: Option<TextAlign>,
+        footnotes: Vec<Inline>,
+    ) -> bool {
+        if title.is_empty() || inlines.is_empty() {
+            self.push_footnotes(footnotes);
+            return true;
+        }
+        self.blocks.push(Block::Heading {
+            level: (source_level.saturating_sub(chapter_level) + 1).clamp(2, 6),
+            content: inlines,
+            align,
+        });
+        false
+    }
+
+    fn finish(
+        self,
+        id: NodeId,
+        explicit_align: &mut HashMap<NodeId, HashSet<usize>>,
+    ) -> Vec<Block> {
+        if !self.explicit_align_indices.is_empty() {
+            explicit_align.insert(id, self.explicit_align_indices.into_iter().collect());
+        }
+        self.blocks
+    }
+}
+
+struct OpenSection {
+    title: String,
+    explicit_kind: Option<NodeKind>,
+    acc: NodeBlocks,
+}
+
+struct OpenPart {
+    title: String,
+    explicit_kind: Option<NodeKind>,
+    direct: NodeBlocks,
+    children: Vec<LiteraryNode>,
+}
+
+struct TreeBuilder<'a> {
+    fallback_title: &'a str,
+    budget: &'a mut ImportContentBudget,
+    next_id: u32,
+    tree: Vec<LiteraryNode>,
+    preamble: NodeBlocks,
+    cur_part: Option<OpenPart>,
+    cur_ch: Option<OpenSection>,
+    explicit_align: HashMap<NodeId, HashSet<usize>>,
+    decision: StructureDecision,
+}
+
+impl<'a> TreeBuilder<'a> {
+    fn new(
+        fallback_title: &'a str,
+        budget: &'a mut ImportContentBudget,
+        policy: StructurePolicy,
+        heading_counts: [usize; 6],
+        dropped_empty_sections: usize,
+    ) -> Self {
+        Self {
+            fallback_title,
+            budget,
+            next_id: 1,
+            tree: Vec::new(),
+            preamble: NodeBlocks::default(),
+            cur_part: None,
+            cur_ch: None,
+            explicit_align: HashMap::new(),
+            decision: StructureDecision {
+                policy,
+                split_rule: ImportSplitRule::SingleChapter,
+                part_level: None,
+                chapter_level: None,
+                heading_counts,
+                part_count: 0,
+                chapter_count: 0,
+                untitled_chapters: 0,
+                untitled_parts: 0,
+                dropped_empty_subheadings: 0,
+                dropped_empty_sections,
+                preamble: PreambleDecision::None,
+            },
+        }
+    }
+
+    fn alloc_id(&mut self) -> Result<NodeId, ImportError> {
+        self.budget.add_nodes(1)?;
+        let id = NodeId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            ImportError::InvalidStructure("document exceeds maximum node count".into())
+        })?;
+        Ok(id)
+    }
+
+    fn emit_leaf(&mut self, sec: OpenSection, to_part: bool) -> Result<(), ImportError> {
+        if sec.title.is_empty() && sec.acc.blocks.is_empty() {
+            self.decision.dropped_empty_sections =
+                self.decision.dropped_empty_sections.saturating_add(1);
+            return Ok(());
+        }
+        let id = self.alloc_id()?;
+        let blocks = sec.acc.finish(id, &mut self.explicit_align);
+        let is_first = !to_part && self.tree.is_empty();
+        let kind = if sec.title.is_empty() {
+            self.decision.untitled_chapters = self.decision.untitled_chapters.saturating_add(1);
+            sec.explicit_kind.unwrap_or(NodeKind::Chapter)
+        } else {
+            sec.explicit_kind
+                .unwrap_or_else(|| classify_node("", &sec.title, is_first))
+        };
+        self.decision.chapter_count = self.decision.chapter_count.saturating_add(1);
+        let node = LiteraryNode {
+            id,
+            kind,
+            title: sec.title,
+            blocks,
+            children: Vec::new(),
+        };
+        if to_part && let Some(part) = self.cur_part.as_mut() {
+            part.children.push(node);
+        } else {
+            self.tree.push(node);
+        }
+        Ok(())
+    }
+
+    fn flush_chapter(&mut self) -> Result<(), ImportError> {
+        if let Some(ch) = self.cur_ch.take() {
+            let to_part = self.cur_part.is_some();
+            self.emit_leaf(ch, to_part)?;
+        }
+        Ok(())
+    }
+
+    fn flush_part(&mut self) -> Result<(), ImportError> {
+        if let Some(part) = self.cur_part.take() {
+            if part.children.is_empty() {
+                self.emit_leaf(
+                    OpenSection {
+                        title: part.title,
+                        explicit_kind: part.explicit_kind,
+                        acc: part.direct,
+                    },
+                    false,
+                )?;
+            } else {
+                let id = self.alloc_id()?;
+                let blocks = part.direct.finish(id, &mut self.explicit_align);
+                self.decision.untitled_parts += usize::from(part.title.is_empty());
+                self.decision.part_count = self.decision.part_count.saturating_add(1);
+                self.tree.push(LiteraryNode {
+                    id,
+                    kind: NodeKind::Part,
+                    title: part.title,
+                    blocks,
+                    children: part.children,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_preamble(&mut self, single_chapter: bool) -> Result<(), ImportError> {
+        if self.preamble.blocks.is_empty() && !single_chapter {
+            return Ok(());
+        }
+        let id = self.alloc_id()?;
+        let blocks = std::mem::take(&mut self.preamble).finish(id, &mut self.explicit_align);
+        let kind = if single_chapter {
+            NodeKind::Chapter
+        } else {
+            let (k, dec) = classify_preamble_kind(&blocks, self.fallback_title);
+            self.decision.preamble = dec;
+            k
+        };
+        self.decision.chapter_count = self.decision.chapter_count.saturating_add(1);
+        self.tree.push(LiteraryNode {
+            id,
+            kind,
+            title: self.fallback_title.to_string(),
+            blocks,
+            children: Vec::new(),
+        });
+        Ok(())
+    }
+
+    fn active_acc(&mut self) -> &mut NodeBlocks {
+        if let Some(ch) = self.cur_ch.as_mut() {
+            &mut ch.acc
+        } else if let Some(part) = self.cur_part.as_mut() {
+            &mut part.direct
+        } else {
+            &mut self.preamble
+        }
+    }
+
+    fn run(
+        &mut self,
+        items: Vec<OutlineItem>,
+        part_level: Option<u8>,
+        chapter_level: Option<u8>,
+    ) -> Result<(), ImportError> {
+        let base_sub = chapter_level.unwrap_or(1);
+        for item in items {
+            match item {
+                OutlineItem::Heading {
+                    level,
+                    title,
+                    explicit_kind,
+                    footnotes,
+                    ..
+                } if part_level == Some(level) => {
+                    self.flush_chapter()?;
+                    self.flush_part()?;
+                    self.flush_preamble(false)?;
+                    let mut direct = NodeBlocks::default();
+                    direct.push_footnotes(footnotes);
+                    self.cur_part = Some(OpenPart {
+                        title,
+                        explicit_kind,
+                        direct,
+                        children: Vec::new(),
+                    });
+                }
+                OutlineItem::Heading {
+                    level,
+                    title,
+                    explicit_kind,
+                    footnotes,
+                    ..
+                } if chapter_level == Some(level) => {
+                    self.flush_chapter()?;
+                    self.flush_preamble(false)?;
+                    let mut acc = NodeBlocks::default();
+                    acc.push_footnotes(footnotes);
+                    self.cur_ch = Some(OpenSection {
+                        title,
+                        explicit_kind,
+                        acc,
+                    });
+                }
+                OutlineItem::Heading {
+                    level,
+                    title,
+                    inlines,
+                    align,
+                    footnotes,
+                    ..
+                } => {
+                    if self
+                        .active_acc()
+                        .push_subheading(level, base_sub, &title, inlines, align, footnotes)
+                    {
+                        self.decision.dropped_empty_subheadings =
+                            self.decision.dropped_empty_subheadings.saturating_add(1);
+                    }
+                }
+                OutlineItem::Block {
+                    block,
+                    align_explicit,
+                } => self.active_acc().push_block(block, align_explicit),
+            }
+        }
+        self.flush_chapter()?;
+        self.flush_part()?;
+        self.flush_preamble(chapter_level.is_none())?;
+        if part_level.is_some() {
+            let mut seq = 1u32;
+            let mut remapped = HashMap::new();
+            reassign_preorder(
+                &mut self.tree,
+                &mut seq,
+                &mut self.explicit_align,
+                &mut remapped,
+            )?;
+            self.explicit_align = remapped;
+        }
+        Ok(())
+    }
+}
+
+fn reassign_preorder(
+    nodes: &mut [LiteraryNode],
+    seq: &mut u32,
+    old_align: &mut HashMap<NodeId, HashSet<usize>>,
+    new_align: &mut HashMap<NodeId, HashSet<usize>>,
+) -> Result<(), ImportError> {
+    for node in nodes {
+        let old_id = node.id;
+        let new_id = NodeId(*seq);
+        *seq = seq.checked_add(1).ok_or_else(|| {
+            ImportError::InvalidStructure("document exceeds maximum node count".into())
+        })?;
+        node.id = new_id;
+        if let Some(set) = old_align.remove(&old_id) {
+            new_align.insert(new_id, set);
+        }
+        reassign_preorder(&mut node.children, seq, old_align, new_align)?;
+    }
+    Ok(())
+}
+
+/// Builds a canonical [`LiteraryNode`] tree from a format-agnostic [`OutlineItem`] stream using
+/// pure local rules (`DA-12`) and returns an observable [`StructureDecision`].
+pub fn build_outline_tree(
+    mut items: Vec<OutlineItem>,
+    meta: OutlineMeta<'_>,
+    policy: StructurePolicy,
+    budget: &mut ImportContentBudget,
+) -> Result<OutlineTreeResult, ImportError> {
+    let counts = analyze_outline(&items);
+    let effective_policy = if policy != StructurePolicy::Auto {
+        policy
+    } else {
+        meta.format_policy_hint.unwrap_or(StructurePolicy::Auto)
+    };
+
+    let mut inferred_title: Option<String> = None;
+    let mut dropped_empty_sections = 0usize;
+
+    let (mode, explicit_single) = match effective_policy {
+        StructurePolicy::SingleChapter => {
+            (SplitMode::Single, policy == StructurePolicy::SingleChapter)
+        }
+        StructurePolicy::H1PartsH2Chapters => {
+            if !counts.h1_positions.is_empty() {
+                (SplitMode::TwoTier, false)
+            } else if counts.h2_count > 0 {
+                (SplitMode::FlatH2, false)
+            } else {
+                (SplitMode::Single, false)
+            }
+        }
+        StructurePolicy::H1Chapters => (
+            if !counts.h1_positions.is_empty() {
+                SplitMode::FlatH1
+            } else {
+                SplitMode::Single
+            },
+            false,
+        ),
+        StructurePolicy::H2Chapters => {
+            if counts.h2_count > 0 {
+                try_consume_leading_h1(
+                    &mut items,
+                    &counts,
+                    meta.explicit_title,
+                    &mut inferred_title,
+                    &mut dropped_empty_sections,
+                );
+                (SplitMode::FlatH2, false)
+            } else {
+                (SplitMode::Single, false)
+            }
+        }
+        StructurePolicy::Auto => {
+            let two_tier = counts.h1_with_h2_and_prose == 0
+                && counts.part_container_h1_count >= 2
+                && counts.part_container_h1_count > counts.prose_only_chapter_h1_count;
+            if two_tier {
+                (SplitMode::TwoTier, false)
+            } else if counts.h1_positions.len() == 1
+                && counts.h2_count >= 2
+                && counts.h2_with_body >= 2
+                && leading_h1_allows_h2_split(
+                    &items,
+                    counts.h1_positions[0],
+                    counts.h1_with_h2_and_prose,
+                )
+            {
+                // Explicit metadata title never flips the split tier between `FlatH2` and
+                // `TwoTier`: consume the leading H1 only when it matches or defines the title,
+                // otherwise preserve it visibly ahead of the H2 chapters.
+                try_consume_leading_h1(
+                    &mut items,
+                    &counts,
+                    meta.explicit_title,
+                    &mut inferred_title,
+                    &mut dropped_empty_sections,
+                );
+                (SplitMode::FlatH2, false)
+            } else if !counts.h1_positions.is_empty()
+                && (counts.h1_with_body >= 1 || counts.h2_with_body < 2)
+            {
+                (SplitMode::FlatH1, false)
+            } else if counts.h2_count >= 1 {
+                (SplitMode::FlatH2, false)
+            } else {
+                (SplitMode::Single, false)
+            }
+        }
+    };
+
+    let (part_level, chapter_level) = mode.levels();
+    let (tree, explicit_align, decision, no_headings) = {
+        let effective_title = inferred_title
+            .as_deref()
+            .or(meta.explicit_title)
+            .unwrap_or(meta.fallback_title);
+
+        let mut builder = TreeBuilder::new(
+            effective_title,
+            budget,
+            policy,
+            counts.heading_counts,
+            dropped_empty_sections,
+        );
+        builder.run(items, part_level, chapter_level)?;
+
+        let any_headings = counts.heading_counts.iter().any(|&c| c > 0);
+        let suppress_no_headings =
+            explicit_single || (policy != StructurePolicy::Auto && any_headings);
+        let (final_mode, no_headings) = if builder.tree.is_empty() {
+            let id = builder.alloc_id()?;
+            builder.decision.chapter_count = 1;
+            builder.decision.part_count = 0;
+            builder.tree.push(LiteraryNode {
+                id,
+                kind: NodeKind::Chapter,
+                title: effective_title.to_string(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            });
+            (SplitMode::Single, !suppress_no_headings)
+        } else if mode == SplitMode::TwoTier && builder.decision.part_count == 0 {
+            let downgraded = if !counts.h1_positions.is_empty() {
+                SplitMode::FlatH1
+            } else if counts.h2_count > 0 {
+                SplitMode::FlatH2
+            } else {
+                SplitMode::Single
+            };
+            (downgraded, false)
+        } else {
+            (mode, mode == SplitMode::Single && !suppress_no_headings)
+        };
+        let (part_lvl, chap_lvl) = final_mode.levels();
+        builder.decision.split_rule = final_mode.split_rule(meta.source_format);
+        builder.decision.part_level = part_lvl;
+        builder.decision.chapter_level = chap_lvl;
+        (
+            builder.tree,
+            builder.explicit_align,
+            builder.decision,
+            no_headings,
+        )
+    };
+
+    Ok(OutlineTreeResult {
+        tree,
+        decision,
+        no_headings,
+        inferred_title,
+        explicit_align,
+    })
+}
+
+fn leading_h1_allows_h2_split(
+    items: &[OutlineItem],
+    h1_pos: usize,
+    h1_with_h2_and_prose: usize,
+) -> bool {
+    let Some(h2_pos) = items
+        .iter()
+        .position(|it| matches!(it, OutlineItem::Heading { level: 2, .. }))
+    else {
+        return false;
+    };
+    h1_pos < h2_pos
+        && (matches!(&items[h1_pos], OutlineItem::Heading { title, .. } if title.is_empty())
+            || (h1_with_h2_and_prose == 0
+                && !items[..h1_pos]
+                    .iter()
+                    .any(|it| matches!(it, OutlineItem::Block { .. }))))
+}
+
+fn leading_h1_is_book_title(item: &OutlineItem, explicit_title: Option<&str>) -> bool {
+    matches!(
+        item,
+        OutlineItem::Heading { title, .. }
+            if title.is_empty()
+                || explicit_title.is_none()
+                || explicit_title.is_some_and(|et| et.trim().eq_ignore_ascii_case(title.trim()))
+    )
+}
+
+fn try_consume_leading_h1(
+    items: &mut Vec<OutlineItem>,
+    counts: &OutlineCounts,
+    explicit_title: Option<&str>,
+    inferred_title: &mut Option<String>,
+    dropped_empty_sections: &mut usize,
+) {
+    if counts.h1_positions.len() != 1 {
+        return;
+    }
+    let h1_pos = counts.h1_positions[0];
+    if !leading_h1_allows_h2_split(items, h1_pos, counts.h1_with_h2_and_prose) {
+        return;
+    }
+    if leading_h1_is_book_title(&items[h1_pos], explicit_title)
+        && let OutlineItem::Heading {
+            title, footnotes, ..
+        } = items.remove(h1_pos)
+    {
+        if title.is_empty() {
+            *dropped_empty_sections = dropped_empty_sections.saturating_add(1);
+        } else if explicit_title.is_none() {
+            *inferred_title = Some(title);
+        }
+        if !footnotes.is_empty() {
+            items.insert(
+                h1_pos,
+                OutlineItem::Block {
+                    block: Block::Paragraph {
+                        content: footnotes,
+                        align: None,
+                    },
+                    align_explicit: false,
+                },
+            );
+        }
+    }
+}

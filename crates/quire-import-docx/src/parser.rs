@@ -1120,10 +1120,15 @@ fn parse_body_paragraph<R: Read + std::io::Seek>(
             items.push(ParsedItem::SceneBreak);
             return Ok(());
         }
-        // Keep empty top-level headings (`Heading 1` / `Heading 2`) as candidate chapter
-        // boundaries (`R4-07`, `F2`) unless their paragraph mark was tracked-deleted; `tree.rs`
-        // prunes stray blank headings when titled chapters exist at that level.
-        if !matches!(heading_level, Some(1 | 2)) || raw.para_mark_deleted {
+        // Keep non-deleted empty headings (`Heading 1..6` and `Quire*` container/leaf styles)
+        // so the shared Outline IR enforces pure local chapter/subheading rules and preserves
+        // untitled `Quire*` headings across DOCX round trips.
+        let keep_empty_heading = heading_level.is_some_and(|l| (1..=6).contains(&l))
+            || matches!(
+                quire_style,
+                Some(QuireStyle::Container(_) | QuireStyle::Leaf(_))
+            );
+        if !keep_empty_heading || raw.para_mark_deleted {
             return Ok(());
         }
     }
@@ -3141,21 +3146,4 @@ fn inlines_have_footnotes(inlines: &[Inline]) -> bool {
         Inline::Emphasis(children) | Inline::Strong(children) => inlines_have_footnotes(children),
         _ => false,
     })
-}
-
-/// Collects all `Inline::Footnote` nodes from an inline slice so footnotes attached to heading
-/// paragraphs can be preserved cleanly without embedding ` [note]` inside chapter titles (`W4D-16`).
-pub(crate) fn extract_footnotes(inlines: &[Inline]) -> Vec<Inline> {
-    fn walk(inlines: &[Inline], out: &mut Vec<Inline>) {
-        for inl in inlines {
-            match inl {
-                Inline::Footnote(children) => out.push(Inline::Footnote(children.clone())),
-                Inline::Emphasis(children) | Inline::Strong(children) => walk(children, out),
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(inlines, &mut out);
-    out
 }

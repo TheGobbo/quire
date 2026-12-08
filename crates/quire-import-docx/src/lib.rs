@@ -10,6 +10,7 @@ use std::io::Cursor;
 use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
+use quire_core::importer::outline::emit_structure_decision_warnings;
 use quire_core::importer::zip_io::{
     ZipIndex, has_zip_magic, read_zip_string, sanitized_filename_stem,
 };
@@ -310,6 +311,7 @@ impl Importer for DocxImporter {
             core_props.title.as_deref(),
             &fallback_title,
             is_rtl,
+            ctx.structure_policy,
             ctx.content_budget,
         )?;
 
@@ -327,21 +329,6 @@ impl Importer for DocxImporter {
         }
 
         // 12. Emit explicit deduplicated dropped/flattened diagnostics (zero silent text loss).
-        if built.untitled_chapter_count > 0 {
-            let msg = if built.untitled_chapter_count == 1 {
-                "1 chapter had an empty heading and was titled 'Chapter 1'.".to_string()
-            } else {
-                format!(
-                    "{} chapters had empty headings and were assigned numbered Chapter titles.",
-                    built.untitled_chapter_count
-                )
-            };
-            ctx.warnings.push_structured_summary(StructuredWarning::new(
-                quire_core::diagnostics::WarningCode::General,
-                msg,
-                None,
-            ));
-        }
         if has_vba {
             ctx.warnings
                 .push_structured_summary(StructuredWarning::docx_macros_ignored());
@@ -464,18 +451,12 @@ impl Importer for DocxImporter {
                     stats.strikethrough_flattened,
                 ));
         }
-        ctx.warnings
-            .push_structured_summary(StructuredWarning::import_structure_summary(
-                SourceFormat::Docx,
-                built.split_rule,
-                built.part_count,
-                built.chapter_count,
-            ));
-        if built.no_headings {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_no_headings_single_chapter(SourceFormat::Docx),
-            );
-        }
+        emit_structure_decision_warnings(
+            SourceFormat::Docx,
+            &built.decision,
+            built.no_headings,
+            ctx.warnings,
+        );
 
         let source_writing_mode = if stats.sect_vertical_rl {
             Some(SourceWritingMode::VerticalRl)
@@ -502,6 +483,7 @@ impl Importer for DocxImporter {
             source_format: Some(SourceFormat::Docx),
             source_page_direction,
             source_writing_mode,
+            structure_decision: Some(Box::new(built.decision)),
             ..Work::default()
         };
         Ok(work)

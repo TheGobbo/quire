@@ -2140,6 +2140,7 @@ fn wave4e_docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
         next_node_id: None,
         replaced_asset_ids: Default::default(),
         replaced_asset_source_hashes: Default::default(),
+        structure_decision: None,
     };
 
     let mut project = Project::from_work(work.clone());
@@ -2909,8 +2910,9 @@ fn r3_09_docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
 fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
     use quire_core::model::OrderedListStyle;
 
-    // R4-07: empty Heading1 paragraphs split chapters into numbered "Chapter N" titles + warning,
-    // while deleted empty headings (`<w:del/>` in pPr/rPr) do not create bogus chapters.
+    // Empty Heading1 paragraphs split chapters with canonical `title == ""` and localized
+    // display labels (`resolved_titles`), plus a structured untitled-headings warning, while
+    // deleted empty headings (`<w:del/>` in pPr/rPr) do not create bogus chapters.
     let untitled_body = r#"
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
         <w:p><w:r><w:t>Emma Woodhouse.</w:t></w:r></w:p>
@@ -2924,14 +2926,28 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
     let untitled = DocxImporter
         .import(&untitled_docx)
         .expect("import untitled docx");
-    let titles: Vec<&str> = untitled.tree.iter().map(|n| n.title.as_str()).collect();
-    assert_eq!(titles, vec!["Chapter 1", "Chapter 2", "Chapter 3"]);
+    let raw_titles: Vec<&str> = untitled.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(raw_titles, vec!["", "", ""]);
+    let resolved = untitled.resolved_titles();
+    let display_titles: Vec<&str> = untitled
+        .tree
+        .iter()
+        .map(|n| resolved[&n.id].as_str())
+        .collect();
+    assert_eq!(display_titles, vec!["Chapter 1", "Chapter 2", "Chapter 3"]);
+    assert_eq!(
+        untitled
+            .structure_decision
+            .as_ref()
+            .map(|d| d.untitled_chapters),
+        Some(3)
+    );
     assert!(
         untitled
             .import_warnings
             .iter()
-            .any(|w| w.contains("empty headings")),
-        "expected empty heading warning: {:?}",
+            .any(|w| w.contains("untitled")),
+        "expected untitled heading warning: {:?}",
         untitled.import_warnings
     );
 
@@ -3023,8 +3039,68 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         ])
     );
 
-    // F2 (a): stray empty Heading1 after titled `"Chapter One"` must NOT split into 0-block
-    // `"Chapter One"` + phantom `"Chapter 1"`.
+    // Pure local rule: empty Heading2 below chapter-level Heading1 is dropped and counted in
+    // `StructureDecision.dropped_empty_subheadings` rather than creating phantom nested chapters.
+    let empty_sub_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Body of chapter one.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Body of chapter two.</w:t></w:r></w:p>
+    "#;
+    let empty_sub_docx = DocxBuilder::new().build_with_body(empty_sub_body);
+    let empty_sub_work = DocxImporter
+        .import(&empty_sub_docx)
+        .expect("import empty sub docx");
+    assert_eq!(
+        empty_sub_work
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Chapter One", "Chapter Two"]
+    );
+    assert_eq!(empty_sub_work.tree[0].blocks.len(), 1);
+    assert_eq!(
+        empty_sub_work
+            .structure_decision
+            .as_ref()
+            .map(|d| d.dropped_empty_subheadings),
+        Some(2)
+    );
+
+    // Mixed titled + untitled chapter-level headings split cleanly without global heuristics.
+    let mixed_h1_body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Prologue</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Opening lines.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Body one.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
+        <w:p><w:r><w:t>Body two.</w:t></w:r></w:p>
+    "#;
+    let mixed_h1_docx = DocxBuilder::new().build_with_body(mixed_h1_body);
+    let mixed_h1_work = DocxImporter
+        .import(&mixed_h1_docx)
+        .expect("import mixed h1 docx");
+    assert_eq!(
+        mixed_h1_work
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Prologue", "", ""]
+    );
+    assert_eq!(
+        mixed_h1_work
+            .structure_decision
+            .as_ref()
+            .map(|d| d.untitled_chapters),
+        Some(2)
+    );
+
+    // Pure local rule for stray empty Heading1 immediately after titled Heading1: imports with
+    // canonical empty title + observable untitled count, and one-step MergeWithPrevious heals it.
     let stray_h1_body = r#"
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
         <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p>
@@ -3033,9 +3109,27 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         <w:p><w:r><w:t>Body of chapter two.</w:t></w:r></w:p>
     "#;
     let stray_h1_docx = DocxBuilder::new().build_with_body(stray_h1_body);
-    let stray_h1_work = DocxImporter
+    let mut stray_h1_work = DocxImporter
         .import(&stray_h1_docx)
         .expect("import stray h1 docx");
+    assert_eq!(
+        stray_h1_work
+            .tree
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Chapter One", "", "Chapter Two"]
+    );
+    assert_eq!(
+        stray_h1_work
+            .structure_decision
+            .as_ref()
+            .map(|d| d.untitled_chapters),
+        Some(1)
+    );
+    let untitled_id = stray_h1_work.tree[1].id;
+    quire_core::structure::merge_literary_with_previous(&mut stray_h1_work, untitled_id)
+        .expect("merge stray untitled chapter into Chapter One");
     assert_eq!(
         stray_h1_work
             .tree
@@ -3045,14 +3139,6 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
         vec!["Chapter One", "Chapter Two"]
     );
     assert_eq!(stray_h1_work.tree[0].blocks.len(), 1);
-    assert!(
-        !stray_h1_work
-            .import_warnings
-            .iter()
-            .any(|w| w.contains("empty heading")),
-        "unexpected empty heading warning: {:?}",
-        stray_h1_work.import_warnings
-    );
 
     // F2 (b): stray empty Heading1 before intro in an H2-chaptered book must preserve front matter
     // + all 3 chapters instead of collapsing into one `"Chapter 1"`.
@@ -3095,16 +3181,17 @@ fn wave5_r4_docx_empty_headings_ordered_list_starts_and_page_breaks() {
     let colophon_untitled = DocxImporter
         .import(&colophon_untitled_docx)
         .expect("import untitled with colophon");
+    let colophon_resolved = colophon_untitled.resolved_titles();
     assert_eq!(
         colophon_untitled
             .tree
             .iter()
-            .map(|n| (n.kind, n.title.as_str()))
+            .map(|n| (n.kind, n.title.as_str(), colophon_resolved[&n.id].as_str()))
             .collect::<Vec<_>>(),
         vec![
-            (NodeKind::Chapter, "Chapter 1"),
-            (NodeKind::Chapter, "Chapter 2"),
-            (NodeKind::BackMatter, "Colophon"),
+            (NodeKind::Chapter, "", "Chapter 1"),
+            (NodeKind::Chapter, "", "Chapter 2"),
+            (NodeKind::BackMatter, "Colophon", "Colophon"),
         ]
     );
 
@@ -3225,4 +3312,244 @@ fn seeded_docx_paragraph_and_run_sequences_import_without_panic() {
             "imported DOCX must produce at least one reading-order node"
         );
     });
+}
+
+#[test]
+fn markdown_and_docx_outline_parity_and_docx_export_roundtrip() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::importer::{MarkdownImporter, StructurePolicy};
+    use quire_core::model::{LiteraryNode, NodeKind, Project};
+    use quire_core::testkit::run_seeded;
+
+    #[derive(Clone, Debug)]
+    enum OutlineOp {
+        Heading(u8, String),
+        Para(String),
+    }
+
+    fn render_md(ops: &[OutlineOp]) -> String {
+        let mut s = String::new();
+        for op in ops {
+            match op {
+                OutlineOp::Heading(lvl, title) => {
+                    for _ in 0..*lvl {
+                        s.push('#');
+                    }
+                    if !title.is_empty() {
+                        s.push(' ');
+                        s.push_str(title);
+                    }
+                    s.push_str("\n\n");
+                }
+                OutlineOp::Para(text) => {
+                    s.push_str(text);
+                    s.push_str("\n\n");
+                }
+            }
+        }
+        s
+    }
+
+    fn render_docx_body(ops: &[OutlineOp]) -> String {
+        let mut xml = String::new();
+        for op in ops {
+            match op {
+                OutlineOp::Heading(lvl, title) => {
+                    if title.is_empty() {
+                        xml.push_str(&format!(
+                            "<w:p><w:pPr><w:pStyle w:val=\"Heading{lvl}\"/></w:pPr></w:p>"
+                        ));
+                    } else {
+                        xml.push_str(&format!(
+                            "<w:p><w:pPr><w:pStyle w:val=\"Heading{lvl}\"/></w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>"
+                        ));
+                    }
+                }
+                OutlineOp::Para(text) => {
+                    xml.push_str(&format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"));
+                }
+            }
+        }
+        xml
+    }
+
+    fn tree_signature(nodes: &[LiteraryNode]) -> Vec<(NodeKind, String, usize, usize)> {
+        let mut out = Vec::new();
+        fn walk(nodes: &[LiteraryNode], out: &mut Vec<(NodeKind, String, usize, usize)>) {
+            for n in nodes {
+                out.push((n.kind, n.title.clone(), n.blocks.len(), n.children.len()));
+                walk(&n.children, out);
+            }
+        }
+        walk(nodes, &mut out);
+        out
+    }
+
+    const TITLES: &[&str] = &[
+        "", "", "Prologue", "Colophon", "One", "Two", "Three", "Part A",
+    ];
+    const POLICIES: &[StructurePolicy] = &[
+        StructurePolicy::Auto,
+        StructurePolicy::H1PartsH2Chapters,
+        StructurePolicy::H1Chapters,
+        StructurePolicy::H2Chapters,
+        StructurePolicy::SingleChapter,
+    ];
+
+    // 1. Seeded Markdown == DOCX parity across all heading levels, untitled nodes, and policies.
+    run_seeded("md_docx_outline_parity", 100, |seed, rng| {
+        let len = 3 + rng.range(10);
+        let mut ops = Vec::with_capacity(len + 1);
+        let mut para_count = 0usize;
+        for _ in 0..len {
+            if rng.bool_pct(55) {
+                let lvl = (1 + rng.range(3)) as u8;
+                let title = (*rng.choose(TITLES)).to_string();
+                ops.push(OutlineOp::Heading(lvl, title));
+            } else {
+                para_count += 1;
+                ops.push(OutlineOp::Para(format!("Para {seed:x} {para_count}.")));
+            }
+        }
+        if para_count == 0 {
+            ops.push(OutlineOp::Para(format!("Tail {seed:x}.")));
+        }
+
+        let policy = *rng.choose(POLICIES);
+        let md = render_md(&ops);
+        let docx = DocxBuilder::new().build_with_body(&render_docx_body(&ops));
+
+        let md_work = MarkdownImporter
+            .import_with_policy(md.as_bytes(), policy)
+            .expect("import parity markdown");
+        let docx_work = DocxImporter
+            .import_with_policy(&docx, policy)
+            .expect("import parity docx");
+
+        assert_eq!(
+            tree_signature(&md_work.tree),
+            tree_signature(&docx_work.tree),
+            "Markdown and DOCX trees diverged for policy={policy:?}, ops={ops:?}"
+        );
+        let md_dec = md_work.structure_decision.as_ref().unwrap();
+        let docx_dec = docx_work.structure_decision.as_ref().unwrap();
+        assert_eq!(md_dec.part_level, docx_dec.part_level);
+        assert_eq!(md_dec.chapter_level, docx_dec.chapter_level);
+        assert_eq!(md_dec.part_count, docx_dec.part_count);
+        assert_eq!(md_dec.chapter_count, docx_dec.chapter_count);
+        assert_eq!(md_dec.untitled_chapters, docx_dec.untitled_chapters);
+        assert_eq!(md_dec.untitled_parts, docx_dec.untitled_parts);
+        assert_eq!(
+            md_dec.dropped_empty_subheadings,
+            docx_dec.dropped_empty_subheadings
+        );
+        assert_eq!(
+            md_dec.dropped_empty_sections,
+            docx_dec.dropped_empty_sections
+        );
+        assert_eq!(md_dec.preamble, docx_dec.preamble);
+
+        // 2. DOCX export -> DOCX re-import preserves exact tree signature & untitled canonical titles.
+        if seed % 2 == 0 {
+            let mut export_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+            export_args.include_excluded = true;
+            let exported = export_docx(&Project::from_work(docx_work.clone()), &export_args)
+                .expect("export docx");
+            let reimported = DocxImporter
+                .import_with_policy(&exported.bytes, StructurePolicy::Auto)
+                .expect("reimport exported docx");
+            assert_eq!(
+                tree_signature(&docx_work.tree),
+                tree_signature(&reimported.tree),
+                "DOCX export round-trip altered tree signature for seed 0x{seed:x}"
+            );
+        }
+    });
+
+    // 3. Explicit metadata title parity: differing explicit title + single leading H1 + two H2s
+    //    never flips the split tier between Markdown and DOCX; both split on H2 and preserve H1.
+    let md_diff_title = concat!(
+        "---\n",
+        "title: Hidden Metadata Title\n",
+        "---\n\n",
+        "# Visible Book Title\n\n",
+        "## Chapter One\n\nFirst body.\n\n",
+        "## Chapter Two\n\nSecond body.\n",
+    );
+    let mut b_diff = DocxBuilder::new();
+    b_diff.set_core_props(Some("Hidden Metadata Title"), None, None);
+    b_diff.set_styles(standard_styles_xml());
+    let docx_diff = b_diff.build_with_body(
+        r#"
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Visible Book Title</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+        <w:p><w:r><w:t>First body.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Chapter Two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Second body.</w:t></w:r></w:p>
+        "#,
+    );
+    let md_diff_work = MarkdownImporter
+        .import_with_policy(md_diff_title.as_bytes(), StructurePolicy::Auto)
+        .expect("import md differing explicit title");
+    let docx_diff_work = DocxImporter
+        .import_with_policy(&docx_diff, StructurePolicy::Auto)
+        .expect("import docx differing explicit title");
+    assert_eq!(
+        tree_signature(&md_diff_work.tree),
+        tree_signature(&docx_diff_work.tree)
+    );
+    assert_eq!(
+        md_diff_work
+            .structure_decision
+            .as_ref()
+            .unwrap()
+            .chapter_level,
+        Some(2)
+    );
+    assert_eq!(
+        docx_diff_work
+            .structure_decision
+            .as_ref()
+            .unwrap()
+            .chapter_level,
+        Some(2)
+    );
+
+    // 4. Quire-styled DOCX records non-zero heading_counts under Auto and honors explicit policies.
+    let mut quire_export_args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+    quire_export_args.include_excluded = true;
+    let quire_docx = export_docx(&Project::from_work(docx_diff_work), &quire_export_args)
+        .expect("export quire-styled docx");
+    let auto_quire = DocxImporter
+        .import_with_policy(&quire_docx.bytes, StructurePolicy::Auto)
+        .expect("import quire-styled docx with Auto");
+    let auto_dec = auto_quire.structure_decision.as_ref().unwrap();
+    assert_eq!(auto_dec.split_rule, ImportSplitRule::DocxQuireStyles);
+    assert!(
+        auto_dec.heading_counts.iter().sum::<usize>() >= 2,
+        "Quire-styled DOCX must record truthful heading_counts: {auto_dec:?}"
+    );
+    let single_quire = DocxImporter
+        .import_with_policy(&quire_docx.bytes, StructurePolicy::SingleChapter)
+        .expect("import quire-styled docx with explicit SingleChapter policy");
+    let single_dec = single_quire.structure_decision.as_ref().unwrap();
+    assert_eq!(single_dec.policy, StructurePolicy::SingleChapter);
+    assert_eq!(single_dec.split_rule, ImportSplitRule::SingleChapter);
+    assert_eq!(single_quire.tree.len(), 1);
+
+    // Explicit H1Chapters on a flat Quire-exported DOCX (chapters at outlineLvl 0 with H2 subheadings)
+    // preserves the chapter boundaries instead of collapsing them under a hardcoded level-2 mapping.
+    let flat_md = "# One\n\nBody one.\n\n## Scene A\n\nScene body.\n\n# Two\n\nBody two.\n";
+    let flat_work = MarkdownImporter
+        .import_with_policy(flat_md.as_bytes(), StructurePolicy::H1Chapters)
+        .expect("import flat markdown");
+    let flat_quire_docx = export_docx(&Project::from_work(flat_work), &quire_export_args)
+        .expect("export flat quire-styled docx");
+    let flat_h1_reimport = DocxImporter
+        .import_with_policy(&flat_quire_docx.bytes, StructurePolicy::H1Chapters)
+        .expect("reimport flat quire docx with H1Chapters");
+    assert_eq!(flat_h1_reimport.tree.len(), 2);
+    assert_eq!(flat_h1_reimport.tree[0].title, "One");
+    assert_eq!(flat_h1_reimport.tree[1].title, "Two");
 }

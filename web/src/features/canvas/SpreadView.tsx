@@ -22,7 +22,12 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { BookDiagnostics, PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { adjacentReadingNodeId, collectLeafIds, findNodeSummary } from '@/state/structureTree';
+import {
+  adjacentReadingNodeId,
+  collectLeafIds,
+  findNodeSummary,
+  nodeDisplayTitle,
+} from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
@@ -985,7 +990,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
           data-testid="divider-preview-banner"
         >
           <span>
-            <strong>{selectedSummary.title}</strong> · {t('canvas.dividerPreview')}
+            <strong>{nodeDisplayTitle(selectedSummary)}</strong> · {t('canvas.dividerPreview')}
           </span>
           <div className={studioStyles.ribbonRow}>
             <QButton
@@ -998,7 +1003,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                 setPageDesignTarget({
                   kind: 'divider_page',
                   nodeId: selectedSummary.id,
-                  title: selectedSummary.title,
+                  title: nodeDisplayTitle(selectedSummary),
                 })
               }
             >
@@ -1038,7 +1043,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
                   setPageDesignTarget({
                     kind: 'divider_page',
                     nodeId: selectedSummary.id,
-                    title: selectedSummary.title,
+                    title: nodeDisplayTitle(selectedSummary),
                   })
               : chapterPreview
                 ? () => void selectNode(chapterPreview.node_id, true)

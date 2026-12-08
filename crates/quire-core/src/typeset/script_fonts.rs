@@ -795,7 +795,8 @@ pub(crate) fn collect_volume_fallback_families(
         }
     }
 
-    let ancestors_map = work.ancestor_containers_map();
+    let resolved_titles = work.resolved_titles();
+    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let mut seen_dividers = HashSet::new();
     for node in nodes {
         if let Some(ancs) = ancestors_map.get(&node.id) {
@@ -805,7 +806,11 @@ pub(crate) fn collect_volume_fallback_families(
                 }
             }
         }
-        scan_str(&node.title);
+        let display_title = resolved_titles
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(node.title.as_str());
+        scan_str(display_title);
         scan_blocks(&node.blocks, &mut scan_str);
     }
 

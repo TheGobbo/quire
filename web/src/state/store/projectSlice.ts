@@ -7,9 +7,9 @@ import {
   MEMORY_PROFILE_LIMITS,
 } from '@/client/humanizeError';
 import {
-  type AppendOptions,
+  type AppendInput,
   type ApplyReplaceManuscriptArgs,
-  type CombineOptions,
+  type CombineInput,
   type ExportManuscriptInput,
   type ExportPresetArgs,
   type FontRegisterResult,
@@ -621,7 +621,7 @@ export function createProjectSlice(
       return ok === true;
     });
 
-  const importManuscriptsDirect = (files: File[], options?: CombineOptions) =>
+  const importManuscriptsDirect = (files: File[], options?: CombineInput) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
@@ -857,7 +857,7 @@ export function createProjectSlice(
       set({ pendingCombineFiles: null });
     },
 
-    importManuscripts: (files: File[], options?: CombineOptions) => {
+    importManuscripts: (files: File[], options?: CombineInput) => {
       if (files.length === 0) return Promise.resolve(false);
       const label =
         options?.title?.trim() ||
@@ -873,7 +873,7 @@ export function createProjectSlice(
       });
     },
 
-    appendManuscript: async (file: File, options?: AppendOptions): Promise<boolean> => {
+    appendManuscript: async (file: File, options?: AppendInput): Promise<boolean> => {
       await h.waitForPendingPatches();
       const startState = get();
       if (!startState.structure || !startState.capabilities.can_typeset) {

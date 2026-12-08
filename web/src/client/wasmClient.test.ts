@@ -431,6 +431,63 @@ describe('WasmWorkerQuireClient', () => {
     }
   });
 
+  it('forwards chapter boundary edits and an optional structure policy to the worker', async () => {
+    const sent: PostedMessage[] = [];
+    const replies: Record<string, unknown> = {
+      init: { version: '2026.12.08' },
+      mergeLiteraryWithPrevious: { merged_node_id: 5, target_node_id: 4 },
+      splitLiteraryAtHeading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+    };
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        const result = replies[data.method] ?? {};
+        this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      await expect(client.mergeLiteraryWithPrevious(5)).resolves.toEqual({
+        merged_node_id: 5,
+        target_node_id: 4,
+      });
+      await expect(client.splitLiteraryAtHeading(5, 3)).resolves.toEqual({
+        original_node_id: 5,
+        created_node_id: 12,
+        title: 'Interlude',
+      });
+      await client.importManuscript('a.md', new Uint8Array([1]));
+      await client.importManuscript('b.md', new Uint8Array([1]), 'h2_chapters');
+      await client.appendManuscript('c.md', new Uint8Array([1]), {
+        mode: 'auto',
+        structure_policy: 'single_chapter',
+      });
+
+      const forwarded = sent.slice(1).map((m) => ({ method: m.method, args: m.args }));
+      expect(forwarded).toEqual([
+        { method: 'mergeLiteraryWithPrevious', args: [5] },
+        { method: 'splitLiteraryAtHeading', args: [5, 3] },
+        { method: 'importManuscript', args: ['a.md', new Uint8Array([1]), undefined] },
+        { method: 'importManuscript', args: ['b.md', new Uint8Array([1]), 'h2_chapters'] },
+        {
+          method: 'appendManuscript',
+          args: ['c.md', new Uint8Array([1]), { mode: 'auto', structure_policy: 'single_chapter' }],
+        },
+      ]);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('forwards Wave 2A batch replace, book-pages dry-run/added_page preview, and edit skip/only calls to the worker', async () => {
     const sent: PostedMessage[] = [];
     class FakeWorker {

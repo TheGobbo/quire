@@ -416,6 +416,52 @@
   padding-block-start: 2px;
 }
 
+/* Import structure decision: a compact label/value readout above the warning rows */
+.structureDecision {
+  margin-block-end: 8px;
+  padding: 8px 10px;
+  border-radius: var(--q-radius-sm);
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+}
+
+.structureDecisionTitle {
+  margin: 0 0 4px;
+  font-size: var(--q-text-xs);
+  font-weight: 650;
+  color: var(--q-ink-secondary);
+}
+
+.structureDecisionList {
+  margin: 0;
+  display: grid;
+  row-gap: 2px;
+}
+
+.structureDecisionRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  font-size: var(--q-text-sm);
+  line-height: 1.4;
+}
+
+.structureDecisionRow dt {
+  min-width: 0;
+  color: var(--q-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.structureDecisionRow dd {
+  margin: 0;
+  margin-inline-start: auto;
+  min-width: 0;
+  color: var(--q-ink-primary);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
 .importReportBar {
   display: flex;
   align-items: center;

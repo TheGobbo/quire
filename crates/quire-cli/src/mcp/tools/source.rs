@@ -72,6 +72,7 @@ impl McpServer {
                 mode: parsed.combine_mode.unwrap_or_default(),
                 title: parsed.title,
                 authors: None,
+                structure_policy: parsed.structure_policy.unwrap_or_default(),
             };
             let mut resolve_err: Option<McpToolError> = None;
             let import_res = {
@@ -129,6 +130,7 @@ impl McpServer {
                 mode: parsed.combine_mode.unwrap_or_default(),
                 title: parsed.title,
                 authors: None,
+                structure_policy: parsed.structure_policy.unwrap_or_default(),
             };
             self.session.import_manuscripts_bundle_with_registry(
                 &registry,
@@ -144,8 +146,12 @@ impl McpServer {
                 ],
             )?;
             let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
-            self.session
-                .import_with_registry(&registry, filename_opt.as_deref(), bytes)?
+            self.session.import_with_registry_and_policy(
+                &registry,
+                filename_opt.as_deref(),
+                bytes,
+                parsed.structure_policy.unwrap_or_default(),
+            )?
         };
 
         self.active_bookshelf_id = None;
@@ -174,6 +180,7 @@ impl McpServer {
                 mode: parsed.combine_mode.unwrap_or_default(),
                 target_volume_id: parsed.target_volume_id,
                 new_volume_title: parsed.new_volume_title,
+                structure_policy: parsed.structure_policy.unwrap_or_default(),
             },
         )?;
         to_json(report)
@@ -208,6 +215,7 @@ impl McpServer {
                         preserve_nudges: parsed.preserve_nudges.unwrap_or(false),
                         image_conflict_policy: parsed.image_conflict_policy.unwrap_or_default(),
                         chrome_asset_policy: parsed.chrome_asset_policy.unwrap_or_default(),
+                        structure_policy: parsed.structure_policy.unwrap_or_default(),
                     },
                 )?;
                 to_json(report)
@@ -222,6 +230,7 @@ impl McpServer {
                             parsed.image_conflict_policy.is_some(),
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
+                        ("structure_policy", parsed.structure_policy.is_some()),
                     ],
                 )?;
                 parsed.input.reject_unexpected("action 'apply'")?;
@@ -255,6 +264,7 @@ impl McpServer {
                             parsed.image_conflict_policy.is_some(),
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
+                        ("structure_policy", parsed.structure_policy.is_some()),
                         (
                             "expected_state_version",
                             parsed.expected_state_version.is_some(),

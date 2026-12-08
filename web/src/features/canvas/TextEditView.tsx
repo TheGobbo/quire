@@ -8,6 +8,7 @@ import {
   Link2,
   PageFrame,
   Pencil,
+  Scissors,
   Trash2,
   TriangleAlert,
   Undo2,
@@ -28,7 +29,7 @@ import type { BlockAlignPatch, PlainSpanKind, TextFormat } from '@/client/types'
 import { QuickFindBar } from '@/features/editReview';
 import { type MessageKey, useI18n } from '@/i18n';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
-import { findNodeSummary } from '@/state/structureTree';
+import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QButton,
@@ -238,6 +239,8 @@ export function TextEditView({
     editBlock,
     deleteBlock,
     deleteBlocks,
+    splitChapterAtHeading,
+    structuralBusy,
     toggleKeepWithNext,
     loadMoreBlocks,
     images,
@@ -277,6 +280,8 @@ export function TextEditView({
     editBlock: s.editBlock,
     deleteBlock: s.deleteBlock,
     deleteBlocks: s.deleteBlocks,
+    splitChapterAtHeading: s.splitChapterAtHeading,
+    structuralBusy: s.structuralBusy,
     toggleKeepWithNext: s.toggleKeepWithNext,
     loadMoreBlocks: s.loadMoreBlocks,
     images: s.images,
@@ -352,6 +357,20 @@ export function TextEditView({
     pendingDeleteRemapRef.current = null;
     applyDeleteRemap(pending.nodeId, pending.deletedIndices);
   }, [activeChapter, applyDeleteRemap]);
+
+  const splittingRef = useRef(false);
+  const hasAnyDraft = Object.keys(textDrafts).length > 0;
+  const splitTip = hasAnyDraft ? t('structure.saveDraftsFirst') : t('edit.splitChapterTip');
+  const runSplitAtHeading = async (nodeId: number, blockIndex: number) => {
+    if (splittingRef.current) return;
+    splittingRef.current = true;
+    try {
+      const ok = await splitChapterAtHeading(nodeId, blockIndex);
+      if (ok) setActiveBlockKey(null);
+    } finally {
+      splittingRef.current = false;
+    }
+  };
 
   const runDelete = async (deletedIndices: number[], remove: () => Promise<unknown>) => {
     if (deletingRef.current) return;
@@ -632,7 +651,9 @@ export function TextEditView({
         <div className={styles.editorContainer}>
           {selectedContainer && (
             <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`}>
-              <span>{withStrong(t('edit.dividerBanner'), 'title', selectedContainer.title)}</span>
+              <span>
+                {withStrong(t('edit.dividerBanner'), 'title', nodeDisplayTitle(selectedContainer))}
+              </span>
               <QButton
                 variant="secondary"
                 size="xs"
@@ -642,7 +663,7 @@ export function TextEditView({
                   setPageDesignTarget({
                     kind: 'divider_page',
                     nodeId: selectedContainer.id,
-                    title: selectedContainer.title,
+                    title: nodeDisplayTitle(selectedContainer),
                   })
                 }
               >
@@ -652,8 +673,8 @@ export function TextEditView({
           )}
 
           <div className={styles.editorHeader} data-sticky-header="">
-            <h2 className={styles.editorTitle} title={activeChapter.title}>
-              {activeChapter.title}
+            <h2 className={styles.editorTitle} title={nodeDisplayTitle(activeChapter)}>
+              {nodeDisplayTitle(activeChapter)}
             </h2>
             <span className={styles.editorMeta}>
               {t('edit.chapterMeta', {
@@ -1129,6 +1150,29 @@ export function TextEditView({
                         disabled={keepWithNextBlockedTip !== null}
                         testId={`keep-with-next-${activeChapter.node_id}-${block.index}`}
                         onClick={() => void toggleKeepWithNext(activeChapter.node_id, block.index)}
+                      />
+                    )}
+                    {block.kind === 'heading' && (
+                      <QButton
+                        variant="ghost"
+                        size="xs"
+                        icon={<Scissors size={13} />}
+                        ariaLabel={t('edit.splitChapterAria', { index: block.index })}
+                        title={
+                          block.can_split_chapter === true
+                            ? splitTip
+                            : t('edit.splitChapterUnavailableTip')
+                        }
+                        disabled={
+                          !canTypeset ||
+                          hasAnyDraft ||
+                          structuralBusy ||
+                          block.can_split_chapter !== true
+                        }
+                        testId={`split-at-heading-${activeChapter.node_id}-${block.index}`}
+                        onClick={() =>
+                          void runSplitAtHeading(activeChapter.node_id, block.index)
+                        }
                       />
                     )}
                     <QButton

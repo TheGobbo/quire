@@ -27,7 +27,8 @@ use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{
     AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, SniffRejectionKind,
-    SniffedSource, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
+    SniffedSource, StructurePolicy, append_into, merge_works, merge_works_fallible,
+    open_combine_bundle_zip,
 };
 use crate::impose::{
     CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
@@ -233,9 +234,27 @@ impl QuireSession {
         filename: Option<&str>,
         bytes: Vec<u8>,
     ) -> Result<StructureReport, SessionError> {
+        self.import_with_registry_and_policy(registry, filename, bytes, StructurePolicy::Auto)
+    }
+
+    /// Sniffs and imports `bytes` through `registry` using an explicit [`StructurePolicy`].
+    pub fn import_with_registry_and_policy(
+        &mut self,
+        registry: &ImporterRegistry,
+        filename: Option<&str>,
+        bytes: Vec<u8>,
+        structure_policy: StructurePolicy,
+    ) -> Result<StructureReport, SessionError> {
         match registry.sniff(filename, &bytes) {
-            Ok(SniffedSource::Pdf) => self.import_pdf(filename, bytes),
-            Ok(SniffedSource::Literary(imp)) => self.import_source_named(imp, filename, &bytes),
+            Ok(SniffedSource::Pdf) => {
+                if structure_policy != StructurePolicy::Auto {
+                    return Err(SessionError::UnsupportedForPdf("structure_policy"));
+                }
+                self.import_pdf(filename, bytes)
+            }
+            Ok(SniffedSource::Literary(imp)) => {
+                self.import_source_named_with_policy(imp, filename, &bytes, structure_policy)
+            }
             Err(rej) => {
                 self.record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
                 Err(SessionError::InvalidInput(rej.user_message))
@@ -248,7 +267,7 @@ impl QuireSession {
         importer: &dyn Importer,
         bytes: &[u8],
     ) -> Result<StructureReport, SessionError> {
-        self.import_source_named(importer, None, bytes)
+        self.import_source_named_with_policy(importer, None, bytes, StructurePolicy::Auto)
     }
 
     pub fn import_source_named(
@@ -256,6 +275,16 @@ impl QuireSession {
         importer: &dyn Importer,
         filename: Option<&str>,
         bytes: &[u8],
+    ) -> Result<StructureReport, SessionError> {
+        self.import_source_named_with_policy(importer, filename, bytes, StructurePolicy::Auto)
+    }
+
+    pub fn import_source_named_with_policy(
+        &mut self,
+        importer: &dyn Importer,
+        filename: Option<&str>,
+        bytes: &[u8],
+        structure_policy: StructurePolicy,
     ) -> Result<StructureReport, SessionError> {
         let sw = Stopwatch::start();
         let format_id = importer.format_id();
@@ -266,6 +295,7 @@ impl QuireSession {
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
+                structure_policy,
                 content_budget: &mut content_budget,
                 zip_budget: &mut zip_budget,
                 warnings: &mut warnings,
@@ -406,6 +436,7 @@ impl QuireSession {
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
+                structure_policy: options.structure_policy,
                 content_budget: &mut content_budget,
                 zip_budget: &mut zip_budget,
                 warnings: &mut warnings,

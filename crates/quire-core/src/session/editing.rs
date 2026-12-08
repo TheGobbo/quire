@@ -18,9 +18,10 @@ use crate::edit::{
 use crate::error::SessionError;
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
-    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES, collect_image_occurrences,
-    collect_image_usages, collect_source_captions, compute_book_asset_export_names,
-    inspect_image_with_caption, inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
+    AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES,
+    collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
+    compute_book_asset_export_names, inspect_image_with_caption,
+    inspect_image_with_occurrences_for_volume, inspect_layout_artwork,
     validate_and_decode_image_asset,
 };
 use crate::impose::{
@@ -37,9 +38,10 @@ use crate::model::{
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate, auto_split_physical_books,
     build_book_pages_sequence, build_compiled_toc_preview, estimate_volume_pagination,
-    group_literary_nodes, preview_auto_splits_from_table, preview_explicit_splits_from_table,
-    set_physical_splits_with_pattern, summarize_volumes, unassigned_non_boilerplate_nodes,
-    ungroup_literary_node, update_node_metadata,
+    group_literary_nodes, merge_literary_with_previous, preceding_leaf_sibling_id,
+    preview_auto_splits_from_table, preview_explicit_splits_from_table,
+    set_physical_splits_with_pattern, split_literary_at_heading, summarize_volumes,
+    unassigned_non_boilerplate_nodes, ungroup_literary_node, update_node_metadata,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -47,9 +49,10 @@ use crate::typeset::{
 };
 
 use super::{
-    MAX_READ_CHAPTER_BLOCKS, QuireSession, StructureReport, VolumeSettingsView,
-    prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
-    remap_occurrence_caption_overrides_after_delete, summarize_node,
+    LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
+    StructureReport, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
+    remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
+    summarize_siblings,
 };
 
 impl QuireSession {
@@ -109,6 +112,7 @@ impl QuireSession {
                     structured_warnings,
                     tree_truncated: false,
                     tree: Vec::new(),
+                    structure_decision: None,
                     state_version: self.state_version,
                     bounds: ContractBounds::current(),
                 }
@@ -188,6 +192,21 @@ impl QuireSession {
                     .map(|w| w.message.clone())
                     .collect();
 
+                let resolved_titles = work.resolved_titles();
+                let node_map = work.node_map();
+                let included_ids: HashSet<NodeId> = project
+                    .volumes
+                    .iter()
+                    .flat_map(|v| {
+                        Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                            .unwrap_or_else(|_| v.node_ids.clone())
+                    })
+                    .collect();
+                let preceding_top = if tree_offset > 0 && tree_offset <= total_top {
+                    work.tree.get(tree_offset - 1)
+                } else {
+                    None
+                };
                 StructureReport {
                     quire_version: QUIRE_VERSION,
                     source_kind: SourceKind::Epub,
@@ -215,7 +234,8 @@ impl QuireSession {
                     warnings,
                     structured_warnings,
                     tree_truncated: slice_end < total_top,
-                    tree: slice.iter().map(summarize_node).collect(),
+                    tree: summarize_siblings(slice, preceding_top, &included_ids, &resolved_titles),
+                    structure_decision: work.structure_decision.as_deref().cloned(),
                     state_version: self.state_version,
                     bounds: ContractBounds::current(),
                 }
@@ -579,6 +599,265 @@ impl QuireSession {
         }
         self.record_result("update_node", &sw, res, |_| {
             format!("updated node {}", node_id.0)
+        })
+    }
+
+    /// Merges a leaf chapter onto the end of its immediately preceding leaf sibling (`DA-09`),
+    /// keeping physical book split ranges, `keep_with_next_blocks`, and per-occurrence image
+    /// caption overrides valid with single-step Undo/Redo.
+    pub fn merge_literary_with_previous(
+        &mut self,
+        node_id: NodeId,
+    ) -> Result<LiteraryMergeReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("merge_literary_with_previous")?;
+            {
+                let project = self.project()?;
+                let work = project.work().ok_or(SessionError::UnsupportedForPdf(
+                    "merge_literary_with_previous",
+                ))?;
+                if work.find_node(node_id).is_none() {
+                    return Err(SessionError::NodeNotFound(node_id.0));
+                }
+                if let Some(prev_id) = preceding_leaf_sibling_id(work, node_id) {
+                    let node_map = work.node_map();
+                    let included: HashSet<NodeId> = project
+                        .volumes
+                        .iter()
+                        .flat_map(|v| {
+                            Work::expand_node_ids_with_map(&v.node_ids, &node_map)
+                                .unwrap_or_else(|_| v.node_ids.clone())
+                        })
+                        .collect();
+                    if included.contains(&node_id) != included.contains(&prev_id) {
+                        return Err(SessionError::InvalidInput(
+                            "cannot merge an included chapter with an excluded chapter; include or exclude both chapters first"
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            snap = self.capture_full_snapshot("merge_literary_with_previous");
+            let project = self.project_mut()?;
+            let work = project.work_mut().ok_or(SessionError::UnsupportedForPdf(
+                "merge_literary_with_previous",
+            ))?;
+            let delta =
+                merge_literary_with_previous(work, node_id).map_err(SessionError::InvalidInput)?;
+            let target_id = delta.target_node_id;
+
+            for vol in &mut project.volumes {
+                vol.node_ids.retain(|&id| id != node_id);
+                if let Some(moved_kwn) = vol.layout.keep_with_next_blocks.remove(&node_id) {
+                    let target_set = vol
+                        .layout
+                        .keep_with_next_blocks
+                        .entry(target_id)
+                        .or_default();
+                    for idx in moved_kwn {
+                        target_set.insert(idx.saturating_add(delta.block_shift));
+                    }
+                }
+                vol.layout.chapter_overrides.remove(&node_id);
+                vol.layout.divider_page_assets.remove(&node_id);
+                vol.layout.divider_page_framings.remove(&node_id);
+                vol.layout.added_pages.retain(|p| {
+                    !matches!(
+                        p.position,
+                        AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
+                    )
+                });
+            }
+
+            // Drop any volume emptied by removing `node_id` (only possible when another volume
+            // holds `target_id`), and renumber surviving physical volume IDs sequentially.
+            let mut removed_volume_id = None;
+            if project.volumes.len() > 1 {
+                removed_volume_id = project
+                    .volumes
+                    .iter()
+                    .find(|v| v.node_ids.is_empty())
+                    .map(|v| v.id);
+                if removed_volume_id.is_some() {
+                    project.volumes.retain(|v| !v.node_ids.is_empty());
+                    for (idx, vol) in project.volumes.iter_mut().enumerate() {
+                        vol.id = (idx + 1) as u32;
+                    }
+                }
+            }
+
+            // Shift per-occurrence image caption override keys from `node_id` onto `target_id`.
+            for spec in project.image_overrides.values_mut() {
+                if spec.occurrence_caption_overrides.is_empty() {
+                    continue;
+                }
+                let mut next = BTreeMap::new();
+                for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
+                    if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
+                        && nid == node_id
+                    {
+                        if let Some(first) = path.first_mut() {
+                            *first = first.saturating_add(delta.block_shift);
+                        }
+                        next.insert(ImageSpec::occurrence_key_path(target_id, &path), val);
+                    } else {
+                        next.insert(key, val);
+                    }
+                }
+                spec.occurrence_caption_overrides = next;
+            }
+
+            self.invalidate_compiled_all();
+            Ok(LiteraryMergeReport {
+                merged_node_id: node_id,
+                target_node_id: target_id,
+                removed_volume_id,
+            })
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("merge_literary_with_previous", &sw, res, |rep| {
+            format!(
+                "merged node {} into node {}",
+                rep.merged_node_id.0, rep.target_node_id.0
+            )
+        })
+    }
+
+    /// Splits a leaf chapter at an existing `Block::Heading` (`block_index`) into two sibling
+    /// chapters (`DA-09`), updating physical book membership, `keep_with_next_blocks`, and
+    /// per-occurrence image caption overrides with single-step Undo/Redo.
+    pub fn split_literary_at_heading(
+        &mut self,
+        node_id: NodeId,
+        block_index: usize,
+    ) -> Result<LiterarySplitReport, SessionError> {
+        let sw = Stopwatch::start();
+        let mut snap = None;
+        let res = (|| {
+            self.require_editable_work("split_literary_at_heading")?;
+            if self
+                .project()?
+                .work()
+                .and_then(|w| w.find_node(node_id))
+                .is_none()
+            {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            }
+            snap = self.capture_full_snapshot("split_literary_at_heading");
+            let project = self.project_mut()?;
+            let max_vol_ref = project
+                .volumes
+                .iter()
+                .flat_map(|v| {
+                    v.node_ids
+                        .iter()
+                        .chain(v.layout.divider_page_assets.keys())
+                        .chain(v.layout.divider_page_framings.keys())
+                        .chain(v.layout.chapter_overrides.keys())
+                        .chain(v.layout.keep_with_next_blocks.keys())
+                        .copied()
+                        .chain(
+                            v.layout
+                                .added_pages
+                                .iter()
+                                .filter_map(|p| match p.position {
+                                    AddedPagePosition::AfterDivider { node_id } => Some(node_id),
+                                    _ => None,
+                                }),
+                        )
+                })
+                .map(|id| id.0)
+                .max()
+                .unwrap_or(0);
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf("split_literary_at_heading"))?;
+            let prev_next_node_id = work.next_node_id;
+            if max_vol_ref > 0 {
+                work.next_node_id = Some(
+                    work.next_node_id
+                        .unwrap_or(0)
+                        .max(max_vol_ref.saturating_add(1)),
+                );
+            }
+            let delta = match split_literary_at_heading(work, node_id, block_index) {
+                Ok(d) => d,
+                Err(msg) => {
+                    work.next_node_id = prev_next_node_id;
+                    return Err(SessionError::InvalidInput(msg));
+                }
+            };
+            let new_id = delta.created_node_id;
+
+            for vol in &mut project.volumes {
+                if let Some(pos) = vol.node_ids.iter().position(|&id| id == node_id) {
+                    vol.node_ids.insert(pos + 1, new_id);
+                }
+                if let Some(existing) = vol.layout.keep_with_next_blocks.remove(&node_id) {
+                    let mut left = std::collections::BTreeSet::new();
+                    let mut right = std::collections::BTreeSet::new();
+                    for idx in existing {
+                        if idx < block_index {
+                            left.insert(idx);
+                        } else if idx > block_index {
+                            right.insert(idx - block_index - 1 + delta.footnote_prefix_blocks);
+                        }
+                    }
+                    if !left.is_empty() {
+                        vol.layout.keep_with_next_blocks.insert(node_id, left);
+                    }
+                    if !right.is_empty() {
+                        vol.layout.keep_with_next_blocks.insert(new_id, right);
+                    }
+                }
+            }
+
+            for spec in project.image_overrides.values_mut() {
+                if spec.occurrence_caption_overrides.is_empty() {
+                    continue;
+                }
+                let mut next = BTreeMap::new();
+                for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
+                    if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
+                        && nid == node_id
+                        && let Some(first) = path.first_mut()
+                    {
+                        if *first < block_index {
+                            next.insert(key, val);
+                        } else if *first > block_index {
+                            *first = *first - block_index - 1 + delta.footnote_prefix_blocks;
+                            next.insert(ImageSpec::occurrence_key_path(new_id, &path), val);
+                        }
+                    } else {
+                        next.insert(key, val);
+                    }
+                }
+                spec.occurrence_caption_overrides = next;
+            }
+
+            self.invalidate_compiled_all();
+            Ok(LiterarySplitReport {
+                original_node_id: node_id,
+                created_node_id: new_id,
+                title: delta.title,
+            })
+        })();
+        if res.is_ok()
+            && let Some(s) = snap
+        {
+            self.push_snapshot(s);
+        }
+        self.record_result("split_literary_at_heading", &sw, res, |rep| {
+            format!(
+                "split node {} at block {} into node {}",
+                rep.original_node_id.0, block_index, rep.created_node_id.0
+            )
         })
     }
 
@@ -1351,12 +1630,22 @@ impl QuireSession {
                 .enumerate()
                 .map(|(idx, nid)| (nid, idx))
                 .collect();
+        let resolved_titles = work.resolved_titles();
         let source_captions = collect_volume_source_captions(work, Some(vol), &node_map);
         let mut image_usages = BTreeMap::new();
         let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {
+            let title = resolved_titles
+                .get(&node.id)
+                .map(String::as_str)
+                .unwrap_or(&node.title);
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
-            collect_image_occurrences(node, &project.image_overrides, &mut image_occurrences);
+            collect_image_occurrences_with_title(
+                node,
+                title,
+                &project.image_overrides,
+                &mut image_occurrences,
+            );
         }
 
         let export_names: HashMap<AssetId, String> =
@@ -1400,11 +1689,21 @@ impl QuireSession {
             .assets
             .get(asset_id)
             .ok_or_else(|| SessionError::AssetNotFound(asset_id.0.clone()))?;
+        let resolved_titles = work.resolved_titles();
         let mut image_usages = BTreeMap::new();
         let mut image_occurrences = BTreeMap::new();
         for node in work.reading_order_nodes() {
+            let title = resolved_titles
+                .get(&node.id)
+                .map(String::as_str)
+                .unwrap_or(&node.title);
             collect_image_usages(node.id, &node.blocks, &mut image_usages);
-            collect_image_occurrences(node, &project.image_overrides, &mut image_occurrences);
+            collect_image_occurrences_with_title(
+                node,
+                title,
+                &project.image_overrides,
+                &mut image_occurrences,
+            );
         }
         let used_in_node_ids = image_usages.remove(asset_id).unwrap_or_default();
         let occurrences = image_occurrences.remove(asset_id).unwrap_or_default();

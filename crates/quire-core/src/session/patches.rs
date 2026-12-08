@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::diagnostics::StructuredWarning;
 use crate::edit::BoilerplateCandidate;
 use crate::images::ImageDiagnostic;
+use crate::importer::StructureDecision;
 use crate::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec,
     ImpositionSummary, MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle,
@@ -25,13 +26,41 @@ pub struct NodeSummary {
     pub id: NodeId,
     pub kind: NodeKind,
     pub title: String,
+    /// Derived display/typeset title when `title` is empty (`DA-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub display_title: Option<String>,
     pub word_count: usize,
     pub block_count: usize,
     /// Uppercased opening drop-cap letter of this node's first eligible paragraph (`CI-6`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub opening_letter: Option<String>,
+    /// Whether this leaf chapter can merge into its immediately preceding leaf sibling (`DA-09`).
+    #[serde(default)]
+    pub can_merge_with_previous: bool,
     pub children: Vec<NodeSummary>,
+}
+
+/// Result returned when merging a leaf chapter into its preceding sibling (`DA-09`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct LiteraryMergeReport {
+    pub merged_node_id: NodeId,
+    pub target_node_id: NodeId,
+    /// Original 1-based physical book number removed if merging emptied a volume (subsequent books renumber down by 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub removed_volume_id: Option<u32>,
+}
+
+/// Result returned when splitting a leaf chapter at an existing heading block (`DA-09`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct LiterarySplitReport {
+    pub original_node_id: NodeId,
+    pub created_node_id: NodeId,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +109,10 @@ pub struct StructureReport {
     pub structured_warnings: Vec<StructuredWarning>,
     pub tree_truncated: bool,
     pub tree: Vec<NodeSummary>,
+    /// Observable import structure normalization decision (`DA-12`), present for Markdown/DOCX/TXT imports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub structure_decision: Option<StructureDecision>,
     /// Monotonic session state version at the time this structure report was built.
     #[serde(default)]
     pub state_version: u64,

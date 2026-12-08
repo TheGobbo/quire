@@ -16,7 +16,7 @@ import type {
 } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import type { MessageKey, Translate } from '@/i18n';
-import { findNodeSummary } from '@/state/structureTree';
+import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
 import type { PageDesignTarget } from '@/state/store/types';
 import type { QSelectOption } from '@/ui';
 
@@ -159,7 +159,7 @@ export function resolveDefaultBookPagesTarget(params: {
   if (selectedNodeId !== null && tree) {
     const node = findNodeSummary(tree, selectedNodeId);
     if (node && node.children.length > 0) {
-      return { kind: 'divider_page', nodeId: node.id, title: node.title };
+      return { kind: 'divider_page', nodeId: node.id, title: nodeDisplayTitle(node) };
     }
   }
   return { kind: 'title_page' };

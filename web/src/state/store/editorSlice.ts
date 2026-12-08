@@ -43,7 +43,13 @@ import {
   shortAssetName,
 } from '@/features/panels/assetNames';
 import type { MessageKey, Translate } from '@/i18n';
-import { collectLeafIds, findNodeSummary, firstLeafIdOf } from '@/state/structureTree';
+import {
+  collectLeafIds,
+  findNodeDisplayTitle,
+  findNodeSummary,
+  firstLeafIdOf,
+  nodeDisplayTitle,
+} from '@/state/structureTree';
 import {
   ENGINE_MAX_UNDO_DEPTH,
   STUDIO_READ_CHAPTER_OPTS,
@@ -70,6 +76,8 @@ const HISTORY_ACTION_MAP = {
   nudge_trailing_pages: 'toast.action.nudge_trailing_pages',
   group_literary: 'toast.action.group_literary',
   ungroup_literary: 'toast.action.ungroup_literary',
+  merge_literary_with_previous: 'toast.action.merge_literary_with_previous',
+  split_literary_at_heading: 'toast.action.split_literary_at_heading',
   update_node: 'toast.action.update_node',
   set_physical_splits: 'toast.action.set_physical_splits',
   toggle_node_excluded: 'toast.action.toggle_node_excluded',
@@ -100,6 +108,8 @@ const TEXT_MUTATING_HISTORY_ACTIONS: ReadonlySet<string> = new Set<HistoryAction
   'apply_smart_typography',
   'group_literary',
   'ungroup_literary',
+  'merge_literary_with_previous',
+  'split_literary_at_heading',
   'replace_manuscript_source',
 ]);
 
@@ -458,7 +468,7 @@ export function createEditorSlice(
               if (prunedCount > 0) {
                 const chapterTitle =
                   firstPrunedNodeId !== null && cur.structure
-                    ? (findNodeSummary(cur.structure.tree, firstPrunedNodeId)?.title ?? null)
+                    ? findNodeDisplayTitle(cur.structure.tree, firstPrunedNodeId)
                     : null;
                 cur.patchEditTool({
                   skippedKeys: nextSkipped,
@@ -953,7 +963,8 @@ export function createEditorSlice(
             logicalPage !== null
               ? sheetIndexForPage(s.imposedOutput.plan, logicalPage, duplexMode, reverseBacks)
               : null;
-          const labelTitle = dividerMarker?.title ?? chapterMetric?.title ?? summary?.title ?? '';
+          const labelTitle =
+            dividerMarker?.title ?? chapterMetric?.title ?? (summary ? nodeDisplayTitle(summary) : '');
           if (sheetIdx !== null && loc) {
             set({ activeSheetIndex: sheetIdx });
             const side =
@@ -1295,7 +1306,7 @@ export function createEditorSlice(
               );
               if (prunedCount > 0) {
                 const chapterTitle = cur.structure
-                  ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                  ? findNodeDisplayTitle(cur.structure.tree, nodeId)
                   : null;
                 cur.patchEditTool({
                   skippedKeys: nextSkipped,
@@ -1354,7 +1365,7 @@ export function createEditorSlice(
             );
             if (prunedCount > 0) {
               const chapterTitle = cur.structure
-                ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
                 : null;
               cur.patchEditTool({
                 skippedKeys: nextSkipped,
@@ -1406,7 +1417,7 @@ export function createEditorSlice(
             );
             if (prunedCount > 0) {
               const chapterTitle = cur.structure
-                ? (findNodeSummary(cur.structure.tree, nodeId)?.title ?? null)
+                ? findNodeDisplayTitle(cur.structure.tree, nodeId)
                 : null;
               cur.patchEditTool({
                 skippedKeys: nextSkipped,

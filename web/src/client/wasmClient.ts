@@ -19,7 +19,7 @@ import {
   extractOversizeErrorDetails,
   QuireError,
   type ActiveFontRef,
-  type AppendOptions,
+  type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
@@ -28,7 +28,7 @@ import {
   type BootProgress,
   type ChapterPreview,
   type ChapterView,
-  type CombineOptions,
+  type CombineInput,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
@@ -42,8 +42,11 @@ import {
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LiteraryMergeResult,
+  type LiterarySplitResult,
   type LocalAssetListing,
   type MemoryProfile,
+  type NodeId,
   type NodeKind,
   type NudgeReport,
   type OversizeErrorDetails,
@@ -62,6 +65,7 @@ import {
   type SplitPreviewReport,
   type StagedBatchFilePayload,
   type RuntimeInfo,
+  type StructurePolicy,
   type StructureReport,
   type TypographyCleanReport,
   type TypographyPatch,
@@ -601,16 +605,20 @@ export class WasmWorkerQuireClient implements QuireClient {
     return res;
   }
 
-  importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+  importManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
     return this.replacingProject(() =>
-      this.call('importManuscript', [filename, copy], [copy.buffer]),
+      this.call('importManuscript', [filename, copy, structurePolicy], [copy.buffer]),
     );
   }
 
   importManuscripts(
     files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
-    options?: CombineOptions,
+    options?: CombineInput,
   ): Promise<StructureReport> {
     let totalBytes = 0;
     for (const f of files) {
@@ -640,7 +648,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   appendManuscript(
     filename: string,
     bytes: Uint8Array,
-    options?: AppendOptions,
+    options?: AppendInput,
   ): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
     return this.call('appendManuscript', [filename, copy, options ?? {}], [copy.buffer]);
@@ -673,6 +681,14 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
     return this.call('updateNode', [nodeId, title, kind]);
+  }
+
+  mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
+    return this.call('mergeLiteraryWithPrevious', [nodeId]);
+  }
+
+  splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
+    return this.call('splitLiteraryAtHeading', [nodeId, blockIndex]);
   }
 
   setPhysicalSplits(

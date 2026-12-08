@@ -309,7 +309,6 @@ pub fn split_single_file_heading_chapters(work: &mut Work, heading_lead_images: 
 
     // Handle preamble blocks appearing before the first split heading.
     if !blocks.is_empty() {
-        let preamble_words: usize = blocks.iter().map(Block::word_count).sum();
         let preamble_title = match blocks.first() {
             Some(Block::Heading { .. }) => {
                 let t = collapse_ws(&blocks[0].plain_text());
@@ -317,11 +316,8 @@ pub fn split_single_file_heading_chapters(work: &mut Work, heading_lead_images: 
             }
             _ => original.title,
         };
-        let preamble_kind = if blocks.len() <= 4 && preamble_words <= 120 {
-            NodeKind::FrontMatter
-        } else {
-            classify_node("", &preamble_title, true)
-        };
+        let (preamble_kind, _) =
+            crate::importer::outline::classify_preamble_kind(&blocks, &preamble_title);
         let cleaned_pre = strip_duplicate_leading_heading(blocks, &preamble_title);
         if !cleaned_pre.is_empty() {
             replacement.push(LiteraryNode {

@@ -1,15 +1,13 @@
-use crate::importer::postprocess::{
-    classify_node, collapse_inline_ws, collapse_ws, is_text_scene_break,
+use crate::importer::outline::{
+    OutlineItem, OutlineMeta, build_outline_tree, emit_structure_decision_warnings,
 };
+use crate::importer::postprocess::{collapse_inline_ws, collapse_ws, is_text_scene_break};
 use crate::importer::zip_io::{
     decode_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
 };
 use crate::importer::{ImportContext, ImportError, Importer};
-use crate::model::{
-    Block, Inline, LiteraryNode, NodeId, NodeKind, SourceFormat, Work, WorkMetadata,
-};
+use crate::model::{Block, Inline, SourceFormat, Work, WorkMetadata};
 use crate::pdf::is_pdf_bytes;
-use crate::warning_classify::{ImportSplitRule, StructuredWarning};
 
 const MAX_HEADING_CHARS: usize = 120;
 
@@ -46,17 +44,11 @@ impl Importer for PlainTextImporter {
         let fallback_title =
             sanitized_filename_stem(ctx.filename).unwrap_or_else(|| "Untitled".to_string());
 
-        enum RawItem {
-            Heading(String),
-            Block(Block),
-        }
-
-        let mut items: Vec<RawItem> = Vec::new();
+        let mut items: Vec<OutlineItem> = Vec::new();
         let mut para_lines: Vec<&str> = Vec::new();
-        let mut heading_count = 0usize;
 
         let flush_para = |para_lines: &mut Vec<&str>,
-                          items: &mut Vec<RawItem>,
+                          items: &mut Vec<OutlineItem>,
                           ctx: &mut ImportContext<'_>|
          -> Result<(), ImportError> {
             if para_lines.is_empty() {
@@ -77,15 +69,17 @@ impl Importer for PlainTextImporter {
             }
 
             ctx.content_budget.add_blocks(1)?;
-            if is_text_scene_break(trimmed) {
-                items.push(RawItem::Block(Block::SceneBreak));
+            let block = if is_text_scene_break(trimmed) {
+                Block::SceneBreak
             } else {
                 ctx.content_budget.add_inlines(1)?;
                 ctx.content_budget.add_text_words(trimmed)?;
-                items.push(RawItem::Block(Block::paragraph(vec![Inline::Text(
-                    trimmed.to_string(),
-                )])));
-            }
+                Block::paragraph(vec![Inline::Text(trimmed.to_string())])
+            };
+            items.push(OutlineItem::Block {
+                block,
+                align_explicit: false,
+            });
             Ok(())
         };
 
@@ -97,8 +91,14 @@ impl Importer for PlainTextImporter {
                 // splits cleanly without requiring blank lines around explicit `# ` markers.
                 flush_para(&mut para_lines, &mut items, ctx)?;
                 ctx.content_budget.add_text_words(&title)?;
-                heading_count += 1;
-                items.push(RawItem::Heading(title));
+                items.push(OutlineItem::Heading {
+                    level: 1,
+                    inlines: vec![Inline::Text(title.clone())],
+                    title,
+                    align: None,
+                    explicit_kind: None,
+                    footnotes: Vec::new(),
+                });
             } else {
                 para_lines.push(line);
             }
@@ -111,100 +111,23 @@ impl Importer for PlainTextImporter {
             ));
         }
 
-        let mut tree: Vec<LiteraryNode> = Vec::new();
-        let mut next_id = 1u32;
-
-        if heading_count == 0 {
-            let blocks: Vec<Block> = items
-                .into_iter()
-                .filter_map(|it| match it {
-                    RawItem::Block(b) => Some(b),
-                    RawItem::Heading(_) => None,
-                })
-                .collect();
-            ctx.content_budget.add_nodes(1)?;
-            tree.push(LiteraryNode {
-                id: NodeId(next_id),
-                kind: NodeKind::Chapter,
-                title: fallback_title.clone(),
-                blocks,
-                children: Vec::new(),
-            });
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::import_structure_summary(
-                    SourceFormat::PlainText,
-                    ImportSplitRule::SingleChapter,
-                    0,
-                    1,
-                ));
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_no_headings_single_chapter(SourceFormat::PlainText),
-            );
-        } else {
-            let mut cur_title: Option<String> = None;
-            let mut cur_blocks: Vec<Block> = Vec::new();
-
-            for item in items {
-                match item {
-                    RawItem::Heading(title) => {
-                        if let Some(prev_title) = cur_title.take() {
-                            ctx.content_budget.add_nodes(1)?;
-                            let kind = classify_node("", &prev_title, tree.is_empty());
-                            tree.push(LiteraryNode {
-                                id: NodeId(next_id),
-                                kind,
-                                title: prev_title,
-                                blocks: std::mem::take(&mut cur_blocks),
-                                children: Vec::new(),
-                            });
-                            next_id += 1;
-                        } else if !cur_blocks.is_empty() {
-                            // Preamble before the first `# ` heading.
-                            let preamble_words: usize =
-                                cur_blocks.iter().map(Block::word_count).sum();
-                            let preamble_kind = if cur_blocks.len() <= 4 && preamble_words <= 120 {
-                                NodeKind::FrontMatter
-                            } else {
-                                classify_node("", &fallback_title, true)
-                            };
-                            ctx.content_budget.add_nodes(1)?;
-                            tree.push(LiteraryNode {
-                                id: NodeId(next_id),
-                                kind: preamble_kind,
-                                title: fallback_title.clone(),
-                                blocks: std::mem::take(&mut cur_blocks),
-                                children: Vec::new(),
-                            });
-                            next_id += 1;
-                        }
-                        cur_title = Some(title);
-                    }
-                    RawItem::Block(block) => {
-                        cur_blocks.push(block);
-                    }
-                }
-            }
-            if let Some(last_title) = cur_title {
-                ctx.content_budget.add_nodes(1)?;
-                let kind = classify_node("", &last_title, tree.is_empty());
-                tree.push(LiteraryNode {
-                    id: NodeId(next_id),
-                    kind,
-                    title: last_title,
-                    blocks: cur_blocks,
-                    children: Vec::new(),
-                });
-            }
-
-            let section_count = tree.len();
-            ctx.warnings
-                .push_structured_summary(StructuredWarning::import_structure_summary(
-                    SourceFormat::PlainText,
-                    ImportSplitRule::PlainTextHashHeadings,
-                    0,
-                    section_count,
-                ));
-        }
+        let built = build_outline_tree(
+            items,
+            OutlineMeta {
+                source_format: SourceFormat::PlainText,
+                explicit_title: None,
+                fallback_title: &fallback_title,
+                format_policy_hint: None,
+            },
+            ctx.structure_policy,
+            ctx.content_budget,
+        )?;
+        emit_structure_decision_warnings(
+            SourceFormat::PlainText,
+            &built.decision,
+            built.no_headings,
+            ctx.warnings,
+        );
 
         let work = Work {
             metadata: WorkMetadata {
@@ -213,9 +136,10 @@ impl Importer for PlainTextImporter {
                 language: None,
                 identifier: None,
             },
-            tree,
+            tree: built.tree,
             assets: Default::default(),
             source_format: Some(SourceFormat::PlainText),
+            structure_decision: Some(Box::new(built.decision)),
             ..Work::default()
         };
         Ok(work)
@@ -240,9 +164,11 @@ fn parse_plaintext_hash_heading(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::importer::StructurePolicy;
     use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
     use crate::importer::zip_io::ZipBudget;
-    use crate::warning_classify::WarningDetail;
+    use crate::model::NodeKind;
+    use crate::warning_classify::{ImportSplitRule, WarningDetail};
 
     fn import_txt(filename: Option<&str>, bytes: &[u8]) -> Result<Work, ImportError> {
         let mut content_budget = ImportContentBudget::new();
@@ -250,6 +176,7 @@ mod tests {
         let mut warnings = ImportWarningLog::new();
         let mut ctx = ImportContext {
             filename,
+            structure_policy: StructurePolicy::Auto,
             content_budget: &mut content_budget,
             zip_budget: &mut zip_budget,
             warnings: &mut warnings,

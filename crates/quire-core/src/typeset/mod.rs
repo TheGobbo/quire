@@ -494,9 +494,10 @@ pub fn preview_chapter_window(
         Some(&needed),
     );
 
+    let display_title = work.resolved_node_title(node.id);
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
-    let zero_heading_tracking =
-        volume_zero_heading_tracking(work, book) || node.title.chars().any(is_cursive_joining_char);
+    let zero_heading_tracking = volume_zero_heading_tracking(work, book)
+        || display_title.chars().any(is_cursive_joining_char);
     let markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -617,7 +618,7 @@ pub fn preview_chapter_window(
 
     Ok(ChapterPreview {
         node_id: node.id,
-        title: node.title.clone(),
+        title: display_title,
         format,
         page_offset: effective_offset,
         total_chapter_pages,
@@ -676,9 +677,10 @@ pub fn preview_divider_page(
         Some(&needed),
     );
 
+    let container_display_title = work.resolved_node_title(container.id);
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
-        || container.title.chars().any(is_cursive_joining_char);
+        || container_display_title.chars().any(is_cursive_joining_char);
     let mut markup = generate_typst_source_with_options(
         work,
         &preview_book,
@@ -693,7 +695,7 @@ pub fn preview_divider_page(
     emit_divider_page(
         &mut markup,
         container.id,
-        &container.title,
+        &container_display_title,
         depth,
         false,
         &preview_book.layout,
@@ -703,8 +705,13 @@ pub fn preview_divider_page(
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
-    let mut structured_warnings =
-        collect_divider_warnings(&preview_book.layout, container, fonts, &bad_assets);
+    let mut structured_warnings = collect_divider_warnings(
+        &preview_book.layout,
+        container,
+        &container_display_title,
+        fonts,
+        &bad_assets,
+    );
     let mut seen_typst_warnings = HashSet::new();
     for w in warned.warnings {
         let msg = w.message.to_string();
@@ -770,7 +777,7 @@ pub fn preview_divider_page(
 
     Ok(ChapterPreview {
         node_id: container.id,
-        title: container.title.clone(),
+        title: container_display_title,
         format,
         page_offset: 0,
         total_chapter_pages: rendered_pages.max(1),
@@ -1243,13 +1250,18 @@ pub fn compile_document_with_options(
     }
 
     let node_map = work.node_map();
+    let resolved_titles = work.resolved_titles();
     let expanded_ids = crate::model::Work::expand_node_ids_with_map(&book.node_ids, &node_map)
         .unwrap_or_else(|_| book.node_ids.clone());
     let mut titles_by_id: HashMap<NodeId, String> = HashMap::with_capacity(expanded_ids.len());
     let mut nodes: Vec<&LiteraryNode> = Vec::with_capacity(expanded_ids.len());
     for id in expanded_ids {
         if let Some(&node) = node_map.get(&id) {
-            titles_by_id.insert(id, node.title.clone());
+            let title = resolved_titles
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| node.title.clone());
+            titles_by_id.insert(id, title);
             nodes.push(node);
         }
     }

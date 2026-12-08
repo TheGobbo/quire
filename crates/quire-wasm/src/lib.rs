@@ -12,6 +12,7 @@ use quire_core::images::{
 };
 use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
+    StructurePolicy,
 };
 use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
 use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
@@ -449,12 +450,17 @@ impl WasmQuireSession {
         &mut self,
         filename: &str,
         bytes: Vec<u8>,
+        structure_policy_json: Option<String>,
     ) -> Result<String, JsValue> {
         self.last_imposed = None;
+        let policy: StructurePolicy = match structure_policy_json {
+            Some(raw) => parse_json(&raw)?,
+            None => StructurePolicy::default(),
+        };
         let registry = full_importer_registry();
         let report = self
             .inner
-            .import_with_registry(&registry, Some(filename), bytes)
+            .import_with_registry_and_policy(&registry, Some(filename), bytes, policy)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -586,6 +592,26 @@ impl WasmQuireSession {
         self.inner
             .ungroup_literary(NodeId(container_id))
             .map_err(session_err)
+    }
+
+    pub fn merge_literary_with_previous(&mut self, node_id: u32) -> Result<String, JsValue> {
+        let report = self
+            .inner
+            .merge_literary_with_previous(NodeId(node_id))
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn split_literary_at_heading(
+        &mut self,
+        node_id: u32,
+        block_index: usize,
+    ) -> Result<String, JsValue> {
+        let report = self
+            .inner
+            .split_literary_at_heading(NodeId(node_id), block_index)
+            .map_err(session_err)?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn undo(&mut self) -> Result<String, JsValue> {

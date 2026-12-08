@@ -1250,4 +1250,106 @@ describe('LocalHttpQuireClient', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('sends chapter boundary actions and structure policies over MCP only when set', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const replies: Record<string, unknown> = {
+      merge_with_previous: { merged_node_id: 5, target_node_id: 4 },
+      split_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+    };
+    let uploads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/upload')) {
+        uploads += 1;
+        return jsonResponse({ upload_id: `up-${uploads}` });
+      }
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-boundary',
+        });
+      }
+      const args = req.params?.arguments ?? {};
+      calls.push({ name: req.params?.name ?? '', args });
+      const reply = replies[String(args.action)] ?? {};
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: JSON.stringify(reply) }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      await expect(client.mergeLiteraryWithPrevious(5)).resolves.toEqual({
+        merged_node_id: 5,
+        target_node_id: 4,
+      });
+      await expect(client.splitLiteraryAtHeading(5, 3)).resolves.toEqual({
+        original_node_id: 5,
+        created_node_id: 12,
+        title: 'Interlude',
+      });
+      const bytes = new Uint8Array([1]);
+      await client.importManuscript('a.md', bytes);
+      await client.importManuscript('b.md', bytes, 'h2_chapters');
+      await client.importManuscripts([{ filename: 'c.md', bytes }], {
+        mode: 'auto',
+        structure_policy: 'h1_chapters',
+      });
+      await client.appendManuscript('d.md', bytes, { mode: 'auto', structure_policy: 'single_chapter' });
+      await client.stageReplaceManuscript('e.md', bytes, { structure_policy: 'h1_parts_h2_chapters' });
+
+      expect(calls).toEqual([
+        { name: 'organize_literary', args: { action: 'merge_with_previous', node_id: 5 } },
+        {
+          name: 'organize_literary',
+          args: { action: 'split_at_heading', node_id: 5, block_index: 3 },
+        },
+        { name: 'import_source', args: { upload_id: 'up-1', filename: 'a.md' } },
+        {
+          name: 'import_source',
+          args: { upload_id: 'up-2', filename: 'b.md', structure_policy: 'h2_chapters' },
+        },
+        {
+          name: 'import_source',
+          args: {
+            combine_mode: 'auto',
+            structure_policy: 'h1_chapters',
+            files: [{ upload_id: 'up-3', filename: 'c.md' }],
+          },
+        },
+        {
+          name: 'append_manuscript',
+          args: {
+            upload_id: 'up-4',
+            filename: 'd.md',
+            combine_mode: 'auto',
+            structure_policy: 'single_chapter',
+          },
+        },
+        {
+          name: 'replace_manuscript_source',
+          args: {
+            action: 'stage',
+            upload_id: 'up-5',
+            filename: 'e.md',
+            structure_policy: 'h1_parts_h2_chapters',
+          },
+        },
+      ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

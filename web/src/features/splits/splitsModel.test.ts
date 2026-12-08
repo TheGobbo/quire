@@ -22,6 +22,7 @@ function makeLeaves(count: number): LeafNodeEntry[] {
       title: `Chapter ${i + 1}`,
       word_count: 1000,
       block_count: 10,
+      can_merge_with_previous: i > 0,
       children: [],
     },
     ancestors: [],

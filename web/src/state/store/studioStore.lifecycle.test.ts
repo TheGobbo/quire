@@ -937,6 +937,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
                   preserve_nudges: false,
                   image_conflict_policy: 'preserve_quire_replaced' as const,
                   chrome_asset_policy: 'promote_to_custom' as const,
+                  structure_policy: 'auto' as const,
                 },
                 before_chapters: 2,
                 after_chapters: 2,

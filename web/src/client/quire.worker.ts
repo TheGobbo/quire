@@ -404,8 +404,14 @@ async function handleCall(
       return { value: undefined };
     }
     case 'importManuscript': {
-      const [filename, bytes] = args as [string, Uint8Array];
-      const report = JSON.parse(s.import_source_named(filename, bytes));
+      const [filename, bytes, structurePolicy] = args as [string, Uint8Array, string | undefined];
+      const report = JSON.parse(
+        s.import_source_named(
+          filename,
+          bytes,
+          structurePolicy ? JSON.stringify(structurePolicy) : undefined,
+        ),
+      );
       replayCustomAssetsIntoProject(s);
       return { value: report };
     }
@@ -447,6 +453,14 @@ async function handleCall(
     case 'ungroupLiterary': {
       const [containerId] = args as [number];
       return { value: s.ungroup_literary(containerId) };
+    }
+    case 'mergeLiteraryWithPrevious': {
+      const [nodeId] = args as [number];
+      return { value: JSON.parse(s.merge_literary_with_previous(nodeId)) };
+    }
+    case 'splitLiteraryAtHeading': {
+      const [nodeId, blockIndex] = args as [number, number];
+      return { value: JSON.parse(s.split_literary_at_heading(nodeId, blockIndex)) };
     }
     case 'updateNode': {
       const [nodeId, title, kind] = args as [number, string | undefined, string | undefined];

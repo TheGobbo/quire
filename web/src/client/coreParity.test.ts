@@ -785,6 +785,24 @@ describe('quire-core mirror parity', () => {
     expect(httpClientTs).toContain('args.combine_mode = options.mode');
     expect(httpClientTs).not.toMatch(/callTool\([^)]*'append_manuscript'[\s\S]{0,120}\bmode\s*:/);
 
+    // `structure_policy` rides on import_source, append_manuscript, and replace_manuscript_source.
+    const policyFields = argsRust.match(/pub\(super\)\s+structure_policy:\s*Option<StructurePolicy>/g);
+    expect(policyFields?.length).toBe(3);
+    expect(httpClientTs.match(/\.structure_policy = /g)?.length).toBe(4);
+
+    // Chapter boundary actions use the core's snake_case `OrganizeLiteraryAction` names.
+    const commandRust = readRust('crates/quire-core/src/command.rs');
+    const actionEnum = /pub enum OrganizeLiteraryAction \{([\s\S]*?)\}/.exec(commandRust)?.[1] ?? '';
+    for (const [variant, wire] of [
+      ['MergeWithPrevious', 'merge_with_previous'],
+      ['SplitAtHeading', 'split_at_heading'],
+    ]) {
+      expect(actionEnum).toContain(variant);
+      expect(httpClientTs).toContain(`action: '${wire}'`);
+    }
+    expect(commandRust).toMatch(/pub block_index: Option<usize>/);
+    expect(httpClientTs).toContain('block_index: blockIndex');
+
     // `compile_book` returns `download_url` and `export_manuscript` returns `bytes` + `download_url`.
     expect(outputRust).toContain('"download_url".into()');
     expect(outputRust).toContain('"bytes": exported.byte_length');

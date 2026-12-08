@@ -6,10 +6,12 @@ import {
   collectLeafNodes,
   collectSiblingGroups,
   findAncestorIds,
+  findNodeDisplayTitle,
   findNodeSummary,
   findParentId,
   firstLeafIdOf,
   isBareBookNumber,
+  nodeDisplayTitle,
 } from './structureTree';
 
 function node(id: number, title: string, children: NodeSummary[] = [], blockCount = 5): NodeSummary {
@@ -19,6 +21,7 @@ function node(id: number, title: string, children: NodeSummary[] = [], blockCoun
     title,
     word_count: blockCount * 20,
     block_count: children.length > 0 ? 0 : blockCount,
+    can_merge_with_previous: false,
     children,
   };
 }
@@ -104,5 +107,22 @@ describe('structureTree', () => {
     expect(isBareBookNumber('Book 2: The Return')).toBe(false);
     expect(isBareBookNumber('')).toBe(false);
     expect(isBareBookNumber(null)).toBe(false);
+  });
+
+  it('labels an untitled node with its numbered display title everywhere a title is shown', () => {
+    expect(nodeDisplayTitle({ title: 'Prologue', display_title: 'Chapter 1' })).toBe('Prologue');
+    expect(nodeDisplayTitle({ title: '  ', display_title: 'Chapter 3' })).toBe('Chapter 3');
+    expect(nodeDisplayTitle({ title: '', display_title: null })).toBe('');
+    expect(nodeDisplayTitle({ title: '' })).toBe('');
+
+    const chapter: NodeSummary = { ...node(11, ''), display_title: 'Chapter 1' };
+    const untitled: NodeSummary[] = [
+      { ...node(10, '', [chapter]), display_title: 'Part 1' },
+      node(12, 'Coda'),
+    ];
+    expect(findNodeDisplayTitle(untitled, 11)).toBe('Chapter 1');
+    expect(findNodeDisplayTitle(untitled, 99)).toBeNull();
+    expect(collectLeafNodes(untitled).map((l) => l.ancestors)).toEqual([['Part 1'], []]);
+    expect(collectSiblingGroups(untitled).map((g) => g.label)).toEqual(['Top level', 'Part 1']);
   });
 });

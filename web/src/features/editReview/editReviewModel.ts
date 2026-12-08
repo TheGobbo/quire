@@ -10,6 +10,7 @@ import type {
   TypographyDiffSample,
 } from '@/client/types';
 import type { EditTextMark } from '@/state/store/types';
+import { nodeDisplayTitle } from '@/state/structureTree';
 
 /** Every Smart Typography rule, in the order the engine reports them. */
 export const SMART_RULES: readonly SmartRule[] = [
@@ -317,7 +318,7 @@ export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number,
   const walk = (nodes: readonly NodeSummary[], trail: string[]) => {
     for (const node of nodes) {
       if (node.children.length > 0) {
-        walk(node.children, [...trail, node.title]);
+        walk(node.children, [...trail, nodeDisplayTitle(node)]);
       } else if (trail.length > 0) {
         out.set(node.id, trail.join(' › '));
       }

@@ -27,9 +27,9 @@ pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 
 pub use import_export::ArchiveExportResult;
 pub use patches::{
-    ChapterOverridePatch, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
-    SewingMarksPatch, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
-    UndoReport, VolumeSettingsView,
+    ChapterOverridePatch, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
+    NudgeAction, NudgeReport, RedoReport, SewingMarksPatch, StructureReport, TocPatch,
+    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 pub use replace_source::{
     ApplyReplaceManuscriptArgs, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
@@ -67,6 +67,7 @@ pub(super) struct WorkMetadataSnapshot {
     pub(super) structured_import_warnings: Vec<StructuredWarning>,
     pub(super) replaced_asset_ids: BTreeSet<AssetId>,
     pub(super) replaced_asset_source_hashes: BTreeMap<AssetId, String>,
+    pub(super) structure_decision: Option<Box<crate::importer::StructureDecision>>,
 }
 
 /// Reversible delta for book and custom assets (`OD-12`).
@@ -1150,6 +1151,7 @@ impl QuireSession {
             structured_import_warnings: work.structured_import_warnings.clone(),
             replaced_asset_ids: work.replaced_asset_ids.clone(),
             replaced_asset_source_hashes: work.replaced_asset_source_hashes.clone(),
+            structure_decision: work.structure_decision.clone(),
         })
     }
 
@@ -1364,6 +1366,10 @@ impl QuireSession {
                 replaced_asset_source_hashes: std::mem::replace(
                     &mut work.replaced_asset_source_hashes,
                     saved_meta.replaced_asset_source_hashes,
+                ),
+                structure_decision: std::mem::replace(
+                    &mut work.structure_decision,
+                    saved_meta.structure_decision,
                 ),
             }),
             _ => None,
@@ -1802,16 +1808,45 @@ fn remap_keep_with_next_after_delete(
     }
 }
 
-fn summarize_node(node: &LiteraryNode) -> NodeSummary {
-    NodeSummary {
-        id: node.id,
-        kind: node.kind,
-        title: node.title.clone(),
-        word_count: node.word_count(),
-        block_count: node.blocks.len(),
-        opening_letter: crate::typeset::chapter_opening_letter(node),
-        children: node.children.iter().map(summarize_node).collect(),
-    }
+fn summarize_siblings(
+    nodes: &[LiteraryNode],
+    preceding_sibling: Option<&LiteraryNode>,
+    included_ids: &HashSet<NodeId>,
+    resolved_titles: &HashMap<NodeId, String>,
+) -> Vec<NodeSummary> {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| {
+            let prev = if idx == 0 {
+                preceding_sibling
+            } else {
+                nodes.get(idx - 1)
+            };
+            let can_merge = node.children.is_empty()
+                && prev.is_some_and(|p| {
+                    p.children.is_empty()
+                        && included_ids.contains(&p.id) == included_ids.contains(&node.id)
+                });
+            let display_title = node
+                .title
+                .trim()
+                .is_empty()
+                .then(|| resolved_titles.get(&node.id).cloned())
+                .flatten();
+            NodeSummary {
+                id: node.id,
+                kind: node.kind,
+                title: node.title.clone(),
+                display_title,
+                word_count: node.word_count(),
+                block_count: node.blocks.len(),
+                opening_letter: crate::typeset::chapter_opening_letter(node),
+                can_merge_with_previous: can_merge,
+                children: summarize_siblings(&node.children, None, included_ids, resolved_titles),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2292,6 +2327,7 @@ mod tests {
                     mode: crate::importer::CombineMode::WrapAsParts,
                     target_volume_id: Some(1),
                     new_volume_title: None,
+                    ..Default::default()
                 },
             )
             .expect("append succeeds");

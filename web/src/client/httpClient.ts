@@ -1,7 +1,7 @@
 import {
   extractOversizeErrorDetails,
   QuireError,
-  type AppendOptions,
+  type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
@@ -10,7 +10,7 @@ import {
   type BookshelfEntry,
   type ChapterPreview,
   type ChapterView,
-  type CombineOptions,
+  type CombineInput,
   type EditBlockResult,
   type ExportedArchive,
   type ExportedManuscript,
@@ -25,8 +25,11 @@ import {
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type LiteraryMergeResult,
+  type LiterarySplitResult,
   type LocalAssetListing,
   type MemoryProfile,
+  type NodeId,
   type NodeKind,
   type NudgeReport,
   type PhysicalSplitSpec,
@@ -45,6 +48,7 @@ import {
   type StagedBatchFilePayload,
   type RuntimeInfo,
   type StructuredWarning,
+  type StructurePolicy,
   type StructureReport,
   type TypographyCleanReport,
   type TypographyPatch,
@@ -696,9 +700,15 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
-  async importManuscript(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+  async importManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
-    return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
+    const args: Record<string, unknown> = { upload_id: uploadId, filename };
+    if (structurePolicy) args.structure_policy = structurePolicy;
+    return this.callTool<StructureReport>('import_source', args);
   }
 
   async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
@@ -708,11 +718,12 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async importManuscripts(
     files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
-    options?: CombineOptions,
+    options?: CombineInput,
   ): Promise<StructureReport> {
     const args: Record<string, unknown> = {};
     if (options?.mode) args.combine_mode = options.mode;
     if (options?.title?.trim()) args.title = options.title.trim();
+    if (options?.structure_policy) args.structure_policy = options.structure_policy;
 
     if (files.length > 8) {
       const manifestEntries: Array<{ entry: string; filename: string }> = [];
@@ -742,11 +753,12 @@ export class LocalHttpQuireClient implements QuireClient {
   async appendManuscript(
     filename: string,
     bytes: Uint8Array,
-    options?: AppendOptions,
+    options?: AppendInput,
   ): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
     const args: Record<string, unknown> = { upload_id: uploadId, filename };
     if (options?.mode) args.combine_mode = options.mode;
+    if (options?.structure_policy) args.structure_policy = options.structure_policy;
     if (options?.target_volume_id != null) args.target_volume_id = options.target_volume_id;
     if (options?.new_volume_title?.trim()) args.new_volume_title = options.new_volume_title.trim();
     return this.callTool<StructureReport>('append_manuscript', args);
@@ -790,6 +802,21 @@ export class LocalHttpQuireClient implements QuireClient {
     if (title !== undefined) args.title = title;
     if (kind !== undefined) args.kind = kind;
     await this.callTool('organize_literary', args);
+  }
+
+  async mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
+    return this.callTool<LiteraryMergeResult>('organize_literary', {
+      action: 'merge_with_previous',
+      node_id: nodeId,
+    });
+  }
+
+  async splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
+    return this.callTool<LiterarySplitResult>('organize_literary', {
+      action: 'split_at_heading',
+      node_id: nodeId,
+      block_index: blockIndex,
+    });
   }
 
   async setPhysicalSplits(
@@ -1501,6 +1528,9 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     if (options?.chrome_asset_policy !== undefined) {
       payload.chrome_asset_policy = options.chrome_asset_policy;
+    }
+    if (options?.structure_policy !== undefined) {
+      payload.structure_policy = options.structure_policy;
     }
     return this.callTool<ReplaceManuscriptStageReport>('replace_manuscript_source', payload);
   }

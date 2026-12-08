@@ -59,6 +59,23 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         .expect_err("ZIP/EPUB renamed .pdf must fail");
     assert!(zip_as_pdf.contains("named .pdf"));
 
+    // Real PDF rejects non-auto `structure_policy` cleanly with `UnsupportedForPdf`.
+    let pdf_policy_err = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": b64,
+                "filename": "pamphlet_draft.pdf",
+                "structure_policy": "h1_chapters"
+            }),
+            None,
+        )
+        .expect_err("non-auto structure_policy on PDF must fail");
+    assert_eq!(
+        pdf_policy_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+
     // Real PDF imports with source_kind = "pdf".
     let report = srv
         .dispatch_tool(
@@ -118,6 +135,28 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         .expect_err("preview_chapter added_page must fail on PDF");
     assert_eq!(
         added_prev_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    let merge_err = srv
+        .dispatch_tool(
+            "organize_literary",
+            &json!({ "action": "merge_with_previous", "node_id": 1 }),
+            None,
+        )
+        .expect_err("merge_with_previous must fail on PDF");
+    assert_eq!(
+        merge_err.structured.code,
+        quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
+    );
+    let split_err = srv
+        .dispatch_tool(
+            "organize_literary",
+            &json!({ "action": "split_at_heading", "node_id": 1, "block_index": 0 }),
+            None,
+        )
+        .expect_err("split_at_heading must fail on PDF");
+    assert_eq!(
+        split_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
 

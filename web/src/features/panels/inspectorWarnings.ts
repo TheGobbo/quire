@@ -1,4 +1,5 @@
 import {
+  formatImportSplitRule,
   formatSourceFormatLabel,
   formatStructuredWarning,
   type WarningI18n,
@@ -10,6 +11,9 @@ import type {
   ImageDiagnostic,
   ImageRole,
   ImposedOutput,
+  PreambleDecision,
+  StructureDecision,
+  StructurePolicy,
   StructureReport,
   StructuredWarning,
   VolumeSettingsView,
@@ -267,6 +271,74 @@ export function collectEngineWarnings(
   });
 }
 
+export interface StructureDecisionRow {
+  label: string;
+  value: string;
+}
+
+const STRUCTURE_POLICY_KEYS = {
+  h1_parts_h2_chapters: 'import.structurePolicy.h1_parts_h2_chapters',
+  h1_chapters: 'import.structurePolicy.h1_chapters',
+  h2_chapters: 'import.structurePolicy.h2_chapters',
+  single_chapter: 'import.structurePolicy.single_chapter',
+} as const satisfies Record<Exclude<StructurePolicy, 'auto'>, string>;
+
+const PREAMBLE_KEYS = {
+  front_matter: 'structure.kind.front_matter',
+  chapter: 'structure.kind.chapter',
+} as const satisfies Record<Exclude<PreambleDecision, 'none'>, string>;
+
+/**
+ * Label and value rows for the core's import structure decision, shared by the Craft Inspector
+ * readout and the copied import report. Rows that carry no information (automatic policy, zero
+ * counts, no preamble) are left out.
+ */
+export function structureDecisionRows(
+  decision: StructureDecision,
+  i18n: WarningI18n,
+): StructureDecisionRow[] {
+  const { t } = i18n;
+  const fmt = (n: number) => (i18n.formatNumber ? i18n.formatNumber(n, 0) : String(n));
+  const rows: StructureDecisionRow[] = [
+    { label: t('inspector.structureRule'), value: formatImportSplitRule(decision.split_rule, t) },
+  ];
+  if (decision.policy !== 'auto') {
+    rows.push({
+      label: t('inspector.structurePolicy'),
+      value: t(STRUCTURE_POLICY_KEYS[decision.policy]),
+    });
+  }
+  if (decision.part_count > 0) {
+    rows.push({ label: t('inspector.structureParts'), value: fmt(decision.part_count) });
+  }
+  rows.push({ label: t('inspector.structureChapters'), value: fmt(decision.chapter_count) });
+  if (decision.untitled_parts > 0) {
+    rows.push({ label: t('inspector.structureUntitledParts'), value: fmt(decision.untitled_parts) });
+  }
+  if (decision.untitled_chapters > 0) {
+    rows.push({
+      label: t('inspector.structureUntitledChapters'),
+      value: fmt(decision.untitled_chapters),
+    });
+  }
+  if (decision.dropped_empty_subheadings > 0) {
+    rows.push({
+      label: t('inspector.structureDroppedSubheadings'),
+      value: fmt(decision.dropped_empty_subheadings),
+    });
+  }
+  if (decision.dropped_empty_sections > 0) {
+    rows.push({
+      label: t('inspector.structureDroppedSections'),
+      value: fmt(decision.dropped_empty_sections),
+    });
+  }
+  if (decision.preamble !== 'none') {
+    rows.push({ label: t('inspector.structurePreamble'), value: t(PREAMBLE_KEYS[decision.preamble]) });
+  }
+  return rows;
+}
+
 /**
  * Builds a concise plain-text import summary that users can copy directly from Craft Inspector
  * to review how Quire parsed their manuscript and fix their source file.
@@ -281,6 +353,7 @@ export function buildImportReport(
     | 'asset_count'
     | 'import_warnings'
     | 'structured_import_warnings'
+    | 'structure_decision'
   >,
   i18n: WarningI18n,
 ): string {
@@ -300,6 +373,15 @@ export function buildImportReport(
       words: fmt(structure.total_words, 0),
       assets: fmt(structure.asset_count, 0),
     }),
+    ...(structure.structure_decision
+      ? [
+          '',
+          t('inspector.structureDecision'),
+          ...structureDecisionRows(structure.structure_decision, i18n).map(
+            (row) => `- ${t('inspector.structureReportRow', { label: row.label, value: row.value })}`,
+          ),
+        ]
+      : []),
     '',
     t('inspector.importReportNotes', { count: fmt(importWarns.length, 0) }),
     ...importWarns.map((w) => `- ${formatStructuredWarning(w, i18n)}`),

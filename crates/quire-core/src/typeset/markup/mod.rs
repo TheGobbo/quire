@@ -251,7 +251,9 @@ pub(crate) fn generate_typst_source_with_options(
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
-    let ancestors_map = emit_dividers.then(|| work.ancestor_containers_map());
+    let resolved_titles = work.resolved_titles();
+    let ancestors_map =
+        emit_dividers.then(|| work.resolved_ancestor_containers_map(&resolved_titles));
     let max_container_depth = if let Some(ref map) = ancestors_map {
         nodes
             .iter()
@@ -616,8 +618,12 @@ pub(crate) fn generate_typst_source_with_options(
         // emit a duplicate second divider (`R2-08`).
         let is_self_container =
             emit_dividers && !node.children.is_empty() && ancestors.len() < max_container_depth;
+        let node_display_title = resolved_titles
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(node.title.as_str());
         if is_self_container {
-            ancestors.push((node.id, node.title.as_str()));
+            ancestors.push((node.id, node_display_title));
         }
 
         // Emit half-title divider pages whenever we enter a new literary Volume / Part / Book.
@@ -672,6 +678,7 @@ pub(crate) fn generate_typst_source_with_options(
         prev_ended_with_plate = emit_chapter(
             &mut out,
             node,
+            node_display_title,
             node_chapter_level,
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
@@ -1364,6 +1371,7 @@ fn finish_plate_before_content(out: &mut String, after_plate: &mut bool) {
 pub(super) fn emit_chapter(
     out: &mut String,
     node: &LiteraryNode,
+    display_title: &str,
     chapter_level: usize,
     after_preceding_content: bool,
     same_page_continuation: bool,
@@ -1446,7 +1454,7 @@ pub(super) fn emit_chapter(
         let _ = writeln!(
             out,
             "#heading(level: {chapter_level})[{}] {heading_label}\n",
-            escape_typst_markup(&node.title)
+            escape_typst_markup(display_title)
         );
     }
 

@@ -128,7 +128,8 @@ pub struct LeafEstimateTable {
 impl LeafEstimateTable {
     pub fn build(work: &Work, layout: &LayoutSpec) -> Self {
         let reading = work.reading_order_nodes();
-        let ancestors_map = work.ancestor_containers_map();
+        let resolved_titles = work.resolved_titles();
+        let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut rows = Vec::with_capacity(reading.len());
         let mut by_id = HashMap::with_capacity(reading.len());
         for node in reading {
@@ -460,6 +461,237 @@ pub fn update_node_metadata(
         changed = true;
     }
     Ok(changed)
+}
+
+/// Outcome of [`merge_literary_with_previous`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeLiteraryDelta {
+    pub target_node_id: NodeId,
+    /// Index in `target.blocks` where the merged chapter's original blocks now start.
+    pub block_shift: usize,
+}
+
+/// Outcome of [`split_literary_at_heading`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitLiteraryDelta {
+    pub created_node_id: NodeId,
+    pub title: String,
+    /// Number of leading footnote blocks prepended ahead of the split tail blocks (usually `0`).
+    pub footnote_prefix_blocks: usize,
+}
+
+/// Returns the immediately preceding leaf sibling of `node_id` within its sibling slice, if both
+/// `node_id` and that preceding sibling are leaves.
+pub fn preceding_leaf_sibling_id(work: &Work, node_id: NodeId) -> Option<NodeId> {
+    fn walk(siblings: &[LiteraryNode], target: NodeId) -> Option<NodeId> {
+        if let Some(pos) = siblings.iter().position(|n| n.id == target) {
+            return (pos > 0
+                && siblings[pos].children.is_empty()
+                && siblings[pos - 1].children.is_empty())
+            .then(|| siblings[pos - 1].id);
+        }
+        siblings.iter().find_map(|n| walk(&n.children, target))
+    }
+    walk(&work.tree, node_id)
+}
+
+/// Merges leaf chapter `node_id` onto the end of its immediately preceding leaf sibling (`DA-09`).
+///
+/// If the merged node carried a non-empty title, it is preserved as a level-2 `Block::Heading`
+/// ahead of its blocks so heading text and blocks are preserved (Undo is the lossless inverse).
+/// Empty-titled chapters (such as a stray `#`) append their blocks directly.
+pub fn merge_literary_with_previous(
+    work: &mut Work,
+    node_id: NodeId,
+) -> Result<MergeLiteraryDelta, String> {
+    fn try_merge(
+        siblings: &mut Vec<LiteraryNode>,
+        target: NodeId,
+    ) -> Result<Option<MergeLiteraryDelta>, String> {
+        if let Some(pos) = siblings.iter().position(|n| n.id == target) {
+            if !siblings[pos].children.is_empty() {
+                return Err(format!(
+                    "cannot merge container node {} with previous chapter",
+                    target.0
+                ));
+            }
+            if pos == 0 {
+                return Err(format!(
+                    "cannot merge node {}: it has no preceding sibling in this section",
+                    target.0
+                ));
+            }
+            if !siblings[pos - 1].children.is_empty() {
+                return Err(format!(
+                    "cannot merge node {}: preceding sibling {} is a container",
+                    target.0,
+                    siblings[pos - 1].id.0
+                ));
+            }
+            let merged = siblings.remove(pos);
+            let prev = &mut siblings[pos - 1];
+            if !merged.title.trim().is_empty() {
+                prev.blocks.push(Block::heading(
+                    2,
+                    vec![crate::model::Inline::Text(merged.title)],
+                ));
+            }
+            let block_shift = prev.blocks.len();
+            prev.blocks.extend(merged.blocks);
+            return Ok(Some(MergeLiteraryDelta {
+                target_node_id: prev.id,
+                block_shift,
+            }));
+        }
+        for node in siblings.iter_mut() {
+            if let Some(delta) = try_merge(&mut node.children, target)? {
+                return Ok(Some(delta));
+            }
+        }
+        Ok(None)
+    }
+
+    let live_max = work.node_map().keys().map(|id| id.0).max().unwrap_or(0);
+    let delta = try_merge(&mut work.tree, node_id)?
+        .ok_or_else(|| format!("node {} not found", node_id.0))?;
+    work.next_node_id = Some(
+        work.next_node_id
+            .unwrap_or(0)
+            .max(live_max.saturating_add(1))
+            .max(node_id.0.saturating_add(1)),
+    );
+    Ok(delta)
+}
+
+/// Validates whether `node` can split into a new sibling chapter at `block_index`, returning the
+/// extracted chapter title and any heading footnotes on success.
+fn validate_split_at_heading(
+    node: &LiteraryNode,
+    block_index: usize,
+) -> Result<(String, Vec<crate::model::Inline>), String> {
+    if !node.children.is_empty() {
+        return Err(format!(
+            "cannot split container node {} at heading",
+            node.id.0
+        ));
+    }
+    let block = node.blocks.get(block_index).ok_or_else(|| {
+        format!(
+            "block_index {block_index} out of range for node {} (len {})",
+            node.id.0,
+            node.blocks.len()
+        )
+    })?;
+    let Block::Heading { content, .. } = block else {
+        return Err(format!(
+            "block {block_index} in node {} is not a heading; chapters can only be split at an existing heading block",
+            node.id.0
+        ));
+    };
+    let (title, footnotes) = crate::importer::outline::split_heading_title_and_footnotes(content);
+    let title_chars = title.chars().count();
+    if title_chars > crate::policy::MAX_TITLE_CHARS {
+        return Err(format!(
+            "heading at block {block_index} in node {} exceeds maximum chapter title length ({title_chars} > {})",
+            node.id.0,
+            crate::policy::MAX_TITLE_CHARS
+        ));
+    }
+    if block_index == 0 && node.title.trim().is_empty() {
+        return Err(format!(
+            "cannot split untitled node {} at block 0: no preceding content would remain",
+            node.id.0
+        ));
+    }
+    let has_tail_blocks = block_index + 1 < node.blocks.len() || !footnotes.is_empty();
+    if title.is_empty() && !has_tail_blocks {
+        return Err(format!(
+            "cannot split node {} at empty trailing heading block {block_index}",
+            node.id.0
+        ));
+    }
+    Ok((title, footnotes))
+}
+
+/// Returns `true` when `split_literary_at_heading` would accept `(node, block_index)`.
+pub(crate) fn can_split_node_at_heading(node: &LiteraryNode, block_index: usize) -> bool {
+    validate_split_at_heading(node, block_index).is_ok()
+}
+
+/// Splits leaf chapter `node_id` at an existing `Block::Heading` (`block_index`) into two sibling
+/// chapters (`DA-09`), using the heading's plain text as the new chapter's title and refusing
+/// non-heading blocks cleanly.
+pub fn split_literary_at_heading(
+    work: &mut Work,
+    node_id: NodeId,
+    block_index: usize,
+) -> Result<SplitLiteraryDelta, String> {
+    let new_id = {
+        let node_map = work.node_map();
+        if !node_map.contains_key(&node_id) {
+            return Err(format!("node {} not found", node_id.0));
+        }
+        let live_max = node_map.keys().map(|id| id.0).max().unwrap_or(0);
+        let candidate = work
+            .next_node_id
+            .unwrap_or(0)
+            .max(live_max.saturating_add(1));
+        if candidate == u32::MAX || node_map.contains_key(&NodeId(candidate)) {
+            return Err("node ID space exhausted".into());
+        }
+        NodeId(candidate)
+    };
+
+    fn try_split(
+        siblings: &mut Vec<LiteraryNode>,
+        target: NodeId,
+        block_index: usize,
+        new_id: NodeId,
+    ) -> Result<Option<SplitLiteraryDelta>, String> {
+        if let Some(pos) = siblings.iter().position(|n| n.id == target) {
+            let (title, footnotes) = validate_split_at_heading(&siblings[pos], block_index)?;
+            let mut tail = siblings[pos].blocks.split_off(block_index);
+            tail.remove(0);
+            let footnote_prefix_blocks = if footnotes.is_empty() {
+                0
+            } else {
+                tail.insert(
+                    0,
+                    Block::Paragraph {
+                        content: footnotes,
+                        align: None,
+                    },
+                );
+                1
+            };
+            siblings.insert(
+                pos + 1,
+                LiteraryNode {
+                    id: new_id,
+                    kind: NodeKind::Chapter,
+                    title: title.clone(),
+                    blocks: tail,
+                    children: Vec::new(),
+                },
+            );
+            return Ok(Some(SplitLiteraryDelta {
+                created_node_id: new_id,
+                title,
+                footnote_prefix_blocks,
+            }));
+        }
+        for node in siblings.iter_mut() {
+            if let Some(delta) = try_split(&mut node.children, target, block_index, new_id)? {
+                return Ok(Some(delta));
+            }
+        }
+        Ok(None)
+    }
+
+    let delta = try_split(&mut work.tree, node_id, block_index, new_id)?
+        .ok_or_else(|| format!("node {} not found", node_id.0))?;
+    work.next_node_id = Some(new_id.0.saturating_add(1));
+    Ok(delta)
 }
 
 /// Picks the existing volume whose settings the new book at `new_idx` inherits: the one sharing
@@ -1202,14 +1434,15 @@ pub(crate) fn volume_printing_dividers(
 /// including the ones the TOC depth hides, so it can advance a page cursor.
 fn walk_toc_anchors<'a>(
     nodes: &[NodeWithTrail<'a>],
-    toc_depth: u8,
+    resolved_titles: &HashMap<NodeId, String>,
+    vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
-    added_pages: &[AddedPage],
     added_page_pages: &HashMap<&str, usize>,
     exact: bool,
     mut place: impl FnMut(TocAnchor<'a>) -> Option<usize>,
 ) -> Vec<TocPreviewEntry> {
-    let toc_depth = toc_depth.clamp(1, 3);
+    let toc_depth = vol.toc.depth.clamp(1, 3);
+    let added_pages = &vol.layout.added_pages;
     let max_container_depth = nodes
         .iter()
         .map(|(_, trail)| trail.len())
@@ -1293,10 +1526,14 @@ fn walk_toc_anchors<'a>(
             for (id, t, lvl) in pending.drain(..) {
                 push(&mut entries, id, t, lvl, page, true);
             }
+            let chapter_title = resolved_titles
+                .get(&node.id)
+                .map(String::as_str)
+                .unwrap_or(node.title.as_str());
             push(
                 &mut entries,
                 node.id,
-                &node.title,
+                chapter_title,
                 chapter_level,
                 page,
                 false,
@@ -1393,8 +1630,16 @@ pub fn estimate_volume_pagination(
     continued_containers: &BTreeSet<NodeId>,
 ) -> VolumePaginationEstimate {
     let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
-    estimate_volume_pagination_indexed(vol, scale, continued_containers, &node_map, &ancestors_map)
+    let resolved_titles = work.resolved_titles();
+    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
+    estimate_volume_pagination_indexed(
+        vol,
+        scale,
+        continued_containers,
+        &node_map,
+        &resolved_titles,
+        &ancestors_map,
+    )
 }
 
 trait AncestorEntry {
@@ -1708,6 +1953,7 @@ fn estimate_volume_pagination_indexed<'a>(
     scale: f64,
     continued_containers: &BTreeSet<NodeId>,
     node_map: &HashMap<NodeId, &'a LiteraryNode>,
+    resolved_titles: &'a HashMap<NodeId, String>,
     ancestors_map: &'a HashMap<NodeId, Vec<(NodeId, &'a str)>>,
 ) -> VolumePaginationEstimate {
     let layout = &vol.layout;
@@ -1726,9 +1972,13 @@ fn estimate_volume_pagination_indexed<'a>(
                 containers.push((*title).to_string());
             }
         }
+        let leaf_title = resolved_titles
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(node.title.as_str());
         leaves.push(PaginationLeaf {
             node_id: node.id,
-            title: &node.title,
+            title: leaf_title,
             ancestors: trail,
             raw_pages_with_sink: estimate_node_raw_pages_with_sink(node, layout, true),
             raw_pages_no_sink: estimate_node_raw_pages_with_sink(node, layout, false),
@@ -1955,7 +2205,8 @@ pub fn build_book_pages_sequence(
     // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
     // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
     let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
+    let resolved_titles = work.resolved_titles();
+    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
     let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
@@ -2092,7 +2343,8 @@ pub fn build_compiled_toc_preview(
     continued_containers: &BTreeSet<NodeId>,
 ) -> Vec<TocPreviewEntry> {
     let node_map = work.node_map();
-    let ancestors_map = work.ancestor_containers_map();
+    let resolved_titles = work.resolved_titles();
+    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
     let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
@@ -2115,9 +2367,9 @@ pub fn build_compiled_toc_preview(
         .collect();
     walk_toc_anchors(
         &nodes,
-        vol.toc.depth,
+        &resolved_titles,
+        vol,
         continued_containers,
-        &vol.layout.added_pages,
         &added_page_pages,
         true,
         |anchor| match anchor {
@@ -2770,7 +3022,8 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
             .collect(),
         crate::model::ProjectSource::Literary(work) => {
             let node_map = work.node_map();
-            let ancestors_map = work.ancestor_containers_map();
+            let resolved_titles = work.resolved_titles();
+            let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
             let continued_all = project.containers_continued_all_with_map(work, &node_map);
             let empty_continued = BTreeSet::new();
             project
@@ -2789,6 +3042,7 @@ pub fn summarize_volumes_with_scale(project: &Project, scale: f64) -> Vec<Volume
                         scale,
                         continued,
                         &node_map,
+                        &resolved_titles,
                         &ancestors_map,
                     );
                     let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);

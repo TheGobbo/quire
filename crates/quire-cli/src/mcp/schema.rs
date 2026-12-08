@@ -391,7 +391,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<OrganizeLiteraryMcpArgs>(
             transport,
             "organize_literary",
-            "Group contiguous sibling nodes into a container, dissolve a container (`ungroup`), or rename/reclassify a node (`update`).",
+            "Organize literary structure: `group`, `ungroup`, `update`, `merge_with_previous`, or `split_at_heading`.",
             false,
         ),
         tool_def::<SetPhysicalSplitsMcpArgs>(

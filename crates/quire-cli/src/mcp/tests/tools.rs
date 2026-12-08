@@ -1873,3 +1873,126 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_structure_policy_decision_and_merge_split_round_trip() {
+    use super::encode_base64;
+
+    let (tmp, host) = temp_mcp_host("structure-policy-merge-split");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    // 1. Explicit `structure_policy: "single_chapter"` keeps headings inside one chapter and
+    //    records an observable `structure_decision` on the import & inspect reports.
+    let md = b"# One\n\nAlpha.\n\n## Sub Section\n\nBeta.\n\n# \n\nGamma.\n";
+    let imported = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(md),
+                "filename": "book.md",
+                "structure_policy": "single_chapter"
+            }),
+            None,
+        )
+        .expect("import with single_chapter policy");
+    assert_eq!(imported["tree"].as_array().unwrap().len(), 1);
+    assert_eq!(imported["structure_decision"]["policy"], "single_chapter");
+    assert_eq!(imported["structure_decision"]["chapter_count"], 1);
+
+    // 2. Default `auto` policy splits H1 chapters, preserving canonical empty title `""` and
+    //    localized `display_title` while counting untitled chapters on `structure_decision`.
+    let auto_imported = srv
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "base64_data": encode_base64(md),
+                "filename": "book.md"
+            }),
+            None,
+        )
+        .expect("import with auto policy");
+    let tree = auto_imported["tree"].as_array().unwrap();
+    assert_eq!(tree.len(), 2);
+    assert_eq!(tree[0]["title"], "One");
+    assert_eq!(tree[1]["title"], "");
+    assert_eq!(tree[1]["display_title"], "Chapter 2");
+    assert_eq!(auto_imported["structure_decision"]["untitled_chapters"], 1);
+
+    let first_id = tree[0]["id"].as_u64().unwrap();
+    let second_id = tree[1]["id"].as_u64().unwrap();
+
+    // 3. `split_at_heading` refuses non-heading blocks with `invalid_input` and splits cleanly
+    //    at the `## Sub Section` heading block (block_index 1).
+    let non_heading = srv
+        .dispatch_tool(
+            "organize_literary",
+            &json!({
+                "action": "split_at_heading",
+                "node_id": first_id,
+                "block_index": 0
+            }),
+            None,
+        )
+        .expect_err("split_at_heading on paragraph must fail");
+    assert_eq!(non_heading.structured.code, "invalid_input");
+
+    let split = srv
+        .dispatch_tool(
+            "organize_literary",
+            &json!({
+                "action": "split_at_heading",
+                "node_id": first_id,
+                "block_index": 1
+            }),
+            None,
+        )
+        .expect("split_at_heading on heading block");
+    let created_id = split["created_node_id"].as_u64().unwrap();
+    assert_eq!(split["title"], "Sub Section");
+
+    // 4. `merge_with_previous` merges the untitled chapter into the newly split chapter cleanly,
+    //    and `undo` restores the exact pre-merge tree.
+    let merged = srv
+        .dispatch_tool(
+            "organize_literary",
+            &json!({
+                "action": "merge_with_previous",
+                "node_id": second_id
+            }),
+            None,
+        )
+        .expect("merge_with_previous");
+    assert_eq!(merged["target_node_id"], created_id);
+    assert_eq!(merged["merged_node_id"], second_id);
+
+    let after_merge = srv
+        .dispatch_tool("inspect_structure", &json!({}), None)
+        .expect("inspect after merge");
+    assert_eq!(after_merge["tree"].as_array().unwrap().len(), 2);
+
+    srv.dispatch_tool("undo", &json!({}), None)
+        .expect("undo merge");
+    let after_undo = srv
+        .dispatch_tool("inspect_structure", &json!({}), None)
+        .expect("inspect after undo");
+    assert_eq!(after_undo["tree"].as_array().unwrap().len(), 3);
+
+    // 5. `replace_manuscript_source` rejects `structure_policy` on `apply` and `discard`.
+    let apply_reject = srv
+        .dispatch_tool(
+            "replace_manuscript_source",
+            &json!({
+                "action": "apply",
+                "stage_id": "x",
+                "expected_state_version": 1,
+                "source_digest": "abc",
+                "structure_policy": "h1_chapters"
+            }),
+            None,
+        )
+        .expect_err("apply must reject structure_policy");
+    assert_eq!(apply_reject.structured.code, "invalid_input");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

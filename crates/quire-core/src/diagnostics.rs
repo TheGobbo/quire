@@ -7,7 +7,7 @@ use typst::layout::{Frame, FrameItem, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, collect_image_occurrences, collect_image_usages,
+    DpiSeverity, ImageDiagnostic, collect_image_occurrences_with_title, collect_image_usages,
     collect_source_captions, inspect_image_with_occurrences, inspect_layout_artwork,
 };
 use crate::impose::{
@@ -381,7 +381,11 @@ pub fn analyze_document(
 
     let mut heading_texts = std::collections::HashSet::new();
     for node in nodes {
-        let t = node.title.trim();
+        let resolved = titles_by_id
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(&node.title);
+        let t = resolved.trim();
         if !t.is_empty() {
             heading_texts.insert(t.to_string());
         }
@@ -395,9 +399,18 @@ pub fn analyze_document(
     let mut image_usages = BTreeMap::new();
     let mut image_occurrences = BTreeMap::new();
     for node in nodes {
+        let resolved = titles_by_id
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(&node.title);
         collect_source_captions(&node.blocks, &mut referenced_images);
         collect_image_usages(node.id, &node.blocks, &mut image_usages);
-        collect_image_occurrences(node, image_overrides, &mut image_occurrences);
+        collect_image_occurrences_with_title(
+            node,
+            resolved,
+            image_overrides,
+            &mut image_occurrences,
+        );
     }
     let title_page_num = special_pages
         .iter()

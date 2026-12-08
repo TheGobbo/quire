@@ -8,7 +8,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::postprocess::is_text_scene_break;
 use crate::model::{
-    AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign, Work,
+    AssetId, Inline, NodeId, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign, Work,
 };
 
 use super::{
@@ -48,6 +48,7 @@ enum NavItem {
 struct EpubBuildCtx<'a> {
     work: &'a Work,
     project: &'a Project,
+    resolved_titles: HashMap<NodeId, String>,
     include_hidden_images: bool,
     lang: &'a str,
     dir: &'static str,
@@ -109,7 +110,13 @@ impl<'a> EpubBuildCtx<'a> {
     fn build_nodes(&mut self, nodes: &[ExportNode<'a>]) -> Result<Vec<NavItem>, SessionError> {
         let mut items = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let display_title = non_empty_node_title(node.title);
+            let display_title = self
+                .resolved_titles
+                .get(&node.node_id)
+                .map(String::as_str)
+                .map(non_empty_node_title)
+                .unwrap_or_else(|| non_empty_node_title(node.title))
+                .to_string();
             if !node.children.is_empty() {
                 let intro_href = if !node.blocks.is_empty() {
                     let seq = self.chapters.len() + 1;
@@ -122,7 +129,7 @@ impl<'a> EpubBuildCtx<'a> {
                         self.include_hidden_images,
                         &mut self.hidden_images_omitted,
                     );
-                    let xhtml = self.render_chapter_xhtml(node.kind, display_title, &resolved)?;
+                    let xhtml = self.render_chapter_xhtml(node.kind, &display_title, &resolved)?;
                     self.chapters.push(ExportedChapter {
                         manifest_id,
                         rel_href: rel_href.clone(),
@@ -136,13 +143,13 @@ impl<'a> EpubBuildCtx<'a> {
                 if !children.is_empty() {
                     items.push(NavItem::Container {
                         kind: node.kind,
-                        title: display_title.to_string(),
+                        title: display_title,
                         href: intro_href,
                         children,
                     });
                 } else if let Some(href) = intro_href {
                     items.push(NavItem::Leaf {
-                        title: display_title.to_string(),
+                        title: display_title,
                         href,
                     });
                 }
@@ -157,14 +164,14 @@ impl<'a> EpubBuildCtx<'a> {
                     self.include_hidden_images,
                     &mut self.hidden_images_omitted,
                 );
-                let xhtml = self.render_chapter_xhtml(node.kind, display_title, &resolved)?;
+                let xhtml = self.render_chapter_xhtml(node.kind, &display_title, &resolved)?;
                 self.chapters.push(ExportedChapter {
                     manifest_id,
                     rel_href: rel_href.clone(),
                     xhtml,
                 });
                 items.push(NavItem::Leaf {
-                    title: display_title.to_string(),
+                    title: display_title,
                     href: rel_href,
                 });
             }
@@ -928,6 +935,7 @@ fn export_epub_with_budget(
     let mut ctx = EpubBuildCtx {
         work,
         project,
+        resolved_titles: work.resolved_titles(),
         include_hidden_images: args.include_hidden_images,
         lang,
         dir,
@@ -1101,17 +1109,17 @@ mod tests {
             nav.contains("<a href=\"text/node-0001.xhtml\" epub:type=\"part\">Part I</a>"),
             "expected linked container intro in nav.xhtml: {nav}"
         );
-        // W4E-16: empty chapter title falls back to non-empty "Untitled".
+        // Untitled chapter derives localized fallback label (`第1章` for `lang="ja"`).
         assert!(
-            nav.contains("<a href=\"text/node-0002.xhtml\">Untitled</a>"),
-            "expected non-empty fallback title in nav.xhtml: {nav}"
+            nav.contains("<a href=\"text/node-0002.xhtml\">第1章</a>"),
+            "expected localized fallback title in nav.xhtml: {nav}"
         );
 
         let part_xhtml = read_zip_text(&exported.bytes, "OEBPS/text/node-0001.xhtml");
         assert!(part_xhtml.contains("Part epigraph."));
         let ch_xhtml = read_zip_text(&exported.bytes, "OEBPS/text/node-0002.xhtml");
-        assert!(ch_xhtml.contains("<title>Untitled</title>"));
-        assert!(ch_xhtml.contains("<h1 class=\"quire-chapter-title\">Untitled</h1>"));
+        assert!(ch_xhtml.contains("<title>第1章</title>"));
+        assert!(ch_xhtml.contains("<h1 class=\"quire-chapter-title\">第1章</h1>"));
     }
 
     #[test]

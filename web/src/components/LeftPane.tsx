@@ -5,7 +5,12 @@ import { EditRulesPane } from '@/features/editReview';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { encodeOutputSide, resolveSelectedPages } from '@/features/canvas/spreadMath';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { collectLeafIds, findAncestorIds, isBareBookNumber } from '@/state/structureTree';
+import {
+  collectLeafIds,
+  findAncestorIds,
+  isBareBookNumber,
+  nodeDisplayTitle,
+} from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -915,7 +920,7 @@ const ChapterRow = memo(function ChapterRow({
   return (
     <QTreeItem
       value={rowKey}
-      label={node.title}
+      label={nodeDisplayTitle(node)}
       active={active}
       testId={rowTestId(node, rowKey)}
       leading={
@@ -962,8 +967,8 @@ const ChapterRow = memo(function ChapterRow({
               className={`${styles.treeExcludeBtn} ${excluded ? styles.treeExcludeBtnActive : ''}`}
               aria-label={
                 excluded
-                  ? t('pane.includeChapterAria', { title: node.title })
-                  : t('pane.excludeChapterAria', { title: node.title })
+                  ? t('pane.includeChapterAria', { title: nodeDisplayTitle(node) })
+                  : t('pane.excludeChapterAria', { title: nodeDisplayTitle(node) })
               }
               aria-busy={pending ? true : undefined}
               disabled={pending}

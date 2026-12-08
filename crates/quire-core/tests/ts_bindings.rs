@@ -27,7 +27,10 @@ use quire_core::images::{
     AssetBatchApplyReport, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, DpiSeverity,
     ImageDiagnostic, ImageDpiMark, ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole,
 };
-use quire_core::importer::{AppendOptions, CombineMode, CombineOptions};
+use quire_core::importer::{
+    AppendOptions, CombineMode, CombineOptions, PreambleDecision, StructureDecision,
+    StructurePolicy,
+};
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
@@ -48,10 +51,11 @@ use quire_core::model::{
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
-    ChromeAssetPolicy, ImpositionPatch, NodeSummary, NudgeAction, NudgeReport, RedoReport,
-    ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions,
-    ReplaceManuscriptStageReport, SewingMarksPatch, SplitsMigrationStatus, StructureReport,
-    TocPatch, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    ChromeAssetPolicy, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
+    NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict, ReplaceImageConflictPolicy,
+    ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, SewingMarksPatch,
+    SplitsMigrationStatus, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
+    UndoReport, VolumeSettingsView,
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, LeafSplitEstimate,
@@ -86,6 +90,9 @@ fn render_core_ts() -> String {
     export_decl::<SourceKind>(&cfg, &mut out);
     export_decl::<SourceFormat>(&cfg, &mut out);
     export_decl::<CombineMode>(&cfg, &mut out);
+    export_decl::<StructurePolicy>(&cfg, &mut out);
+    export_decl::<PreambleDecision>(&cfg, &mut out);
+    export_decl::<StructureDecision>(&cfg, &mut out);
     export_decl::<CombineOptions>(&cfg, &mut out);
     export_decl::<AppendOptions>(&cfg, &mut out);
     export_decl::<ProjectCapabilities>(&cfg, &mut out);
@@ -176,6 +183,8 @@ fn render_core_ts() -> String {
     export_decl::<BookPageEntry>(&cfg, &mut out);
     export_decl::<BoilerplateCandidate>(&cfg, &mut out);
     export_decl::<NodeSummary>(&cfg, &mut out);
+    export_decl::<LiteraryMergeReport>(&cfg, &mut out);
+    export_decl::<LiterarySplitReport>(&cfg, &mut out);
     export_decl::<StructureReport>(&cfg, &mut out);
     export_decl::<TextAlign>(&cfg, &mut out);
     export_decl::<TextFormat>(&cfg, &mut out);

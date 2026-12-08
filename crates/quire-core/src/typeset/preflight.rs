@@ -160,6 +160,7 @@ fn push_missing_body_font_warning(
 pub(super) fn collect_divider_warnings(
     layout: &LayoutSpec,
     container: &LiteraryNode,
+    display_title: &str,
     fonts: &FontRegistry,
     bad_assets: &HashMap<AssetId, String>,
 ) -> Vec<StructuredWarning> {
@@ -189,14 +190,14 @@ pub(super) fn collect_divider_warnings(
             ));
         } else {
             let mut heading_glyphs = HeadingGlyphTracker::new(hf);
-            heading_glyphs.scan_str(fonts, &container.title);
+            heading_glyphs.scan_str(fonts, display_title);
             if let Some(warning) = heading_glyphs.into_warning() {
                 out.push(warning);
             }
         }
     }
-    let mut missing_glyphs = MissingGlyphTracker::new(container.title.len());
-    missing_glyphs.scan_str(fonts, &container.title);
+    let mut missing_glyphs = MissingGlyphTracker::new(display_title.len());
+    missing_glyphs.scan_str(fonts, display_title);
     if let Some(warning) = missing_glyphs.into_warning() {
         out.push(warning);
     }
@@ -551,8 +552,9 @@ pub(super) fn collect_content_warnings(
             hg.scan_str(fonts, &book.toc.title);
         }
     }
+    let resolved_titles = work.resolved_titles();
     if emit_dividers {
-        let ancestors_map = work.ancestor_containers_map();
+        let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut seen_dividers = HashSet::new();
         for node in nodes {
             if let Some(ancestors) = ancestors_map.get(&node.id) {
@@ -596,11 +598,15 @@ pub(super) fn collect_content_warnings(
 
     let mut skipped_cursive_drop_cap = false;
     for node in nodes {
-        scan.scan_str(&node.title, false);
+        let display_title = resolved_titles
+            .get(&node.id)
+            .map(String::as_str)
+            .unwrap_or(node.title.as_str());
+        scan.scan_str(display_title, false);
         if let Some(ref mut hg) = heading_glyphs {
-            hg.scan_str(fonts, &node.title);
+            hg.scan_str(fonts, display_title);
         }
-        scan.scan_blocks(node.id, &node.title, &[], &node.blocks);
+        scan.scan_blocks(node.id, display_title, &[], &node.blocks);
         let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
             || layout
                 .chapter_overrides

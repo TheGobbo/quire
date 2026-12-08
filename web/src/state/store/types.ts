@@ -7,7 +7,7 @@ import type {
 } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
 import type {
-  AppendOptions,
+  AppendInput,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchStageReport,
@@ -16,7 +16,7 @@ import type {
   BootProgress,
   ChapterPreview,
   ChapterView,
-  CombineOptions,
+  CombineInput,
   EditBlockOptions,
   EditBlockResult,
   ExportManuscriptInput,
@@ -507,9 +507,9 @@ export interface StudioActions {
   /** Closes the Combine Manuscripts dialog/sheet without importing. */
   closeCombineImport: () => void;
   /** Combines multiple literary manuscripts in order into a fresh active project. */
-  importManuscripts: (files: File[], options?: CombineOptions) => Promise<boolean>;
+  importManuscripts: (files: File[], options?: CombineInput) => Promise<boolean>;
   /** Appends one literary manuscript onto the open project without renumbering existing nodes. */
-  appendManuscript: (file: File, options?: AppendOptions) => Promise<boolean>;
+  appendManuscript: (file: File, options?: AppendInput) => Promise<boolean>;
   /** Resolves `true` when the pre-typeset PDF was imported. */
   importPdf: (file: File) => Promise<boolean>;
   /** Sniffs magic bytes/extension for dropped manuscripts, PDFs, `.quire` archives, or extensionless files. */
@@ -612,6 +612,10 @@ export interface StudioActions {
   ) => Promise<boolean>;
   ungroupLiterary: (containerId: number) => Promise<void>;
   updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<boolean>;
+  /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
+  mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;
+  /** Starts a new chapter at an existing heading block and selects it. */
+  splitChapterAtHeading: (nodeId: number, blockIndex: number) => Promise<boolean>;
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
   replaceBookAsset: (assetId: string, file: File) => Promise<ImageDiagnostic | null>;

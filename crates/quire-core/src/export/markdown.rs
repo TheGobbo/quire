@@ -111,13 +111,13 @@ impl<'a> MdBuildCtx<'a> {
                         .map(|t| escape_md_heading_text(t))
                         .filter(|s| !s.is_empty())
                         .collect();
-                    let label = if joined.is_empty() {
-                        "Part".to_string()
-                    } else {
-                        joined.join(" / ")
-                    };
                     let before = self.out.len();
-                    let _ = writeln!(self.out, "# {label}\n");
+                    if joined.is_empty() {
+                        self.out.push_str("#\n\n");
+                    } else {
+                        let label = joined.join(" / ");
+                        let _ = writeln!(self.out, "# {label}\n");
+                    }
                     self.check_out_growth(before)?;
                     if has_own_blocks {
                         let resolved = resolve_export_blocks(
@@ -142,24 +142,24 @@ impl<'a> MdBuildCtx<'a> {
                 // Epilogue under the previous Part (`R2-07`). Only leaves inside a container emit `##`.
                 let hashes = if ancestors.is_empty() { "#" } else { "##" };
                 let heading = escape_md_heading_text(node.title);
-                let heading = if heading.is_empty() {
-                    "Untitled".to_string()
-                } else {
-                    heading
-                };
                 let kind_marker = match node.kind {
                     NodeKind::FrontMatter => Some("front_matter"),
                     NodeKind::BackMatter => Some("back_matter"),
                     NodeKind::Chapter
-                        if classify_node("", node.title, true) != NodeKind::Chapter
-                            || classify_node("", node.title, false) != NodeKind::Chapter =>
+                        if !node.title.is_empty()
+                            && (classify_node("", node.title, true) != NodeKind::Chapter
+                                || classify_node("", node.title, false) != NodeKind::Chapter) =>
                     {
                         Some("chapter")
                     }
                     _ => None,
                 };
                 let before = self.out.len();
-                let _ = writeln!(self.out, "{hashes} {heading}\n");
+                if heading.is_empty() {
+                    let _ = writeln!(self.out, "{hashes}\n");
+                } else {
+                    let _ = writeln!(self.out, "{hashes} {heading}\n");
+                }
                 if let Some(marker) = kind_marker {
                     let _ = writeln!(self.out, "<!-- quire:kind={marker} -->\n");
                 }
@@ -398,6 +398,19 @@ fn escape_md_heading_text(raw: &str) -> String {
     let clean = sanitize_heading_line(raw);
     let mut escaped = escape_md_text(&clean, false);
     escape_trailing_atx_hashes(&mut escaped);
+    // Prevent literal trailing `{#id .class}` in a heading from being stripped as Pandoc attrs on re-import.
+    if let Some(open) = escaped.rfind('{')
+        && escaped.trim_end().ends_with('}')
+    {
+        let trailing_bs = escaped[..open]
+            .bytes()
+            .rev()
+            .take_while(|&b| b == b'\\')
+            .count();
+        if trailing_bs.is_multiple_of(2) {
+            escaped.insert(open, '\\');
+        }
+    }
     escaped
 }
 

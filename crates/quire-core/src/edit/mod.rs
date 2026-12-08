@@ -154,6 +154,9 @@ pub struct ReadableBlock {
     /// UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text` (`ED-7`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_spans: Vec<PlainInlineSpan>,
+    /// Whether this top-level heading block can start a new chapter via `split_literary_at_heading`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_split_chapter: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +165,10 @@ pub struct ChapterView {
     pub node_id: NodeId,
     pub kind: NodeKind,
     pub title: String,
+    /// Derived display/typeset title when `title` is empty (`DA-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub display_title: Option<String>,
     pub word_count: usize,
     pub total_blocks: usize,
     pub blocks: Vec<ReadableBlock>,
@@ -217,7 +224,7 @@ pub fn read_chapter_with(
         .enumerate()
         .map(|(i, b)| {
             let index = offset + i;
-            build_readable_block(
+            let mut block = build_readable_block(
                 node.id,
                 &[],
                 b,
@@ -225,14 +232,22 @@ pub fn read_chapter_with(
                 &node.blocks,
                 image_overrides,
                 options,
-            )
+            );
+            block.can_split_chapter = crate::structure::can_split_node_at_heading(node, index);
+            block
         })
         .collect();
 
+    let display_title = node
+        .title
+        .trim()
+        .is_empty()
+        .then(|| work.resolved_node_title(node.id));
     Some(ChapterView {
         node_id: node.id,
         kind: node.kind,
         title: node.title.clone(),
+        display_title,
         word_count: node.word_count(),
         total_blocks: node.blocks.len(),
         blocks,
@@ -383,6 +398,7 @@ fn build_readable_block(
         caption,
         alt,
         plain_spans,
+        can_split_chapter: false,
     }
 }
 

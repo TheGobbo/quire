@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import type { CombineMode, CombineOptions, ImportBounds } from '@/client/types';
+import type { CombineInput, CombineMode, ImportBounds } from '@/client/types';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
@@ -25,7 +25,7 @@ interface CombineImportModalProps {
   importBounds: ImportBounds;
   hiddenByConfirm: boolean;
   closeCombineImport: () => void;
-  importManuscripts: (files: File[], options?: CombineOptions) => Promise<boolean>;
+  importManuscripts: (files: File[], options?: CombineInput) => Promise<boolean>;
 }
 
 function CombineImportModal({

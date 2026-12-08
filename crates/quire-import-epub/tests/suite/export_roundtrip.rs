@@ -421,6 +421,7 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
         next_node_id: None,
         replaced_asset_ids: Default::default(),
         replaced_asset_source_hashes: Default::default(),
+        structure_decision: None,
     };
 
     let mut project = Project::from_work(work.clone());
@@ -570,6 +571,7 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
         next_node_id: None,
         replaced_asset_ids: Default::default(),
         replaced_asset_source_hashes: Default::default(),
+        structure_decision: None,
     };
     let (bytes, _, _) = export_epub_from_project(
         Project::from_work(single_work.clone()),
@@ -625,6 +627,7 @@ fn epub_export_preserves_single_chapter_subheadings_vertical_rl_and_volume_scope
         next_node_id: None,
         replaced_asset_ids: Default::default(),
         replaced_asset_source_hashes: Default::default(),
+        structure_decision: None,
     };
     // Verify single-Part round-trip first.
     let (single_part_epub, _, _) = export_epub_from_project(

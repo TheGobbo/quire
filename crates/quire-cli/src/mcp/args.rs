@@ -6,7 +6,7 @@ use quire_core::command::{
 };
 use quire_core::error::SessionError;
 use quire_core::export::{ExportManuscriptFormat, ExportScope};
-use quire_core::importer::CombineMode;
+use quire_core::importer::{CombineMode, StructurePolicy};
 use quire_core::model::{AssetId, NodeId};
 use quire_core::session::{
     ChromeAssetPolicy, ImpositionPatch, ReplaceImageConflictPolicy, TypographyPatch,
@@ -73,6 +73,9 @@ pub(super) struct ImportSourceMcpArgs {
     /// Combined book title override (`files` or bundle only).
     #[serde(default)]
     pub(super) title: Option<String>,
+    /// Heading hierarchy policy (`auto`, `h1_parts_h2_chapters`, `h1_chapters`, `h2_chapters`, `single_chapter`).
+    #[serde(default)]
+    pub(super) structure_policy: Option<StructurePolicy>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -90,6 +93,9 @@ pub(super) struct AppendManuscriptMcpArgs {
     /// Title for a new physical volume receiving appended chapters (mutually exclusive with `target_volume_id`).
     #[serde(default)]
     pub(super) new_volume_title: Option<String>,
+    /// Heading hierarchy policy for the appended manuscript (default: `auto`).
+    #[serde(default)]
+    pub(super) structure_policy: Option<StructurePolicy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -469,6 +475,9 @@ pub(super) struct ReplaceManuscriptSourceMcpArgs {
     /// Stage only: policy for unmatched layout chrome assets.
     #[serde(default)]
     pub(super) chrome_asset_policy: Option<ChromeAssetPolicy>,
+    /// Stage only: heading hierarchy policy (default: `auto`).
+    #[serde(default)]
+    pub(super) structure_policy: Option<StructurePolicy>,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
     /// Staged ID from `stage` (required for `apply`, optional for `discard`).

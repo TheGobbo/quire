@@ -699,6 +699,11 @@ describe('humanizeError', () => {
         part_count: 0,
         chapter_count: 4,
       },
+      { kind: 'import_untitled_headings', untitled_chapters: 1, untitled_parts: 0 },
+      { kind: 'import_untitled_headings', untitled_chapters: 4, untitled_parts: 0 },
+      { kind: 'import_untitled_headings', untitled_chapters: 0, untitled_parts: 1 },
+      { kind: 'import_untitled_headings', untitled_chapters: 0, untitled_parts: 2 },
+      { kind: 'import_untitled_headings', untitled_chapters: 3, untitled_parts: 1 },
       { kind: 'epub_remote_spine_item_omitted', idref: 'remote1', url: 'https://example.test/ch.xhtml' },
       { kind: 'epub_complex_css_budget_reached', path: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_css_rule_limit_reached', path: 'OEBPS/style.css' },
@@ -834,6 +839,43 @@ describe('humanizeError', () => {
         en,
       ),
     ).toContain('3 leading blank pages');
+  });
+
+  it('names untitled chapters, parts, or both with plural counts and no raw engine prose', () => {
+    const untitled = (chapters: number, parts: number) =>
+      formatStructuredWarning(
+        {
+          code: 'general',
+          message: 'kept untitled (numbered at display and typeset time)',
+          detail: {
+            kind: 'import_untitled_headings',
+            untitled_chapters: chapters,
+            untitled_parts: parts,
+          },
+        },
+        en,
+      );
+    expect(untitled(1, 0)).toBe(
+      '1 chapter had an empty heading and shows a numbered label until you rename it.',
+    );
+    expect(untitled(3, 0)).toMatch(/^3 chapters had empty headings/);
+    expect(untitled(0, 1)).toMatch(/^1 part had an empty heading/);
+    expect(untitled(0, 2)).toMatch(/^2 parts had empty headings/);
+    expect(untitled(5, 1)).toBe(
+      '1 part and 5 chapters had empty headings and show numbered labels until you rename them.',
+    );
+    for (const { code, tr } of NON_ENGLISH) {
+      const both = formatStructuredWarning(
+        {
+          code: 'general',
+          message: '',
+          detail: { kind: 'import_untitled_headings', untitled_chapters: 2, untitled_parts: 2 },
+        },
+        tr,
+      );
+      expect(both, code).toContain(tr.tp('warn.importPartsCount', 2, { count: '2' }));
+      expect(both, code).toContain(tr.tp('warn.importChaptersCount', 2, { count: '2' }));
+    }
   });
 });
 

@@ -128,6 +128,7 @@ pub(crate) fn export_project_archive_with_stores(
                 next_node_id: None,
                 replaced_asset_ids: std::collections::BTreeSet::new(),
                 replaced_asset_source_hashes: std::collections::BTreeMap::new(),
+                structure_decision: None,
             };
             (
                 &pdf_compat_work,

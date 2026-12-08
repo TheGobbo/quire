@@ -15,7 +15,7 @@ import type {
 import { formatStructuredWarning, humanizeError } from '@/client/humanizeError';
 import { useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { collectLeafNodes } from '@/state/structureTree';
+import { collectLeafNodes, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
@@ -1044,7 +1044,7 @@ export function SplitsBody({
                   setLinkedLeafIdx(row.leafIdx);
                 }}
               >
-                <span className={styles.chapterTitle}>{leaf.node.title}</span>
+                <span className={styles.chapterTitle}>{nodeDisplayTitle(leaf.node)}</span>
                 {groupTitle && <span className={styles.chapterGroup}>{groupTitle}</span>}
                 {isBp && <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>}
                 {excluded && <QBadge tone="neutral">{t('pane.excludedTag')}</QBadge>}
@@ -1079,8 +1079,8 @@ export function SplitsBody({
                   icon={excluded ? <EyeOff size={12} /> : <Eye size={12} />}
                   ariaLabel={
                     excluded
-                      ? t('pane.includeChapterAria', { title: leaf.node.title })
-                      : t('pane.excludeChapterAria', { title: leaf.node.title })
+                      ? t('pane.includeChapterAria', { title: nodeDisplayTitle(leaf.node) })
+                      : t('pane.excludeChapterAria', { title: nodeDisplayTitle(leaf.node) })
                   }
                   title={
                     isSolePrinted

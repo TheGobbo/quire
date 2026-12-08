@@ -19,7 +19,7 @@ import type {
   TypographyDiffSample,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { findNodeSummary } from '@/state/structureTree';
+import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge,
@@ -465,7 +465,7 @@ export function EditReviewBody({
 
     const resolveChapterTitle = (nodeId: number): string | null =>
       groupById.get(nodeId)?.title ??
-      (structure ? findNodeSummary(structure.tree, nodeId)?.title ?? null : null);
+      (structure ? findNodeDisplayTitle(structure.tree, nodeId) : null);
 
     if (immediateEmpty.size > 0) {
       const pruned = pruneSkippedKeysForNodes(

@@ -11,7 +11,9 @@ use crate::importer::budget::{ImportContentBudget, ImportWarningLog, MAX_IMPORT_
 use crate::importer::zip_io::{
     ZipBudget, ZipSniffError, has_zip_magic, sanitized_filename_stem, sniff_zip_container,
 };
-use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource};
+use crate::importer::{
+    ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource, StructurePolicy,
+};
 use crate::model::bounds::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, PageDirection,
@@ -62,6 +64,8 @@ pub struct CombineOptions {
     pub authors: Option<Vec<String>>,
     #[serde(default)]
     pub mode: CombineMode,
+    #[serde(default)]
+    pub structure_policy: StructurePolicy,
 }
 
 /// Options for non-renumbering append into an already-open literary project (`append_into`).
@@ -71,6 +75,8 @@ pub struct CombineOptions {
 pub struct AppendOptions {
     #[serde(default)]
     pub mode: CombineMode,
+    #[serde(default)]
+    pub structure_policy: StructurePolicy,
     /// Existing 1-based physical volume ID to receive appended chapters.
     /// Defaults to the last physical volume when omitted and `new_volume_title` is `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -418,6 +424,7 @@ pub fn merge_works_fallible(
         let mut file_warnings = ImportWarningLog::new();
         let mut ctx = ImportContext {
             filename: Some(filename.as_str()),
+            structure_policy: options.structure_policy,
             content_budget: &mut content_budget,
             zip_budget: &mut zip_budget,
             warnings: &mut file_warnings,
@@ -623,6 +630,7 @@ pub fn merge_works_fallible(
         next_node_id: Some(next_id),
         replaced_asset_ids: std::collections::BTreeSet::new(),
         replaced_asset_source_hashes: std::collections::BTreeMap::new(),
+        structure_decision: None,
     };
     work.attach_import_warnings(combined_warnings);
     Ok(work)
@@ -880,7 +888,14 @@ pub fn append_into(
     }
 
     // Record rollback watermarks so `project.validate()` failure never leaves `project` half-mutated (`W4D-05`).
-    let (prev_tree_len, prev_next_node_id, prev_authors_len, prev_warn_len, prev_struct_warn_len) = {
+    let (
+        prev_tree_len,
+        prev_next_node_id,
+        prev_authors_len,
+        prev_warn_len,
+        prev_struct_warn_len,
+        prev_structure_decision,
+    ) = {
         let work = project
             .work_mut()
             .ok_or(SessionError::UnsupportedForPdf("append_manuscript"))?;
@@ -890,6 +905,7 @@ pub fn append_into(
             work.metadata.authors.len(),
             work.import_warnings.len(),
             work.structured_import_warnings.len(),
+            work.structure_decision.take(),
         );
         for (aid, asset) in staged_store.items {
             work.assets.items.insert(aid, asset);
@@ -1003,6 +1019,7 @@ pub fn append_into(
             work.import_warnings.truncate(prev_warn_len);
             work.structured_import_warnings
                 .truncate(prev_struct_warn_len);
+            work.structure_decision = prev_structure_decision;
         }
         return Err(SessionError::InvalidInput(err));
     }
@@ -1277,6 +1294,7 @@ mod tests {
                 mode: CombineMode::Auto,
                 title: Some("Seven Part Chronicle".into()),
                 authors: None,
+                ..Default::default()
             },
         )
         .expect("merge 7 mixed files");
@@ -1330,6 +1348,7 @@ mod tests {
                     mode,
                     title: None,
                     authors: None,
+                    ..Default::default()
                 },
             )
             .expect("explicit wrap mode");
@@ -1345,6 +1364,7 @@ mod tests {
                 mode: CombineMode::Flat,
                 title: None,
                 authors: None,
+                ..Default::default()
             },
         )
         .expect("flat combine");
@@ -1422,6 +1442,7 @@ mod tests {
                 mode: CombineMode::Flat,
                 title: Some("Asset Combine".into()),
                 authors: None,
+                ..Default::default()
             },
         )
         .expect("merge works with assets");
@@ -1567,6 +1588,7 @@ mod tests {
                 mode: CombineMode::Auto,
                 target_volume_id: None,
                 new_volume_title: Some("Volume II: Side Story".into()),
+                ..Default::default()
             },
             Some("side-story.md"),
         )
@@ -1620,6 +1642,7 @@ mod tests {
                 mode: CombineMode::WrapAsParts,
                 title: Some("Bundle Series".into()),
                 authors: None,
+                ..Default::default()
             },
         )
         .expect("merge bundle stream");
@@ -1862,6 +1885,7 @@ mod tests {
                     mode: CombineMode::Auto,
                     target_volume_id: None,
                     new_volume_title: Some(bad_title.to_string()),
+                    ..Default::default()
                 },
                 Some("b.md"),
             )

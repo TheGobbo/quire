@@ -25,8 +25,9 @@ use crate::impose::{
 };
 use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
 use crate::session::{
-    ImpositionPatch, NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
-    TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NudgeReport, QuireSession,
+    RedoReport, StructureReport, TypographyPatch, TypographyPreviewReport, UndoReport,
+    VolumeSettingsView,
 };
 use crate::structure::{PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate};
 use crate::trace::DiagnosticBundle;
@@ -129,6 +130,8 @@ pub enum OrganizeLiteraryAction {
     Group,
     Ungroup,
     Update,
+    MergeWithPrevious,
+    SplitAtHeading,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +148,13 @@ pub enum OrganizeLiteraryCommand {
         node_id: NodeId,
         title: Option<String>,
         kind: Option<NodeKind>,
+    },
+    MergeWithPrevious {
+        node_id: NodeId,
+    },
+    SplitAtHeading {
+        node_id: NodeId,
+        block_index: usize,
     },
 }
 
@@ -515,6 +525,8 @@ pub struct OrganizeLiteraryMcpArgs {
     pub member_ids: Option<Vec<NodeId>>,
     #[serde(default)]
     pub node_id: Option<NodeId>,
+    #[serde(default)]
+    pub block_index: Option<usize>,
 }
 
 impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
@@ -523,7 +535,13 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
     fn try_from(args: OrganizeLiteraryMcpArgs) -> Result<Self, Self::Error> {
         match args.action {
             OrganizeLiteraryAction::Group => {
-                reject_some("action 'group'", &[("node_id", args.node_id.is_some())])?;
+                reject_some(
+                    "action 'group'",
+                    &[
+                        ("node_id", args.node_id.is_some()),
+                        ("block_index", args.block_index.is_some()),
+                    ],
+                )?;
                 let kind = args.kind.ok_or_else(|| {
                     SessionError::InvalidInput("missing required field 'kind'".into())
                 })?;
@@ -546,6 +564,7 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
                         ("kind", args.kind.is_some()),
                         ("title", args.title.is_some()),
                         ("member_ids", args.member_ids.is_some()),
+                        ("block_index", args.block_index.is_some()),
                     ],
                 )?;
                 let node_id = args.node_id.ok_or_else(|| {
@@ -556,7 +575,10 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
             OrganizeLiteraryAction::Update => {
                 reject_some(
                     "action 'update'",
-                    &[("member_ids", args.member_ids.is_some())],
+                    &[
+                        ("member_ids", args.member_ids.is_some()),
+                        ("block_index", args.block_index.is_some()),
+                    ],
                 )?;
                 let node_id = args.node_id.ok_or_else(|| {
                     SessionError::InvalidInput("missing required integer field 'node_id'".into())
@@ -565,6 +587,43 @@ impl TryFrom<OrganizeLiteraryMcpArgs> for OrganizeLiteraryCommand {
                     node_id,
                     title: args.title,
                     kind: args.kind,
+                })
+            }
+            OrganizeLiteraryAction::MergeWithPrevious => {
+                reject_some(
+                    "action 'merge_with_previous'",
+                    &[
+                        ("kind", args.kind.is_some()),
+                        ("title", args.title.is_some()),
+                        ("member_ids", args.member_ids.is_some()),
+                        ("block_index", args.block_index.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                Ok(Self::MergeWithPrevious { node_id })
+            }
+            OrganizeLiteraryAction::SplitAtHeading => {
+                reject_some(
+                    "action 'split_at_heading'",
+                    &[
+                        ("kind", args.kind.is_some()),
+                        ("title", args.title.is_some()),
+                        ("member_ids", args.member_ids.is_some()),
+                    ],
+                )?;
+                let node_id = args.node_id.ok_or_else(|| {
+                    SessionError::InvalidInput("missing required integer field 'node_id'".into())
+                })?;
+                let block_index = args.block_index.ok_or_else(|| {
+                    SessionError::InvalidInput(
+                        "missing required integer field 'block_index'".into(),
+                    )
+                })?;
+                Ok(Self::SplitAtHeading {
+                    node_id,
+                    block_index,
                 })
             }
         }
@@ -1044,6 +1103,8 @@ pub enum CoreOutput {
     LiteraryUpdated {
         node_id: NodeId,
     },
+    LiteraryMerged(LiteraryMergeReport),
+    LiterarySplit(LiterarySplitReport),
     PhysicalSplits(Vec<VolumeEstimate>),
     PhysicalSplitsPreview(Box<SplitPreviewReport>),
     ToggleExcluded(ToggleExcludeReport),
@@ -1152,6 +1213,15 @@ impl QuireSession {
                     self.update_node(node_id, title, kind)?;
                     Ok(CoreOutput::LiteraryUpdated { node_id })
                 }
+                OrganizeLiteraryCommand::MergeWithPrevious { node_id } => Ok(
+                    CoreOutput::LiteraryMerged(self.merge_literary_with_previous(node_id)?),
+                ),
+                OrganizeLiteraryCommand::SplitAtHeading {
+                    node_id,
+                    block_index,
+                } => Ok(CoreOutput::LiterarySplit(
+                    self.split_literary_at_heading(node_id, block_index)?,
+                )),
             },
             CoreCommand::SetPhysicalSplits(sub) => match sub {
                 PhysicalSplitsCommand::Explicit {

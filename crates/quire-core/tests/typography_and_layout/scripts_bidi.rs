@@ -56,6 +56,7 @@ fn rtl_arabic_mirrored_folios_sync_warnings_and_japanese_ruby_layout() {
         next_node_id: None,
         replaced_asset_ids: Default::default(),
         replaced_asset_source_hashes: Default::default(),
+        structure_decision: None,
     };
 
     let ar_proj = Project::from_work(ar_work.clone());

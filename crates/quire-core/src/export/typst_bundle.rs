@@ -8,8 +8,8 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::ImageRole;
 use crate::model::{
-    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, LiteraryNode, PhysicalBook, Project,
-    QUIRE_VERSION, Work,
+    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, LiteraryNode, NodeId, PhysicalBook,
+    Project, QUIRE_VERSION, Work,
 };
 use crate::typeset::{
     FontRegistry, collect_book_needed_assets, font_family_names,
@@ -298,6 +298,7 @@ fn collect_bundle_asset_warnings(
     struct BundleAssetScanner<'a> {
         work: &'a Work,
         project: &'a Project,
+        resolved_titles: HashMap<NodeId, String>,
         bad_assets: &'a HashMap<AssetId, String>,
         warned_bad: HashSet<AssetId>,
         warned_missing: HashSet<AssetId>,
@@ -342,7 +343,12 @@ fn collect_bundle_asset_warnings(
         }
 
         fn walk_node(&mut self, node: &LiteraryNode) {
-            self.scan_blocks(&node.title, &node.blocks);
+            let title = self
+                .resolved_titles
+                .get(&node.id)
+                .cloned()
+                .unwrap_or_else(|| node.title.clone());
+            self.scan_blocks(&title, &node.blocks);
             for child in &node.children {
                 self.walk_node(child);
             }
@@ -352,6 +358,7 @@ fn collect_bundle_asset_warnings(
     let mut scanner = BundleAssetScanner {
         work,
         project,
+        resolved_titles: work.resolved_titles(),
         bad_assets,
         warned_bad: HashSet::new(),
         warned_missing: HashSet::new(),

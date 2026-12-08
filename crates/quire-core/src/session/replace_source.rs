@@ -16,7 +16,9 @@ use crate::error::SessionError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::postprocess::normalize_heading_compare;
 use crate::importer::zip_io::ZipBudget;
-use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource};
+use crate::importer::{
+    ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource, StructurePolicy,
+};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, Block, DropCapStyle, ImageSpec, LiteraryNode, NodeId,
     PageArtworkFraming, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode,
@@ -77,6 +79,9 @@ pub struct ReplaceManuscriptStageOptions {
     /// Handling for layout chrome slots referencing unmatched old book assets.
     #[serde(default)]
     pub chrome_asset_policy: ChromeAssetPolicy,
+    /// Optional explicit heading-splitting policy applied while parsing the incoming manuscript.
+    #[serde(default)]
+    pub structure_policy: StructurePolicy,
 }
 
 /// Exact arguments accepted by `apply_replace_manuscript` (zero divergent policy flags at apply).
@@ -187,6 +192,7 @@ pub(super) struct StagedReplaceManuscript {
     incoming_detected_language: Option<String>,
     incoming_import_warnings: Vec<String>,
     incoming_structured_import_warnings: Vec<StructuredWarning>,
+    incoming_structure_decision: Option<Box<crate::importer::StructureDecision>>,
     next_replaced_asset_ids: BTreeSet<AssetId>,
     next_replaced_asset_source_hashes: BTreeMap<AssetId, String>,
     planned_volumes: Vec<PhysicalBook>,
@@ -473,6 +479,41 @@ fn collect_containers<'a>(nodes: &'a [LiteraryNode], out: &mut Vec<&'a LiteraryN
     }
 }
 
+fn first_matched_descendant_leaf(
+    node: &LiteraryNode,
+    old_to_new_leaf: &HashMap<NodeId, NodeId>,
+) -> Option<NodeId> {
+    if node.children.is_empty() {
+        return old_to_new_leaf.get(&node.id).copied();
+    }
+    for child in &node.children {
+        if let Some(new_leaf_id) = first_matched_descendant_leaf(child, old_to_new_leaf) {
+            return Some(new_leaf_id);
+        }
+    }
+    None
+}
+
+fn build_leaf_ancestor_containers(
+    nodes: &[LiteraryNode],
+    trail: &mut Vec<(NodeId, crate::model::NodeKind, bool)>,
+    out: &mut HashMap<NodeId, Vec<(NodeId, crate::model::NodeKind, bool)>>,
+) {
+    for node in nodes {
+        if node.children.is_empty() {
+            out.insert(node.id, trail.clone());
+        } else {
+            trail.push((
+                node.id,
+                node.kind,
+                normalize_heading_compare(&node.title).is_empty(),
+            ));
+            build_leaf_ancestor_containers(&node.children, trail, out);
+            trail.pop();
+        }
+    }
+}
+
 fn max_tree_node_id(nodes: &[LiteraryNode]) -> u32 {
     nodes
         .iter()
@@ -503,15 +544,76 @@ fn allocate_collision_safe_id(
     ))
 }
 
-fn build_title_rank_keys(nodes: &[&LiteraryNode]) -> Vec<(String, usize)> {
+fn build_title_rank_keys(nodes: &[&LiteraryNode]) -> Vec<Option<(String, usize)>> {
     let mut counts: HashMap<String, usize> = HashMap::with_capacity(nodes.len());
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
         let norm = normalize_heading_compare(&node.title);
+        if norm.is_empty() {
+            out.push(None);
+            continue;
+        }
         let rank = counts.entry(norm.clone()).or_insert(0);
         let cur = *rank;
         *rank += 1;
-        out.push((norm, cur));
+        out.push(Some((norm, cur)));
+    }
+    out
+}
+
+/// Opening prose fingerprint used to pair untitled chapters 1-to-1 across Replace Source even when
+/// chapters are inserted, removed, or reordered.
+fn untitled_content_fingerprint(node: &LiteraryNode) -> Option<String> {
+    if !normalize_heading_compare(&node.title).is_empty() {
+        return None;
+    }
+    // 240 chars covers the opening 1-2 sentences of a chapter (enough to distinguish untitled
+    // chapters reliably while keeping fingerprint hashing strictly O(1)-bounded per leaf).
+    const MAX_FINGERPRINT_CHARS: usize = 240;
+    let mut out = String::new();
+    let mut chars = 0usize;
+    for block in &node.blocks {
+        let piece = crate::importer::postprocess::collapse_ws(&block.plain_text());
+        if piece.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+            chars += 1;
+            if chars >= MAX_FINGERPRINT_CHARS {
+                return Some(out);
+            }
+        }
+        for ch in piece.chars().flat_map(char::to_lowercase) {
+            out.push(ch);
+            chars += 1;
+            if chars >= MAX_FINGERPRINT_CHARS {
+                return Some(out);
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn build_untitled_content_rank_keys(
+    nodes: &[&LiteraryNode],
+    already_matched: &HashMap<NodeId, NodeId>,
+) -> Vec<Option<(String, usize)>> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        if already_matched.contains_key(&node.id) {
+            out.push(None);
+            continue;
+        }
+        let Some(fp) = untitled_content_fingerprint(node) else {
+            out.push(None);
+            continue;
+        };
+        let rank = counts.entry(fp.clone()).or_insert(0);
+        let cur = *rank;
+        *rank += 1;
+        out.push(Some((fp, cur)));
     }
     out
 }
@@ -783,6 +885,7 @@ impl QuireSession {
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
+                structure_policy: options.structure_policy,
                 content_budget: &mut content_budget,
                 zip_budget: &mut zip_budget,
                 warnings: &mut warnings,
@@ -799,9 +902,11 @@ impl QuireSession {
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("replace_manuscript_source"))?;
 
-            // 1. Leaf matching: `(normalize_heading_compare(title), occurrence_rank)` + positional
+            // 1. Leaf matching: `(normalize_heading_compare(title), occurrence_rank)`, followed by
+            //    1-to-1 opening-prose fingerprints for unmatched untitled leaves, plus positional
             //    fallback when leaf counts match.
             let old_leaves = old_work.reading_order_nodes();
+            let old_resolved = old_work.resolved_titles();
             let (
                 before_chapters,
                 after_chapters,
@@ -821,6 +926,14 @@ impl QuireSession {
                 next_node_id,
             ) = {
                 let new_leaves = incoming.reading_order_nodes();
+                let new_resolved = incoming.resolved_titles();
+                let label_of =
+                    |resolved: &HashMap<NodeId, String>, node: &LiteraryNode| -> String {
+                        resolved
+                            .get(&node.id)
+                            .cloned()
+                            .unwrap_or_else(|| node.title.clone())
+                    };
                 let before_chapters = old_leaves.len();
                 let after_chapters = new_leaves.len();
 
@@ -829,17 +942,43 @@ impl QuireSession {
                 let new_by_key: HashMap<(String, usize), usize> = new_leaf_keys
                     .iter()
                     .enumerate()
-                    .map(|(idx, key)| (key.clone(), idx))
+                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
                     .collect();
 
                 let mut raw_old_to_new_leaf: HashMap<NodeId, NodeId> = HashMap::new();
                 let mut raw_new_to_old_leaf: HashMap<NodeId, NodeId> = HashMap::new();
-                for (old_idx, key) in old_leaf_keys.iter().enumerate() {
-                    if let Some(&new_idx) = new_by_key.get(key) {
+                for (old_idx, key_opt) in old_leaf_keys.iter().enumerate() {
+                    if let Some(key) = key_opt
+                        && let Some(&new_idx) = new_by_key.get(key)
+                    {
                         let oid = old_leaves[old_idx].id;
                         let nid = new_leaves[new_idx].id;
                         raw_old_to_new_leaf.insert(oid, nid);
                         raw_new_to_old_leaf.insert(nid, oid);
+                    }
+                }
+
+                let old_untitled_keys =
+                    build_untitled_content_rank_keys(&old_leaves, &raw_old_to_new_leaf);
+                let new_untitled_keys =
+                    build_untitled_content_rank_keys(&new_leaves, &raw_new_to_old_leaf);
+                let new_untitled_by_key: HashMap<(String, usize), usize> = new_untitled_keys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
+                    .collect();
+                for (old_idx, key_opt) in old_untitled_keys.iter().enumerate() {
+                    if let Some(key) = key_opt
+                        && let Some(&new_idx) = new_untitled_by_key.get(key)
+                    {
+                        let oid = old_leaves[old_idx].id;
+                        let nid = new_leaves[new_idx].id;
+                        if !raw_old_to_new_leaf.contains_key(&oid)
+                            && !raw_new_to_old_leaf.contains_key(&nid)
+                        {
+                            raw_old_to_new_leaf.insert(oid, nid);
+                            raw_new_to_old_leaf.insert(nid, oid);
+                        }
                     }
                 }
 
@@ -862,7 +1001,11 @@ impl QuireSession {
                                 push_capped(
                                     &mut lost_user_renames_or_exclusions,
                                     &mut lost_user_renames_or_exclusions_omitted,
-                                    format!("{} -> {}", old_leaves[i].title, new_leaves[i].title),
+                                    format!(
+                                        "{} -> {}",
+                                        label_of(&old_resolved, old_leaves[i]),
+                                        label_of(&new_resolved, new_leaves[i])
+                                    ),
                                 );
                             }
                         }
@@ -877,7 +1020,7 @@ impl QuireSession {
                         push_capped(
                             &mut added_chapters,
                             &mut added_chapters_omitted,
-                            node.title.clone(),
+                            label_of(&new_resolved, node),
                         );
                     }
                 }
@@ -888,7 +1031,7 @@ impl QuireSession {
                         push_capped(
                             &mut removed_chapters,
                             &mut removed_chapters_omitted,
-                            node.title.clone(),
+                            label_of(&old_resolved, node),
                         );
                     }
                 }
@@ -903,24 +1046,78 @@ impl QuireSession {
                 let new_cont_by_key: HashMap<(String, usize), usize> = new_cont_keys
                     .iter()
                     .enumerate()
-                    .map(|(idx, key)| (key.clone(), idx))
+                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
                     .collect();
 
                 let mut raw_old_to_new_container: HashMap<NodeId, NodeId> = HashMap::new();
                 let mut raw_new_to_old_container: HashMap<NodeId, NodeId> = HashMap::new();
-                let mut lost_containers = Vec::new();
-                let mut lost_containers_omitted = 0usize;
-                for (old_idx, key) in old_cont_keys.iter().enumerate() {
-                    if let Some(&new_idx) = new_cont_by_key.get(key) {
+                for (old_idx, key_opt) in old_cont_keys.iter().enumerate() {
+                    if let Some(key) = key_opt
+                        && let Some(&new_idx) = new_cont_by_key.get(key)
+                    {
                         let oid = old_containers[old_idx].id;
                         let cid = new_containers[new_idx].id;
                         raw_old_to_new_container.insert(oid, cid);
                         raw_new_to_old_container.insert(cid, oid);
-                    } else {
+                    }
+                }
+
+                // Pair unmatched untitled containers 1-to-1 via evidence from their first matched
+                // descendant leaf (`DA-13`), preserving divider overrides on untitled Parts across
+                // identical or count-changing re-imports.
+                let has_unmatched_untitled = old_containers.iter().any(|c| {
+                    !raw_old_to_new_container.contains_key(&c.id)
+                        && normalize_heading_compare(&c.title).is_empty()
+                });
+                if has_unmatched_untitled {
+                    let mut new_leaf_ancestors = HashMap::new();
+                    build_leaf_ancestor_containers(
+                        &incoming.tree,
+                        &mut Vec::new(),
+                        &mut new_leaf_ancestors,
+                    );
+                    for old_cont in &old_containers {
+                        if raw_old_to_new_container.contains_key(&old_cont.id)
+                            || !normalize_heading_compare(&old_cont.title).is_empty()
+                        {
+                            continue;
+                        }
+                        let Some(new_leaf_id) =
+                            first_matched_descendant_leaf(old_cont, &raw_old_to_new_leaf)
+                        else {
+                            continue;
+                        };
+                        let Some(ancestors) = new_leaf_ancestors.get(&new_leaf_id) else {
+                            continue;
+                        };
+                        let chosen = ancestors
+                            .iter()
+                            .rev()
+                            .find(|&&(cid, kind, is_untitled)| {
+                                is_untitled
+                                    && kind == old_cont.kind
+                                    && !raw_new_to_old_container.contains_key(&cid)
+                            })
+                            .or_else(|| {
+                                ancestors.iter().rev().find(|&&(cid, _, is_untitled)| {
+                                    is_untitled && !raw_new_to_old_container.contains_key(&cid)
+                                })
+                            });
+                        if let Some(&(cid, _, _)) = chosen {
+                            raw_old_to_new_container.insert(old_cont.id, cid);
+                            raw_new_to_old_container.insert(cid, old_cont.id);
+                        }
+                    }
+                }
+
+                let mut lost_containers = Vec::new();
+                let mut lost_containers_omitted = 0usize;
+                for old_cont in &old_containers {
+                    if !raw_old_to_new_container.contains_key(&old_cont.id) {
                         push_capped(
                             &mut lost_containers,
                             &mut lost_containers_omitted,
-                            old_containers[old_idx].title.clone(),
+                            label_of(&old_resolved, old_cont),
                         );
                     }
                 }
@@ -1153,7 +1350,10 @@ impl QuireSession {
                         push_capped(
                             &mut lost_user_renames_or_exclusions,
                             &mut lost_user_renames_or_exclusions_omitted,
-                            leaf.title.clone(),
+                            old_resolved
+                                .get(&leaf.id)
+                                .cloned()
+                                .unwrap_or_else(|| leaf.title.clone()),
                         );
                     }
                 } else if old_included.contains(&leaf.id) && is_boilerplate {
@@ -1164,7 +1364,10 @@ impl QuireSession {
                         push_capped(
                             &mut lost_user_renames_or_exclusions,
                             &mut lost_user_renames_or_exclusions_omitted,
-                            leaf.title.clone(),
+                            old_resolved
+                                .get(&leaf.id)
+                                .cloned()
+                                .unwrap_or_else(|| leaf.title.clone()),
                         );
                     }
                 }
@@ -2016,6 +2219,7 @@ impl QuireSession {
                 incoming_detected_language: incoming.detected_language,
                 incoming_import_warnings: incoming.import_warnings,
                 incoming_structured_import_warnings: incoming.structured_import_warnings,
+                incoming_structure_decision: incoming.structure_decision,
                 next_replaced_asset_ids,
                 next_replaced_asset_source_hashes,
                 planned_volumes,
@@ -2225,6 +2429,7 @@ impl QuireSession {
                     work.detected_language = staged.incoming_detected_language;
                     work.import_warnings = staged.incoming_import_warnings;
                     work.structured_import_warnings = staged.incoming_structured_import_warnings;
+                    work.structure_decision = staged.incoming_structure_decision;
                     work.replaced_asset_ids = staged.next_replaced_asset_ids;
                     work.replaced_asset_source_hashes = staged.next_replaced_asset_source_hashes;
                     std::mem::replace(&mut work.tree, staged.incoming_tree)
