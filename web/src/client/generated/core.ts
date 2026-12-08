@@ -1490,6 +1490,14 @@ export type ReplaceImageConflictPolicy = "preserve_quire_replaced" | "overwrite_
 
 export type ChromeAssetPolicy = "promote_to_custom" | "clear_unmatched";
 
+export type ReplaceMatchDecision = "drop" | "keep";
+
+export type ReplaceMatchReviewKind = "chapter_override" | "figure_caption_override";
+
+export type ReplaceMatchEvidence = "positional_only" | "ambiguous_candidate";
+
+export type ReplaceMatchReviewRow = { row_id: string, kind: ReplaceMatchReviewKind, old_label: string, candidate_new_label: string, old_context?: string | null, candidate_new_context?: string | null, evidence: ReplaceMatchEvidence, decision: ReplaceMatchDecision, };
+
 export type ReplaceManuscriptStageOptions = { 
 /**
  * Keep per-chapter `leading_delta_pt` and `tracking_em` nudges on matched chapters
@@ -1507,7 +1515,11 @@ chrome_asset_policy: ChromeAssetPolicy,
 /**
  * Optional explicit heading-splitting policy applied while parsing the incoming manuscript.
  */
-structure_policy: StructurePolicy, };
+structure_policy: StructurePolicy, 
+/**
+ * Per-row review decisions keyed by `ReplaceMatchReviewRow.row_id`.
+ */
+match_overrides?: Record<string, ReplaceMatchDecision>, };
 
 export type ApplyReplaceManuscriptArgs = { stage_id: string, expected_state_version: number, source_digest: string, };
 
@@ -1519,7 +1531,7 @@ export type ChromeAssetAction = "preserved" | "promoted_to_custom" | "cleared";
 
 export type ChromeAssetMigrationItem = { original_asset_id: AssetId, target_asset_id?: AssetId | null, action: ChromeAssetAction, };
 
-export type ReplaceManuscriptStageReport = { stage_id: string, state_version: number, source_digest: string, options: ReplaceManuscriptStageOptions, before_chapters: number, after_chapters: number, matched_chapters: number, matched_by_position_fallback: number, added_chapters: Array<string>, added_chapters_omitted: number, removed_chapters: Array<string>, removed_chapters_omitted: number, splits_status: SplitsMigrationStatus, replaced_image_conflicts: Array<ReplaceImageConflict>, replaced_image_conflicts_omitted: number, lost_containers: Array<string>, lost_containers_omitted: number, lost_user_renames_or_exclusions: Array<string>, lost_user_renames_or_exclusions_omitted: number, chrome_assets: Array<ChromeAssetMigrationItem>, chrome_assets_omitted: number, images_preserved_overrides: number, images_dropped_overrides: number, chapter_overrides_migrated: number, chapter_overrides_dropped: number, divider_overrides_migrated: number, divider_overrides_dropped: number, added_pages_preserved: number, added_pages_dropped: Array<string>, added_pages_dropped_omitted: number, keep_with_next_cleared: number, undo_available: boolean, undo_warning?: StructuredWarning | null, import_warnings: Array<string>, structured_import_warnings: Array<StructuredWarning>, };
+export type ReplaceManuscriptStageReport = { stage_id: string, state_version: number, source_digest: string, options: ReplaceManuscriptStageOptions, before_chapters: number, after_chapters: number, matched_chapters: number, matched_by_position_fallback: number, added_chapters: Array<string>, added_chapters_omitted: number, removed_chapters: Array<string>, removed_chapters_omitted: number, splits_status: SplitsMigrationStatus, replaced_image_conflicts: Array<ReplaceImageConflict>, replaced_image_conflicts_omitted: number, lost_containers: Array<string>, lost_containers_omitted: number, lost_user_renames_or_exclusions: Array<string>, lost_user_renames_or_exclusions_omitted: number, chrome_assets: Array<ChromeAssetMigrationItem>, chrome_assets_omitted: number, images_preserved_overrides: number, images_dropped_overrides: number, chapter_overrides_migrated: number, chapter_overrides_dropped: number, divider_overrides_migrated: number, divider_overrides_dropped: number, added_pages_preserved: number, added_pages_dropped: Array<string>, added_pages_dropped_omitted: number, keep_with_next_cleared: number, review_rows: Array<ReplaceMatchReviewRow>, review_rows_omitted: number, undo_available: boolean, undo_warning?: StructuredWarning | null, import_warnings: Array<string>, structured_import_warnings: Array<StructuredWarning>, };
 
 export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "plain_newline_unsupported" | "project_archive_full" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
 

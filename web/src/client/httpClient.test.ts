@@ -1308,6 +1308,10 @@ describe('LocalHttpQuireClient', () => {
       });
       await client.appendManuscript('d.md', bytes, { mode: 'auto', structure_policy: 'single_chapter' });
       await client.stageReplaceManuscript('e.md', bytes, { structure_policy: 'h1_parts_h2_chapters' });
+      await client.stageReplaceManuscript('f.md', bytes, { match_overrides: {} });
+      await client.stageReplaceManuscript('g.md', bytes, {
+        match_overrides: { 'chapter:2->1': 'keep' },
+      });
 
       expect(calls).toEqual([
         { name: 'organize_literary', args: { action: 'merge_with_previous', node_id: 5 } },
@@ -1344,6 +1348,19 @@ describe('LocalHttpQuireClient', () => {
             upload_id: 'up-5',
             filename: 'e.md',
             structure_policy: 'h1_parts_h2_chapters',
+          },
+        },
+        {
+          name: 'replace_manuscript_source',
+          args: { action: 'stage', upload_id: 'up-6', filename: 'f.md' },
+        },
+        {
+          name: 'replace_manuscript_source',
+          args: {
+            action: 'stage',
+            upload_id: 'up-7',
+            filename: 'g.md',
+            match_overrides: { 'chapter:2->1': 'keep' },
           },
         },
       ]);

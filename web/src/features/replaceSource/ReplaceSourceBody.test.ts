@@ -23,6 +23,48 @@ const CATALOGS: Record<'en' | 'pt-BR' | 'es' | 'fr' | 'de', LocaleMessages | nul
   de: deMessages as LocaleMessages,
 };
 
+function makeEmptyReport(): ReplaceManuscriptStageReport {
+  return {
+    stage_id: 'replace-1',
+    state_version: 1,
+    source_digest: 'b'.repeat(64),
+    options: { ...DEFAULT_REPLACE_STAGE_OPTIONS },
+    before_chapters: 2,
+    after_chapters: 2,
+    matched_chapters: 1,
+    matched_by_position_fallback: 0,
+    added_chapters: [],
+    added_chapters_omitted: 0,
+    removed_chapters: [],
+    removed_chapters_omitted: 0,
+    splits_status: 'preserved',
+    replaced_image_conflicts: [],
+    replaced_image_conflicts_omitted: 0,
+    lost_containers: [],
+    lost_containers_omitted: 0,
+    lost_user_renames_or_exclusions: [],
+    lost_user_renames_or_exclusions_omitted: 0,
+    chrome_assets: [],
+    chrome_assets_omitted: 0,
+    images_preserved_overrides: 0,
+    images_dropped_overrides: 0,
+    chapter_overrides_migrated: 0,
+    chapter_overrides_dropped: 0,
+    divider_overrides_migrated: 0,
+    divider_overrides_dropped: 0,
+    added_pages_preserved: 0,
+    added_pages_dropped: [],
+    added_pages_dropped_omitted: 0,
+    keep_with_next_cleared: 0,
+    review_rows: [],
+    review_rows_omitted: 0,
+    undo_available: true,
+    undo_warning: null,
+    import_warnings: [],
+    structured_import_warnings: [],
+  };
+}
+
 describe('ReplaceSourceBody helpers', () => {
   it('uses safe craft defaults and builds strict apply args without divergent policy flags', () => {
     expect(DEFAULT_REPLACE_STAGE_OPTIONS).toEqual({
@@ -153,6 +195,8 @@ describe('ReplaceSourceBody helpers', () => {
       added_pages_dropped: [],
       added_pages_dropped_omitted: 0,
       keep_with_next_cleared: 0,
+      review_rows: [],
+      review_rows_omitted: 0,
       undo_available: true,
       undo_warning: null,
       import_warnings: [],
@@ -180,6 +224,7 @@ describe('ReplaceSourceBody helpers', () => {
     expect(html).toContain('data-testid="replace-preview-chrome-assets-omitted"');
     expect(html).toContain('+2 more');
     expect(html).toContain('data-testid="replace-source-stale-notice"');
+    expect(html).not.toContain('replace-preview-review');
 
     for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
       const i18n = createTranslator(locale, CATALOGS[locale]);
@@ -188,4 +233,82 @@ describe('ReplaceSourceBody helpers', () => {
       expect(notice).not.toContain('—');
     }
   });
+
+  it('renders review rows with decisions and omitted count across all 5 locales without leaking keys or em-dashes', () => {
+    const report: ReplaceManuscriptStageReport = {
+      ...makeEmptyReport(),
+      matched_chapters: 2,
+      matched_by_position_fallback: 1,
+      review_rows: [
+        {
+          row_id: 'chapter:2->1',
+          kind: 'chapter_override',
+          old_label: 'Chapter Two',
+          candidate_new_label: 'The Second Act',
+          old_context: 'Second prose.',
+          candidate_new_context: 'Rewritten opening lines.',
+          evidence: 'positional_only',
+          decision: 'keep',
+        },
+        {
+          row_id: 'figure:img/a.png#3:1->1',
+          kind: 'figure_caption_override',
+          old_label: 'Figure 1',
+          candidate_new_label: 'Figure 1',
+          old_context: null,
+          candidate_new_context: null,
+          evidence: 'ambiguous_candidate',
+          decision: 'drop',
+        },
+      ],
+      review_rows_omitted: 3,
+    };
+
+    for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
+      const messages = CATALOGS[locale];
+      const html = renderToStaticMarkup(
+        createElement(I18nProvider, {
+          initialLocale: locale,
+          initialMessages: messages,
+          children: createElement(ReplaceSourceBody, {
+            selectedFileName: 'v2.md',
+            selectedFileBytes: 1200,
+            textDraftCount: 0,
+            options: DEFAULT_REPLACE_STAGE_OPTIONS,
+            onOptionsChange: () => {},
+            onSelectFile: () => {},
+            report,
+            staging: false,
+          }),
+        }),
+      );
+      const i18n = createTranslator(locale, messages);
+      expect(html).toContain('data-testid="replace-preview-review"');
+      expect(html).toContain('data-testid="replace-review-row-0"');
+      expect(html).toContain('data-row-id="chapter:2-&gt;1"');
+      expect(html).toContain('data-testid="replace-review-row-1"');
+      expect(html).toContain('data-testid="replace-review-keep-0"');
+      expect(html).toContain('data-testid="replace-review-drop-1"');
+      expect(html).toContain('Chapter Two -&gt; The Second Act');
+      expect(html).toContain('data-testid="replace-preview-review-omitted"');
+      expect(html).toContain('data-testid="replace-preview-positional"');
+      expect(html).toContain(i18n.tp('replaceSource.reviewTitle', 5, { count: '5' }));
+      for (const key of [
+        'replaceSource.reviewHint',
+        'replaceSource.reviewKind.chapter',
+        'replaceSource.reviewKind.figure',
+        'replaceSource.reviewEvidence.positional',
+        'replaceSource.reviewEvidence.ambiguous',
+        'replaceSource.reviewDrop',
+        'replaceSource.reviewKeep',
+      ] as const) {
+        const text = i18n.t(key);
+        expect(html).toContain(text.replace(/'/g, '&#x27;'));
+        if (messages) expect(messages[key], `${locale} ${key}`).toBe(text);
+      }
+      expect(html).not.toContain('replaceSource.');
+      expect(html).not.toContain('—');
+    }
+  });
 });
+

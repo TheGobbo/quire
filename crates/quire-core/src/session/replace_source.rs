@@ -1,845 +1,33 @@
-//! Staged Replace Manuscript Source (`Wave 4F`, `OD-11`, `OD-12`).
+//! Session staging and atomic commit shell for Replace Manuscript Source.
 //!
-//! Replaces the active literary manuscript with an updated file (EPUB, DOCX, Markdown, TXT, or
-//! HTML) while preserving typography, imposition, custom assets, fonts, front/back binder
-//! inserts, and (by default) illustrations upgraded inside Quire. All policy choices live
-//! strictly on `stage_replace_manuscript`; `apply_replace_manuscript` commits the exact staged
-//! plan atomically in one undoable asset-delta step.
+//! Pure matching, split migration, asset resolution, occurrence caption migration, and plan
+//! validation live in [`crate::replace_plan`]. This module only handles source intake,
+//! `StagedReplacePlan` lifecycle, atomic project swap with rollback, and single-step undo
+//! accounting.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
-use crate::importer::postprocess::normalize_heading_compare;
 use crate::importer::zip_io::ZipBudget;
-use crate::importer::{
-    ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource, StructurePolicy,
+use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource};
+use crate::model::{Asset, AssetId};
+use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::replace_plan::{
+    ApplyReplaceManuscriptArgs, ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport,
+    ReplacePlanRequest, build_replace_plan,
 };
-use crate::model::{
-    AddedPagePosition, Asset, AssetId, Block, DropCapStyle, ImageSpec, LiteraryNode, NodeId,
-    PageArtworkFraming, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode,
-    Work, WorkMetadata, image_source_caption, is_auto_excluded_boilerplate,
-};
-use crate::sha256::{sha256_bytes, sha256_hex};
+use crate::sha256::sha256_hex;
 use crate::trace::Stopwatch;
 
 use super::{AssetDeltaSnapshot, ProjectSnapshot, QuireSession, StructureReport, TreeSnapshot};
 
-const MAX_DISPLAY_ITEMS: usize = 50;
-
-/// How staged Replace Manuscript Source resolves illustrations that were previously replaced in
-/// Quire when the incoming manuscript carries different bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = ""))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ReplaceImageConflictPolicy {
-    /// Keep the existing Quire-replaced high-res artwork bytes (0 undo bytes; default).
-    #[default]
-    PreserveQuireReplaced,
-    /// Overwrite with the incoming manuscript's image bytes (old bytes move into undo delta).
-    OverwriteWithIncoming,
-}
-
-/// How staged Replace Manuscript Source handles layout chrome slots referencing an old book asset
-/// absent from the incoming manuscript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = ""))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ChromeAssetPolicy {
-    /// Promote unmatched old book chrome assets into `project.custom_assets` under a collision-safe
-    /// `promoted/<id>` key (falling back to clearing if archive headroom is exceeded).
-    #[default]
-    PromoteToCustom,
-    /// Clear unmatched book chrome slots back to typographic fallback.
-    ClearUnmatched,
-}
-
-/// All migration policy choices live strictly on `stage_replace_manuscript` so the dry-run report
-/// always reflects 100% of what `apply_replace_manuscript` commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-pub struct ReplaceManuscriptStageOptions {
-    /// Keep per-chapter `leading_delta_pt` and `tracking_em` nudges on matched chapters
-    /// (default `false`: reset nudges because edited prose changes line wraps).
-    #[serde(default)]
-    pub preserve_nudges: bool,
-    /// Conflict policy for book illustrations previously replaced in Quire.
-    #[serde(default)]
-    pub image_conflict_policy: ReplaceImageConflictPolicy,
-    /// Handling for layout chrome slots referencing unmatched old book assets.
-    #[serde(default)]
-    pub chrome_asset_policy: ChromeAssetPolicy,
-    /// Optional explicit heading-splitting policy applied while parsing the incoming manuscript.
-    #[serde(default)]
-    pub structure_policy: StructurePolicy,
-}
-
-/// Exact arguments accepted by `apply_replace_manuscript` (zero divergent policy flags at apply).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-pub struct ApplyReplaceManuscriptArgs {
-    pub stage_id: String,
-    pub expected_state_version: u64,
-    pub source_digest: String,
-}
-
-/// Outcome of mapping multi-volume physical splits onto the incoming manuscript.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum SplitsMigrationStatus {
-    Preserved,
-    ResetToSingleVolume,
-}
-
-/// One illustration previously replaced in Quire whose incoming manuscript bytes differ (`OD-11`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct ReplaceImageConflict {
-    pub asset_id: AssetId,
-    pub incoming_asset_id: AssetId,
-    pub resolution: ReplaceImageConflictPolicy,
-}
-
-/// Action taken for a layout chrome slot that pointed to an old book asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ChromeAssetAction {
-    Preserved,
-    PromotedToCustom,
-    Cleared,
-}
-
-/// Per-asset summary of how a book-asset chrome binding migrates during Replace Source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct ChromeAssetMigrationItem {
-    pub original_asset_id: AssetId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub target_asset_id: Option<AssetId>,
-    pub action: ChromeAssetAction,
-}
-
-/// Complete dry-run report returned by `stage_replace_manuscript`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct ReplaceManuscriptStageReport {
-    pub stage_id: String,
-    pub state_version: u64,
-    pub source_digest: String,
-    pub options: ReplaceManuscriptStageOptions,
-    pub before_chapters: usize,
-    pub after_chapters: usize,
-    pub matched_chapters: usize,
-    pub matched_by_position_fallback: usize,
-    pub added_chapters: Vec<String>,
-    pub added_chapters_omitted: usize,
-    pub removed_chapters: Vec<String>,
-    pub removed_chapters_omitted: usize,
-    pub splits_status: SplitsMigrationStatus,
-    pub replaced_image_conflicts: Vec<ReplaceImageConflict>,
-    pub replaced_image_conflicts_omitted: usize,
-    pub lost_containers: Vec<String>,
-    pub lost_containers_omitted: usize,
-    pub lost_user_renames_or_exclusions: Vec<String>,
-    pub lost_user_renames_or_exclusions_omitted: usize,
-    pub chrome_assets: Vec<ChromeAssetMigrationItem>,
-    pub chrome_assets_omitted: usize,
-    pub images_preserved_overrides: usize,
-    pub images_dropped_overrides: usize,
-    pub chapter_overrides_migrated: usize,
-    pub chapter_overrides_dropped: usize,
-    pub divider_overrides_migrated: usize,
-    pub divider_overrides_dropped: usize,
-    pub added_pages_preserved: usize,
-    pub added_pages_dropped: Vec<String>,
-    pub added_pages_dropped_omitted: usize,
-    pub keep_with_next_cleared: usize,
-    pub undo_available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub undo_warning: Option<StructuredWarning>,
-    pub import_warnings: Vec<String>,
-    pub structured_import_warnings: Vec<StructuredWarning>,
-}
-
-/// At most one active staged manuscript replacement held on [`QuireSession`].
-/// Stores ZERO bytes for Tier 1 exact-content-matched or preserved Quire-replaced assets (`L8`).
-pub(super) struct StagedReplaceManuscript {
-    stage_id: String,
-    state_version: u64,
-    source_digest: String,
-    incoming_tree: Vec<LiteraryNode>,
-    next_node_id: u32,
-    incoming_metadata: WorkMetadata,
-    incoming_source_format: Option<SourceFormat>,
-    incoming_source_page_direction: Option<PageDirection>,
-    incoming_source_writing_mode: Option<SourceWritingMode>,
-    incoming_detected_language: Option<String>,
-    incoming_import_warnings: Vec<String>,
-    incoming_structured_import_warnings: Vec<StructuredWarning>,
-    incoming_structure_decision: Option<Box<crate::importer::StructureDecision>>,
-    next_replaced_asset_ids: BTreeSet<AssetId>,
-    next_replaced_asset_source_hashes: BTreeMap<AssetId, String>,
-    planned_volumes: Vec<PhysicalBook>,
-    planned_image_overrides: BTreeMap<AssetId, ImageSpec>,
-    /// Old book assets to remove from `work.assets` (moved into undo `restore_assets`).
-    removed_old_asset_ids: Vec<AssetId>,
-    /// Strictly changed incoming assets overwriting an existing surviving `AssetId`.
-    overwrite_assets: Vec<(AssetId, Asset)>,
-    /// Brand-new unmatched incoming assets installed under collision-safe `AssetId`s.
-    new_assets: Vec<(AssetId, Asset)>,
-    /// `(old_book_asset_id, target_custom_asset_id)` entries promoted into `project.custom_assets`.
-    promoted_chrome: Vec<(AssetId, AssetId)>,
-}
-
-enum IncomingAssetResolution {
-    ReuseExistingUnchanged { surviving_id: AssetId },
-    PreserveExistingConflict { surviving_id: AssetId },
-    OverwriteExisting { surviving_id: AssetId },
-    InstallNew { final_id: AssetId },
-}
-
-fn push_capped<T>(list: &mut Vec<T>, omitted: &mut usize, value: T) {
-    if list.len() < MAX_DISPLAY_ITEMS {
-        list.push(value);
-    } else {
-        *omitted = omitted.saturating_add(1);
-    }
-}
-
-fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
-    let bytes = hex.trim().as_bytes();
-    if bytes.len() != 64 {
-        return None;
-    }
-    let nibble = |b: u8| -> Option<u8> {
-        match b {
-            b'0'..=b'9' => Some(b - b'0'),
-            b'a'..=b'f' => Some(b - b'a' + 10),
-            b'A'..=b'F' => Some(b - b'A' + 10),
-            _ => None,
-        }
-    };
-    let mut out = [0u8; 32];
-    let (pairs, _) = bytes.as_chunks::<2>();
-    for (dst, &[hi, lo]) in out.iter_mut().zip(pairs) {
-        *dst = (nibble(hi)? << 4) | nibble(lo)?;
-    }
-    Some(out)
-}
-
-/// Rewrites every node ID in `nodes` so matched nodes keep their existing `old_id` and unmatched
-/// newly added nodes receive strictly monotonic IDs starting at `*alloc_next_id` (`W4F-02`).
-fn rewrite_tree_node_ids(
-    nodes: &mut [LiteraryNode],
-    incoming_to_final: &mut HashMap<NodeId, NodeId>,
-    used_final: &mut HashSet<NodeId>,
-    alloc_next_id: &mut u32,
-) -> Result<(), SessionError> {
-    for node in nodes {
-        let final_id = if let Some(&mapped) = incoming_to_final.get(&node.id) {
-            mapped
-        } else {
-            while used_final.contains(&NodeId(*alloc_next_id)) {
-                *alloc_next_id = alloc_next_id.checked_add(1).ok_or_else(|| {
-                    SessionError::InvalidInput("node identifier space exhausted".into())
-                })?;
-            }
-            let fresh = NodeId(*alloc_next_id);
-            *alloc_next_id = alloc_next_id.checked_add(1).ok_or_else(|| {
-                SessionError::InvalidInput("node identifier space exhausted".into())
-            })?;
-            used_final.insert(fresh);
-            incoming_to_final.insert(node.id, fresh);
-            fresh
-        };
-        node.id = final_id;
-        rewrite_tree_node_ids(
-            &mut node.children,
-            incoming_to_final,
-            used_final,
-            alloc_next_id,
-        )?;
-    }
-    Ok(())
-}
-
-/// Order-independent 3-pass Tier 1 matching over SHA-256 hash buckets (`W4F-11`):
-/// Pass 1 exact `AssetId` -> Pass 2a unique basename -> Pass 2b unique stem -> Pass 3 sorted order.
-fn match_tier1_buckets(
-    inc_by_hash: &BTreeMap<[u8; 32], Vec<AssetId>>,
-    old_by_hash: &BTreeMap<[u8; 32], Vec<AssetId>>,
-    claimed_existing_ids: &mut BTreeSet<AssetId>,
-    already_resolved: &BTreeMap<AssetId, IncomingAssetResolution>,
-    bytes_match: impl Fn(&AssetId, &AssetId) -> bool,
-) -> Vec<(AssetId, AssetId)> {
-    let mut matches: BTreeMap<AssetId, AssetId> = BTreeMap::new();
-
-    for (digest, inc_ids) in inc_by_hash {
-        let Some(old_cands) = old_by_hash.get(digest) else {
-            continue;
-        };
-        let mut rem_inc: Vec<&AssetId> = inc_ids
-            .iter()
-            .filter(|id| !already_resolved.contains_key(*id))
-            .collect();
-        if rem_inc.is_empty() {
-            continue;
-        }
-        let mut rem_old: Vec<&AssetId> = old_cands
-            .iter()
-            .filter(|id| !claimed_existing_ids.contains(*id))
-            .collect();
-        if rem_old.is_empty() {
-            continue;
-        }
-
-        // Pass 1: Exact `AssetId` match.
-        let old_set: HashSet<&AssetId> = rem_old.iter().copied().collect();
-        let mut pass_matched: HashSet<&AssetId> = HashSet::new();
-        for &inc_id in &rem_inc {
-            if old_set.contains(inc_id)
-                && !claimed_existing_ids.contains(inc_id)
-                && bytes_match(inc_id, inc_id)
-            {
-                claimed_existing_ids.insert(inc_id.clone());
-                matches.insert(inc_id.clone(), inc_id.clone());
-                pass_matched.insert(inc_id);
-            }
-        }
-        rem_inc.retain(|id| !pass_matched.contains(id));
-        rem_old.retain(|id| !claimed_existing_ids.contains(*id));
-        if rem_inc.is_empty() || rem_old.is_empty() {
-            continue;
-        }
-
-        // Pass 2a: Unique case-insensitive basename match within this byte-identical group.
-        {
-            let mut inc_counts: HashMap<String, usize> = HashMap::new();
-            for &id in &rem_inc {
-                let bn = normalized_basename(&id.0);
-                if !bn.is_empty() {
-                    *inc_counts.entry(bn).or_insert(0) += 1;
-                }
-            }
-            let mut old_by_key: HashMap<String, Vec<&AssetId>> = HashMap::new();
-            for &id in &rem_old {
-                let bn = normalized_basename(&id.0);
-                if !bn.is_empty() {
-                    old_by_key.entry(bn).or_default().push(id);
-                }
-            }
-            pass_matched.clear();
-            for &inc_id in &rem_inc {
-                let bn = normalized_basename(&inc_id.0);
-                if bn.is_empty() || inc_counts.get(&bn).copied().unwrap_or(0) != 1 {
-                    continue;
-                }
-                let Some(cands) = old_by_key.get(&bn) else {
-                    continue;
-                };
-                if cands.len() == 1
-                    && !claimed_existing_ids.contains(cands[0])
-                    && bytes_match(inc_id, cands[0])
-                {
-                    let old_id = cands[0];
-                    claimed_existing_ids.insert(old_id.clone());
-                    matches.insert(inc_id.clone(), old_id.clone());
-                    pass_matched.insert(inc_id);
-                }
-            }
-            rem_inc.retain(|id| !pass_matched.contains(id));
-            rem_old.retain(|id| !claimed_existing_ids.contains(*id));
-        }
-        if rem_inc.is_empty() || rem_old.is_empty() {
-            continue;
-        }
-
-        // Pass 2b: Unique case-insensitive stem match within this byte-identical group.
-        {
-            let mut inc_counts: HashMap<String, usize> = HashMap::new();
-            for &id in &rem_inc {
-                let st = normalized_stem(&id.0);
-                if !st.is_empty() {
-                    *inc_counts.entry(st).or_insert(0) += 1;
-                }
-            }
-            let mut old_by_key: HashMap<String, Vec<&AssetId>> = HashMap::new();
-            for &id in &rem_old {
-                let st = normalized_stem(&id.0);
-                if !st.is_empty() {
-                    old_by_key.entry(st).or_default().push(id);
-                }
-            }
-            pass_matched.clear();
-            for &inc_id in &rem_inc {
-                let st = normalized_stem(&inc_id.0);
-                if st.is_empty() || inc_counts.get(&st).copied().unwrap_or(0) != 1 {
-                    continue;
-                }
-                let Some(cands) = old_by_key.get(&st) else {
-                    continue;
-                };
-                if cands.len() == 1
-                    && !claimed_existing_ids.contains(cands[0])
-                    && bytes_match(inc_id, cands[0])
-                {
-                    let old_id = cands[0];
-                    claimed_existing_ids.insert(old_id.clone());
-                    matches.insert(inc_id.clone(), old_id.clone());
-                    pass_matched.insert(inc_id);
-                }
-            }
-            rem_inc.retain(|id| !pass_matched.contains(id));
-            rem_old.retain(|id| !claimed_existing_ids.contains(*id));
-        }
-        if rem_inc.is_empty() || rem_old.is_empty() {
-            continue;
-        }
-
-        // Pass 3: Deterministic sorted order (`inc_ids` and `old_cands` come from `BTreeMap`s).
-        for &inc_id in &rem_inc {
-            if let Some(&old_id) = rem_old
-                .iter()
-                .find(|&&oid| !claimed_existing_ids.contains(oid) && bytes_match(inc_id, oid))
-            {
-                claimed_existing_ids.insert(old_id.clone());
-                matches.insert(inc_id.clone(), old_id.clone());
-            }
-        }
-    }
-
-    matches.into_iter().collect()
-}
-
-fn normalized_basename(raw: &str) -> String {
-    raw.rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(raw)
-        .trim()
-        .to_ascii_lowercase()
-}
-
-fn normalized_stem(raw: &str) -> String {
-    let base = normalized_basename(raw);
-    match base.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => base,
-    }
-}
-
-fn rewrite_block_asset_ids(blocks: &mut [Block], remap: &HashMap<AssetId, AssetId>) {
-    if remap.is_empty() {
-        return;
-    }
-    for block in blocks {
-        match block {
-            Block::Image { asset_id, .. } => {
-                if let Some(new_id) = remap.get(asset_id) {
-                    *asset_id = new_id.clone();
-                }
-            }
-            Block::BlockQuote(inner) => rewrite_block_asset_ids(inner, remap),
-            _ => {}
-        }
-    }
-}
-
-fn rewrite_tree_asset_ids(nodes: &mut [LiteraryNode], remap: &HashMap<AssetId, AssetId>) {
-    if remap.is_empty() {
-        return;
-    }
-    for node in nodes {
-        rewrite_block_asset_ids(&mut node.blocks, remap);
-        rewrite_tree_asset_ids(&mut node.children, remap);
-    }
-}
-
-fn collect_containers<'a>(nodes: &'a [LiteraryNode], out: &mut Vec<&'a LiteraryNode>) {
-    for node in nodes {
-        if !node.children.is_empty() {
-            out.push(node);
-            collect_containers(&node.children, out);
-        }
-    }
-}
-
-fn first_matched_descendant_leaf(
-    node: &LiteraryNode,
-    old_to_new_leaf: &HashMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    if node.children.is_empty() {
-        return old_to_new_leaf.get(&node.id).copied();
-    }
-    for child in &node.children {
-        if let Some(new_leaf_id) = first_matched_descendant_leaf(child, old_to_new_leaf) {
-            return Some(new_leaf_id);
-        }
-    }
-    None
-}
-
-fn build_leaf_ancestor_containers(
-    nodes: &[LiteraryNode],
-    trail: &mut Vec<(NodeId, crate::model::NodeKind, bool)>,
-    out: &mut HashMap<NodeId, Vec<(NodeId, crate::model::NodeKind, bool)>>,
-) {
-    for node in nodes {
-        if node.children.is_empty() {
-            out.insert(node.id, trail.clone());
-        } else {
-            trail.push((
-                node.id,
-                node.kind,
-                normalize_heading_compare(&node.title).is_empty(),
-            ));
-            build_leaf_ancestor_containers(&node.children, trail, out);
-            trail.pop();
-        }
-    }
-}
-
-fn max_tree_node_id(nodes: &[LiteraryNode]) -> u32 {
-    nodes
-        .iter()
-        .map(|n| n.id.0.max(max_tree_node_id(&n.children)))
-        .max()
-        .unwrap_or(0)
-}
-
-fn allocate_collision_safe_id(
-    orig: &AssetId,
-    prefix: &str,
-    taken: &BTreeSet<AssetId>,
-    other_taken: &BTreeSet<AssetId>,
-) -> Result<AssetId, SessionError> {
-    let is_taken = |cand: &AssetId| taken.contains(cand) || other_taken.contains(cand);
-    let first = AssetId(format!("{prefix}/{}", orig.0));
-    if !is_taken(&first) {
-        return Ok(first);
-    }
-    for n in 2..=100_000u32 {
-        let cand = AssetId(format!("{prefix}-{n}/{}", orig.0));
-        if !is_taken(&cand) {
-            return Ok(cand);
-        }
-    }
-    Err(SessionError::InvalidInput(
-        "could not allocate a unique asset identifier during manuscript replacement".into(),
-    ))
-}
-
-fn build_title_rank_keys(nodes: &[&LiteraryNode]) -> Vec<Option<(String, usize)>> {
-    let mut counts: HashMap<String, usize> = HashMap::with_capacity(nodes.len());
-    let mut out = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let norm = normalize_heading_compare(&node.title);
-        if norm.is_empty() {
-            out.push(None);
-            continue;
-        }
-        let rank = counts.entry(norm.clone()).or_insert(0);
-        let cur = *rank;
-        *rank += 1;
-        out.push(Some((norm, cur)));
-    }
-    out
-}
-
-/// Opening prose fingerprint used to pair untitled chapters 1-to-1 across Replace Source even when
-/// chapters are inserted, removed, or reordered.
-fn untitled_content_fingerprint(node: &LiteraryNode) -> Option<String> {
-    if !normalize_heading_compare(&node.title).is_empty() {
-        return None;
-    }
-    // 240 chars covers the opening 1-2 sentences of a chapter (enough to distinguish untitled
-    // chapters reliably while keeping fingerprint hashing strictly O(1)-bounded per leaf).
-    const MAX_FINGERPRINT_CHARS: usize = 240;
-    let mut out = String::new();
-    let mut chars = 0usize;
-    for block in &node.blocks {
-        let piece = crate::importer::postprocess::collapse_ws(&block.plain_text());
-        if piece.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-            chars += 1;
-            if chars >= MAX_FINGERPRINT_CHARS {
-                return Some(out);
-            }
-        }
-        for ch in piece.chars().flat_map(char::to_lowercase) {
-            out.push(ch);
-            chars += 1;
-            if chars >= MAX_FINGERPRINT_CHARS {
-                return Some(out);
-            }
-        }
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-fn build_untitled_content_rank_keys(
-    nodes: &[&LiteraryNode],
-    already_matched: &HashMap<NodeId, NodeId>,
-) -> Vec<Option<(String, usize)>> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        if already_matched.contains_key(&node.id) {
-            out.push(None);
-            continue;
-        }
-        let Some(fp) = untitled_content_fingerprint(node) else {
-            out.push(None);
-            continue;
-        };
-        let rank = counts.entry(fp.clone()).or_insert(0);
-        let cur = *rank;
-        *rank += 1;
-        out.push(Some((fp, cur)));
-    }
-    out
-}
-
-fn remap_chrome_slot(
-    slot: &mut Option<AssetId>,
-    promoted: &HashMap<AssetId, AssetId>,
-    cleared: &HashSet<AssetId>,
-) -> bool {
-    let Some(id) = slot.as_ref() else {
-        return false;
-    };
-    if let Some(target) = promoted.get(id) {
-        *slot = Some(target.clone());
-        false
-    } else if cleared.contains(id) {
-        *slot = None;
-        true
-    } else {
-        false
-    }
-}
-
-fn apply_chrome_remapping(
-    vol: &mut PhysicalBook,
-    promoted: &HashMap<AssetId, AssetId>,
-    cleared: &HashSet<AssetId>,
-) {
-    if remap_chrome_slot(&mut vol.layout.title_page_asset, promoted, cleared) {
-        vol.layout.title_page_framing = PageArtworkFraming::default();
-    }
-    if remap_chrome_slot(&mut vol.layout.end_page_asset, promoted, cleared) {
-        vol.layout.end_page_framing = PageArtworkFraming::default();
-    }
-    remap_chrome_slot(&mut vol.layout.scene_break_asset, promoted, cleared);
-    remap_chrome_slot(
-        &mut vol.layout.chapter_heading_ornament_asset,
-        promoted,
-        cleared,
-    );
-
-    let mut removed_dividers = Vec::new();
-    for (&nid, aid) in &mut vol.layout.divider_page_assets {
-        if let Some(target) = promoted.get(aid) {
-            *aid = target.clone();
-        } else if cleared.contains(aid) {
-            removed_dividers.push(nid);
-        }
-    }
-    for nid in removed_dividers {
-        vol.layout.divider_page_assets.remove(&nid);
-        vol.layout.divider_page_framings.remove(&nid);
-    }
-
-    for page in &mut vol.layout.added_pages {
-        if remap_chrome_slot(&mut page.asset_id, promoted, cleared) {
-            page.framing = PageArtworkFraming::default();
-        }
-    }
-
-    if let DropCapStyle::WoodcutImages {
-        ref mut assets_by_letter,
-        ..
-    } = vol.layout.drop_cap
-    {
-        let had_entries = !assets_by_letter.is_empty();
-        let mut to_remove = Vec::new();
-        for (&ch, aid) in assets_by_letter.iter_mut() {
-            if let Some(target) = promoted.get(aid) {
-                *aid = target.clone();
-            } else if cleared.contains(aid) {
-                to_remove.push(ch);
-            }
-        }
-        for ch in to_remove {
-            assets_by_letter.remove(&ch);
-        }
-        if had_entries && assets_by_letter.is_empty() {
-            vol.layout.drop_cap = DropCapStyle::None;
-        }
-    }
-
-    let mut empty_overrides = Vec::new();
-    for (&nid, ov) in &mut vol.layout.chapter_overrides {
-        remap_chrome_slot(&mut ov.drop_cap_asset, promoted, cleared);
-        if ov.leading_delta_pt.abs() < 1e-9
-            && ov.tracking_em.abs() < 1e-9
-            && ov.drop_cap_asset.is_none()
-        {
-            empty_overrides.push(nid);
-        }
-    }
-    for nid in empty_overrides {
-        vol.layout.chapter_overrides.remove(&nid);
-    }
-}
-
-struct VolumeMigrationStats {
-    chapter_overrides_migrated: usize,
-    chapter_overrides_dropped: usize,
-    divider_overrides_migrated: usize,
-    divider_overrides_dropped: usize,
-    added_pages_preserved: usize,
-    added_pages_dropped: Vec<String>,
-    added_pages_dropped_omitted: usize,
-    keep_with_next_cleared: usize,
-}
-
-fn migrate_volume_bindings(
-    vol: &mut PhysicalBook,
-    old_to_new_leaf: &HashMap<NodeId, NodeId>,
-    old_to_new_container: &HashMap<NodeId, NodeId>,
-    preserve_nudges: bool,
-    stats: &mut VolumeMigrationStats,
-) {
-    // 1. Per-chapter overrides (`drop_cap_asset` migrated; nudges reset unless `preserve_nudges`).
-    let old_overrides = std::mem::take(&mut vol.layout.chapter_overrides);
-    for (old_nid, mut ov) in old_overrides {
-        let Some(&new_nid) = old_to_new_leaf.get(&old_nid) else {
-            stats.chapter_overrides_dropped += 1;
-            continue;
-        };
-        if !preserve_nudges {
-            ov.leading_delta_pt = 0.0;
-            ov.tracking_em = 0.0;
-        }
-        let is_noop = ov.leading_delta_pt.abs() < 1e-9
-            && ov.tracking_em.abs() < 1e-9
-            && ov.drop_cap_asset.is_none();
-        if is_noop {
-            stats.chapter_overrides_dropped += 1;
-        } else {
-            vol.layout.chapter_overrides.insert(new_nid, ov);
-            stats.chapter_overrides_migrated += 1;
-        }
-    }
-
-    // 2. Clear `keep_with_next_blocks` (block indices shift after text edits).
-    for indices in vol.layout.keep_with_next_blocks.values() {
-        stats.keep_with_next_cleared = stats.keep_with_next_cleared.saturating_add(indices.len());
-    }
-    vol.layout.keep_with_next_blocks.clear();
-
-    // 3. Divider assets & framings migrated by container `(normalize_heading_compare, rank)`.
-    let old_div_assets = std::mem::take(&mut vol.layout.divider_page_assets);
-    let old_div_framings = std::mem::take(&mut vol.layout.divider_page_framings);
-    let mut handled_containers = HashSet::new();
-    for (old_cid, aid) in old_div_assets {
-        if let Some(&new_cid) = old_to_new_container.get(&old_cid) {
-            vol.layout.divider_page_assets.insert(new_cid, aid);
-            if let Some(framing) = old_div_framings.get(&old_cid) {
-                vol.layout
-                    .divider_page_framings
-                    .insert(new_cid, framing.clone());
-            }
-            handled_containers.insert(old_cid);
-            stats.divider_overrides_migrated += 1;
-        } else {
-            handled_containers.insert(old_cid);
-            stats.divider_overrides_dropped += 1;
-        }
-    }
-    for (old_cid, framing) in old_div_framings {
-        if handled_containers.contains(&old_cid) {
-            continue;
-        }
-        if let Some(&new_cid) = old_to_new_container.get(&old_cid) {
-            vol.layout.divider_page_framings.insert(new_cid, framing);
-            stats.divider_overrides_migrated += 1;
-        } else {
-            stats.divider_overrides_dropped += 1;
-        }
-    }
-
-    // 4. Added pages: preserve book-level inserts; migrate or drop `AfterDivider` inserts.
-    let old_pages = std::mem::take(&mut vol.layout.added_pages);
-    for mut page in old_pages {
-        match page.position {
-            AddedPagePosition::AfterDivider { node_id } => {
-                if let Some(&new_cid) = old_to_new_container.get(&node_id) {
-                    page.position = AddedPagePosition::AfterDivider { node_id: new_cid };
-                    vol.layout.added_pages.push(page);
-                    stats.added_pages_preserved += 1;
-                } else {
-                    push_capped(
-                        &mut stats.added_pages_dropped,
-                        &mut stats.added_pages_dropped_omitted,
-                        page.name,
-                    );
-                }
-            }
-            _ => {
-                vol.layout.added_pages.push(page);
-                stats.added_pages_preserved += 1;
-            }
-        }
-    }
-}
-
-fn count_dropped_volume_bindings(vol: &PhysicalBook, stats: &mut VolumeMigrationStats) {
-    stats.chapter_overrides_dropped += vol.layout.chapter_overrides.len();
-    let div_keys: HashSet<NodeId> = vol
-        .layout
-        .divider_page_assets
-        .keys()
-        .chain(vol.layout.divider_page_framings.keys())
-        .copied()
-        .collect();
-    stats.divider_overrides_dropped += div_keys.len();
-    for indices in vol.layout.keep_with_next_blocks.values() {
-        stats.keep_with_next_cleared = stats.keep_with_next_cleared.saturating_add(indices.len());
-    }
-    for page in &vol.layout.added_pages {
-        push_capped(
-            &mut stats.added_pages_dropped,
-            &mut stats.added_pages_dropped_omitted,
-            page.name.clone(),
-        );
-    }
-}
-
 impl QuireSession {
-    /// Stages a literary manuscript replacement against the active project (`Wave 4F`, `OD-11`,
-    /// `OD-12`). Validates every [`Project::validate`] invariant without cloning existing book or
-    /// custom asset buffers, evicts unchanged incoming asset bytes immediately, and returns an
-    /// exact dry-run migration report keyed by `stage_id`, `state_version`, and `source_digest`.
+    /// Stages a literary manuscript replacement against the active project. Validates every
+    /// [`crate::model::Project::validate`] invariant without cloning existing book or custom asset
+    /// buffers, evicts unchanged incoming asset bytes immediately, and returns an exact dry-run
+    /// migration report keyed by `stage_id`, `state_version`, and `source_digest`.
     pub fn stage_replace_manuscript(
         &mut self,
         registry: &ImporterRegistry,
@@ -848,7 +36,7 @@ impl QuireSession {
         options: ReplaceManuscriptStageOptions,
     ) -> Result<ReplaceManuscriptStageReport, SessionError> {
         // Drop any prior staged plan immediately so re-staging frees memory right away and a
-        // failed re-stage can never leave an older plan appliable (`W4F-03`).
+        // failed re-stage can never leave an older plan appliable.
         self.staged_replace = None;
         let sw = Stopwatch::start();
         let input_bytes = bytes.len();
@@ -867,15 +55,12 @@ impl QuireSession {
                         "PDF and .quire files cannot replace a literary manuscript source".into(),
                     ));
                 }
-                Err(rej) => {
-                    if rej.kind == SniffRejectionKind::QuireArchive {
-                        return Err(SessionError::InvalidInput(
-                            "PDF and .quire files cannot replace a literary manuscript source"
-                                .into(),
-                        ));
-                    }
-                    return Err(SessionError::InvalidInput(rej.user_message));
+                Err(rej) if rej.kind == SniffRejectionKind::QuireArchive => {
+                    return Err(SessionError::InvalidInput(
+                        "PDF and .quire files cannot replace a literary manuscript source".into(),
+                    ));
                 }
+                Err(rej) => return Err(SessionError::InvalidInput(rej.user_message)),
             };
 
             let source_digest = sha256_hex(&bytes);
@@ -901,828 +86,8 @@ impl QuireSession {
             let old_work = project
                 .work()
                 .ok_or(SessionError::UnsupportedForPdf("replace_manuscript_source"))?;
-
-            // 1. Leaf matching: `(normalize_heading_compare(title), occurrence_rank)`, followed by
-            //    1-to-1 opening-prose fingerprints for unmatched untitled leaves, plus positional
-            //    fallback when leaf counts match.
-            let old_leaves = old_work.reading_order_nodes();
-            let old_resolved = old_work.resolved_titles();
-            let (
-                before_chapters,
-                after_chapters,
-                matched_chapters,
-                matched_by_position_fallback,
-                added_chapters,
-                added_chapters_omitted,
-                removed_chapters,
-                removed_chapters_omitted,
-                mut lost_user_renames_or_exclusions,
-                mut lost_user_renames_or_exclusions_omitted,
-                lost_containers,
-                lost_containers_omitted,
-                old_to_new_leaf,
-                new_to_old_leaf,
-                old_to_new_container,
-                next_node_id,
-            ) = {
-                let new_leaves = incoming.reading_order_nodes();
-                let new_resolved = incoming.resolved_titles();
-                let label_of =
-                    |resolved: &HashMap<NodeId, String>, node: &LiteraryNode| -> String {
-                        resolved
-                            .get(&node.id)
-                            .cloned()
-                            .unwrap_or_else(|| node.title.clone())
-                    };
-                let before_chapters = old_leaves.len();
-                let after_chapters = new_leaves.len();
-
-                let old_leaf_keys = build_title_rank_keys(&old_leaves);
-                let new_leaf_keys = build_title_rank_keys(&new_leaves);
-                let new_by_key: HashMap<(String, usize), usize> = new_leaf_keys
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
-                    .collect();
-
-                let mut raw_old_to_new_leaf: HashMap<NodeId, NodeId> = HashMap::new();
-                let mut raw_new_to_old_leaf: HashMap<NodeId, NodeId> = HashMap::new();
-                for (old_idx, key_opt) in old_leaf_keys.iter().enumerate() {
-                    if let Some(key) = key_opt
-                        && let Some(&new_idx) = new_by_key.get(key)
-                    {
-                        let oid = old_leaves[old_idx].id;
-                        let nid = new_leaves[new_idx].id;
-                        raw_old_to_new_leaf.insert(oid, nid);
-                        raw_new_to_old_leaf.insert(nid, oid);
-                    }
-                }
-
-                let old_untitled_keys =
-                    build_untitled_content_rank_keys(&old_leaves, &raw_old_to_new_leaf);
-                let new_untitled_keys =
-                    build_untitled_content_rank_keys(&new_leaves, &raw_new_to_old_leaf);
-                let new_untitled_by_key: HashMap<(String, usize), usize> = new_untitled_keys
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
-                    .collect();
-                for (old_idx, key_opt) in old_untitled_keys.iter().enumerate() {
-                    if let Some(key) = key_opt
-                        && let Some(&new_idx) = new_untitled_by_key.get(key)
-                    {
-                        let oid = old_leaves[old_idx].id;
-                        let nid = new_leaves[new_idx].id;
-                        if !raw_old_to_new_leaf.contains_key(&oid)
-                            && !raw_new_to_old_leaf.contains_key(&nid)
-                        {
-                            raw_old_to_new_leaf.insert(oid, nid);
-                            raw_new_to_old_leaf.insert(nid, oid);
-                        }
-                    }
-                }
-
-                let mut matched_by_position_fallback = 0usize;
-                let mut lost_user_renames_or_exclusions = Vec::new();
-                let mut lost_user_renames_or_exclusions_omitted = 0usize;
-                if old_leaves.len() == new_leaves.len() {
-                    for i in 0..old_leaves.len() {
-                        let oid = old_leaves[i].id;
-                        let nid = new_leaves[i].id;
-                        if !raw_old_to_new_leaf.contains_key(&oid)
-                            && !raw_new_to_old_leaf.contains_key(&nid)
-                        {
-                            raw_old_to_new_leaf.insert(oid, nid);
-                            raw_new_to_old_leaf.insert(nid, oid);
-                            matched_by_position_fallback += 1;
-                            if normalize_heading_compare(&old_leaves[i].title)
-                                != normalize_heading_compare(&new_leaves[i].title)
-                            {
-                                push_capped(
-                                    &mut lost_user_renames_or_exclusions,
-                                    &mut lost_user_renames_or_exclusions_omitted,
-                                    format!(
-                                        "{} -> {}",
-                                        label_of(&old_resolved, old_leaves[i]),
-                                        label_of(&new_resolved, new_leaves[i])
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-
-                let matched_chapters = raw_old_to_new_leaf.len();
-                let mut added_chapters = Vec::new();
-                let mut added_chapters_omitted = 0usize;
-                for node in &new_leaves {
-                    if !raw_new_to_old_leaf.contains_key(&node.id) {
-                        push_capped(
-                            &mut added_chapters,
-                            &mut added_chapters_omitted,
-                            label_of(&new_resolved, node),
-                        );
-                    }
-                }
-                let mut removed_chapters = Vec::new();
-                let mut removed_chapters_omitted = 0usize;
-                for node in &old_leaves {
-                    if !raw_old_to_new_leaf.contains_key(&node.id) {
-                        push_capped(
-                            &mut removed_chapters,
-                            &mut removed_chapters_omitted,
-                            label_of(&old_resolved, node),
-                        );
-                    }
-                }
-
-                // 2. Container matching for divider overrides & `AfterDivider` added pages.
-                let mut old_containers = Vec::new();
-                collect_containers(&old_work.tree, &mut old_containers);
-                let mut new_containers = Vec::new();
-                collect_containers(&incoming.tree, &mut new_containers);
-                let old_cont_keys = build_title_rank_keys(&old_containers);
-                let new_cont_keys = build_title_rank_keys(&new_containers);
-                let new_cont_by_key: HashMap<(String, usize), usize> = new_cont_keys
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, key)| key.clone().map(|k| (k, idx)))
-                    .collect();
-
-                let mut raw_old_to_new_container: HashMap<NodeId, NodeId> = HashMap::new();
-                let mut raw_new_to_old_container: HashMap<NodeId, NodeId> = HashMap::new();
-                for (old_idx, key_opt) in old_cont_keys.iter().enumerate() {
-                    if let Some(key) = key_opt
-                        && let Some(&new_idx) = new_cont_by_key.get(key)
-                    {
-                        let oid = old_containers[old_idx].id;
-                        let cid = new_containers[new_idx].id;
-                        raw_old_to_new_container.insert(oid, cid);
-                        raw_new_to_old_container.insert(cid, oid);
-                    }
-                }
-
-                // Pair unmatched untitled containers 1-to-1 via evidence from their first matched
-                // descendant leaf (`DA-13`), preserving divider overrides on untitled Parts across
-                // identical or count-changing re-imports.
-                let has_unmatched_untitled = old_containers.iter().any(|c| {
-                    !raw_old_to_new_container.contains_key(&c.id)
-                        && normalize_heading_compare(&c.title).is_empty()
-                });
-                if has_unmatched_untitled {
-                    let mut new_leaf_ancestors = HashMap::new();
-                    build_leaf_ancestor_containers(
-                        &incoming.tree,
-                        &mut Vec::new(),
-                        &mut new_leaf_ancestors,
-                    );
-                    for old_cont in &old_containers {
-                        if raw_old_to_new_container.contains_key(&old_cont.id)
-                            || !normalize_heading_compare(&old_cont.title).is_empty()
-                        {
-                            continue;
-                        }
-                        let Some(new_leaf_id) =
-                            first_matched_descendant_leaf(old_cont, &raw_old_to_new_leaf)
-                        else {
-                            continue;
-                        };
-                        let Some(ancestors) = new_leaf_ancestors.get(&new_leaf_id) else {
-                            continue;
-                        };
-                        let chosen = ancestors
-                            .iter()
-                            .rev()
-                            .find(|&&(cid, kind, is_untitled)| {
-                                is_untitled
-                                    && kind == old_cont.kind
-                                    && !raw_new_to_old_container.contains_key(&cid)
-                            })
-                            .or_else(|| {
-                                ancestors.iter().rev().find(|&&(cid, _, is_untitled)| {
-                                    is_untitled && !raw_new_to_old_container.contains_key(&cid)
-                                })
-                            });
-                        if let Some(&(cid, _, _)) = chosen {
-                            raw_old_to_new_container.insert(old_cont.id, cid);
-                            raw_new_to_old_container.insert(cid, old_cont.id);
-                        }
-                    }
-                }
-
-                let mut lost_containers = Vec::new();
-                let mut lost_containers_omitted = 0usize;
-                for old_cont in &old_containers {
-                    if !raw_old_to_new_container.contains_key(&old_cont.id) {
-                        push_capped(
-                            &mut lost_containers,
-                            &mut lost_containers_omitted,
-                            label_of(&old_resolved, old_cont),
-                        );
-                    }
-                }
-
-                // 2b. Reassign incoming tree `NodeId`s monotonically (`W4F-02`):
-                //     - matched leaves & containers keep their existing `old_id`;
-                //     - newly added nodes allocate strictly from `old_next_node_id` so deleted
-                //       chapter IDs are never reused.
-                let new_leaf_raw_ids: Vec<NodeId> = new_leaves.iter().map(|n| n.id).collect();
-                let new_cont_raw_ids: Vec<NodeId> = new_containers.iter().map(|n| n.id).collect();
-                let live_max = max_tree_node_id(&old_work.tree);
-                let mut alloc_next_id = old_work
-                    .next_node_id
-                    .unwrap_or(0)
-                    .max(live_max.saturating_add(1))
-                    .max(1);
-                let mut incoming_to_final: HashMap<NodeId, NodeId> = HashMap::new();
-                let mut used_final: HashSet<NodeId> = HashSet::new();
-                for raw_nid in new_leaf_raw_ids {
-                    if let Some(&oid) = raw_new_to_old_leaf.get(&raw_nid)
-                        && !incoming_to_final.contains_key(&raw_nid)
-                        && used_final.insert(oid)
-                    {
-                        incoming_to_final.insert(raw_nid, oid);
-                    }
-                }
-                for raw_cid in new_cont_raw_ids {
-                    if let Some(&oid) = raw_new_to_old_container.get(&raw_cid)
-                        && !incoming_to_final.contains_key(&raw_cid)
-                        && used_final.insert(oid)
-                    {
-                        incoming_to_final.insert(raw_cid, oid);
-                    }
-                }
-                drop(new_leaves);
-                drop(new_containers);
-
-                rewrite_tree_node_ids(
-                    &mut incoming.tree,
-                    &mut incoming_to_final,
-                    &mut used_final,
-                    &mut alloc_next_id,
-                )?;
-                incoming.next_node_id = Some(alloc_next_id);
-
-                let old_to_new_leaf: HashMap<NodeId, NodeId> = raw_old_to_new_leaf
-                    .into_iter()
-                    .map(|(oid, raw_nid)| (oid, incoming_to_final[&raw_nid]))
-                    .collect();
-                let new_to_old_leaf: HashMap<NodeId, NodeId> = old_to_new_leaf
-                    .iter()
-                    .map(|(&oid, &final_nid)| (final_nid, oid))
-                    .collect();
-                let old_to_new_container: HashMap<NodeId, NodeId> = raw_old_to_new_container
-                    .into_iter()
-                    .map(|(oid, raw_cid)| (oid, incoming_to_final[&raw_cid]))
-                    .collect();
-
-                (
-                    before_chapters,
-                    after_chapters,
-                    matched_chapters,
-                    matched_by_position_fallback,
-                    added_chapters,
-                    added_chapters_omitted,
-                    removed_chapters,
-                    removed_chapters_omitted,
-                    lost_user_renames_or_exclusions,
-                    lost_user_renames_or_exclusions_omitted,
-                    lost_containers,
-                    lost_containers_omitted,
-                    old_to_new_leaf,
-                    new_to_old_leaf,
-                    old_to_new_container,
-                    alloc_next_id,
-                )
-            };
-
-            // 3. Multi-volume splits planning.
-            let old_included: HashSet<NodeId> = project.included_leaf_set(old_work);
-            let new_leaves = incoming.reading_order_nodes();
-            let default_new_ids = incoming.default_book_node_ids();
-            let default_new_set: HashSet<NodeId> = default_new_ids.iter().copied().collect();
-            let new_pos_by_id: HashMap<NodeId, usize> = new_leaves
-                .iter()
-                .enumerate()
-                .map(|(idx, node)| (node.id, idx))
-                .collect();
-
-            let (splits_status, mut planned_volumes, collapsed_extra_volumes) =
-                if project.volumes.len() <= 1 {
-                    let mut vol = project.volumes[0].clone();
-                    // Preserve user inclusion/exclusion choices on matched leaves identically to
-                    // the multi-volume path (`M1`), using `default_new_set` for unmapped new leaves.
-                    let preserved_ids: Vec<NodeId> = new_leaves
-                        .iter()
-                        .filter(|leaf| match new_to_old_leaf.get(&leaf.id) {
-                            Some(&old_id) => old_included.contains(&old_id),
-                            None => default_new_set.contains(&leaf.id),
-                        })
-                        .map(|leaf| leaf.id)
-                        .collect();
-                    vol.node_ids = if preserved_ids.is_empty() {
-                        default_new_ids.clone()
-                    } else {
-                        preserved_ids
-                    };
-                    (SplitsMigrationStatus::Preserved, vec![vol], false)
-                } else {
-                    let old_node_map = old_work.node_map();
-                    let mut bounds: Vec<(usize, usize)> = Vec::with_capacity(project.volumes.len());
-                    let mut valid = true;
-                    for vol in &project.volumes {
-                        let Ok(expanded) =
-                            Work::expand_node_ids_with_map(&vol.node_ids, &old_node_map)
-                        else {
-                            valid = false;
-                            break;
-                        };
-                        let mapped_positions: Vec<usize> = expanded
-                            .iter()
-                            .filter_map(|oid| {
-                                old_to_new_leaf
-                                    .get(oid)
-                                    .and_then(|nid| new_pos_by_id.get(nid))
-                                    .copied()
-                            })
-                            .collect();
-                        let (Some(&first), Some(&last)) =
-                            (mapped_positions.first(), mapped_positions.last())
-                        else {
-                            valid = false;
-                            break;
-                        };
-                        let min_p = mapped_positions.iter().copied().min().unwrap_or(first);
-                        let max_p = mapped_positions.iter().copied().max().unwrap_or(last);
-                        if first > last || min_p < first || max_p > last {
-                            valid = false;
-                            break;
-                        }
-                        if let Some(&(_, prev_last)) = bounds.last()
-                            && prev_last >= first
-                        {
-                            valid = false;
-                            break;
-                        }
-                        bounds.push((first, last));
-                    }
-
-                    let mut candidate_vols = Vec::with_capacity(project.volumes.len());
-                    if valid {
-                        let total_new = new_leaves.len();
-                        let mut prev_end_exclusive = 0usize;
-                        for (v_idx, (vol, &(first, last))) in
-                            project.volumes.iter().zip(bounds.iter()).enumerate()
-                        {
-                            let slice_start = if v_idx == 0 { 0 } else { prev_end_exclusive };
-                            let slice_end = if v_idx + 1 == project.volumes.len() {
-                                total_new.saturating_sub(1)
-                            } else {
-                                last
-                            };
-                            prev_end_exclusive = slice_end + 1;
-
-                            let mut next_ids = Vec::new();
-                            for (pos, leaf) in new_leaves
-                                .iter()
-                                .enumerate()
-                                .take(slice_end + 1)
-                                .skip(slice_start)
-                            {
-                                let in_core_span = pos >= first && pos <= last;
-                                // Mapped leaves only enter this volume when they were included in
-                                // the previous book (`W4F-01`); unmapped brand-new leaves follow
-                                // `default_new_set` (auto-excluding boilerplate).
-                                let include = match new_to_old_leaf.get(&leaf.id) {
-                                    Some(&old_id) => in_core_span && old_included.contains(&old_id),
-                                    None => default_new_set.contains(&leaf.id),
-                                };
-                                if include {
-                                    next_ids.push(leaf.id);
-                                }
-                            }
-                            if next_ids.is_empty() {
-                                valid = false;
-                                break;
-                            }
-                            let mut cloned = vol.clone();
-                            cloned.node_ids = next_ids;
-                            candidate_vols.push(cloned);
-                        }
-                    }
-
-                    if valid {
-                        (SplitsMigrationStatus::Preserved, candidate_vols, false)
-                    } else {
-                        let mut vol1 = project.volumes[0].clone();
-                        vol1.id = 1;
-                        let preserved_ids: Vec<NodeId> = new_leaves
-                            .iter()
-                            .filter(|leaf| match new_to_old_leaf.get(&leaf.id) {
-                                Some(&old_id) => old_included.contains(&old_id),
-                                None => default_new_set.contains(&leaf.id),
-                            })
-                            .map(|leaf| leaf.id)
-                            .collect();
-                        vol1.node_ids = if preserved_ids.is_empty() {
-                            default_new_ids.clone()
-                        } else {
-                            preserved_ids
-                        };
-                        (SplitsMigrationStatus::ResetToSingleVolume, vec![vol1], true)
-                    }
-                };
-            drop(new_leaves);
-
-            // Report manually excluded chapters that were lost/re-included, and manually included
-            // boilerplate leaves that were dropped (`M1`).
-            let new_included: HashSet<NodeId> = planned_volumes
-                .iter()
-                .flat_map(|v| v.node_ids.iter().copied())
-                .collect();
-            for leaf in &old_leaves {
-                let is_boilerplate = is_auto_excluded_boilerplate(leaf);
-                if !old_included.contains(&leaf.id) && !is_boilerplate {
-                    let re_included = old_to_new_leaf
-                        .get(&leaf.id)
-                        .is_some_and(|nid| new_included.contains(nid));
-                    if re_included || !old_to_new_leaf.contains_key(&leaf.id) {
-                        push_capped(
-                            &mut lost_user_renames_or_exclusions,
-                            &mut lost_user_renames_or_exclusions_omitted,
-                            old_resolved
-                                .get(&leaf.id)
-                                .cloned()
-                                .unwrap_or_else(|| leaf.title.clone()),
-                        );
-                    }
-                } else if old_included.contains(&leaf.id) && is_boilerplate {
-                    let still_included = old_to_new_leaf
-                        .get(&leaf.id)
-                        .is_some_and(|nid| new_included.contains(nid));
-                    if !still_included {
-                        push_capped(
-                            &mut lost_user_renames_or_exclusions,
-                            &mut lost_user_renames_or_exclusions_omitted,
-                            old_resolved
-                                .get(&leaf.id)
-                                .cloned()
-                                .unwrap_or_else(|| leaf.title.clone()),
-                        );
-                    }
-                }
-            }
-
-            // 4. Content-first 1-to-1 exclusive 3-tier image matcher (`OD-11`, `W4F-04`, `W4F-11`, `W4F-14`).
-            let old_assets = &old_work.assets.items;
-            // Index persisted pre-replacement source hashes for Quire-replaced assets (`W4F-04`).
-            let mut replaced_source_by_hash: BTreeMap<[u8; 32], Vec<AssetId>> = BTreeMap::new();
-            for (old_id, hex_hash) in &old_work.replaced_asset_source_hashes {
-                if old_work.replaced_asset_ids.contains(old_id)
-                    && old_assets.contains_key(old_id)
-                    && let Some(digest) = decode_sha256_hex(hex_hash)
-                {
-                    replaced_source_by_hash
-                        .entry(digest)
-                        .or_default()
-                        .push(old_id.clone());
-                }
-            }
-
-            // Bucket by byte length before hashing so unique-sized images never burn WASM CPU (`W4F-14`).
-            let old_lens: HashSet<usize> = old_assets.values().map(|a| a.bytes.len()).collect();
-            let inc_lens: HashSet<usize> = incoming
-                .assets
-                .items
-                .values()
-                .map(|a| a.bytes.len())
-                .collect();
-            let mut old_by_hash: BTreeMap<[u8; 32], Vec<AssetId>> = BTreeMap::new();
-            for (old_id, old_asset) in old_assets {
-                if inc_lens.contains(&old_asset.bytes.len()) {
-                    let digest = sha256_bytes(&old_asset.bytes);
-                    old_by_hash.entry(digest).or_default().push(old_id.clone());
-                }
-            }
-            let has_replaced_source_hashes = !replaced_source_by_hash.is_empty();
-            let mut inc_by_hash: BTreeMap<[u8; 32], Vec<AssetId>> = BTreeMap::new();
-            for (inc_id, inc_asset) in &incoming.assets.items {
-                if has_replaced_source_hashes || old_lens.contains(&inc_asset.bytes.len()) {
-                    let digest = sha256_bytes(&inc_asset.bytes);
-                    inc_by_hash.entry(digest).or_default().push(inc_id.clone());
-                }
-            }
-
-            let mut claimed_existing_ids: BTreeSet<AssetId> = BTreeSet::new();
-            let mut resolutions: BTreeMap<AssetId, IncomingAssetResolution> = BTreeMap::new();
-            let mut replaced_image_conflicts: Vec<ReplaceImageConflict> = Vec::new();
-            let mut replaced_image_conflicts_omitted = 0usize;
-
-            // Tier 1a: Exact SHA-256 + byte equality against current `work.assets` (3-pass order-independent).
-            let tier1a_matches = match_tier1_buckets(
-                &inc_by_hash,
-                &old_by_hash,
-                &mut claimed_existing_ids,
-                &resolutions,
-                |inc_id, old_id| {
-                    old_assets
-                        .get(old_id)
-                        .zip(incoming.assets.items.get(inc_id))
-                        .is_some_and(|(o, i)| o.bytes == i.bytes)
-                },
-            );
-            for (inc_id, surviving_id) in tier1a_matches {
-                resolutions.insert(
-                    inc_id,
-                    IncomingAssetResolution::ReuseExistingUnchanged { surviving_id },
-                );
-            }
-
-            // Tier 1b: Exact SHA-256 match against persisted original pre-replacement source hashes
-            // so shifted DOCX/EPUB images still bind to their Quire-replaced high-res artwork (`W4F-04`).
-            if has_replaced_source_hashes {
-                let tier1b_matches = match_tier1_buckets(
-                    &inc_by_hash,
-                    &replaced_source_by_hash,
-                    &mut claimed_existing_ids,
-                    &resolutions,
-                    |_, _| true,
-                );
-                for (inc_id, surviving_id) in tier1b_matches {
-                    push_capped(
-                        &mut replaced_image_conflicts,
-                        &mut replaced_image_conflicts_omitted,
-                        ReplaceImageConflict {
-                            asset_id: surviving_id.clone(),
-                            incoming_asset_id: inc_id.clone(),
-                            resolution: options.image_conflict_policy,
-                        },
-                    );
-                    let res = match options.image_conflict_policy {
-                        ReplaceImageConflictPolicy::PreserveQuireReplaced => {
-                            IncomingAssetResolution::PreserveExistingConflict { surviving_id }
-                        }
-                        ReplaceImageConflictPolicy::OverwriteWithIncoming => {
-                            IncomingAssetResolution::OverwriteExisting { surviving_id }
-                        }
-                    };
-                    resolutions.insert(inc_id, res);
-                }
-            }
-
-            // Tier 2: Unclaimed exact `AssetId` with different bytes.
-            for inc_id in incoming.assets.items.keys() {
-                if resolutions.contains_key(inc_id) {
-                    continue;
-                }
-                if old_assets.contains_key(inc_id) && !claimed_existing_ids.contains(inc_id) {
-                    claimed_existing_ids.insert(inc_id.clone());
-                    let res = if old_work.replaced_asset_ids.contains(inc_id) {
-                        push_capped(
-                            &mut replaced_image_conflicts,
-                            &mut replaced_image_conflicts_omitted,
-                            ReplaceImageConflict {
-                                asset_id: inc_id.clone(),
-                                incoming_asset_id: inc_id.clone(),
-                                resolution: options.image_conflict_policy,
-                            },
-                        );
-                        match options.image_conflict_policy {
-                            ReplaceImageConflictPolicy::PreserveQuireReplaced => {
-                                IncomingAssetResolution::PreserveExistingConflict {
-                                    surviving_id: inc_id.clone(),
-                                }
-                            }
-                            ReplaceImageConflictPolicy::OverwriteWithIncoming => {
-                                IncomingAssetResolution::OverwriteExisting {
-                                    surviving_id: inc_id.clone(),
-                                }
-                            }
-                        }
-                    } else {
-                        IncomingAssetResolution::OverwriteExisting {
-                            surviving_id: inc_id.clone(),
-                        }
-                    };
-                    resolutions.insert(inc_id.clone(), res);
-                }
-            }
-
-            // Tier 3a: Unclaimed unique case-insensitive basename match.
-            {
-                let mut old_by_base: HashMap<String, Vec<AssetId>> = HashMap::new();
-                for old_id in old_assets.keys() {
-                    if !claimed_existing_ids.contains(old_id) {
-                        let bn = normalized_basename(&old_id.0);
-                        if !bn.is_empty() {
-                            old_by_base.entry(bn).or_default().push(old_id.clone());
-                        }
-                    }
-                }
-                let mut inc_base_counts: HashMap<String, usize> = HashMap::new();
-                for inc_id in incoming.assets.items.keys() {
-                    if !resolutions.contains_key(inc_id) {
-                        let bn = normalized_basename(&inc_id.0);
-                        if !bn.is_empty() {
-                            *inc_base_counts.entry(bn).or_insert(0) += 1;
-                        }
-                    }
-                }
-                for inc_id in incoming.assets.items.keys() {
-                    if resolutions.contains_key(inc_id) {
-                        continue;
-                    }
-                    let bn = normalized_basename(&inc_id.0);
-                    if bn.is_empty() || inc_base_counts.get(&bn).copied().unwrap_or(0) != 1 {
-                        continue;
-                    }
-                    let Some(cands) = old_by_base.get(&bn) else {
-                        continue;
-                    };
-                    if cands.len() != 1 || claimed_existing_ids.contains(&cands[0]) {
-                        continue;
-                    }
-                    let surviving_id = cands[0].clone();
-                    claimed_existing_ids.insert(surviving_id.clone());
-                    let res = if old_work.replaced_asset_ids.contains(&surviving_id) {
-                        push_capped(
-                            &mut replaced_image_conflicts,
-                            &mut replaced_image_conflicts_omitted,
-                            ReplaceImageConflict {
-                                asset_id: surviving_id.clone(),
-                                incoming_asset_id: inc_id.clone(),
-                                resolution: options.image_conflict_policy,
-                            },
-                        );
-                        match options.image_conflict_policy {
-                            ReplaceImageConflictPolicy::PreserveQuireReplaced => {
-                                IncomingAssetResolution::PreserveExistingConflict { surviving_id }
-                            }
-                            ReplaceImageConflictPolicy::OverwriteWithIncoming => {
-                                IncomingAssetResolution::OverwriteExisting { surviving_id }
-                            }
-                        }
-                    } else {
-                        IncomingAssetResolution::OverwriteExisting { surviving_id }
-                    };
-                    resolutions.insert(inc_id.clone(), res);
-                }
-            }
-
-            // Tier 3b: Unclaimed unique case-insensitive stem match.
-            {
-                let mut old_by_stem: HashMap<String, Vec<AssetId>> = HashMap::new();
-                for old_id in old_assets.keys() {
-                    if !claimed_existing_ids.contains(old_id) {
-                        let st = normalized_stem(&old_id.0);
-                        if !st.is_empty() {
-                            old_by_stem.entry(st).or_default().push(old_id.clone());
-                        }
-                    }
-                }
-                let mut inc_stem_counts: HashMap<String, usize> = HashMap::new();
-                for inc_id in incoming.assets.items.keys() {
-                    if !resolutions.contains_key(inc_id) {
-                        let st = normalized_stem(&inc_id.0);
-                        if !st.is_empty() {
-                            *inc_stem_counts.entry(st).or_insert(0) += 1;
-                        }
-                    }
-                }
-                for inc_id in incoming.assets.items.keys() {
-                    if resolutions.contains_key(inc_id) {
-                        continue;
-                    }
-                    let st = normalized_stem(&inc_id.0);
-                    if st.is_empty() || inc_stem_counts.get(&st).copied().unwrap_or(0) != 1 {
-                        continue;
-                    }
-                    let Some(cands) = old_by_stem.get(&st) else {
-                        continue;
-                    };
-                    if cands.len() != 1 || claimed_existing_ids.contains(&cands[0]) {
-                        continue;
-                    }
-                    let surviving_id = cands[0].clone();
-                    claimed_existing_ids.insert(surviving_id.clone());
-                    let res = if old_work.replaced_asset_ids.contains(&surviving_id) {
-                        push_capped(
-                            &mut replaced_image_conflicts,
-                            &mut replaced_image_conflicts_omitted,
-                            ReplaceImageConflict {
-                                asset_id: surviving_id.clone(),
-                                incoming_asset_id: inc_id.clone(),
-                                resolution: options.image_conflict_policy,
-                            },
-                        );
-                        match options.image_conflict_policy {
-                            ReplaceImageConflictPolicy::PreserveQuireReplaced => {
-                                IncomingAssetResolution::PreserveExistingConflict { surviving_id }
-                            }
-                            ReplaceImageConflictPolicy::OverwriteWithIncoming => {
-                                IncomingAssetResolution::OverwriteExisting { surviving_id }
-                            }
-                        }
-                    } else {
-                        IncomingAssetResolution::OverwriteExisting { surviving_id }
-                    };
-                    resolutions.insert(inc_id.clone(), res);
-                }
-            }
-
-            // Tier 4: Unmatched incoming assets (collision-safe rename against surviving + custom).
-            let existing_custom_ids: BTreeSet<AssetId> =
-                project.custom_assets.items.keys().cloned().collect();
-            let mut taken_work_ids: BTreeSet<AssetId> = claimed_existing_ids.clone();
-            for inc_id in incoming.assets.items.keys() {
-                if resolutions.contains_key(inc_id) {
-                    continue;
-                }
-                let final_id =
-                    if !taken_work_ids.contains(inc_id) && !existing_custom_ids.contains(inc_id) {
-                        inc_id.clone()
-                    } else {
-                        allocate_collision_safe_id(
-                            inc_id,
-                            "replaced",
-                            &taken_work_ids,
-                            &existing_custom_ids,
-                        )?
-                    };
-                taken_work_ids.insert(final_id.clone());
-                resolutions.insert(
-                    inc_id.clone(),
-                    IncomingAssetResolution::InstallNew { final_id },
-                );
-            }
-
-            // Build incoming Block::Image remap and rewrite `incoming.tree` references.
-            let mut incoming_ref_remap: HashMap<AssetId, AssetId> = HashMap::new();
-            for (inc_id, res) in &resolutions {
-                let target = match res {
-                    IncomingAssetResolution::ReuseExistingUnchanged { surviving_id }
-                    | IncomingAssetResolution::PreserveExistingConflict { surviving_id }
-                    | IncomingAssetResolution::OverwriteExisting { surviving_id } => surviving_id,
-                    IncomingAssetResolution::InstallNew { final_id } => final_id,
-                };
-                if target != inc_id {
-                    incoming_ref_remap.insert(inc_id.clone(), target.clone());
-                }
-            }
-            rewrite_tree_asset_ids(&mut incoming.tree, &incoming_ref_remap);
-
-            // 5. Migrate volume bindings (`chapter_overrides`, `divider_page_*`, `added_pages`,
-            //    `keep_with_next_blocks`).
-            let mut vol_stats = VolumeMigrationStats {
-                chapter_overrides_migrated: 0,
-                chapter_overrides_dropped: 0,
-                divider_overrides_migrated: 0,
-                divider_overrides_dropped: 0,
-                added_pages_preserved: 0,
-                added_pages_dropped: Vec::new(),
-                added_pages_dropped_omitted: 0,
-                keep_with_next_cleared: 0,
-            };
-            for vol in &mut planned_volumes {
-                migrate_volume_bindings(
-                    vol,
-                    &old_to_new_leaf,
-                    &old_to_new_container,
-                    options.preserve_nudges,
-                    &mut vol_stats,
-                );
-            }
-            if collapsed_extra_volumes {
-                for extra_vol in project.volumes.iter().skip(1) {
-                    count_dropped_volume_bindings(extra_vol, &mut vol_stats);
-                }
-            }
-
-            // 6. Compute planned work-asset bytes & headroom for chrome promotion.
-            let mut planned_work_asset_bytes = 0usize;
-            let mut preserved_or_reused_old_ids: HashSet<AssetId> = HashSet::new();
-            for (inc_id, res) in &resolutions {
-                match res {
-                    IncomingAssetResolution::ReuseExistingUnchanged { surviving_id }
-                    | IncomingAssetResolution::PreserveExistingConflict { surviving_id } => {
-                        preserved_or_reused_old_ids.insert(surviving_id.clone());
-                        if let Some(a) = old_assets.get(surviving_id) {
-                            planned_work_asset_bytes =
-                                planned_work_asset_bytes.saturating_add(a.bytes.len());
-                        }
-                    }
-                    IncomingAssetResolution::OverwriteExisting { .. }
-                    | IncomingAssetResolution::InstallNew { .. } => {
-                        if let Some(a) = incoming.assets.items.get(inc_id) {
-                            planned_work_asset_bytes =
-                                planned_work_asset_bytes.saturating_add(a.bytes.len());
-                        }
-                    }
-                }
-            }
-
             let ref_families = project.referenced_font_families();
-            let font_bytes: usize = self
+            let referenced_font_bytes: usize = self
                 .user_fonts
                 .values()
                 .chain(self.archive_fonts.values())
@@ -1732,549 +97,34 @@ impl QuireSession {
                 })
                 .map(|e| e.bytes.len())
                 .sum();
-            let current_custom_ref = project.referenced_custom_asset_ids();
-            let current_custom_bytes: usize = project
-                .custom_assets
-                .items
-                .iter()
-                .filter(|(id, _)| current_custom_ref.contains(*id))
-                .map(|(_, a)| a.bytes.len())
-                .sum();
-            let manifest_headroom: usize = 4 * 1024 * 1024;
-            let base_used_bytes = planned_work_asset_bytes
-                .saturating_add(current_custom_bytes)
-                .saturating_add(font_bytes)
-                .saturating_add(manifest_headroom);
-            if base_used_bytes > MAX_ARCHIVE_TOTAL_BYTES {
-                return Err(SessionError::ProjectArchiveFull {
-                    max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                });
-            }
-            let mut promo_headroom: i64 = MAX_ARCHIVE_TOTAL_BYTES as i64 - base_used_bytes as i64;
 
-            // 7. Layout chrome book assets (`layout_artwork_assets()` referencing old `work.assets`).
-            //    Match `typeset/markup/assets.rs` precedence (`work.assets` wins over `custom_assets`)
-            //    so a book asset shadowing a same-ID custom asset is handled accurately (`W4F-08`).
-            let chrome_book_ids: BTreeSet<AssetId> = planned_volumes
-                .iter()
-                .flat_map(|v| v.layout.layout_artwork_assets())
-                .filter(|aid| old_assets.contains_key(*aid))
-                .cloned()
-                .collect();
-
-            let mut chrome_assets: Vec<ChromeAssetMigrationItem> = Vec::new();
-            let mut chrome_assets_omitted = 0usize;
-            let mut promoted_chrome_map: HashMap<AssetId, AssetId> = HashMap::new();
-            let mut promoted_chrome_list: Vec<(AssetId, AssetId)> = Vec::new();
-            let mut cleared_chrome_ids: HashSet<AssetId> = HashSet::new();
-            let mut planned_custom_ids: BTreeSet<AssetId> = existing_custom_ids.clone();
-
-            for orig_id in chrome_book_ids {
-                if claimed_existing_ids.contains(&orig_id) {
-                    push_capped(
-                        &mut chrome_assets,
-                        &mut chrome_assets_omitted,
-                        ChromeAssetMigrationItem {
-                            original_asset_id: orig_id.clone(),
-                            target_asset_id: Some(orig_id),
-                            action: ChromeAssetAction::Preserved,
-                        },
-                    );
-                } else {
-                    match options.chrome_asset_policy {
-                        ChromeAssetPolicy::PromoteToCustom => {
-                            let sz = old_assets
-                                .get(&orig_id)
-                                .map_or(0i64, |a| a.bytes.len() as i64);
-                            if sz <= promo_headroom {
-                                let target_id = allocate_collision_safe_id(
-                                    &orig_id,
-                                    "promoted",
-                                    &planned_custom_ids,
-                                    &taken_work_ids,
-                                )?;
-                                promo_headroom -= sz;
-                                planned_custom_ids.insert(target_id.clone());
-                                promoted_chrome_map.insert(orig_id.clone(), target_id.clone());
-                                promoted_chrome_list.push((orig_id.clone(), target_id.clone()));
-                                push_capped(
-                                    &mut chrome_assets,
-                                    &mut chrome_assets_omitted,
-                                    ChromeAssetMigrationItem {
-                                        original_asset_id: orig_id,
-                                        target_asset_id: Some(target_id),
-                                        action: ChromeAssetAction::PromotedToCustom,
-                                    },
-                                );
-                            } else {
-                                cleared_chrome_ids.insert(orig_id.clone());
-                                push_capped(
-                                    &mut chrome_assets,
-                                    &mut chrome_assets_omitted,
-                                    ChromeAssetMigrationItem {
-                                        original_asset_id: orig_id,
-                                        target_asset_id: None,
-                                        action: ChromeAssetAction::Cleared,
-                                    },
-                                );
-                            }
-                        }
-                        ChromeAssetPolicy::ClearUnmatched => {
-                            cleared_chrome_ids.insert(orig_id.clone());
-                            push_capped(
-                                &mut chrome_assets,
-                                &mut chrome_assets_omitted,
-                                ChromeAssetMigrationItem {
-                                    original_asset_id: orig_id,
-                                    target_asset_id: None,
-                                    action: ChromeAssetAction::Cleared,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-
-            for vol in &mut planned_volumes {
-                apply_chrome_remapping(vol, &promoted_chrome_map, &cleared_chrome_ids);
-            }
-
-            // 8. Migrate `project.image_overrides` (matching `work.assets` > `custom_assets` precedence).
-            // Remap per-occurrence caption overrides semantically by (matched node, asset, source
-            // caption / occurrence rank) instead of raw `node:block_index` equality, which shifts
-            // whenever paragraphs are added or removed before a figure (`R3-01`).
-            type AnchorDigest = [u8; 32];
-            type AnchorPair = (Option<AnchorDigest>, Option<AnchorDigest>);
-            struct OccurrenceInfo {
-                key: String,
-                caption: Option<String>,
-                prev_anchor: Option<AnchorDigest>,
-                next_anchor: Option<AnchorDigest>,
-            }
-            type OccurrenceList = Vec<OccurrenceInfo>;
-            fn block_anchor_digest(block: &Block) -> Option<AnchorDigest> {
-                if matches!(block, Block::Image { .. } | Block::SceneBreak) {
-                    return None;
-                }
-                let norm = normalize_heading_compare(&block.plain_text());
-                if norm.is_empty() {
-                    return None;
-                }
-                Some(sha256_bytes(norm.as_bytes()))
-            }
-            fn collect_node_occurrences(
-                node_id: NodeId,
-                path_prefix: &[usize],
-                blocks: &[Block],
-                out: &mut HashMap<(NodeId, AssetId), OccurrenceList>,
-            ) {
-                for (idx, block) in blocks.iter().enumerate() {
-                    let mut path = Vec::with_capacity(path_prefix.len() + 1);
-                    path.extend_from_slice(path_prefix);
-                    path.push(idx);
-                    match block {
-                        Block::Image { asset_id, .. } => {
-                            let norm_caption = image_source_caption(blocks, idx)
-                                .map(|c| normalize_heading_compare(&c.plain_text()))
-                                .filter(|s| !s.is_empty());
-                            let prev_anchor = idx
-                                .checked_sub(1)
-                                .and_then(|p| blocks.get(p))
-                                .and_then(block_anchor_digest);
-                            let next_anchor = blocks.get(idx + 1).and_then(block_anchor_digest);
-                            out.entry((node_id, asset_id.clone())).or_default().push(
-                                OccurrenceInfo {
-                                    key: ImageSpec::occurrence_key_path(node_id, &path),
-                                    caption: norm_caption,
-                                    prev_anchor,
-                                    next_anchor,
-                                },
-                            );
-                        }
-                        Block::BlockQuote(inner) => {
-                            collect_node_occurrences(node_id, &path, inner, out);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            fn collect_tree_occurrences(
-                nodes: &[LiteraryNode],
-                out: &mut HashMap<(NodeId, AssetId), OccurrenceList>,
-            ) {
-                for node in nodes {
-                    if !node.blocks.is_empty() {
-                        collect_node_occurrences(node.id, &[], &node.blocks, out);
-                    }
-                    if !node.children.is_empty() {
-                        collect_tree_occurrences(&node.children, out);
-                    }
-                }
-            }
-            fn match_node_asset_occurrences(
-                old_uses: &[OccurrenceInfo],
-                new_uses: &[OccurrenceInfo],
-            ) -> HashMap<String, String> {
-                let mut matched_old: Vec<Option<usize>> = vec![None; old_uses.len()];
-                let mut claimed_new: Vec<bool> = vec![false; new_uses.len()];
-
-                let mut old_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
-                for (i, occ) in old_uses.iter().enumerate() {
-                    if let Some(c) = occ.caption.as_deref() {
-                        old_by_cap.entry(c).or_default().push(i);
-                    }
-                }
-                let mut new_by_cap: HashMap<&str, Vec<usize>> = HashMap::new();
-                for (j, occ) in new_uses.iter().enumerate() {
-                    if let Some(c) = occ.caption.as_deref() {
-                        new_by_cap.entry(c).or_default().push(j);
-                    }
-                }
-
-                // Pass 1: unique normalized source-caption matches, plus equal-cardinality
-                // duplicate-caption buckets paired in reading order.
-                for (cap, old_idxs) in &old_by_cap {
-                    if let Some(new_idxs) = new_by_cap.get(cap)
-                        && old_idxs.len() == new_idxs.len()
-                    {
-                        for (&oi, &ni) in old_idxs.iter().zip(new_idxs.iter()) {
-                            matched_old[oi] = Some(ni);
-                            claimed_new[ni] = true;
-                        }
-                    }
-                }
-
-                // Pass 2: pair remaining unmatched UNCAPTIONED old occurrences ONLY with
-                // remaining unmatched UNCAPTIONED new occurrences (`R3A-05`, `R4-03`, `F3`).
-                // Never shift a captioned figure's override onto a different captioned or
-                // uncaptioned figure, or an uncaptioned figure's override onto a captioned one.
-                let rem_old_none: Vec<usize> = (0..old_uses.len())
-                    .filter(|&i| matched_old[i].is_none() && old_uses[i].caption.is_none())
-                    .collect();
-                let rem_new_none: Vec<usize> = (0..new_uses.len())
-                    .filter(|&j| !claimed_new[j] && new_uses[j].caption.is_none())
-                    .collect();
-                if !rem_old_none.is_empty() && rem_old_none.len() == rem_new_none.len() {
-                    // Equal uncaptioned counts pair unambiguously in reading order.
-                    for (oi, ni) in rem_old_none.into_iter().zip(rem_new_none) {
-                        matched_old[oi] = Some(ni);
-                        claimed_new[ni] = true;
-                    }
-                } else if !rem_old_none.is_empty() && !rem_new_none.is_empty() {
-                    // Counts differ (`F3`): do NOT guess positionally. Only pair uncaptioned
-                    // occurrences anchored unambiguously by unique adjacent prose blocks in
-                    // the same node (non-empty `(prev, next)` pair first, then unique `next`),
-                    // leaving ambiguous figures unmatched so stale overrides drop cleanly.
-                    let mut old_by_pair: HashMap<AnchorPair, Vec<usize>> = HashMap::new();
-                    for &oi in &rem_old_none {
-                        let pair = (old_uses[oi].prev_anchor, old_uses[oi].next_anchor);
-                        if pair.0.is_some() && pair.1.is_some() {
-                            old_by_pair.entry(pair).or_default().push(oi);
-                        }
-                    }
-                    let mut new_by_pair: HashMap<AnchorPair, Vec<usize>> = HashMap::new();
-                    for &ni in &rem_new_none {
-                        let pair = (new_uses[ni].prev_anchor, new_uses[ni].next_anchor);
-                        if pair.0.is_some() && pair.1.is_some() {
-                            new_by_pair.entry(pair).or_default().push(ni);
-                        }
-                    }
-                    for (pair, old_idxs) in &old_by_pair {
-                        if old_idxs.len() == 1
-                            && let Some(new_idxs) = new_by_pair.get(pair)
-                            && new_idxs.len() == 1
-                        {
-                            let oi = old_idxs[0];
-                            let ni = new_idxs[0];
-                            matched_old[oi] = Some(ni);
-                            claimed_new[ni] = true;
-                        }
-                    }
-
-                    let mut old_by_next: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
-                    for &oi in &rem_old_none {
-                        if let Some(next) = old_uses[oi].next_anchor {
-                            old_by_next.entry(next).or_default().push(oi);
-                        }
-                    }
-                    let mut new_by_next: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
-                    for &ni in &rem_new_none {
-                        if let Some(next) = new_uses[ni].next_anchor {
-                            new_by_next.entry(next).or_default().push(ni);
-                        }
-                    }
-                    for (next, old_idxs) in &old_by_next {
-                        if old_idxs.len() == 1
-                            && let Some(new_idxs) = new_by_next.get(next)
-                            && new_idxs.len() == 1
-                        {
-                            let oi = old_idxs[0];
-                            let ni = new_idxs[0];
-                            if matched_old[oi].is_none() && !claimed_new[ni] {
-                                matched_old[oi] = Some(ni);
-                                claimed_new[ni] = true;
-                            }
-                        }
-                    }
-                }
-
-                let mut out = HashMap::new();
-                for (oi, maybe_ni) in matched_old.into_iter().enumerate() {
-                    if let Some(ni) = maybe_ni {
-                        out.insert(old_uses[oi].key.clone(), new_uses[ni].key.clone());
-                    }
-                }
-                out
-            }
-
-            let mut old_occurrences: HashMap<(NodeId, AssetId), OccurrenceList> = HashMap::new();
-            collect_tree_occurrences(&old_work.tree, &mut old_occurrences);
-            let mut incoming_occurrences: HashMap<(NodeId, AssetId), OccurrenceList> =
-                HashMap::new();
-            collect_tree_occurrences(&incoming.tree, &mut incoming_occurrences);
-
-            let migrate_spec = |old_id: &AssetId,
-                                target_id: &AssetId,
-                                spec: &ImageSpec|
-             -> (ImageSpec, usize) {
-                let mut cloned = spec.clone();
-                if cloned.occurrence_caption_overrides.is_empty() {
-                    return (cloned, 0);
-                }
-                let old_overrides = std::mem::take(&mut cloned.occurrence_caption_overrides);
-                let mut by_node_pair: BTreeMap<(NodeId, NodeId), Vec<(String, String)>> =
-                    BTreeMap::new();
-                let mut dropped_occ = 0usize;
-                for (old_key, caption) in old_overrides {
-                    let Some((old_node_id, _)) = ImageSpec::parse_occurrence_key(&old_key) else {
-                        dropped_occ += 1;
-                        continue;
-                    };
-                    let Some(&new_node_id) = old_to_new_leaf
-                        .get(&old_node_id)
-                        .or_else(|| old_to_new_container.get(&old_node_id))
-                    else {
-                        dropped_occ += 1;
-                        continue;
-                    };
-                    by_node_pair
-                        .entry((old_node_id, new_node_id))
-                        .or_default()
-                        .push((old_key, caption));
-                }
-                for ((old_node_id, new_node_id), entries) in by_node_pair {
-                    let Some(old_uses) = old_occurrences.get(&(old_node_id, old_id.clone())) else {
-                        dropped_occ += entries.len();
-                        continue;
-                    };
-                    let Some(new_uses) =
-                        incoming_occurrences.get(&(new_node_id, target_id.clone()))
-                    else {
-                        dropped_occ += entries.len();
-                        continue;
-                    };
-                    let key_map = match_node_asset_occurrences(old_uses, new_uses);
-                    for (old_key, caption) in entries {
-                        if let Some(new_key) = key_map.get(&old_key) {
-                            cloned
-                                .occurrence_caption_overrides
-                                .insert(new_key.clone(), caption);
-                        } else {
-                            dropped_occ += 1;
-                        }
-                    }
-                }
-                (cloned, dropped_occ)
-            };
-            let mut planned_image_overrides: BTreeMap<AssetId, ImageSpec> = BTreeMap::new();
-            let mut images_preserved_overrides = 0usize;
-            let mut images_dropped_overrides = 0usize;
-            for (aid, spec) in &project.image_overrides {
-                let target_id = if claimed_existing_ids.contains(aid) {
-                    Some(aid.clone())
-                } else if let Some(promoted_id) = promoted_chrome_map.get(aid) {
-                    Some(promoted_id.clone())
-                } else if !old_assets.contains_key(aid) && project.custom_assets.get(aid).is_some()
-                {
-                    Some(aid.clone())
-                } else {
-                    None
-                };
-                if let Some(target_id) = target_id {
-                    let had_occ = !spec.occurrence_caption_overrides.is_empty();
-                    let (migrated, dropped_occ) = migrate_spec(aid, &target_id, spec);
-                    images_dropped_overrides = images_dropped_overrides.saturating_add(dropped_occ);
-                    if had_occ && dropped_occ > 0 && migrated == ImageSpec::default() {
-                        continue;
-                    }
-                    planned_image_overrides.insert(target_id, migrated);
-                    images_preserved_overrides += 1;
-                } else {
-                    images_dropped_overrides += 1;
-                }
-            }
-
-            // 9. Zero-clone validation of EVERY `Project::validate()` invariant before staging.
-            Project::validate_literary_plan(
-                &project.version,
-                &incoming,
-                &planned_volumes,
-                &planned_image_overrides,
-                |aid| taken_work_ids.contains(aid) || planned_custom_ids.contains(aid),
-            )
-            .map_err(SessionError::InvalidInput)?;
-
-            // 10. Compute exact undo delta byte footprint (`OD-12`) & evict unchanged incoming bytes.
-            let mut removed_old_asset_ids: Vec<AssetId> = Vec::new();
-            let mut projected_undo_asset_bytes = 0usize;
-            for (old_id, old_asset) in old_assets {
-                if !claimed_existing_ids.contains(old_id) {
-                    removed_old_asset_ids.push(old_id.clone());
-                    projected_undo_asset_bytes =
-                        projected_undo_asset_bytes.saturating_add(old_asset.bytes.len());
-                } else if !preserved_or_reused_old_ids.contains(old_id) {
-                    // Overwritten existing asset: old bytes will move into `restore_assets`.
-                    projected_undo_asset_bytes =
-                        projected_undo_asset_bytes.saturating_add(old_asset.bytes.len());
-                }
-            }
-
-            let undo_available = projected_undo_asset_bytes <= self.max_undo_asset_bytes;
-            let undo_warning = (!undo_available).then(StructuredWarning::undo_budget_exceeded);
-
-            // Compute surviving `replaced_asset_ids` set & persisted original source hashes (`W4F-04`, `M2`).
-            let next_replaced_asset_ids: BTreeSet<AssetId> = old_work
-                .replaced_asset_ids
-                .iter()
-                .filter(|oid| preserved_or_reused_old_ids.contains(*oid))
-                .cloned()
-                .collect();
-            let mut next_replaced_asset_source_hashes: BTreeMap<AssetId, String> = old_work
-                .replaced_asset_source_hashes
-                .iter()
-                .filter(|(oid, _)| next_replaced_asset_ids.contains(*oid))
-                .map(|(oid, hash)| (oid.clone(), hash.clone()))
-                .collect();
-
-            // Retain ONLY strictly new or byte-changed incoming assets in `StagedReplaceManuscript`
-            // (evicting Tier 1 exact-content matches & `PreserveQuireReplaced` immediately!).
-            let mut overwrite_assets: Vec<(AssetId, Asset)> = Vec::new();
-            let mut new_assets: Vec<(AssetId, Asset)> = Vec::new();
-            let mut staged_bytes = 0usize;
-            let mut incoming_asset_map = std::mem::take(&mut incoming.assets.items);
-            for (inc_id, res) in resolutions {
-                match res {
-                    IncomingAssetResolution::ReuseExistingUnchanged { .. } => {
-                        // Drop immediately: 0 staged bytes!
-                        let _ = incoming_asset_map.remove(&inc_id);
-                    }
-                    IncomingAssetResolution::PreserveExistingConflict { surviving_id } => {
-                        // Drop bytes immediately (0 staged bytes), but refresh the persisted
-                        // source hash to the incoming manuscript image's digest (`M2`) so a future
-                        // revision that shifts filenames still matches this exact counterpart!
-                        if let Some(asset) = incoming_asset_map.remove(&inc_id)
-                            && next_replaced_asset_ids.contains(&surviving_id)
-                        {
-                            next_replaced_asset_source_hashes
-                                .insert(surviving_id, sha256_hex(&asset.bytes));
-                        }
-                    }
-                    IncomingAssetResolution::OverwriteExisting { surviving_id } => {
-                        if let Some(asset) = incoming_asset_map.remove(&inc_id) {
-                            staged_bytes = staged_bytes.saturating_add(asset.bytes.len());
-                            overwrite_assets.push((surviving_id, asset));
-                        }
-                    }
-                    IncomingAssetResolution::InstallNew { final_id } => {
-                        if let Some(asset) = incoming_asset_map.remove(&inc_id) {
-                            staged_bytes = staged_bytes.saturating_add(asset.bytes.len());
-                            new_assets.push((final_id, asset));
-                        }
-                    }
-                }
-            }
-            if staged_bytes > MAX_ARCHIVE_TOTAL_BYTES {
-                return Err(SessionError::InvalidInput(format!(
-                    "staged replacement image payload exceeds maximum {} MiB limit",
-                    MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
-                )));
-            }
-
-            self.next_batch_seq = self.next_batch_seq.wrapping_add(1);
-            let stage_id = format!("replace-{}", self.next_batch_seq);
-            let state_version = self.state_version;
-            let import_warnings = incoming.import_warnings.clone();
-            let structured_import_warnings = incoming.structured_import_warnings.clone();
-
-            self.staged_replace = Some(StagedReplaceManuscript {
-                stage_id: stage_id.clone(),
-                state_version,
-                source_digest: source_digest.clone(),
-                incoming_tree: incoming.tree,
-                next_node_id,
-                incoming_metadata: incoming.metadata,
-                incoming_source_format: incoming.source_format,
-                incoming_source_page_direction: incoming.source_page_direction,
-                incoming_source_writing_mode: incoming.source_writing_mode,
-                incoming_detected_language: incoming.detected_language,
-                incoming_import_warnings: incoming.import_warnings,
-                incoming_structured_import_warnings: incoming.structured_import_warnings,
-                incoming_structure_decision: incoming.structure_decision,
-                next_replaced_asset_ids,
-                next_replaced_asset_source_hashes,
-                planned_volumes,
-                planned_image_overrides,
-                removed_old_asset_ids,
-                overwrite_assets,
-                new_assets,
-                promoted_chrome: promoted_chrome_list,
-            });
-
-            Ok(ReplaceManuscriptStageReport {
-                stage_id,
-                state_version,
-                source_digest,
-                options,
-                before_chapters,
-                after_chapters,
-                matched_chapters,
-                matched_by_position_fallback,
-                added_chapters,
-                added_chapters_omitted,
-                removed_chapters,
-                removed_chapters_omitted,
-                splits_status,
-                replaced_image_conflicts,
-                replaced_image_conflicts_omitted,
-                lost_containers,
-                lost_containers_omitted,
-                lost_user_renames_or_exclusions,
-                lost_user_renames_or_exclusions_omitted,
-                chrome_assets,
-                chrome_assets_omitted,
-                images_preserved_overrides,
-                images_dropped_overrides,
-                chapter_overrides_migrated: vol_stats.chapter_overrides_migrated,
-                chapter_overrides_dropped: vol_stats.chapter_overrides_dropped,
-                divider_overrides_migrated: vol_stats.divider_overrides_migrated,
-                divider_overrides_dropped: vol_stats.divider_overrides_dropped,
-                added_pages_preserved: vol_stats.added_pages_preserved,
-                added_pages_dropped: vol_stats.added_pages_dropped,
-                added_pages_dropped_omitted: vol_stats.added_pages_dropped_omitted,
-                keep_with_next_cleared: vol_stats.keep_with_next_cleared,
-                undo_available,
-                undo_warning,
-                import_warnings,
-                structured_import_warnings,
-            })
+            let next_seq = self.next_batch_seq.wrapping_add(1);
+            let stage_id = format!("replace-{next_seq}");
+            let (staged, report) = build_replace_plan(
+                project,
+                old_work,
+                incoming,
+                ReplacePlanRequest {
+                    stage_id,
+                    state_version: self.state_version,
+                    source_digest,
+                    options,
+                    referenced_font_bytes,
+                    max_undo_asset_bytes: self.max_undo_asset_bytes,
+                },
+            )?;
+            self.next_batch_seq = next_seq;
+            self.staged_replace = Some(staged);
+            Ok(report)
         })();
         self.record_result("stage_replace_manuscript", &sw, res, |r| {
             format!(
-                "input={input_bytes}B chapters={}->{} matched={} fallback={} conflicts={}",
+                "input={input_bytes}B chapters={}->{} matched={} fallback={} review={} conflicts={}",
                 r.before_chapters,
                 r.after_chapters,
                 r.matched_chapters,
                 r.matched_by_position_fallback,
+                r.review_rows.len().saturating_add(r.review_rows_omitted),
                 r.replaced_image_conflicts
                     .len()
                     .saturating_add(r.replaced_image_conflicts_omitted)
@@ -2284,7 +134,7 @@ impl QuireSession {
 
     /// Commits the currently staged manuscript replacement in-place with zero-duplication move for
     /// surviving assets, verifying `stage_id`, `expected_state_version`, `source_digest`, final
-    /// `Project::validate()`, archive headroom, and `OD-12` undo memory limits.
+    /// `Project::validate()`, archive headroom, and undo memory limits.
     pub fn apply_replace_manuscript(
         &mut self,
         args: ApplyReplaceManuscriptArgs,
@@ -2333,8 +183,8 @@ impl QuireSession {
                 .capture_work_meta_snapshot()
                 .ok_or(SessionError::NoProject)?;
 
-            // Pre-validate and materialize promoted chrome clones BEFORE mutating `project`
-            // so any missing asset aborts cleanly before touching `project.custom_assets` (`W4F-13`).
+            // Materialize promoted chrome clones BEFORE mutating `project` so any missing asset
+            // aborts cleanly before touching `project.custom_assets`.
             let promoted_pairs: Vec<(AssetId, Asset)> = {
                 let project = self.project()?;
                 let work = project
@@ -2368,10 +218,9 @@ impl QuireSession {
             };
 
             // Infallible swap block: records every delta directly into `before_snap` so any
-            // post-swap validation or headroom rejection rolls back 100% atomically (`W4F-13`).
+            // post-swap validation or headroom rejection rolls back atomically.
             {
                 let project = self.project.as_mut().expect("validated active project");
-                // 1. Promote unmatched book chrome assets into `project.custom_assets`.
                 for (target_id, asset_clone) in promoted_pairs {
                     match project
                         .custom_assets
@@ -2386,7 +235,6 @@ impl QuireSession {
                     }
                 }
 
-                // 2. Apply zero-duplication book asset moves & tree/metadata swap.
                 let old_tree = {
                     let work = project.work_mut().expect("validated editable work");
                     for old_id in staged.removed_old_asset_ids {
@@ -2414,25 +262,15 @@ impl QuireSession {
                         before_snap.asset_delta.remove_asset_ids.push(final_id);
                     }
 
-                    let incoming_max = max_tree_node_id(&staged.incoming_tree);
-                    let cur_next = work.next_node_id.unwrap_or(0);
-                    let needed_next = staged
-                        .next_node_id
-                        .max(incoming_max.saturating_add(1))
-                        .max(cur_next);
-                    work.next_node_id = Some(needed_next);
-
-                    work.metadata = staged.incoming_metadata;
-                    work.source_format = staged.incoming_source_format;
-                    work.source_page_direction = staged.incoming_source_page_direction;
-                    work.source_writing_mode = staged.incoming_source_writing_mode;
-                    work.detected_language = staged.incoming_detected_language;
-                    work.import_warnings = staged.incoming_import_warnings;
-                    work.structured_import_warnings = staged.incoming_structured_import_warnings;
-                    work.structure_decision = staged.incoming_structure_decision;
-                    work.replaced_asset_ids = staged.next_replaced_asset_ids;
-                    work.replaced_asset_source_hashes = staged.next_replaced_asset_source_hashes;
-                    std::mem::replace(&mut work.tree, staged.incoming_tree)
+                    let mut next_work = staged.incoming_work;
+                    next_work.next_node_id = Some(
+                        next_work
+                            .next_node_id
+                            .unwrap_or(1)
+                            .max(work.next_node_id.unwrap_or(1)),
+                    );
+                    next_work.assets = std::mem::take(&mut work.assets);
+                    std::mem::replace(work, next_work).tree
                 };
 
                 before_snap.tree = TreeSnapshot::Full(old_tree);
@@ -2442,24 +280,22 @@ impl QuireSession {
                     std::mem::replace(&mut project.image_overrides, staged.planned_image_overrides);
             }
 
-            // Final commit-time invariants: validate full project & archive headroom BEFORE
+            // Final commit-time invariants: validate full project & archive headroom before
             // bumping `state_version` or invalidating compiled caches; roll back atomically on error.
-            if let Err(err) = self.project()?.validate() {
-                let _ = self.apply_snapshot_to_project(before_snap);
-                return Err(SessionError::InvalidInput(err));
-            }
-            match self.project_archive_headroom_bytes() {
-                Ok(headroom) if headroom >= 0 => {}
-                Ok(_) => {
-                    let _ = self.apply_snapshot_to_project(before_snap);
+            let commit_check: Result<(), SessionError> = (|| {
+                self.project()?
+                    .validate()
+                    .map_err(SessionError::InvalidInput)?;
+                if self.project_archive_headroom_bytes()? < 0 {
                     return Err(SessionError::ProjectArchiveFull {
                         max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
                     });
                 }
-                Err(err) => {
-                    let _ = self.apply_snapshot_to_project(before_snap);
-                    return Err(err);
-                }
+                Ok(())
+            })();
+            if let Err(err) = commit_check {
+                let _ = self.apply_snapshot_to_project(before_snap);
+                return Err(err);
             }
 
             self.invalidate_compiled_all();
@@ -2508,13 +344,21 @@ impl QuireSession {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use serde::{Deserialize, Serialize};
+
     use super::*;
     use crate::archive::export_project_archive;
     use crate::importer::{ImportError, Importer};
     use crate::model::{
         AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetStore, Block,
-        ChapterOverride, ImagePlacement, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
-        Project, Work, WorkMetadata,
+        ChapterOverride, DropCapStyle, ImagePlacement, ImageSpec, Inline, LiteraryNode, NodeId,
+        NodeKind, Project, Work, WorkMetadata,
+    };
+    use crate::replace_plan::{
+        ChromeAssetAction, ChromeAssetPolicy, MAX_DISPLAY_ITEMS, ReplaceImageConflictPolicy,
+        ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, SplitsMigrationStatus,
     };
     use crate::warning_classify::WarningDetail;
 
@@ -2692,15 +536,17 @@ mod tests {
     }
 
     #[test]
-    fn replace_source_preserves_multi_volume_splits_positional_fallback_and_nudge_policy() {
+    fn replace_source_preserves_multi_volume_splits_reviewable_positional_match_and_nudge_policy() {
         let reg = text_registry();
         let mut session = make_two_volume_session();
 
-        // Chapter Two is renamed with equal chapter count (4 -> 4) -> positional fallback
-        // matches it to old NodeId(2), preserving chapter overrides & splits!
+        // Chapter Two is renamed and rewritten with equal chapter count (4 -> 4): positional
+        // candidate MUST NOT apply silently; it surfaces as a review row defaulting to `Drop` and
+        // migrates overrides + splits cleanly only when explicitly accepted via `match_overrides`.
         let v2_renamed_md = b"# Chapter One\n\nRevised opening prose.\n\n# The Second Act\n\nRenamed second chapter.\n\n# Chapter Three\n\nRevised third prose.\n\n# Chapter Four\n\nRevised fourth prose.\n";
 
-        // 1. Default options (`preserve_nudges: false`): resets leading/tracking nudges, keeps drop cap & splits.
+        // 1. Default options (`match_overrides` empty): Chapter Two -> The Second Act defaults to
+        //    `Drop`, so uncorroborated overrides are not silently transferred.
         let stage_default = session
             .stage_replace_manuscript(
                 &reg,
@@ -2711,20 +557,58 @@ mod tests {
             .expect("stage replace default");
         assert_eq!(stage_default.before_chapters, 4);
         assert_eq!(stage_default.after_chapters, 4);
-        assert_eq!(stage_default.matched_chapters, 4);
-        assert_eq!(stage_default.matched_by_position_fallback, 1);
-        assert!(stage_default.added_chapters.is_empty());
-        assert!(stage_default.removed_chapters.is_empty());
+        assert_eq!(stage_default.matched_chapters, 3);
+        assert_eq!(stage_default.matched_by_position_fallback, 0);
+        assert_eq!(stage_default.added_chapters, vec!["The Second Act"]);
+        assert_eq!(stage_default.removed_chapters, vec!["Chapter Two"]);
+        assert_eq!(stage_default.chapter_overrides_migrated, 0);
+        assert_eq!(stage_default.chapter_overrides_dropped, 1);
+        assert_eq!(stage_default.keep_with_next_cleared, 1);
+        assert_eq!(stage_default.added_pages_preserved, 1);
+        assert!(stage_default.undo_available);
+        assert_eq!(stage_default.review_rows.len(), 1);
+        let review_row = &stage_default.review_rows[0];
+        assert_eq!(review_row.kind, ReplaceMatchReviewKind::ChapterOverride);
+        assert_eq!(review_row.old_label, "Chapter Two");
+        assert_eq!(review_row.candidate_new_label, "The Second Act");
+        assert_eq!(review_row.evidence, ReplaceMatchEvidence::PositionalOnly);
+        assert_eq!(review_row.decision, ReplaceMatchDecision::Drop);
         assert_eq!(
             stage_default.splits_status,
             SplitsMigrationStatus::Preserved
         );
-        assert_eq!(stage_default.chapter_overrides_migrated, 1);
-        assert_eq!(stage_default.keep_with_next_cleared, 1);
-        assert_eq!(stage_default.added_pages_preserved, 1);
-        assert!(stage_default.undo_available);
+        let review_row_id = review_row.row_id.clone();
 
-        // 2. Re-stage with `preserve_nudges: true`, apply, verify nudges kept, then Undo!
+        // Applying default `Drop` drops Chapter Two's override while keeping "The Second Act" in
+        // Volume 1 (no silent cross-volume shift!), and Undo restores v1 cleanly before `Keep`.
+        session
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_default.stage_id,
+                expected_state_version: stage_default.state_version,
+                source_digest: stage_default.source_digest,
+            })
+            .expect("apply default drop");
+        let after_drop = session.project().unwrap();
+        let after_drop_work = after_drop.work().unwrap();
+        let vol1_drop_titles: Vec<&str> = after_drop.volumes[0]
+            .node_ids
+            .iter()
+            .map(|id| after_drop_work.find_node(*id).unwrap().title.as_str())
+            .collect();
+        let vol2_drop_titles: Vec<&str> = after_drop.volumes[1]
+            .node_ids
+            .iter()
+            .map(|id| after_drop_work.find_node(*id).unwrap().title.as_str())
+            .collect();
+        assert_eq!(vol1_drop_titles, vec!["Chapter One", "The Second Act"]);
+        assert_eq!(vol2_drop_titles, vec!["Chapter Three", "Chapter Four"]);
+        assert!(after_drop.volumes[0].layout.chapter_overrides.is_empty());
+        session
+            .undo()
+            .expect("undo default drop before testing keep");
+
+        // 2. Re-stage with `match_overrides[row_id] = Keep` + `preserve_nudges: true`:
+        //    the accepted positional match transfers overrides, nudges, and multi-volume splits!
         let stage_keep = session
             .stage_replace_manuscript(
                 &reg,
@@ -2732,10 +616,26 @@ mod tests {
                 v2_renamed_md.to_vec(),
                 ReplaceManuscriptStageOptions {
                     preserve_nudges: true,
+                    match_overrides: BTreeMap::from([(
+                        review_row_id.clone(),
+                        ReplaceMatchDecision::Keep,
+                    )]),
                     ..Default::default()
                 },
             )
-            .expect("stage replace preserve nudges");
+            .expect("stage replace preserve nudges with explicit keep");
+        assert_eq!(stage_keep.matched_chapters, 4);
+        assert_eq!(stage_keep.matched_by_position_fallback, 1);
+        assert!(stage_keep.added_chapters.is_empty());
+        assert!(stage_keep.removed_chapters.is_empty());
+        assert_eq!(stage_keep.splits_status, SplitsMigrationStatus::Preserved);
+        assert_eq!(stage_keep.chapter_overrides_migrated, 1);
+        assert_eq!(stage_keep.review_rows.len(), 1);
+        assert_eq!(stage_keep.review_rows[0].row_id, review_row_id);
+        assert_eq!(
+            stage_keep.review_rows[0].decision,
+            ReplaceMatchDecision::Keep
+        );
         let applied = session
             .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
                 stage_id: stage_keep.stage_id,
@@ -4391,7 +2291,7 @@ mod tests {
     }
 
     #[test]
-    fn r3_01_replace_source_remaps_and_reports_occurrence_caption_overrides() {
+    fn replace_source_remaps_and_reviews_occurrence_caption_overrides() {
         const RED_SVG: &[u8] =
             b"<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='#c02020'/></svg>";
 
@@ -4568,12 +2468,16 @@ mod tests {
             }
         }
 
-        // (d) R3A-05 Pass 3: old `[C("a"), U1, U2]` (indices 0, 2, 4) -> new `[U1', U2']`
-        // (indices 0, 2). Removing `C("a")` must zip remaining uncaptioned `U1 -> U1'` (1:2 -> 1:0)
-        // and `U2 -> U2'` (1:4 -> 1:2) instead of zipping by absolute index.
+        // (d) Removing captioned `C("a")` while uncaptioned `U1` and `U2` retain their unique
+        // surrounding prose migrates `U1` (`1:2 -> 1:0`) and `U2` (`1:4 -> 1:2`) automatically
+        // via prose-anchor corroboration with zero review rows.
         let mut sess_p3 = QuireSession::new();
         sess_p3.replace_project(
-            Project::from_work(make_custom_plate_work(&[Some("a"), None, None])),
+            Project::from_work(make_labeled_plate_work(&[
+                (Some("a"), Some("Spacer A.")),
+                (None, Some("Spacer U1.")),
+                (None, Some("Spacer U2.")),
+            ])),
             AssetStore::default(),
         );
         let mut spec_p3 = ImageSpec::default();
@@ -4595,10 +2499,14 @@ mod tests {
             .stage_replace_manuscript(
                 &reg,
                 Some("p3.md"),
-                encode_test_work(&make_custom_plate_work(&[None, None])),
+                encode_test_work(&make_labeled_plate_work(&[
+                    (None, Some("Spacer U1.")),
+                    (None, Some("Spacer U2.")),
+                ])),
                 ReplaceManuscriptStageOptions::default(),
             )
-            .expect("stage Pass 3 remap");
+            .expect("stage corroborated remap");
+        assert!(stage_p3.review_rows.is_empty());
         assert_eq!(stage_p3.images_preserved_overrides, 1);
         assert_eq!(stage_p3.images_dropped_overrides, 1);
         sess_p3
@@ -4607,19 +2515,22 @@ mod tests {
                 expected_state_version: stage_p3.state_version,
                 source_digest: stage_p3.source_digest,
             })
-            .expect("apply Pass 3 remap");
+            .expect("apply corroborated remap");
         let after_p3 =
             &sess_p3.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
         assert_eq!(after_p3.len(), 2);
         assert_eq!(after_p3.get("1:0").map(String::as_str), Some("Override U1"));
         assert_eq!(after_p3.get("1:2").map(String::as_str), Some("Override U2"));
 
-        // (e) R3A-05 Pass 2: old `[U1, U2, C("a")]` (indices 0, 2, 4) -> new `[C("a"), U1', U2']`
-        // (indices 0, 2, 4). Pass 1 claims `C("a")` (`1:4 -> 1:0`), and Pass 2 must zip remaining
-        // `U1 -> U1'` (`1:0 -> 1:2`) and `U2 -> U2'` (`1:2 -> 1:4`).
+        // (e) Reordering captioned `C("a")` ahead of prose-anchored uncaptioned `U1`, `U2`
+        // preserves all three caption overrides automatically via caption + prose-anchor evidence.
         let mut sess_p2 = QuireSession::new();
         sess_p2.replace_project(
-            Project::from_work(make_custom_plate_work(&[None, None, Some("a")])),
+            Project::from_work(make_labeled_plate_work(&[
+                (None, Some("Spacer U1.")),
+                (None, Some("Spacer U2.")),
+                (Some("a"), Some("Spacer A.")),
+            ])),
             AssetStore::default(),
         );
         let mut spec_p2 = ImageSpec::default();
@@ -4641,10 +2552,15 @@ mod tests {
             .stage_replace_manuscript(
                 &reg,
                 Some("p2.md"),
-                encode_test_work(&make_custom_plate_work(&[Some("a"), None, None])),
+                encode_test_work(&make_labeled_plate_work(&[
+                    (Some("a"), Some("Spacer A.")),
+                    (None, Some("Spacer U1.")),
+                    (None, Some("Spacer U2.")),
+                ])),
                 ReplaceManuscriptStageOptions::default(),
             )
-            .expect("stage Pass 2 remap");
+            .expect("stage reordered remap");
+        assert!(stage_p2.review_rows.is_empty());
         assert_eq!(stage_p2.images_preserved_overrides, 1);
         assert_eq!(stage_p2.images_dropped_overrides, 0);
         sess_p2
@@ -4653,7 +2569,7 @@ mod tests {
                 expected_state_version: stage_p2.state_version,
                 source_digest: stage_p2.source_digest,
             })
-            .expect("apply Pass 2 remap");
+            .expect("apply reordered remap");
         let after_p2 =
             &sess_p2.project().unwrap().image_overrides[&aid].occurrence_caption_overrides;
         assert_eq!(after_p2.len(), 3);
@@ -4663,6 +2579,92 @@ mod tests {
         );
         assert_eq!(after_p2.get("1:2").map(String::as_str), Some("Override U1"));
         assert_eq!(after_p2.get("1:4").map(String::as_str), Some("Override U2"));
+
+        // (e2) Equal-count uncaptioned delete-one-add-one in different prose context MUST NOT
+        // silently move the old caption override: it produces a review row defaulting to `Drop`,
+        // and explicitly passing `Keep` on re-stage transfers the override cleanly.
+        let mut sess_eq = QuireSession::new();
+        sess_eq.replace_project(
+            Project::from_work(make_labeled_plate_work(&[(
+                None,
+                Some("Old bridge prose."),
+            )])),
+            AssetStore::default(),
+        );
+        let mut spec_eq = ImageSpec::default();
+        spec_eq
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "Bridge Map".into());
+        sess_eq
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_eq);
+        let new_eq_bytes = encode_test_work(&make_labeled_plate_work(&[(
+            None,
+            Some("New harbor prose."),
+        )]));
+        let stage_eq_drop = sess_eq
+            .stage_replace_manuscript(
+                &reg,
+                Some("eq.md"),
+                new_eq_bytes.clone(),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage equal-count uncaptioned shift");
+        assert_eq!(stage_eq_drop.images_preserved_overrides, 0);
+        assert_eq!(stage_eq_drop.images_dropped_overrides, 1);
+        assert_eq!(stage_eq_drop.review_rows.len(), 1);
+        assert_eq!(
+            stage_eq_drop.review_rows[0].kind,
+            ReplaceMatchReviewKind::FigureCaptionOverride
+        );
+        assert_eq!(
+            stage_eq_drop.review_rows[0].evidence,
+            ReplaceMatchEvidence::PositionalOnly
+        );
+        assert_eq!(
+            stage_eq_drop.review_rows[0].decision,
+            ReplaceMatchDecision::Drop
+        );
+        let fig_row_id = stage_eq_drop.review_rows[0].row_id.clone();
+
+        let stage_eq_keep = sess_eq
+            .stage_replace_manuscript(
+                &reg,
+                Some("eq.md"),
+                new_eq_bytes,
+                ReplaceManuscriptStageOptions {
+                    match_overrides: BTreeMap::from([(
+                        fig_row_id.clone(),
+                        ReplaceMatchDecision::Keep,
+                    )]),
+                    ..Default::default()
+                },
+            )
+            .expect("restage equal-count with explicit keep");
+        assert_eq!(stage_eq_keep.images_preserved_overrides, 1);
+        assert_eq!(stage_eq_keep.images_dropped_overrides, 0);
+        assert_eq!(stage_eq_keep.review_rows.len(), 1);
+        assert_eq!(stage_eq_keep.review_rows[0].row_id, fig_row_id);
+        assert_eq!(
+            stage_eq_keep.review_rows[0].decision,
+            ReplaceMatchDecision::Keep
+        );
+        sess_eq
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_eq_keep.stage_id,
+                expected_state_version: stage_eq_keep.state_version,
+                source_digest: stage_eq_keep.source_digest,
+            })
+            .expect("apply explicit keep");
+        assert_eq!(
+            sess_eq.project().unwrap().image_overrides[&aid]
+                .occurrence_caption_overrides
+                .get("1:0")
+                .map(String::as_str),
+            Some("Bridge Map")
+        );
 
         fn make_labeled_plate_work(entries: &[(Option<&str>, Option<&str>)]) -> Work {
             let mut blocks = Vec::new();
@@ -4797,11 +2799,10 @@ mod tests {
         assert_eq!(after_c2.get("1:0").map(String::as_str), Some("EDITED EAST"));
         assert!(!after_c2.contains_key("1:2"));
 
-        // (h) F3: old `[U_A (custom override), U_B]` -> new `[1 uncaptioned figure]`.
-        // When uncaptioned counts differ (2 -> 1) and the survivor is not uniquely anchored to A,
-        // Pass 2 MUST NOT zip positionally: A's custom override drops cleanly and the survivor has
-        // no custom caption (both with identical/missing spacers and when B survives with its own
-        // spacer).
+        // (h) Uncaptioned survivor disambiguation: old `[U_A (custom override), U_B]` -> new
+        // `[1 uncaptioned figure]`. When uncaptioned counts differ (2 -> 1) and the survivor is not
+        // uniquely anchored to A, matching must not zip positionally: A's custom override drops
+        // cleanly and the survivor has no custom caption.
         for (label, old_entries, new_entries) in [
             (
                 "ambiguous uncaptioned survivor",
@@ -4817,51 +2818,642 @@ mod tests {
                 vec![(None, Some("Spacer B."))],
             ),
         ] {
-            let mut sess_f3 = QuireSession::new();
-            sess_f3.replace_project(
+            let mut sess_amb = QuireSession::new();
+            sess_amb.replace_project(
                 Project::from_work(make_labeled_plate_work(&old_entries)),
                 AssetStore::default(),
             );
-            let mut spec_f3 = ImageSpec::default();
-            spec_f3
+            let mut spec_amb = ImageSpec::default();
+            spec_amb
                 .occurrence_caption_overrides
                 .insert("1:0".into(), "CUSTOM A".into());
-            sess_f3
+            sess_amb
                 .project_mut()
                 .unwrap()
                 .image_overrides
-                .insert(aid.clone(), spec_f3);
-            let stage_f3 = sess_f3
+                .insert(aid.clone(), spec_amb);
+            let stage_amb = sess_amb
                 .stage_replace_manuscript(
                     &reg,
-                    Some("f3.md"),
+                    Some("uncap-shrink.md"),
                     encode_test_work(&make_labeled_plate_work(&new_entries)),
                     ReplaceManuscriptStageOptions::default(),
                 )
-                .expect("stage F3");
+                .expect("stage uncaptioned shrink");
             assert_eq!(
-                stage_f3.images_preserved_overrides, 0,
-                "F3 ({label}): must not preserve A's override"
+                stage_amb.images_preserved_overrides, 0,
+                "({label}): must not preserve A's override"
             );
             assert_eq!(
-                stage_f3.images_dropped_overrides, 1,
-                "F3 ({label}): must report dropped override"
+                stage_amb.images_dropped_overrides, 1,
+                "({label}): must report dropped override"
             );
-            sess_f3
+            sess_amb
                 .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
-                    stage_id: stage_f3.stage_id,
-                    expected_state_version: stage_f3.state_version,
-                    source_digest: stage_f3.source_digest,
+                    stage_id: stage_amb.stage_id,
+                    expected_state_version: stage_amb.state_version,
+                    source_digest: stage_amb.source_digest,
                 })
-                .expect("apply F3");
+                .expect("apply uncaptioned shrink");
             assert!(
-                !sess_f3
+                !sess_amb
                     .project()
                     .unwrap()
                     .image_overrides
                     .contains_key(&aid),
-                "F3 ({label}): survivor must have NO custom caption override"
+                "({label}): survivor must have NO custom caption override"
             );
         }
+
+        // (i) Duplicate-caption occurrences whose surrounding prose also changed must emit
+        // AmbiguousCandidate review rows rather than silently zipping in document order.
+        let mut sess_dup_cap = QuireSession::new();
+        sess_dup_cap.replace_project(
+            Project::from_work(make_labeled_plate_work(&[
+                (Some("Map"), Some("Old valley prose.")),
+                (Some("Map"), Some("Old coast prose.")),
+            ])),
+            AssetStore::default(),
+        );
+        let mut spec_dup_cap = ImageSpec::default();
+        spec_dup_cap
+            .occurrence_caption_overrides
+            .insert("1:0".into(), "Valley Map".into());
+        sess_dup_cap
+            .project_mut()
+            .unwrap()
+            .image_overrides
+            .insert(aid.clone(), spec_dup_cap);
+        let dup_cap_bytes = encode_test_work(&make_labeled_plate_work(&[
+            (Some("Map"), Some("Rewritten northern ridge.")),
+            (Some("Map"), Some("Rewritten southern bay.")),
+        ]));
+        let stage_dup_drop = sess_dup_cap
+            .stage_replace_manuscript(
+                &reg,
+                Some("dup-cap.md"),
+                dup_cap_bytes.clone(),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage duplicate caption drop");
+        assert_eq!(stage_dup_drop.images_preserved_overrides, 0);
+        assert_eq!(stage_dup_drop.images_dropped_overrides, 1);
+        assert_eq!(stage_dup_drop.review_rows.len(), 1);
+        assert_eq!(
+            stage_dup_drop.review_rows[0].kind,
+            ReplaceMatchReviewKind::FigureCaptionOverride
+        );
+        assert_eq!(
+            stage_dup_drop.review_rows[0].evidence,
+            ReplaceMatchEvidence::AmbiguousCandidate
+        );
+        assert_eq!(
+            stage_dup_drop.review_rows[0].decision,
+            ReplaceMatchDecision::Drop
+        );
+        let dup_cap_row = stage_dup_drop.review_rows[0].row_id.clone();
+        let stage_dup_keep = sess_dup_cap
+            .stage_replace_manuscript(
+                &reg,
+                Some("dup-cap.md"),
+                dup_cap_bytes,
+                ReplaceManuscriptStageOptions {
+                    match_overrides: BTreeMap::from([(dup_cap_row, ReplaceMatchDecision::Keep)]),
+                    ..Default::default()
+                },
+            )
+            .expect("stage duplicate caption keep");
+        assert_eq!(stage_dup_keep.images_preserved_overrides, 1);
+        assert_eq!(stage_dup_keep.images_dropped_overrides, 0);
+        assert_eq!(
+            stage_dup_keep.review_rows[0].decision,
+            ReplaceMatchDecision::Keep
+        );
+    }
+
+    #[test]
+    fn replace_source_content_bearing_containers_and_unique_part_bounds_never_collide() {
+        let reg = text_registry();
+
+        // Case A: Content-bearing Part ("Part One" with intro prose + Chapter 1 child) -> v2 moves
+        // the intro prose into a new `## Prologue` leaf under `# Part One`. Must NOT collide on
+        // duplicate final NodeId!
+        use crate::importer::{Importer, MarkdownImporter, StructurePolicy};
+        let two_tier_opts = ReplaceManuscriptStageOptions {
+            structure_policy: StructurePolicy::H1PartsH2Chapters,
+            ..Default::default()
+        };
+        let v1_part_intro = b"# Part One\n\nIntroductory part prose.\n\n## Chapter 1\n\nMain body.\n\n# Part Two\n\n## Chapter 2\n\nSecond part body.\n";
+        let v2_split_prologue = b"# Part One\n\n## Prologue\n\nIntroductory part prose.\n\n## Chapter 1\n\nMain body.\n\n# Part Two\n\n## Chapter 2\n\nSecond part body.\n";
+        let v1_work = MarkdownImporter
+            .import_with_policy(v1_part_intro, StructurePolicy::H1PartsH2Chapters)
+            .expect("import v1 content-bearing part");
+        assert!(
+            !v1_work.tree[0].children.is_empty() && !v1_work.tree[0].blocks.is_empty(),
+            "fixture must produce a content-bearing Part container"
+        );
+        let mut sess_a = QuireSession::new();
+        sess_a.replace_project(Project::from_work(v1_work), AssetStore::default());
+        let stage_a = sess_a
+            .stage_replace_manuscript(
+                &reg,
+                Some("v2.md"),
+                v2_split_prologue.to_vec(),
+                two_tier_opts.clone(),
+            )
+            .expect("splitting intro prose out of content-bearing part must stage cleanly");
+        assert_eq!(stage_a.lost_containers, vec!["Part One".to_string()]);
+        sess_a
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_a.stage_id,
+                expected_state_version: stage_a.state_version,
+                source_digest: stage_a.source_digest,
+            })
+            .expect("apply split prologue");
+        sess_a
+            .project()
+            .unwrap()
+            .validate()
+            .expect("valid after case A");
+
+        // Case B (mirror): v1 has `# Part One` + `## Prologue` (with drop cap & exclusion) ->
+        // v2 removes `## Prologue` heading so the intro prose folds onto `# Part One`.
+        // Must NOT overwrite Prologue's leaf id or leave dangling chapter_overrides!
+        let v2_work = MarkdownImporter
+            .import_with_policy(v2_split_prologue, StructurePolicy::H1PartsH2Chapters)
+            .expect("import v1 with prologue");
+        let mut sess_b = QuireSession::new();
+        sess_b.replace_project(Project::from_work(v2_work.clone()), AssetStore::default());
+        let pro_id = sess_b
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .find(|n| n.title == "Prologue")
+            .unwrap()
+            .id;
+        sess_b.project_mut().unwrap().custom_assets.insert(
+            "initials/P.svg",
+            "image/svg+xml",
+            SVG_CHROME.to_vec(),
+        );
+        sess_b.project_mut().unwrap().volumes[0]
+            .layout
+            .chapter_overrides
+            .insert(
+                pro_id,
+                crate::model::ChapterOverride {
+                    drop_cap_asset: Some(AssetId("initials/P.svg".into())),
+                    ..Default::default()
+                },
+            );
+        sess_b
+            .toggle_node_excluded(pro_id)
+            .expect("exclude prologue");
+        let stage_b = sess_b
+            .stage_replace_manuscript(
+                &reg,
+                Some("v2.md"),
+                v1_part_intro.to_vec(),
+                two_tier_opts.clone(),
+            )
+            .expect("folding prologue into part must stage cleanly without dangling overrides");
+        assert_eq!(stage_b.chapter_overrides_migrated, 1);
+        assert_eq!(stage_b.lost_containers, vec!["Part One".to_string()]);
+        sess_b
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_b.stage_id,
+                expected_state_version: stage_b.state_version,
+                source_digest: stage_b.source_digest,
+            })
+            .expect("apply fold prologue");
+        let proj_b = sess_b.project().unwrap();
+        proj_b.validate().expect("valid after case B");
+        assert!(
+            proj_b.volumes[0]
+                .layout
+                .chapter_overrides
+                .contains_key(&pro_id)
+        );
+        assert!(!proj_b.volumes[0].node_ids.contains(&pro_id));
+
+        // Case C: Uniquely titled bound Part with divider artwork + renamed/rewritten plain chapter
+        // must NOT emit no-op chapter review rows because the Part matches by title either way.
+        let mut sess_c = QuireSession::new();
+        sess_c.replace_project(Project::from_work(v2_work), AssetStore::default());
+        let part_id = sess_c.project().unwrap().work().unwrap().tree[0].id;
+        sess_c.project_mut().unwrap().custom_assets.insert(
+            "dividers/p1.svg",
+            "image/svg+xml",
+            SVG_CHROME.to_vec(),
+        );
+        sess_c.project_mut().unwrap().volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(part_id, AssetId("dividers/p1.svg".into()));
+        let v2_rewritten_ch = b"# Part One\n\n## Overture\n\nBrand new overture words.\n\n## Chapter 1\n\nMain body.\n\n# Part Two\n\n## Chapter 2\n\nSecond part body.\n";
+        let stage_c = sess_c
+            .stage_replace_manuscript(&reg, Some("v2.md"), v2_rewritten_ch.to_vec(), two_tier_opts)
+            .expect("stage unique bound part with rewritten chapter");
+        assert!(
+            stage_c.review_rows.is_empty(),
+            "uniquely titled bound Part must not emit no-op chapter review rows: {:?}",
+            stage_c.review_rows
+        );
+        assert_eq!(stage_c.divider_overrides_migrated, 1);
+
+        // Case D: Untitled content-bearing Part whose child chapters are all rewritten keeps its
+        // container identity and divider binding via its matched intro prose (no false loss).
+        let json_reg = json_registry();
+        let make_untitled_part = |part_id: u32, ch_id: u32, ch_title: &str, ch_body: &str| Work {
+            metadata: WorkMetadata {
+                title: "Untitled Content Part".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(part_id),
+                kind: NodeKind::Part,
+                title: String::new(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Stable untitled part intro prose.".into(),
+                )])],
+                children: vec![chapter(ch_id, ch_title, ch_body)],
+            }],
+            next_node_id: Some(part_id.max(ch_id) + 1),
+            ..Default::default()
+        };
+        let mut proj_d = Project::from_work(make_untitled_part(1, 2, "Old Ch", "Old body."));
+        proj_d
+            .custom_assets
+            .insert("dividers/u.svg", "image/svg+xml", SVG_CHROME.to_vec());
+        proj_d.volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(NodeId(1), AssetId("dividers/u.svg".into()));
+        let mut sess_d = QuireSession::new();
+        sess_d.replace_project(proj_d, AssetStore::default());
+        let stage_d = sess_d
+            .stage_replace_manuscript(
+                &json_reg,
+                Some("v2.md"),
+                encode_test_work(&make_untitled_part(10, 11, "New Ch", "Rewritten body.")),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage untitled content-bearing part");
+        assert!(stage_d.lost_containers.is_empty());
+        assert_eq!(stage_d.divider_overrides_migrated, 1);
+
+        // Case E: Uniquely titled Part Two whose old leaves were removed while receiving a leaf
+        // moved from Part One keeps its divider binding rather than being dropped.
+        let part_move_old = Work {
+            metadata: WorkMetadata {
+                title: "Part Move".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Part,
+                    title: "Part One".into(),
+                    blocks: Vec::new(),
+                    children: vec![chapter(2, "Alpha", "A."), chapter(3, "Beta", "B.")],
+                },
+                LiteraryNode {
+                    id: NodeId(4),
+                    kind: NodeKind::Part,
+                    title: "Part Two".into(),
+                    blocks: Vec::new(),
+                    children: vec![chapter(5, "Gamma", "C."), chapter(6, "Delta", "D.")],
+                },
+            ],
+            next_node_id: Some(7),
+            ..Default::default()
+        };
+        let mut proj_e = Project::from_work(part_move_old);
+        proj_e
+            .custom_assets
+            .insert("dividers/p2.svg", "image/svg+xml", SVG_CHROME.to_vec());
+        proj_e.volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(NodeId(4), AssetId("dividers/p2.svg".into()));
+        let part_move_new = Work {
+            metadata: WorkMetadata {
+                title: "Part Move".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(10),
+                    kind: NodeKind::Part,
+                    title: "Part One".into(),
+                    blocks: Vec::new(),
+                    children: vec![chapter(11, "Alpha", "A.")],
+                },
+                LiteraryNode {
+                    id: NodeId(12),
+                    kind: NodeKind::Part,
+                    title: "Part Two".into(),
+                    blocks: Vec::new(),
+                    children: vec![chapter(13, "Beta", "B.")],
+                },
+            ],
+            next_node_id: Some(14),
+            ..Default::default()
+        };
+        let mut sess_e = QuireSession::new();
+        sess_e.replace_project(proj_e, AssetStore::default());
+        let stage_e = sess_e
+            .stage_replace_manuscript(
+                &json_reg,
+                Some("v2.md"),
+                encode_test_work(&part_move_new),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage part move");
+        assert!(stage_e.lost_containers.is_empty());
+        assert_eq!(stage_e.divider_overrides_migrated, 1);
+
+        // Case F: Image-only plates under heading renumbering (`Plate 1 [A], Plate 2 [B]` ->
+        // `Plate 1 [New], Plate 2 [A'], Plate 3 [B]`) must not silently move Plate 1's override
+        // onto the brand-new Plate 1 just because both closing prose fingerprints are `None`.
+        let mut old_plate_assets = AssetStore::default();
+        old_plate_assets.insert("p1.svg", "image/svg+xml", SVG_ALPHA.to_vec());
+        old_plate_assets.insert("p2.svg", "image/svg+xml", SVG_BETA.to_vec());
+        let plate_leaf = |id: u32, title: &str, aid: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.into(),
+            blocks: vec![Block::Image {
+                asset_id: AssetId(aid.into()),
+                alt: "plate".into(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        };
+        let old_plates = Work {
+            metadata: WorkMetadata {
+                title: "Plates".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                plate_leaf(1, "Plate 1", "p1.svg"),
+                plate_leaf(2, "Plate 2", "p2.svg"),
+            ],
+            assets: old_plate_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj_f = Project::from_work(old_plates);
+        proj_f.volumes[0].node_ids = vec![NodeId(2)]; // Plate 1 user-excluded
+        let mut new_plate_assets = AssetStore::default();
+        new_plate_assets.insert("p1.svg", "image/svg+xml", SVG_GAMMA.to_vec());
+        new_plate_assets.insert("p2.svg", "image/svg+xml", SVG_CHROME.to_vec());
+        new_plate_assets.insert("p3.svg", "image/svg+xml", SVG_BETA.to_vec());
+        let new_plates = Work {
+            metadata: WorkMetadata {
+                title: "Plates".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                plate_leaf(10, "Plate 1", "p1.svg"),
+                plate_leaf(11, "Plate 2", "p2.svg"),
+                plate_leaf(12, "Plate 3", "p3.svg"),
+            ],
+            assets: new_plate_assets,
+            next_node_id: Some(13),
+            ..Default::default()
+        };
+        let mut sess_f = QuireSession::new();
+        sess_f.replace_project(proj_f, AssetStore::default());
+        let stage_f = sess_f
+            .stage_replace_manuscript(
+                &json_reg,
+                Some("plates-v2.md"),
+                encode_test_work(&new_plates),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage image-only renumbered plates");
+        assert_eq!(stage_f.matched_chapters, 1);
+        assert_eq!(stage_f.review_rows.len(), 1);
+        assert_eq!(
+            stage_f.review_rows[0].evidence,
+            ReplaceMatchEvidence::AmbiguousCandidate
+        );
+        assert_eq!(stage_f.review_rows[0].decision, ReplaceMatchDecision::Drop);
+
+        // Case G: Non-stateful boundary chapter refused by heading renumbering stays in Vol 1
+        // instead of sliding into Vol 2 while `splits_status` reports `Preserved`.
+        let mut sess_g = QuireSession::new();
+        let vol_old = Work {
+            metadata: WorkMetadata {
+                title: "Vol Boundary".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                chapter(1, "Chapter 1", "One prose."),
+                chapter(2, "Chapter 2", "Two prose."),
+                chapter(3, "Chapter 3", "Three old prose."),
+                chapter(4, "Chapter 4", "Four prose."),
+                chapter(5, "Chapter 5", "Five prose."),
+            ],
+            next_node_id: Some(6),
+            ..Default::default()
+        };
+        let mut proj_g = Project::from_work(vol_old);
+        let mut v2 = proj_g.volumes[0].clone();
+        v2.id = 2;
+        proj_g.volumes[0].node_ids = vec![NodeId(1), NodeId(2), NodeId(3)];
+        v2.node_ids = vec![NodeId(4), NodeId(5)];
+        proj_g.volumes.push(v2);
+        sess_g.replace_project(proj_g, AssetStore::default());
+        let vol_new = b"# Chapter 1\n\nOne prose.\n\n# Chapter 2\n\nTwo prose.\n\n# Chapter 3\n\nThree completely rewritten.\n\n# Chapter 4\n\nBrand new inserted chapter.\n\n# Chapter 5\n\nFour prose.\n\n# Chapter 6\n\nFive prose.\n";
+        let stage_g = sess_g
+            .stage_replace_manuscript(
+                &reg,
+                Some("vol-v2.md"),
+                vol_new.to_vec(),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage vol boundary renumbering");
+        assert_eq!(stage_g.splits_status, SplitsMigrationStatus::Preserved);
+        sess_g
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_g.stage_id,
+                expected_state_version: stage_g.state_version,
+                source_digest: stage_g.source_digest,
+            })
+            .expect("apply vol boundary renumbering");
+        let after_g = sess_g.project().unwrap();
+        let after_g_w = after_g.work().unwrap();
+        let v1_titles: Vec<&str> = after_g.volumes[0]
+            .node_ids
+            .iter()
+            .map(|id| after_g_w.find_node(*id).unwrap().title.as_str())
+            .collect();
+        let v2_titles: Vec<&str> = after_g.volumes[1]
+            .node_ids
+            .iter()
+            .map(|id| after_g_w.find_node(*id).unwrap().title.as_str())
+            .collect();
+        assert_eq!(v1_titles, vec!["Chapter 1", "Chapter 2", "Chapter 3"]);
+        assert_eq!(v2_titles, vec!["Chapter 4", "Chapter 5", "Chapter 6"]);
+
+        // Case H: Refused title pair must NOT overwrite a gap-consistent positional anchor when
+        // inserting a leading chapter + rewriting two consecutive chapters across a volume split.
+        let mut sess_h = QuireSession::new();
+        let h_old = Work {
+            metadata: WorkMetadata {
+                title: "Positional Anchor Priority".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                chapter(1, "Chapter 1", "Anchor alpha prose."),
+                chapter(2, "Chapter 2", "Old beta prose."),
+                chapter(3, "Chapter 3", "Old gamma prose."),
+                chapter(4, "Chapter 4", "Anchor delta prose."),
+            ],
+            next_node_id: Some(5),
+            ..Default::default()
+        };
+        let mut proj_h = Project::from_work(h_old);
+        let mut h_v2 = proj_h.volumes[0].clone();
+        h_v2.id = 2;
+        proj_h.volumes[0].node_ids = vec![NodeId(1), NodeId(2)];
+        h_v2.node_ids = vec![NodeId(3), NodeId(4)];
+        proj_h.volumes.push(h_v2);
+        sess_h.replace_project(proj_h, AssetStore::default());
+        let h_new = b"# Chapter 1\n\nInserted brand new intro.\n\n# Chapter 2\n\nAnchor alpha prose.\n\n# Chapter 3\n\nRewritten beta completely.\n\n# Chapter 4\n\nRewritten gamma completely.\n\n# Chapter 5\n\nAnchor delta prose.\n";
+        let stage_h = sess_h
+            .stage_replace_manuscript(
+                &reg,
+                Some("h-v2.md"),
+                h_new.to_vec(),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage positional anchor priority");
+        assert_eq!(stage_h.splits_status, SplitsMigrationStatus::Preserved);
+        sess_h
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: stage_h.stage_id,
+                expected_state_version: stage_h.state_version,
+                source_digest: stage_h.source_digest,
+            })
+            .expect("apply positional anchor priority");
+        let after_h = sess_h.project().unwrap();
+        let after_h_w = after_h.work().unwrap();
+        let hv1: Vec<&str> = after_h.volumes[0]
+            .node_ids
+            .iter()
+            .map(|id| after_h_w.find_node(*id).unwrap().title.as_str())
+            .collect();
+        let hv2: Vec<&str> = after_h.volumes[1]
+            .node_ids
+            .iter()
+            .map(|id| after_h_w.find_node(*id).unwrap().title.as_str())
+            .collect();
+        assert_eq!(hv1, vec!["Chapter 1", "Chapter 2", "Chapter 3"]);
+        assert_eq!(hv2, vec!["Chapter 4", "Chapter 5"]);
+
+        // Case I: Shared 240+ char footer on `(title, closing)` must NOT match old Chapter 1 onto
+        // newly inserted Chapter 1 under renumbering, AND renumbered containers must not bind a
+        // divider from rewritten old Part One onto newly inserted Part One.
+        let footer = "Repeated serial footer text carried identically at the bottom of every chapter in this manuscript so its closing two hundred forty characters are shared across all chapters and must never corroborate a renumbered chapter heading.";
+        let footer_ch = |id: u32, title: &str, open: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text(format!("{open} {}", "pad ".repeat(65)))]),
+                Block::paragraph(vec![Inline::Text(footer.into())]),
+            ],
+            children: Vec::new(),
+        };
+        let i_old = Work {
+            metadata: WorkMetadata {
+                title: "Footer And Part Renum".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Part,
+                    title: "Part One".into(),
+                    blocks: Vec::new(),
+                    children: vec![footer_ch(2, "Chapter 1", "Opening alpha.")],
+                },
+                LiteraryNode {
+                    id: NodeId(3),
+                    kind: NodeKind::Part,
+                    title: "Part Two".into(),
+                    blocks: Vec::new(),
+                    children: vec![footer_ch(4, "Chapter 2", "Opening beta.")],
+                },
+            ],
+            next_node_id: Some(5),
+            ..Default::default()
+        };
+        let mut proj_i = Project::from_work(i_old);
+        proj_i.volumes[0].node_ids = vec![NodeId(4)]; // Chapter 1 excluded
+        proj_i
+            .custom_assets
+            .insert("dividers/i1.svg", "image/svg+xml", SVG_CHROME.to_vec());
+        proj_i.volumes[0]
+            .layout
+            .divider_page_assets
+            .insert(NodeId(1), AssetId("dividers/i1.svg".into()));
+        let i_new = Work {
+            metadata: WorkMetadata {
+                title: "Footer And Part Renum".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(10),
+                    kind: NodeKind::Part,
+                    title: "Part One".into(),
+                    blocks: Vec::new(),
+                    children: vec![footer_ch(11, "Chapter 1", "Brand new inserted chapter.")],
+                },
+                LiteraryNode {
+                    id: NodeId(12),
+                    kind: NodeKind::Part,
+                    title: "Part Two".into(),
+                    blocks: Vec::new(),
+                    children: vec![footer_ch(13, "Chapter 2", "Completely rewritten alpha.")],
+                },
+                LiteraryNode {
+                    id: NodeId(14),
+                    kind: NodeKind::Part,
+                    title: "Part Three".into(),
+                    blocks: Vec::new(),
+                    children: vec![footer_ch(15, "Chapter 3", "Opening beta.")],
+                },
+            ],
+            next_node_id: Some(16),
+            ..Default::default()
+        };
+        let mut sess_i = QuireSession::new();
+        sess_i.replace_project(proj_i, AssetStore::default());
+        let stage_i = sess_i
+            .stage_replace_manuscript(
+                &json_reg,
+                Some("i-v2.md"),
+                encode_test_work(&i_new),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage footer + renumbered container guard");
+        assert_eq!(stage_i.matched_chapters, 1);
+        assert_eq!(stage_i.divider_overrides_migrated, 0);
+        assert_eq!(stage_i.divider_overrides_dropped, 1);
+        assert_eq!(stage_i.lost_containers, vec!["Part One".to_string()]);
+        assert_eq!(stage_i.review_rows.len(), 1);
+        assert_eq!(
+            stage_i.review_rows[0].evidence,
+            ReplaceMatchEvidence::AmbiguousCandidate
+        );
+        assert_eq!(stage_i.review_rows[0].decision, ReplaceMatchDecision::Drop);
     }
 }

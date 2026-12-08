@@ -53,7 +53,8 @@ use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
     ChromeAssetPolicy, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
     NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict, ReplaceImageConflictPolicy,
-    ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, SewingMarksPatch,
+    ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, ReplaceMatchDecision,
+    ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow, SewingMarksPatch,
     SplitsMigrationStatus, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
     UndoReport, VolumeSettingsView,
 };
@@ -265,6 +266,10 @@ fn render_core_ts() -> String {
     export_decl::<PresetApplied>(&cfg, &mut out);
     export_decl::<ReplaceImageConflictPolicy>(&cfg, &mut out);
     export_decl::<ChromeAssetPolicy>(&cfg, &mut out);
+    export_decl::<ReplaceMatchDecision>(&cfg, &mut out);
+    export_decl::<ReplaceMatchReviewKind>(&cfg, &mut out);
+    export_decl::<ReplaceMatchEvidence>(&cfg, &mut out);
+    export_decl::<ReplaceMatchReviewRow>(&cfg, &mut out);
     export_decl::<ReplaceManuscriptStageOptions>(&cfg, &mut out);
     export_decl::<ApplyReplaceManuscriptArgs>(&cfg, &mut out);
     export_decl::<SplitsMigrationStatus>(&cfg, &mut out);

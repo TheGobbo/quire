@@ -3718,6 +3718,7 @@ fn safety_policy_constants_single_source() {
         "MAX_COLR_GLYPH_PAINTS",
         "MAX_COLR_TOTAL_PAINTS",
         "MAX_COLR_PAINT_VISITS",
+        "MAX_REPLACE_REVIEW_ROWS",
     ];
 
     let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -3768,6 +3769,7 @@ fn safety_policy_constants_single_source() {
         "MAX_TTC_FACES",
         "MAX_COLR_GLYPH_PAINTS",
         "MAX_COLR_TOTAL_PAINTS",
+        "MAX_REPLACE_REVIEW_ROWS",
     ] {
         assert!(
             policy_consts.iter().any(|c| c == name),
@@ -4527,4 +4529,1596 @@ fn merge_with_previous_and_split_at_heading_state_machine_invariants() {
     let loaded: Work =
         serde_json::from_value(raw_future_work).expect("lenient Work deserialization must succeed");
     assert!(loaded.structure_decision.is_none());
+}
+
+mod replace_source_properties {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use quire_core::archive::export_project_archive;
+    use quire_core::importer::{ImportContext, ImportError, Importer, ImporterRegistry};
+    use quire_core::model::{
+        AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore, Block,
+        ChapterOverride, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind, PageArtworkFraming,
+        Project, Work, WorkMetadata,
+    };
+    use quire_core::session::{
+        ApplyReplaceManuscriptArgs, ChromeAssetPolicy, QuireSession, ReplaceManuscriptStageOptions,
+        ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, SplitsMigrationStatus,
+    };
+    use quire_core::testkit::{SeededRng, run_seeded};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct WorkPayload {
+        work: Work,
+        assets: Vec<(String, String, Vec<u8>)>,
+    }
+
+    struct PayloadImporter;
+
+    impl Importer for PayloadImporter {
+        fn format_id(&self) -> &'static str {
+            "md"
+        }
+
+        fn extensions(&self) -> &'static [&'static str] {
+            &["md"]
+        }
+
+        fn can_import(&self, filename: &str, _head: &[u8]) -> bool {
+            filename.ends_with(".md")
+        }
+
+        fn import_with_context(
+            &self,
+            bytes: &[u8],
+            _ctx: &mut ImportContext<'_>,
+        ) -> Result<Work, ImportError> {
+            let mut p: WorkPayload = serde_json::from_slice(bytes)
+                .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+            p.work.assets = AssetStore::default();
+            for (id, mime, data) in p.assets {
+                p.work.assets.insert(id, mime, data);
+            }
+            Ok(p.work)
+        }
+    }
+
+    fn payload_registry() -> ImporterRegistry {
+        let mut reg = ImporterRegistry::new();
+        reg.register(PayloadImporter);
+        reg
+    }
+
+    fn encode_work(work: &Work) -> Vec<u8> {
+        let assets = work
+            .assets
+            .items
+            .iter()
+            .map(|(id, a)| (id.0.clone(), a.mime.clone(), a.bytes.clone()))
+            .collect();
+        serde_json::to_vec(&WorkPayload {
+            work: work.clone(),
+            assets,
+        })
+        .unwrap()
+    }
+
+    fn svg_bytes(seed_tag: u64) -> Vec<u8> {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><rect width='64' height='64' fill='#{:06x}'/><text>{seed_tag}</text></svg>",
+            (seed_tag as u32) & 0x00FF_FFFF
+        )
+        .into_bytes()
+    }
+
+    fn make_after_divider_page(id: &str, cid: NodeId, name: &str) -> AddedPage {
+        AddedPage {
+            id: id.into(),
+            kind: AddedPageKind::Epigraph,
+            position: AddedPagePosition::AfterDivider { node_id: cid },
+            starts_on: AddedPageStart::Recto,
+            name: name.into(),
+            heading: None,
+            text: Some(format!("Motto for {name}.")),
+            source: None,
+            asset_id: None,
+            framing: PageArtworkFraming::default(),
+            list_in_contents: false,
+            enabled: true,
+        }
+    }
+
+    fn session_from_project(project: &Project) -> QuireSession {
+        let bytes = export_project_archive(project).expect("export seeded project archive");
+        let mut sess = QuireSession::new();
+        sess.load_project_archive(&bytes)
+            .expect("load seeded project archive");
+        sess
+    }
+
+    fn apply_stage(
+        sess: &mut QuireSession,
+        stage: &quire_core::session::ReplaceManuscriptStageReport,
+    ) -> quire_core::session::StructureReport {
+        sess.apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+            stage_id: stage.stage_id.clone(),
+            expected_state_version: stage.state_version,
+            source_digest: stage.source_digest.clone(),
+        })
+        .expect("apply staged replace")
+    }
+
+    fn gen_seeded_work(rng: &mut SeededRng, tag_base: u64) -> Work {
+        let mut next_id = 1u32;
+        let mut alloc = || {
+            let id = NodeId(next_id);
+            next_id += 1;
+            id
+        };
+        let mut assets = AssetStore::default();
+        let asset_count = 2 + rng.range(4);
+        let asset_ids: Vec<AssetId> = (0..asset_count)
+            .map(|i| {
+                let id = format!("media/fig-{i}.svg");
+                assets.insert(id.clone(), "image/svg+xml", svg_bytes(tag_base + i as u64));
+                AssetId(id)
+            })
+            .collect();
+
+        let make_leaf = |rng: &mut SeededRng, id: NodeId, idx: usize| -> LiteraryNode {
+            let title_kind = rng.range(4);
+            let title = match title_kind {
+                0 => String::new(),
+                1 => "Interlude".to_string(),
+                _ => format!("Chapter {idx} {}", rng.next_u64() % 1000),
+            };
+            let mut blocks = Vec::new();
+            if title.is_empty() && rng.bool_pct(25) {
+                // Image-only untitled leaf.
+                let aid = rng.choose(&asset_ids).clone();
+                blocks.push(Block::Image {
+                    asset_id: aid,
+                    alt: "plate".into(),
+                    caption: None,
+                });
+            } else {
+                let para_count = 1 + rng.range(3);
+                for p in 0..para_count {
+                    blocks.push(Block::paragraph(vec![Inline::Text(format!(
+                        "Leaf {idx} paragraph {p} token {}.",
+                        rng.next_u64() % 100_000
+                    ))]));
+                    if rng.bool_pct(45) {
+                        let aid = rng.choose(&asset_ids).clone();
+                        let caption = rng
+                            .bool_pct(50)
+                            .then(|| format!("Caption {idx}-{p}-{}", rng.next_u64() % 10_000));
+                        blocks.push(Block::Image {
+                            asset_id: aid,
+                            alt: format!("img-{p}"),
+                            caption,
+                        });
+                    }
+                }
+            }
+            LiteraryNode {
+                id,
+                kind: NodeKind::Chapter,
+                title,
+                blocks,
+                children: Vec::new(),
+            }
+        };
+
+        let mut tree = Vec::new();
+        let mut leaf_seq = 0usize;
+        let top_count = 2 + rng.range(3);
+        for t in 0..top_count {
+            if rng.bool_pct(65) {
+                let outer_id = alloc();
+                let outer_title = if rng.bool_pct(40) {
+                    String::new()
+                } else {
+                    format!("Part {t}")
+                };
+                let mut children = Vec::new();
+                let child_count = 1 + rng.range(3);
+                for c in 0..child_count {
+                    if rng.bool_pct(35) {
+                        let inner_id = alloc();
+                        let inner_title = if rng.bool_pct(60) {
+                            String::new()
+                        } else {
+                            format!("Book {t}-{c}")
+                        };
+                        let mut grand = Vec::new();
+                        let grand_count = 1 + rng.range(2);
+                        for _ in 0..grand_count {
+                            leaf_seq += 1;
+                            grand.push(make_leaf(rng, alloc(), leaf_seq));
+                        }
+                        let inner_blocks = if rng.bool_pct(30) {
+                            vec![Block::paragraph(vec![Inline::Text(format!(
+                                "Inner container intro {tag_base:#x}-{t}-{c}."
+                            ))])]
+                        } else {
+                            Vec::new()
+                        };
+                        children.push(LiteraryNode {
+                            id: inner_id,
+                            kind: NodeKind::Part,
+                            title: inner_title,
+                            blocks: inner_blocks,
+                            children: grand,
+                        });
+                    } else {
+                        leaf_seq += 1;
+                        children.push(make_leaf(rng, alloc(), leaf_seq));
+                    }
+                }
+                let outer_blocks = if rng.bool_pct(30) {
+                    vec![Block::paragraph(vec![Inline::Text(format!(
+                        "Outer container intro {tag_base:#x}-{t}."
+                    ))])]
+                } else {
+                    Vec::new()
+                };
+                tree.push(LiteraryNode {
+                    id: outer_id,
+                    kind: if rng.bool_pct(50) {
+                        NodeKind::Volume
+                    } else {
+                        NodeKind::Part
+                    },
+                    title: outer_title,
+                    blocks: outer_blocks,
+                    children,
+                });
+            } else {
+                leaf_seq += 1;
+                tree.push(make_leaf(rng, alloc(), leaf_seq));
+            }
+        }
+
+        Work {
+            metadata: WorkMetadata {
+                title: "Seeded Codex".into(),
+                ..Default::default()
+            },
+            tree,
+            assets,
+            next_node_id: Some(next_id),
+            ..Default::default()
+        }
+    }
+
+    fn attach_seeded_project_state(work: Work, rng: &mut SeededRng) -> Project {
+        let mut project = Project::from_work(work.clone());
+        project
+            .custom_assets
+            .insert("initials/D.svg", "image/svg+xml", svg_bytes(99_001));
+
+        let leaves = work.reading_order_nodes();
+        // Optional 2-volume split when >= 4 leaves exist.
+        if leaves.len() >= 4 && rng.bool_pct(50) {
+            let split_at = 2 + rng.range(leaves.len() - 3);
+            let mut v1 = project.volumes[0].clone();
+            let mut v2 = project.volumes[0].clone();
+            v1.id = 1;
+            v2.id = 2;
+            v1.node_ids = leaves[..split_at].iter().map(|n| n.id).collect();
+            v2.node_ids = leaves[split_at..].iter().map(|n| n.id).collect();
+            project.volumes = vec![v1, v2];
+        }
+
+        // Attach chapter overrides to random leaves in their owning volume.
+        for vol in &mut project.volumes {
+            for &nid in &vol.node_ids {
+                if rng.bool_pct(40) {
+                    vol.layout.chapter_overrides.insert(
+                        nid,
+                        ChapterOverride {
+                            leading_delta_pt: -0.3,
+                            tracking_em: -0.01,
+                            drop_cap_asset: rng
+                                .bool_pct(60)
+                                .then(|| AssetId("initials/D.svg".into())),
+                        },
+                    );
+                }
+            }
+        }
+
+        // Attach divider assets & AfterDivider pages to containers.
+        fn collect_cids(nodes: &[LiteraryNode], out: &mut Vec<NodeId>) {
+            for n in nodes {
+                if !n.children.is_empty() {
+                    out.push(n.id);
+                    collect_cids(&n.children, out);
+                }
+            }
+        }
+        let mut cids = Vec::new();
+        collect_cids(&work.tree, &mut cids);
+        let book_asset_ids: Vec<AssetId> = work.assets.items.keys().cloned().collect();
+        for (i, &cid) in cids.iter().enumerate() {
+            if rng.bool_pct(50) && !book_asset_ids.is_empty() {
+                project.volumes[0]
+                    .layout
+                    .divider_page_assets
+                    .insert(cid, rng.choose(&book_asset_ids).clone());
+            }
+            if rng.bool_pct(50) {
+                project.volumes[0]
+                    .layout
+                    .added_pages
+                    .push(make_after_divider_page(
+                        &format!("div-page-{i}"),
+                        cid,
+                        &format!("Divider Note {i}"),
+                    ));
+            }
+        }
+
+        // Attach occurrence caption overrides to random image blocks.
+        for leaf in &leaves {
+            for (idx, block) in leaf.blocks.iter().enumerate() {
+                if let Block::Image { asset_id, .. } = block
+                    && rng.bool_pct(55)
+                {
+                    let spec = project.image_overrides.entry(asset_id.clone()).or_default();
+                    spec.occurrence_caption_overrides.insert(
+                        ImageSpec::occurrence_key_path(leaf.id, &[idx]),
+                        format!("Custom caption {}:{}", leaf.id.0, idx),
+                    );
+                }
+            }
+        }
+
+        project
+            .validate()
+            .expect("generated seeded project must be valid");
+        project
+    }
+
+    fn remap_work_asset_ids(work: &Work, remap: &HashMap<AssetId, AssetId>) -> Work {
+        fn rewrite_blocks(blocks: &mut [Block], remap: &HashMap<AssetId, AssetId>) {
+            for b in blocks {
+                match b {
+                    Block::Image { asset_id, .. } => {
+                        if let Some(next) = remap.get(asset_id) {
+                            *asset_id = next.clone();
+                        }
+                    }
+                    Block::BlockQuote(inner) => rewrite_blocks(inner, remap),
+                    _ => {}
+                }
+            }
+        }
+        fn rewrite_nodes(nodes: &mut [LiteraryNode], remap: &HashMap<AssetId, AssetId>) {
+            for n in nodes {
+                rewrite_blocks(&mut n.blocks, remap);
+                rewrite_nodes(&mut n.children, remap);
+            }
+        }
+        let mut cloned = work.clone();
+        rewrite_nodes(&mut cloned.tree, remap);
+        let mut next_assets = AssetStore::default();
+        for (old_id, asset) in work.assets.items.iter() {
+            let next_id = remap.get(old_id).cloned().unwrap_or_else(|| old_id.clone());
+            next_assets.insert(next_id.0, asset.mime.clone(), asset.bytes.clone());
+        }
+        cloned.assets = next_assets;
+        cloned
+    }
+
+    #[test]
+    fn replace_source_identity_property_matches_everything_with_zero_review_rows() {
+        let reg = payload_registry();
+        run_seeded("replace-identity", 64, |seed, rng| {
+            let work = gen_seeded_work(rng, seed.wrapping_mul(31));
+            let project = attach_seeded_project_state(work.clone(), rng);
+            let before_ch_ov: usize = project
+                .volumes
+                .iter()
+                .map(|v| v.layout.chapter_overrides.len())
+                .sum();
+            let before_img_ov = project.image_overrides.clone();
+            let before_added: usize = project
+                .volumes
+                .iter()
+                .map(|v| v.layout.added_pages.len())
+                .sum();
+
+            let mut sess = session_from_project(&project);
+            let stage = sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("same.md"),
+                    encode_work(&work),
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("stage identity replace");
+
+            assert_eq!(stage.before_chapters, stage.after_chapters);
+            assert_eq!(stage.matched_chapters, stage.before_chapters);
+            assert_eq!(stage.matched_by_position_fallback, 0);
+            assert!(
+                stage.review_rows.is_empty(),
+                "seed={seed:#x}: {:?}",
+                stage.review_rows
+            );
+            assert_eq!(stage.review_rows_omitted, 0);
+            assert!(stage.added_chapters.is_empty());
+            assert!(stage.removed_chapters.is_empty());
+            assert!(stage.lost_containers.is_empty());
+            assert_eq!(stage.splits_status, SplitsMigrationStatus::Preserved);
+            assert_eq!(stage.chapter_overrides_migrated, before_ch_ov);
+            assert_eq!(stage.chapter_overrides_dropped, 0);
+            assert_eq!(stage.divider_overrides_dropped, 0);
+            assert_eq!(stage.images_dropped_overrides, 0);
+            assert_eq!(stage.added_pages_preserved, before_added);
+
+            apply_stage(&mut sess, &stage);
+            let after = sess.project().unwrap();
+            after.validate().expect("valid after identity replace");
+            assert_eq!(after.image_overrides, before_img_ov);
+        });
+    }
+
+    #[test]
+    fn replace_source_asset_id_permutation_invariance_property() {
+        let reg = payload_registry();
+        run_seeded("replace-asset-perm", 48, |seed, rng| {
+            let work = gen_seeded_work(rng, seed.wrapping_mul(17));
+            let project = attach_seeded_project_state(work.clone(), rng);
+
+            // Build an edited incoming revision (prepend a paragraph to chapter 0 if prose exists).
+            let mut edited = work.clone();
+            if let Some(first_leaf) = edited.tree.first_mut()
+                && first_leaf.children.is_empty()
+            {
+                first_leaf.blocks.insert(
+                    0,
+                    Block::paragraph(vec![Inline::Text("Inserted preface paragraph.".into())]),
+                );
+            }
+
+            // Permute every asset ID in the incoming copy while preserving exact image bytes.
+            let old_keys: Vec<AssetId> = edited.assets.items.keys().cloned().collect();
+            let mut perm_indices: Vec<usize> = (0..old_keys.len()).collect();
+            rng.shuffle(&mut perm_indices);
+            let remap: HashMap<AssetId, AssetId> = old_keys
+                .iter()
+                .enumerate()
+                .map(|(i, old_id)| {
+                    (
+                        old_id.clone(),
+                        AssetId(format!("OEBPS/permuted-{}-{}.svg", perm_indices[i], i)),
+                    )
+                })
+                .collect();
+            let permuted = remap_work_asset_ids(&edited, &remap);
+
+            let mut sess_a = session_from_project(&project);
+            let stage_a = sess_a
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("a.md"),
+                    encode_work(&edited),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage original ids");
+
+            let mut sess_b = session_from_project(&project);
+            let stage_b = sess_b
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("b.md"),
+                    encode_work(&permuted),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage permuted ids");
+
+            assert_eq!(stage_a.matched_chapters, stage_b.matched_chapters);
+            assert_eq!(
+                stage_a.images_preserved_overrides,
+                stage_b.images_preserved_overrides
+            );
+            assert_eq!(
+                stage_a.images_dropped_overrides,
+                stage_b.images_dropped_overrides
+            );
+            assert_eq!(stage_a.chrome_assets, stage_b.chrome_assets);
+            assert_eq!(stage_a.review_rows, stage_b.review_rows);
+
+            apply_stage(&mut sess_a, &stage_a);
+            apply_stage(&mut sess_b, &stage_b);
+            let pa = sess_a.project().unwrap();
+            let pb = sess_b.project().unwrap();
+            assert_eq!(pa.image_overrides, pb.image_overrides);
+            let keys_a: BTreeSet<&AssetId> = pa.work().unwrap().assets.items.keys().collect();
+            let keys_b: BTreeSet<&AssetId> = pb.work().unwrap().assets.items.keys().collect();
+            assert_eq!(keys_a, keys_b);
+        });
+    }
+
+    #[test]
+    fn replace_source_uncaptioned_shift_never_silently_transfers_caption_override_property() {
+        let reg = payload_registry();
+        run_seeded("replace-uncaptioned-shift", 64, |seed, rng| {
+            let aid = AssetId("media/shared-plate.svg".into());
+            let para_count = 5 + rng.range(4);
+            let paras: Vec<String> = (0..para_count)
+                .map(|p| format!("Distinct paragraph {p} seed {seed:#x}."))
+                .collect();
+
+            // Place 1..=2 uncaptioned images at distinct paragraph gaps, then delete the first
+            // (overridden) image and insert a new uncaptioned image at a different gap so the
+            // uncaptioned count stays strictly equal.
+            let old_slot = rng.range(para_count - 1);
+            let mut new_slot = rng.range(para_count - 1);
+            if new_slot == old_slot {
+                new_slot = (old_slot + 1) % (para_count - 1);
+            }
+            // Ensure adjacent prose blocks around `new_slot` do not share either `prev` or `next`
+            // paragraph with `old_slot` (true disjoint prose context).
+            if new_slot.abs_diff(old_slot) <= 1 {
+                new_slot = if old_slot >= 2 { 0 } else { para_count - 2 };
+            }
+            assert!(new_slot.abs_diff(old_slot) > 1);
+
+            let build_work = |img_slot: usize| -> Work {
+                let mut blocks = Vec::new();
+                for (i, text) in paras.iter().enumerate() {
+                    blocks.push(Block::paragraph(vec![Inline::Text(text.clone())]));
+                    if i == img_slot {
+                        blocks.push(Block::Image {
+                            asset_id: aid.clone(),
+                            alt: "plate".into(),
+                            caption: None,
+                        });
+                    }
+                }
+                let mut assets = AssetStore::default();
+                assets.insert(aid.0.clone(), "image/svg+xml", svg_bytes(seed ^ 0xA5A5));
+                Work {
+                    metadata: WorkMetadata {
+                        title: "Shift Codex".into(),
+                        ..Default::default()
+                    },
+                    tree: vec![LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter One".into(),
+                        blocks,
+                        children: Vec::new(),
+                    }],
+                    assets,
+                    next_node_id: Some(2),
+                    ..Default::default()
+                }
+            };
+
+            let old_work = build_work(old_slot);
+            let new_work = build_work(new_slot);
+            let old_img_idx = old_slot + 1;
+            let new_img_idx = new_slot + 1;
+            let old_occ_key = ImageSpec::occurrence_key_path(NodeId(1), &[old_img_idx]);
+            let new_occ_key = ImageSpec::occurrence_key_path(NodeId(1), &[new_img_idx]);
+
+            let mut project = Project::from_work(old_work);
+            let mut spec = ImageSpec::default();
+            spec.occurrence_caption_overrides
+                .insert(old_occ_key, "Pinned Custom Caption".into());
+            project.image_overrides.insert(aid.clone(), spec);
+
+            let mut sess = session_from_project(&project);
+            let new_bytes = encode_work(&new_work);
+
+            // Default options: MUST NOT silently transfer override; emits review row defaulting Drop.
+            let stage_drop = sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("shifted.md"),
+                    new_bytes.clone(),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage shifted default");
+            assert_eq!(stage_drop.images_preserved_overrides, 0);
+            assert_eq!(stage_drop.images_dropped_overrides, 1);
+            assert_eq!(stage_drop.review_rows.len(), 1);
+            assert_eq!(
+                stage_drop.review_rows[0].kind,
+                ReplaceMatchReviewKind::FigureCaptionOverride
+            );
+            assert_eq!(
+                stage_drop.review_rows[0].decision,
+                ReplaceMatchDecision::Drop
+            );
+            let row_id = stage_drop.review_rows[0].row_id.clone();
+
+            // Applying default drops the override cleanly without leaking onto the new figure.
+            apply_stage(&mut sess, &stage_drop);
+            assert!(!sess.project().unwrap().image_overrides.contains_key(&aid));
+
+            // Undo, then re-stage with explicit `Keep` -> transfers accurately onto `new_occ_key`.
+            sess.undo().expect("undo default apply");
+            let stage_keep = sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("shifted.md"),
+                    new_bytes,
+                    ReplaceManuscriptStageOptions {
+                        match_overrides: BTreeMap::from([(
+                            row_id.clone(),
+                            ReplaceMatchDecision::Keep,
+                        )]),
+                        ..Default::default()
+                    },
+                )
+                .expect("stage shifted keep");
+            assert_eq!(stage_keep.images_preserved_overrides, 1);
+            assert_eq!(stage_keep.images_dropped_overrides, 0);
+            assert_eq!(stage_keep.review_rows.len(), 1);
+            assert_eq!(stage_keep.review_rows[0].row_id, row_id);
+            assert_eq!(
+                stage_keep.review_rows[0].decision,
+                ReplaceMatchDecision::Keep
+            );
+
+            apply_stage(&mut sess, &stage_keep);
+            let after = sess.project().unwrap();
+            after.validate().expect("valid after explicit keep");
+            assert_eq!(
+                after.image_overrides[&aid]
+                    .occurrence_caption_overrides
+                    .get(&new_occ_key)
+                    .map(String::as_str),
+                Some("Pinned Custom Caption")
+            );
+        });
+    }
+
+    #[test]
+    fn replace_source_nested_reordered_untitled_containers_match_innermost_first_property() {
+        let reg = payload_registry();
+        run_seeded("replace-nested-untitled-containers", 64, |seed, rng| {
+            let mut next_id = 1u32;
+            let mut alloc = || {
+                let id = NodeId(next_id);
+                next_id += 1;
+                id
+            };
+
+            // Build 2..=3 outer untitled containers, each containing 1..=3 inner untitled Parts
+            // (including same-kind Part-inside-Part nesting!), each with 1..=2 unique chapters.
+            // Track exact `(container_id -> set of original leaf titles)` to verify zero swaps!
+            let mut expected_cont_leaves: HashMap<NodeId, BTreeSet<String>> = HashMap::new();
+            let mut tree = Vec::new();
+            let outer_count = 2 + rng.range(2);
+            let mut leaf_counter = 0usize;
+            for o in 0..outer_count {
+                let outer_id = alloc();
+                let outer_kind = if rng.bool_pct(50) {
+                    NodeKind::Part
+                } else {
+                    NodeKind::Volume
+                };
+                let mut outer_set = BTreeSet::new();
+                let inner_count = 1 + rng.range(3);
+                let mut inner_nodes = Vec::new();
+                for _ in 0..inner_count {
+                    let inner_id = alloc();
+                    let mut inner_set = BTreeSet::new();
+                    let ch_count = 1 + rng.range(2);
+                    let mut chapters = Vec::new();
+                    for _ in 0..ch_count {
+                        leaf_counter += 1;
+                        let title = if rng.bool_pct(40) {
+                            String::new()
+                        } else {
+                            format!("Section {o}-{leaf_counter}")
+                        };
+                        let prose = format!("Unique prose {seed:#x}-{leaf_counter}.");
+                        let key = if title.is_empty() {
+                            prose.clone()
+                        } else {
+                            title.clone()
+                        };
+                        inner_set.insert(key.clone());
+                        outer_set.insert(key);
+                        chapters.push(LiteraryNode {
+                            id: alloc(),
+                            kind: NodeKind::Chapter,
+                            title,
+                            blocks: vec![Block::paragraph(vec![Inline::Text(prose)])],
+                            children: Vec::new(),
+                        });
+                    }
+                    expected_cont_leaves.insert(inner_id, inner_set);
+                    inner_nodes.push(LiteraryNode {
+                        id: inner_id,
+                        kind: NodeKind::Part,
+                        title: String::new(),
+                        blocks: Vec::new(),
+                        children: chapters,
+                    });
+                }
+                expected_cont_leaves.insert(outer_id, outer_set);
+                tree.push(LiteraryNode {
+                    id: outer_id,
+                    kind: outer_kind,
+                    title: String::new(),
+                    blocks: Vec::new(),
+                    children: inner_nodes,
+                });
+            }
+
+            let old_work = Work {
+                metadata: WorkMetadata {
+                    title: "Nested Untitled".into(),
+                    ..Default::default()
+                },
+                tree: tree.clone(),
+                next_node_id: Some(next_id),
+                ..Default::default()
+            };
+            let mut project = Project::from_work(old_work);
+            let mut sorted_cids: Vec<NodeId> = expected_cont_leaves.keys().copied().collect();
+            sorted_cids.sort_by_key(|id| id.0);
+            for (i, cid) in sorted_cids.into_iter().enumerate() {
+                project.volumes[0]
+                    .layout
+                    .added_pages
+                    .push(make_after_divider_page(
+                        &format!("p-{i}"),
+                        cid,
+                        &format!("Div {cid:?}"),
+                    ));
+            }
+
+            // Reorder outer containers and inner containers randomly, and renumber raw incoming IDs.
+            let mut reordered_tree = tree;
+            rng.shuffle(&mut reordered_tree);
+            for outer in &mut reordered_tree {
+                rng.shuffle(&mut outer.children);
+            }
+            let mut raw_id = 100u32;
+            fn renumber(nodes: &mut [LiteraryNode], raw: &mut u32) {
+                for n in nodes {
+                    n.id = NodeId(*raw);
+                    *raw += 1;
+                    renumber(&mut n.children, raw);
+                }
+            }
+            renumber(&mut reordered_tree, &mut raw_id);
+
+            let incoming_work = Work {
+                metadata: WorkMetadata {
+                    title: "Nested Untitled".into(),
+                    ..Default::default()
+                },
+                tree: reordered_tree,
+                next_node_id: Some(raw_id),
+                ..Default::default()
+            };
+
+            let mut sess = session_from_project(&project);
+            let stage = sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("reordered.md"),
+                    encode_work(&incoming_work),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage reordered nested untitled");
+
+            assert!(
+                stage.lost_containers.is_empty(),
+                "seed={seed:#x}: lost containers {:?}",
+                stage.lost_containers
+            );
+            assert_eq!(stage.added_pages_preserved, expected_cont_leaves.len());
+            assert!(stage.added_pages_dropped.is_empty());
+
+            apply_stage(&mut sess, &stage);
+            let after_project = sess.project().unwrap();
+            after_project
+                .validate()
+                .expect("valid after nested untitled replace");
+
+            // Verify every container NodeId kept its exact original descendant leaf set (no inner/outer swap).
+            fn collect_actual(nodes: &[LiteraryNode], out: &mut HashMap<NodeId, BTreeSet<String>>) {
+                for n in nodes {
+                    if !n.children.is_empty() {
+                        let mut set = BTreeSet::new();
+                        fn gather_leaves(ns: &[LiteraryNode], set: &mut BTreeSet<String>) {
+                            for x in ns {
+                                if x.children.is_empty() {
+                                    set.insert(if x.title.is_empty() {
+                                        x.blocks[0].plain_text()
+                                    } else {
+                                        x.title.clone()
+                                    });
+                                } else {
+                                    gather_leaves(&x.children, set);
+                                }
+                            }
+                        }
+                        gather_leaves(&n.children, &mut set);
+                        out.insert(n.id, set);
+                        collect_actual(&n.children, out);
+                    }
+                }
+            }
+            let mut actual = HashMap::new();
+            collect_actual(&after_project.work().unwrap().tree, &mut actual);
+            assert_eq!(
+                actual, expected_cont_leaves,
+                "seed={seed:#x}: innermost-first container matching swapped or lost container IDs"
+            );
+        });
+    }
+
+    #[test]
+    fn replace_source_staged_report_matches_applied_result_and_undo_redo_round_trips_property() {
+        let reg = payload_registry();
+        run_seeded("replace-report-apply-undo-redo", 48, |seed, rng| {
+            let old_work = gen_seeded_work(rng, seed.wrapping_mul(13));
+            let project = attach_seeded_project_state(old_work.clone(), rng);
+            let before_volumes = project.volumes.clone();
+            let before_tree = serde_json::to_value(&project.work().unwrap().tree).unwrap();
+            let before_image_overrides = project.image_overrides.clone();
+            let before_work_assets: BTreeMap<AssetId, Vec<u8>> = project
+                .work()
+                .unwrap()
+                .assets
+                .items
+                .iter()
+                .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                .collect();
+            let before_custom_assets: BTreeMap<AssetId, Vec<u8>> = project
+                .custom_assets
+                .items
+                .iter()
+                .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                .collect();
+
+            // Mutate a copy of old_work to trigger a realistic mix of exact matches, renames,
+            // prose edits, added/removed chapters, and asset changes.
+            let mut incoming = old_work.clone();
+            fn mutate_leaves(nodes: &mut [LiteraryNode], rng: &mut SeededRng, seed: u64) {
+                for n in nodes {
+                    if n.children.is_empty() {
+                        if rng.bool_pct(35) {
+                            n.title = format!("Renamed {}", rng.next_u64() % 100_000);
+                            if let Some(first) = n.blocks.first_mut()
+                                && matches!(first, Block::Paragraph { .. })
+                            {
+                                *first = Block::paragraph(vec![Inline::Text(format!(
+                                    "Rewritten opening prose {seed:#x} {}.",
+                                    rng.next_u64() % 100_000
+                                ))]);
+                            }
+                        }
+                    } else {
+                        mutate_leaves(&mut n.children, rng, seed);
+                    }
+                }
+            }
+            mutate_leaves(&mut incoming.tree, rng, seed);
+            if rng.bool_pct(40) {
+                let fresh = NodeId(incoming.next_node_id.unwrap_or(100));
+                incoming.next_node_id = Some(fresh.0 + 1);
+                incoming.tree.push(LiteraryNode {
+                    id: fresh,
+                    kind: NodeKind::Chapter,
+                    title: format!("Appended Epilogue {}", seed % 997),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Brand new closing prose.".into(),
+                    )])],
+                    children: Vec::new(),
+                });
+            }
+
+            let base_opts = ReplaceManuscriptStageOptions {
+                preserve_nudges: rng.bool_pct(50),
+                chrome_asset_policy: if rng.bool_pct(50) {
+                    ChromeAssetPolicy::PromoteToCustom
+                } else {
+                    ChromeAssetPolicy::ClearUnmatched
+                },
+                ..Default::default()
+            };
+            let incoming_bytes = encode_work(&incoming);
+
+            let mut sess = session_from_project(&project);
+
+            let initial_stage = sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("mutated.md"),
+                    incoming_bytes.clone(),
+                    base_opts.clone(),
+                )
+                .expect("initial stage");
+
+            // Build a second option set flipping a random subset of review rows to Keep.
+            let mut mixed_opts = base_opts.clone();
+            for row in &initial_stage.review_rows {
+                if rng.bool_pct(50) {
+                    mixed_opts
+                        .match_overrides
+                        .insert(row.row_id.clone(), ReplaceMatchDecision::Keep);
+                }
+            }
+
+            for opts in [base_opts, mixed_opts] {
+                let stage = sess
+                    .stage_replace_manuscript(
+                        &reg,
+                        Some("mutated.md"),
+                        incoming_bytes.clone(),
+                        opts,
+                    )
+                    .expect("stage plan");
+                let applied_struct = apply_stage(&mut sess, &stage);
+                let after = sess.project().unwrap();
+                after.validate().expect("project valid after apply");
+
+                // Staged report == Applied result exact parity assertions.
+                assert_eq!(
+                    after.work().unwrap().reading_order_nodes().len(),
+                    stage.after_chapters
+                );
+                assert_eq!(
+                    applied_struct.chapter_count,
+                    after.work().unwrap().chapter_nodes().len()
+                );
+                let actual_ch_ov: usize = after
+                    .volumes
+                    .iter()
+                    .map(|v| v.layout.chapter_overrides.len())
+                    .sum();
+                assert_eq!(actual_ch_ov, stage.chapter_overrides_migrated);
+                let actual_div_ov: usize = after
+                    .volumes
+                    .iter()
+                    .map(|v| {
+                        v.layout
+                            .divider_page_assets
+                            .keys()
+                            .chain(v.layout.divider_page_framings.keys())
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                    })
+                    .sum();
+                assert_eq!(actual_div_ov, stage.divider_overrides_migrated);
+                let actual_added: usize = after
+                    .volumes
+                    .iter()
+                    .map(|v| v.layout.added_pages.len())
+                    .sum();
+                assert_eq!(actual_added, stage.added_pages_preserved);
+                assert_eq!(
+                    after.image_overrides.len(),
+                    stage.images_preserved_overrides
+                );
+                assert!(
+                    after
+                        .volumes
+                        .iter()
+                        .all(|v| v.layout.keep_with_next_blocks.is_empty())
+                );
+                match stage.splits_status {
+                    SplitsMigrationStatus::ResetToSingleVolume => {
+                        assert_eq!(after.volumes.len(), 1)
+                    }
+                    SplitsMigrationStatus::Preserved => {
+                        assert_eq!(after.volumes.len(), before_volumes.len())
+                    }
+                }
+
+                let after_tree = serde_json::to_value(&after.work().unwrap().tree).unwrap();
+                let after_volumes = after.volumes.clone();
+                let after_img_ov = after.image_overrides.clone();
+
+                // Undo restores pre-apply state bit-for-bit.
+                sess.undo().expect("undo replace source");
+                let undone = sess.project().unwrap();
+                undone.validate().expect("project valid after undo");
+                assert_eq!(
+                    serde_json::to_value(&undone.work().unwrap().tree).unwrap(),
+                    before_tree
+                );
+                assert_eq!(undone.volumes, before_volumes);
+                assert_eq!(undone.image_overrides, before_image_overrides);
+                let undone_work_assets: BTreeMap<AssetId, Vec<u8>> = undone
+                    .work()
+                    .unwrap()
+                    .assets
+                    .items
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                    .collect();
+                let undone_custom_assets: BTreeMap<AssetId, Vec<u8>> = undone
+                    .custom_assets
+                    .items
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                    .collect();
+                assert_eq!(undone_work_assets, before_work_assets);
+                assert_eq!(undone_custom_assets, before_custom_assets);
+
+                // Redo restores post-apply state bit-for-bit, then undo back for the next pass.
+                sess.redo().expect("redo replace source");
+                let redone = sess.project().unwrap();
+                redone.validate().expect("project valid after redo");
+                assert_eq!(
+                    serde_json::to_value(&redone.work().unwrap().tree).unwrap(),
+                    after_tree
+                );
+                assert_eq!(redone.volumes, after_volumes);
+                assert_eq!(redone.image_overrides, after_img_ov);
+                sess.undo().expect("undo redo before next pass");
+            }
+        });
+    }
+
+    #[test]
+    fn replace_source_renumbering_ambiguity_and_volume_boundary_invariants_property() {
+        let reg = payload_registry();
+        run_seeded("replace-renumber-ambiguity-boundary", 32, |seed, rng| {
+            // 1. Renumbered chapters and containers after inserting a new leading Part & Chapter:
+            //    content and descendant-leaf evidence must override generic "Chapter N" / "Part N"
+            //    titles so overrides, exclusions, and AfterDivider pages never shift by one.
+            let part_count = 2 + rng.range(2);
+            let mut next_id = 1u32;
+            let mut alloc = || {
+                let id = NodeId(next_id);
+                next_id += 1;
+                id
+            };
+            let mut old_tree = Vec::new();
+            let mut old_part_ids = Vec::new();
+            let mut old_leaf_ids = Vec::new();
+            let mut leaf_no = 0usize;
+            for p in 0..part_count {
+                let pid = alloc();
+                old_part_ids.push(pid);
+                let mut chs = Vec::new();
+                for _ in 0..2 {
+                    leaf_no += 1;
+                    let lid = alloc();
+                    old_leaf_ids.push(lid);
+                    chs.push(LiteraryNode {
+                        id: lid,
+                        kind: NodeKind::Chapter,
+                        title: format!("Chapter {leaf_no}"),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Distinct prose seed {seed:#x} part {p} leaf {leaf_no}."
+                        ))])],
+                        children: Vec::new(),
+                    });
+                }
+                old_tree.push(LiteraryNode {
+                    id: pid,
+                    kind: NodeKind::Part,
+                    title: format!("Part {}", p + 1),
+                    blocks: Vec::new(),
+                    children: chs,
+                });
+            }
+            let old_work = Work {
+                metadata: WorkMetadata {
+                    title: "Renumbered Book".into(),
+                    ..Default::default()
+                },
+                tree: old_tree.clone(),
+                next_node_id: Some(next_id),
+                ..Default::default()
+            };
+            let mut project = Project::from_work(old_work);
+            // Attach a distinct drop cap / nudge on the first leaf and an AfterDivider on Part 1.
+            let tracked_leaf = old_leaf_ids[0];
+            let tracked_part = old_part_ids[0];
+            project.volumes[0].layout.chapter_overrides.insert(
+                tracked_leaf,
+                ChapterOverride {
+                    leading_delta_pt: -0.3,
+                    tracking_em: 0.0,
+                    drop_cap_asset: None,
+                },
+            );
+            project.volumes[0]
+                .layout
+                .added_pages
+                .push(make_after_divider_page(
+                    "div-p1",
+                    tracked_part,
+                    "Part One Epigraph",
+                ));
+
+            // Insert a brand-new Part 1 / Chapter 1 at the front and renumber all existing parts
+            // and chapters by +1.
+            let mut inc_tree = vec![LiteraryNode {
+                id: NodeId(900),
+                kind: NodeKind::Part,
+                title: "Part 1".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(901),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                        "Brand new inserted opening {seed:#x}."
+                    ))])],
+                    children: Vec::new(),
+                }],
+            }];
+            let mut new_ch = 1usize;
+            for (p_idx, mut part) in old_tree.into_iter().enumerate() {
+                part.id = NodeId(910 + p_idx as u32 * 10);
+                part.title = format!("Part {}", p_idx + 2);
+                for (c_idx, ch) in part.children.iter_mut().enumerate() {
+                    new_ch += 1;
+                    ch.id = NodeId(911 + p_idx as u32 * 10 + c_idx as u32);
+                    ch.title = format!("Chapter {new_ch}");
+                }
+                inc_tree.push(part);
+            }
+            let inc_work = Work {
+                metadata: WorkMetadata {
+                    title: "Renumbered Book".into(),
+                    ..Default::default()
+                },
+                tree: inc_tree,
+                next_node_id: Some(999),
+                ..Default::default()
+            };
+
+            let mut sess = session_from_project(&project);
+            let mut opts = ReplaceManuscriptStageOptions {
+                preserve_nudges: true,
+                ..Default::default()
+            };
+            opts.match_overrides
+                .insert("chapter:999->0:deadbeef".into(), ReplaceMatchDecision::Keep);
+            let stage = sess
+                .stage_replace_manuscript(&reg, Some("renum.md"), encode_work(&inc_work), opts)
+                .expect("stage renumbered replace");
+            assert_eq!(stage.matched_chapters, old_leaf_ids.len());
+            assert!(stage.lost_containers.is_empty());
+            assert!(stage.review_rows.is_empty());
+            assert!(
+                stage.options.match_overrides.is_empty(),
+                "unapplied stale match_overrides keys must be pruned from report.options"
+            );
+            apply_stage(&mut sess, &stage);
+            let after = sess.project().unwrap();
+            after.validate().expect("valid after renumbered replace");
+            let after_work = after.work().unwrap();
+            assert_eq!(
+                after_work.find_node(tracked_leaf).unwrap().title,
+                "Chapter 2",
+                "seed={seed:#x}: tracked leaf must follow its prose to renumbered Chapter 2"
+            );
+            assert_eq!(
+                after_work.find_node(tracked_part).unwrap().title,
+                "Part 2",
+                "seed={seed:#x}: tracked part must follow its leaves to renumbered Part 2"
+            );
+            assert!(
+                after.volumes[0]
+                    .layout
+                    .chapter_overrides
+                    .contains_key(&tracked_leaf)
+            );
+            assert_eq!(after.volumes[0].layout.added_pages.len(), 1);
+
+            // 2. Duplicate-titled chapters whose prose changed must NOT silently zip: they emit
+            //    AmbiguousCandidate review rows defaulting to Drop and transfer only on Keep.
+            let dup_old = Work {
+                metadata: WorkMetadata {
+                    title: "Dup Titles".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "Interlude".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Old interlude A {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: "Interlude".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Old interlude B {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(3),
+                ..Default::default()
+            };
+            let mut dup_proj = Project::from_work(dup_old);
+            dup_proj.volumes[0].layout.chapter_overrides.insert(
+                NodeId(1),
+                ChapterOverride {
+                    leading_delta_pt: -0.25,
+                    tracking_em: 0.0,
+                    drop_cap_asset: None,
+                },
+            );
+            let dup_new = Work {
+                metadata: WorkMetadata {
+                    title: "Dup Titles".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(10),
+                        kind: NodeKind::Chapter,
+                        title: "Interlude".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Rewritten interlude X {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(11),
+                        kind: NodeKind::Chapter,
+                        title: "Interlude".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Rewritten interlude Y {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(12),
+                ..Default::default()
+            };
+            let mut dup_sess = session_from_project(&dup_proj);
+            let dup_bytes = encode_work(&dup_new);
+            let dup_drop = dup_sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("dup.md"),
+                    dup_bytes.clone(),
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("stage duplicate title drop");
+            assert_eq!(dup_drop.chapter_overrides_migrated, 0);
+            assert_eq!(dup_drop.review_rows.len(), 1);
+            assert_eq!(
+                dup_drop.review_rows[0].evidence,
+                ReplaceMatchEvidence::AmbiguousCandidate
+            );
+            assert_eq!(dup_drop.review_rows[0].decision, ReplaceMatchDecision::Drop);
+            let dup_row_id = dup_drop.review_rows[0].row_id.clone();
+
+            let dup_keep = dup_sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("dup.md"),
+                    dup_bytes,
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: true,
+                        match_overrides: BTreeMap::from([(
+                            dup_row_id.clone(),
+                            ReplaceMatchDecision::Keep,
+                        )]),
+                        ..Default::default()
+                    },
+                )
+                .expect("stage duplicate title keep");
+            assert_eq!(dup_keep.chapter_overrides_migrated, 1);
+            assert_eq!(dup_keep.review_rows[0].decision, ReplaceMatchDecision::Keep);
+            assert_eq!(
+                dup_keep.options.match_overrides.get(&dup_row_id),
+                Some(&ReplaceMatchDecision::Keep)
+            );
+
+            // 3. Renumbering + opening-sentence typo fix on a multi-paragraph chapter still matches
+            //    automatically via closing-240-char fingerprint (zero shift, zero review rows),
+            //    whereas a short chapter whose entire text changed under heading renumbering refuses
+            //    silent title hijack onto the newly inserted Chapter 1 and emits AmbiguousCandidate.
+            let long_closing = format!(
+                "Closing passage seed {seed:#x} that stays unchanged across opening typo edits in the chapter body so tail corroboration binds the renumbered heading cleanly even after a brand new chapter is inserted ahead of it."
+            );
+            let opening_edit_old = Work {
+                metadata: WorkMetadata {
+                    title: "Opening Typo Renum".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1".into(),
+                        blocks: vec![
+                            Block::paragraph(vec![Inline::Text(format!(
+                                "Initial opening sentence with a tpyo seed {seed:#x} padded out past two hundred forty characters so opening and closing windows are distinct: {}",
+                                "alpha ".repeat(40)
+                            ))]),
+                            Block::paragraph(vec![Inline::Text(long_closing.clone())]),
+                        ],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 2".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Second chapter prose seed {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(3),
+                ..Default::default()
+            };
+            let mut opening_proj = Project::from_work(opening_edit_old);
+            opening_proj.volumes[0].layout.chapter_overrides.insert(
+                NodeId(1),
+                ChapterOverride {
+                    leading_delta_pt: -0.2,
+                    tracking_em: 0.0,
+                    drop_cap_asset: None,
+                },
+            );
+            let opening_edit_new = Work {
+                metadata: WorkMetadata {
+                    title: "Opening Typo Renum".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(10),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Brand new inserted chapter one {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(11),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 2".into(),
+                        blocks: vec![
+                            Block::paragraph(vec![Inline::Text(format!(
+                                "Initial opening sentence with a typo fixed seed {seed:#x} padded out past two hundred forty characters so opening and closing windows are distinct: {}",
+                                "alpha ".repeat(40)
+                            ))]),
+                            Block::paragraph(vec![Inline::Text(long_closing)]),
+                        ],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(12),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 3".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Second chapter prose seed {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(13),
+                ..Default::default()
+            };
+            let mut opening_sess = session_from_project(&opening_proj);
+            let opening_stage = opening_sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("opening-fix.md"),
+                    encode_work(&opening_edit_new),
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("stage renumbered opening typo fix");
+            assert_eq!(opening_stage.matched_chapters, 2);
+            assert_eq!(opening_stage.chapter_overrides_migrated, 1);
+            assert!(opening_stage.review_rows.is_empty());
+            apply_stage(&mut opening_sess, &opening_stage);
+            assert_eq!(
+                opening_sess
+                    .project()
+                    .unwrap()
+                    .work()
+                    .unwrap()
+                    .find_node(NodeId(1))
+                    .unwrap()
+                    .title,
+                "Chapter 2",
+                "seed={seed:#x}: opening-edited chapter must follow closing prose to Chapter 2"
+            );
+
+            // Short chapter fully rewritten under heading renumbering must NOT silently hijack
+            // brand-new Chapter 1; it emits an AmbiguousCandidate review row defaulting to Drop.
+            let short_old = Work {
+                metadata: WorkMetadata {
+                    title: "Short Renum".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(1),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Old short first chapter {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 2".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Stable second chapter {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(3),
+                ..Default::default()
+            };
+            let mut short_proj = Project::from_work(short_old);
+            short_proj.volumes[0].layout.chapter_overrides.insert(
+                NodeId(1),
+                ChapterOverride {
+                    leading_delta_pt: -0.3,
+                    tracking_em: 0.0,
+                    drop_cap_asset: None,
+                },
+            );
+            let short_new = Work {
+                metadata: WorkMetadata {
+                    title: "Short Renum".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    LiteraryNode {
+                        id: NodeId(10),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Brand new prelude {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(11),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 2".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Totally rewritten old first chapter {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(12),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 3".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(format!(
+                            "Stable second chapter {seed:#x}."
+                        ))])],
+                        children: Vec::new(),
+                    },
+                ],
+                next_node_id: Some(13),
+                ..Default::default()
+            };
+            let mut short_sess = session_from_project(&short_proj);
+            let short_stage = short_sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("short-renum.md"),
+                    encode_work(&short_new),
+                    ReplaceManuscriptStageOptions {
+                        preserve_nudges: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("stage short renumbered rewrite");
+            assert_eq!(short_stage.matched_chapters, 1);
+            assert_eq!(short_stage.chapter_overrides_migrated, 0);
+            assert_eq!(short_stage.review_rows.len(), 1);
+            assert_eq!(
+                short_stage.review_rows[0].evidence,
+                ReplaceMatchEvidence::AmbiguousCandidate
+            );
+            assert_eq!(
+                short_stage.review_rows[0].decision,
+                ReplaceMatchDecision::Drop
+            );
+
+            // 4. Shared 240+ char boilerplate footer across every chapter must NOT become
+            //    "unique" once sibling chapters match: deleting excluded Beta and adding Delta
+            //    must keep Beta removed (reporting lost exclusion) and Delta added (included).
+            let shared_footer = format!(
+                "Shared serial notice seed {seed:#x} repeated verbatim at the end of every chapter in the manuscript so the closing two hundred forty characters are identical across all chapters and must never be treated as a unique closing fingerprint for unmatched chapters."
+            );
+            let make_boiler_ch = |id: u32, title: &str, open: &str| LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: title.into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text(format!(
+                        "{open} seed {seed:#x} {}",
+                        "body ".repeat(50)
+                    ))]),
+                    Block::paragraph(vec![Inline::Text(shared_footer.clone())]),
+                ],
+                children: Vec::new(),
+            };
+            let boiler_old = Work {
+                metadata: WorkMetadata {
+                    title: "Shared Footer".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    make_boiler_ch(1, "Alpha", "Opening Alpha"),
+                    make_boiler_ch(2, "Beta", "Opening Beta"),
+                    make_boiler_ch(3, "Gamma", "Opening Gamma"),
+                ],
+                next_node_id: Some(4),
+                ..Default::default()
+            };
+            let mut boiler_proj = Project::from_work(boiler_old);
+            boiler_proj.volumes[0].node_ids = vec![NodeId(1), NodeId(3)]; // Beta excluded
+            let boiler_new = Work {
+                metadata: WorkMetadata {
+                    title: "Shared Footer".into(),
+                    ..Default::default()
+                },
+                tree: vec![
+                    make_boiler_ch(10, "Alpha", "Opening Alpha"),
+                    make_boiler_ch(11, "Gamma", "Opening Gamma"),
+                    make_boiler_ch(12, "Delta", "Opening Delta"),
+                ],
+                next_node_id: Some(13),
+                ..Default::default()
+            };
+            let mut boiler_sess = session_from_project(&boiler_proj);
+            let boiler_stage = boiler_sess
+                .stage_replace_manuscript(
+                    &reg,
+                    Some("boiler.md"),
+                    encode_work(&boiler_new),
+                    ReplaceManuscriptStageOptions::default(),
+                )
+                .expect("stage shared footer replace");
+            assert_eq!(boiler_stage.matched_chapters, 2);
+            assert_eq!(boiler_stage.added_chapters, vec!["Delta".to_string()]);
+            assert_eq!(boiler_stage.removed_chapters, vec!["Beta".to_string()]);
+            assert_eq!(
+                boiler_stage.lost_user_renames_or_exclusions,
+                vec!["Beta".to_string()]
+            );
+            assert!(boiler_stage.review_rows.is_empty());
+            apply_stage(&mut boiler_sess, &boiler_stage);
+            assert_eq!(
+                boiler_sess.project().unwrap().volumes[0].node_ids.len(),
+                3,
+                "seed={seed:#x}: newly added Delta must remain included, never inherit Beta's exclusion"
+            );
+        });
+    }
 }

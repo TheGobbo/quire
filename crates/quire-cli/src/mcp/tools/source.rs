@@ -216,6 +216,7 @@ impl McpServer {
                         image_conflict_policy: parsed.image_conflict_policy.unwrap_or_default(),
                         chrome_asset_policy: parsed.chrome_asset_policy.unwrap_or_default(),
                         structure_policy: parsed.structure_policy.unwrap_or_default(),
+                        match_overrides: parsed.match_overrides.unwrap_or_default(),
                     },
                 )?;
                 to_json(report)
@@ -231,6 +232,7 @@ impl McpServer {
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
                         ("structure_policy", parsed.structure_policy.is_some()),
+                        ("match_overrides", parsed.match_overrides.is_some()),
                     ],
                 )?;
                 parsed.input.reject_unexpected("action 'apply'")?;
@@ -265,6 +267,7 @@ impl McpServer {
                         ),
                         ("chrome_asset_policy", parsed.chrome_asset_policy.is_some()),
                         ("structure_policy", parsed.structure_policy.is_some()),
+                        ("match_overrides", parsed.match_overrides.is_some()),
                         (
                             "expected_state_version",
                             parsed.expected_state_version.is_some(),

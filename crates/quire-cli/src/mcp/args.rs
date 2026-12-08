@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -9,7 +11,8 @@ use quire_core::export::{ExportManuscriptFormat, ExportScope};
 use quire_core::importer::{CombineMode, StructurePolicy};
 use quire_core::model::{AssetId, NodeId};
 use quire_core::session::{
-    ChromeAssetPolicy, ImpositionPatch, ReplaceImageConflictPolicy, TypographyPatch,
+    ChromeAssetPolicy, ImpositionPatch, ReplaceImageConflictPolicy, ReplaceMatchDecision,
+    TypographyPatch,
 };
 use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
@@ -478,6 +481,9 @@ pub(super) struct ReplaceManuscriptSourceMcpArgs {
     /// Stage only: heading hierarchy policy (default: `auto`).
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
+    /// Stage only: row_id -> drop/keep review decisions.
+    #[serde(default)]
+    pub(super) match_overrides: Option<BTreeMap<String, ReplaceMatchDecision>>,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
     /// Staged ID from `stage` (required for `apply`, optional for `discard`).

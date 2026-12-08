@@ -74,6 +74,14 @@ pub const MAX_COLR_GLYPH_PAINTS: usize = 32_768;
 /// benchmark while bounding whole-font admission and PDF rendering work.
 pub const MAX_COLR_TOTAL_PAINTS: usize = 2_000_000;
 
+/// Maximum uncorroborated candidate review rows serialized in one Replace Source dry-run report.
+///
+/// Calibration: this is a UI/MCP report display cap rather than an import rejection bound; rows
+/// beyond `200` remain conservatively `Drop` and are counted in `review_rows_omitted`. Across the
+/// fixture and property-test corpus, revisions emit at most ~10 review rows; `200` keeps >10x
+/// headroom for realistic revisions while bounding serialized dry-run payload size.
+pub const MAX_REPLACE_REVIEW_ROWS: usize = 200;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

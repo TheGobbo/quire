@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ReplaceManuscriptStageReport } from '@/client/types';
+import type {
+  ReplaceManuscriptStageOptions,
+  ReplaceManuscriptStageReport,
+} from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
@@ -43,6 +46,8 @@ function makeStageReport(stageId: string): ReplaceManuscriptStageReport {
     added_pages_dropped: [],
     added_pages_dropped_omitted: 0,
     keep_with_next_cleared: 0,
+    review_rows: [],
+    review_rows_omitted: 0,
     undo_available: true,
     undo_warning: null,
     import_warnings: [],
@@ -147,6 +152,238 @@ describe('ReplaceSourceDialog stage-scoped discard (P5-01)', () => {
     renderDialog(false);
     expect(discardSpy).toHaveBeenCalledTimes(2);
     expect(discardSpy).toHaveBeenLastCalledWith('replace-2');
+
+    act(() => {
+      root.unmount();
+    });
+    handle.dispose();
+  });
+});
+
+describe('ReplaceSourceDialog review decisions', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('re-stages with keep overrides only while a row is kept and clears them for a new file', async () => {
+    const rowId = 'chapter:2->1';
+    const stageSpy = vi.fn(
+      async (_filename: string, _bytes: Uint8Array, options?: Partial<ReplaceManuscriptStageOptions>) => {
+        const report = makeStageReport(`replace-${stageSpy.mock.calls.length}`);
+        const keep = options?.match_overrides?.[rowId] === 'keep';
+        return {
+          ...report,
+          matched_chapters: keep ? 2 : 1,
+          matched_by_position_fallback: keep ? 1 : 0,
+          review_rows: [
+            {
+              row_id: rowId,
+              kind: 'chapter_override' as const,
+              old_label: 'Chapter Two',
+              candidate_new_label: 'The Second Act',
+              old_context: null,
+              candidate_new_context: null,
+              evidence: 'positional_only' as const,
+              decision: keep ? ('keep' as const) : ('drop' as const),
+            },
+          ],
+        };
+      },
+    );
+    const client = createMockClient({ stageReplaceManuscript: stageSpy });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      store.getState().setReplaceSourceOpen(true);
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <ReplaceSourceDialog />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const pickFile = async (name: string) => {
+      const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
+      Object.defineProperty(input!, 'files', {
+        value: [makeFile(name, [0x23, 0x20, 0x43, 0x68])],
+        configurable: true,
+      });
+      await act(async () => {
+        input!.dispatchEvent(new Event('change', { bubbles: true }));
+        await Promise.resolve();
+      });
+    };
+    const lastOverrides = () => stageSpy.mock.calls.at(-1)?.[2]?.match_overrides;
+    const clickDecision = async (decision: 'drop' | 'keep') => {
+      const item = document.querySelector<HTMLElement>(
+        `[data-testid="replace-review-${decision}-0"]`,
+      );
+      expect(item).not.toBeNull();
+      await act(async () => {
+        item!.click();
+        await Promise.resolve();
+      });
+    };
+    const rowDecision = () =>
+      document
+        .querySelector('[data-testid="replace-review-keep-0"]')
+        ?.getAttribute('aria-checked');
+
+    await pickFile('v2.md');
+    await vi.waitFor(() => expect(rowDecision()).toBe('false'));
+    expect(stageSpy).toHaveBeenCalledTimes(1);
+    expect(lastOverrides()).toBeUndefined();
+
+    await clickDecision('keep');
+    await vi.waitFor(() => expect(rowDecision()).toBe('true'));
+    expect(stageSpy).toHaveBeenCalledTimes(2);
+    expect(lastOverrides()).toEqual({ [rowId]: 'keep' });
+
+    await clickDecision('drop');
+    await vi.waitFor(() => expect(rowDecision()).toBe('false'));
+    expect(stageSpy).toHaveBeenCalledTimes(3);
+    expect(lastOverrides()).toBeUndefined();
+
+    await clickDecision('keep');
+    await vi.waitFor(() => expect(stageSpy).toHaveBeenCalledTimes(4));
+    expect(lastOverrides()).toEqual({ [rowId]: 'keep' });
+
+    await pickFile('v3.md');
+    await vi.waitFor(() => expect(stageSpy).toHaveBeenCalledTimes(5));
+    expect(stageSpy.mock.calls[4]?.[0]).toBe('v3.md');
+    expect(lastOverrides()).toBeUndefined();
+
+    act(() => {
+      root.unmount();
+    });
+    handle.dispose();
+  });
+
+  it('coalesces rapid review toggles through single-flight staging with latest overrides', async () => {
+    const rowIds = ['chapter:2->1:aaaaaaaa', 'chapter:3->2:bbbbbbbb', 'chapter:4->3:cccccccc'];
+    const resolvers: Array<(report: ReplaceManuscriptStageReport) => void> = [];
+    const buildReport = (
+      id: string,
+      overrides?: Record<string, 'drop' | 'keep'>,
+    ): ReplaceManuscriptStageReport => ({
+      ...makeStageReport(id),
+      review_rows: rowIds.map((row_id, idx) => ({
+        row_id,
+        kind: 'chapter_override' as const,
+        old_label: `Chapter ${idx + 2}`,
+        candidate_new_label: `Revised ${idx + 2}`,
+        old_context: null,
+        candidate_new_context: null,
+        evidence: 'positional_only' as const,
+        decision: overrides?.[row_id] === 'keep' ? ('keep' as const) : ('drop' as const),
+      })),
+    });
+
+    const stageSpy = vi.fn(
+      (
+        _filename: string,
+        _bytes: Uint8Array,
+        options?: Partial<ReplaceManuscriptStageOptions>,
+      ) =>
+        new Promise<ReplaceManuscriptStageReport>((resolve) => {
+          const callNo = stageSpy.mock.calls.length;
+          if (callNo === 1) {
+            resolve(buildReport('replace-1', options?.match_overrides));
+            return;
+          }
+          resolvers.push(resolve);
+        }),
+    );
+    const discardSpy = vi.fn(async () => true);
+    const client = createMockClient({
+      stageReplaceManuscript: stageSpy,
+      discardReplaceManuscript: discardSpy,
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      store.getState().setReplaceSourceOpen(true);
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={store}>
+            <ReplaceSourceDialog />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
+    Object.defineProperty(input!, 'files', {
+      value: [makeFile('v2.md', [0x23, 0x20, 0x43, 0x68])],
+      configurable: true,
+    });
+    await act(async () => {
+      input!.dispatchEvent(new Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="replace-review-keep-2"]')).not.toBeNull(),
+    );
+    expect(stageSpy).toHaveBeenCalledTimes(1);
+
+    // Click Keep on all 3 rows before the second stage resolves: only one call starts in flight
+    // and the remaining two coalesce into one trailing call carrying all three overrides.
+    for (const idx of [0, 1, 2]) {
+      const btn = document.querySelector<HTMLElement>(`[data-testid="replace-review-keep-${idx}"]`);
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+    }
+    expect(stageSpy).toHaveBeenCalledTimes(2);
+    expect(stageSpy.mock.calls[1]?.[2]?.match_overrides).toEqual({ [rowIds[0]!]: 'keep' });
+
+    await act(async () => {
+      resolvers.shift()?.(buildReport('replace-2', { [rowIds[0]!]: 'keep' }));
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(stageSpy).toHaveBeenCalledTimes(3));
+    expect(stageSpy.mock.calls[2]?.[2]?.match_overrides).toEqual({
+      [rowIds[0]!]: 'keep',
+      [rowIds[1]!]: 'keep',
+      [rowIds[2]!]: 'keep',
+    });
+    expect(discardSpy).toHaveBeenCalledWith('replace-2');
+
+    await act(async () => {
+      resolvers.shift()?.(
+        buildReport('replace-3', {
+          [rowIds[0]!]: 'keep',
+          [rowIds[1]!]: 'keep',
+          [rowIds[2]!]: 'keep',
+        }),
+      );
+      await Promise.resolve();
+    });
 
     act(() => {
       root.unmount();

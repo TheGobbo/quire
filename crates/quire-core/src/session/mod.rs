@@ -25,16 +25,17 @@ use crate::typeset::{
 };
 pub use crate::typeset::{MAX_COMPILE_EST_PAGES, MAX_COMPILE_WORDS};
 
+pub use crate::replace_plan::{
+    ApplyReplaceManuscriptArgs, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
+    ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions,
+    ReplaceManuscriptStageReport, ReplaceMatchDecision, ReplaceMatchEvidence,
+    ReplaceMatchReviewKind, ReplaceMatchReviewRow, SplitsMigrationStatus,
+};
 pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
     NudgeAction, NudgeReport, RedoReport, SewingMarksPatch, StructureReport, TocPatch,
     TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
-};
-pub use replace_source::{
-    ApplyReplaceManuscriptArgs, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
-    ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions,
-    ReplaceManuscriptStageReport, SplitsMigrationStatus,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
@@ -234,7 +235,7 @@ pub struct QuireSession {
     state_version: u64,
     next_batch_seq: u64,
     staged_asset_batch: Option<StagedAssetBatch>,
-    staged_replace: Option<replace_source::StagedReplaceManuscript>,
+    staged_replace: Option<crate::replace_plan::StagedReplacePlan>,
     nudge_cache: Option<CachedNudgePreview>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,

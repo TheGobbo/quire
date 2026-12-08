@@ -1808,6 +1808,125 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
 }
 
 #[test]
+fn mcp_replace_manuscript_source_positional_review_rows_default_drop_and_keep_migrates() {
+    use super::encode_base64;
+    let (tmp, host) = temp_mcp_host("replace-review");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+
+    let v1_md = b"# Chapter One\n\nOriginal prose.\n\n# Chapter Two\n\nSecond prose.\n";
+    let v2_md =
+        b"# Chapter One\n\nOriginal prose.\n\n# The Second Act\n\nRewritten opening lines.\n";
+    srv.dispatch_tool(
+        "import_source",
+        &json!({ "base64_data": encode_base64(v1_md), "filename": "v1.md" }),
+        None,
+    )
+    .expect("import v1");
+    let leaf_id = |srv: &McpServer, title: &str| {
+        srv.session
+            .project()
+            .unwrap()
+            .work()
+            .unwrap()
+            .reading_order_nodes()
+            .into_iter()
+            .find(|n| n.title == title)
+            .map(|n| n.id)
+    };
+    let old_id = leaf_id(&srv, "Chapter Two").expect("Chapter Two leaf");
+    srv.dispatch_tool(
+        "toggle_node_excluded",
+        &json!({ "node_id": old_id.0 }),
+        None,
+    )
+    .expect("exclude Chapter Two");
+
+    let stage = |srv: &mut McpServer, extra: serde_json::Value| {
+        let mut args = json!({
+            "action": "stage",
+            "base64_data": encode_base64(v2_md),
+            "filename": "v2.md"
+        });
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        srv.dispatch_tool("replace_manuscript_source", &args, None)
+            .expect("stage replace")
+    };
+
+    // A renamed and rewritten chapter carrying an exclusion is only a positional candidate.
+    let dropped = stage(&mut srv, json!({}));
+    let rows = dropped["review_rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "chapter_override");
+    assert_eq!(rows[0]["decision"], "drop");
+    assert_eq!(rows[0]["evidence"], "positional_only");
+    assert_eq!(rows[0]["old_label"], "Chapter Two");
+    assert_eq!(rows[0]["candidate_new_label"], "The Second Act");
+    assert_eq!(dropped["matched_chapters"], 1);
+    assert_eq!(dropped["matched_by_position_fallback"], 0);
+    let row_id = rows[0]["row_id"].as_str().unwrap().to_string();
+
+    let kept = stage(
+        &mut srv,
+        json!({ "match_overrides": { row_id.clone(): "keep" } }),
+    );
+    let rows = kept["review_rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["row_id"], row_id.as_str());
+    assert_eq!(rows[0]["decision"], "keep");
+    assert_eq!(kept["matched_chapters"], 2);
+    assert_eq!(kept["matched_by_position_fallback"], 1);
+    assert_eq!(kept["options"]["match_overrides"][&row_id], "keep");
+
+    for action in ["apply", "discard"] {
+        let err = srv
+            .handle_message(
+                &serde_json::to_string(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 904,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "replace_manuscript_source",
+                        "arguments": {
+                            "action": action,
+                            "stage_id": kept["stage_id"],
+                            "match_overrides": { row_id.clone(): "keep" }
+                        }
+                    }
+                }))
+                .unwrap(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(err["result"]["isError"], true, "{action}");
+        assert_eq!(
+            err["result"]["_meta"]["quire_error"]["code"], "invalid_input",
+            "{action}"
+        );
+    }
+
+    srv.dispatch_tool(
+        "replace_manuscript_source",
+        &json!({
+            "action": "apply",
+            "stage_id": kept["stage_id"],
+            "expected_state_version": kept["state_version"],
+            "source_digest": kept["source_digest"]
+        }),
+        None,
+    )
+    .expect("apply kept review row");
+    assert_eq!(leaf_id(&srv, "The Second Act"), Some(old_id));
+    assert_eq!(leaf_id(&srv, "Chapter Two"), None);
+    let project = srv.session.project().unwrap();
+    assert!(!project.included_leaf_ids().contains(&old_id));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
     use super::encode_base64;
     let (tmp, host) = temp_mcp_host("inline-svg-store");

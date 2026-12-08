@@ -7,10 +7,19 @@ import type {
   ReplaceImageConflictPolicy,
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
+  ReplaceMatchDecision,
+  ReplaceMatchReviewRow,
 } from '@/client/types';
 import { useI18n, type I18nContextValue } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
-import { QBadge, QButton, QSectionHeading, QSelect, QSwitch } from '@/ui';
+import {
+  QBadge,
+  QButton,
+  QSectionHeading,
+  QSegmentedControl,
+  QSelect,
+  QSwitch,
+} from '@/ui';
 import { RefreshCw, TriangleAlert, Upload } from '@/ui/icons';
 import styles from './ReplaceSource.module.css';
 
@@ -65,6 +74,7 @@ export interface ReplaceSourceBodyProps {
   staging: boolean;
   staleRefreshedNotice?: boolean;
   disabled?: boolean;
+  onReviewDecision?: (rowId: string, decision: ReplaceMatchDecision) => void;
 }
 
 export function ReplaceSourceBody({
@@ -78,6 +88,7 @@ export function ReplaceSourceBody({
   staging,
   staleRefreshedNotice = false,
   disabled = false,
+  onReviewDecision,
 }: ReplaceSourceBodyProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
@@ -116,6 +127,29 @@ export function ReplaceSourceBody({
     () => (report ? localizeReplaceImportWarnings(report, i18n) : []),
     [report, i18n],
   );
+
+  const decisionOptions = (idx: number) => [
+    {
+      value: 'drop' as const,
+      label: t('replaceSource.reviewDrop'),
+      testId: `replace-review-drop-${idx}`,
+    },
+    {
+      value: 'keep' as const,
+      label: t('replaceSource.reviewKeep'),
+      testId: `replace-review-keep-${idx}`,
+    },
+  ];
+
+  const reviewKindLabel = (row: ReplaceMatchReviewRow): string =>
+    row.kind === 'chapter_override'
+      ? t('replaceSource.reviewKind.chapter')
+      : t('replaceSource.reviewKind.figure');
+
+  const reviewEvidenceLabel = (row: ReplaceMatchReviewRow): string =>
+    row.evidence === 'positional_only'
+      ? t('replaceSource.reviewEvidence.positional')
+      : t('replaceSource.reviewEvidence.ambiguous');
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -294,7 +328,7 @@ export function ReplaceSourceBody({
               })}
             </QBadge>
             {report.matched_by_position_fallback > 0 && (
-              <QBadge tone="accent">
+              <QBadge tone="accent" testId="replace-preview-positional">
                 {tp('replaceSource.positionalFallback', report.matched_by_position_fallback, {
                   count: formatNumber(report.matched_by_position_fallback, 0),
                 })}
@@ -357,6 +391,74 @@ export function ReplaceSourceBody({
               </QBadge>
             )}
           </div>
+
+          {report.review_rows.length > 0 && (
+            <div className={styles.subBlock} data-testid="replace-preview-review">
+              <p className={styles.subBlockTitle}>
+                {tp(
+                  'replaceSource.reviewTitle',
+                  report.review_rows.length + report.review_rows_omitted,
+                  {
+                    count: formatNumber(
+                      report.review_rows.length + report.review_rows_omitted,
+                      0,
+                    ),
+                  },
+                )}
+              </p>
+              <p className={styles.hint}>{t('replaceSource.reviewHint')}</p>
+              <ul className={styles.reviewList}>
+                {report.review_rows.map((row, idx) => {
+                  const decision: ReplaceMatchDecision = staging
+                    ? (options.match_overrides?.[row.row_id] ?? 'drop')
+                    : (options.match_overrides?.[row.row_id] ?? row.decision);
+                  return (
+                    <li
+                      key={row.row_id}
+                      className={styles.reviewRow}
+                      data-testid={`replace-review-row-${idx}`}
+                      data-row-id={row.row_id}
+                    >
+                      <div className={styles.reviewRowTop}>
+                        <span className={styles.reviewTags}>
+                          <QBadge tone={decision === 'keep' ? 'accent' : 'warn'}>
+                            {reviewKindLabel(row)}
+                          </QBadge>
+                          <span className={styles.reviewEvidence}>{reviewEvidenceLabel(row)}</span>
+                        </span>
+                        <QSegmentedControl<ReplaceMatchDecision>
+                          value={decision}
+                          options={decisionOptions(idx)}
+                          ariaLabel={t('replaceSource.reviewDecisionLabel', {
+                            label: row.old_label,
+                          })}
+                          disabled={disabled}
+                          testId={`replace-review-decision-${idx}`}
+                          onChange={(nextDecision) => onReviewDecision?.(row.row_id, nextDecision)}
+                        />
+                      </div>
+                      <p className={styles.reviewLabels}>
+                        {`${row.old_label} -> ${row.candidate_new_label}`}
+                      </p>
+                      {row.old_context && (
+                        <p className={styles.reviewContext}>{row.old_context}</p>
+                      )}
+                      {row.candidate_new_context && (
+                        <p className={styles.reviewContext}>{`-> ${row.candidate_new_context}`}</p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {report.review_rows_omitted > 0 && (
+                <p className={styles.hint} data-testid="replace-preview-review-omitted">
+                  {t('replaceSource.moreOmitted', {
+                    count: formatNumber(report.review_rows_omitted, 0),
+                  })}
+                </p>
+              )}
+            </div>
+          )}
 
           {report.added_chapters.length > 0 && (
             <div className={styles.subBlock} data-testid="replace-preview-added">

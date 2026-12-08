@@ -1,0 +1,824 @@
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
+use crate::error::SessionError;
+use crate::importer::postprocess::{collapse_ws, normalize_heading_compare};
+use crate::model::{
+    AddedPagePosition, AssetId, Block, ImageSpec, LiteraryNode, NodeId, NodeKind, Project, Work,
+};
+use crate::policy::MAX_REPLACE_REVIEW_ROWS;
+use crate::sha256::{sha256_bytes, sha256_hex};
+
+use super::{
+    AssetHashCaches, Bijection, ReplaceManuscriptStageReport, ReplaceMatchDecision,
+    ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow, block_prose_text,
+    max_tree_node_id, push_capped, push_capped_limit, row_digest8, truncate_snippet,
+};
+
+const MAX_FINGERPRINT_CHARS: usize = 240;
+const REVIEW_SNIPPET_CHARS: usize = 80;
+
+/// Matched old/new `NodeId` sets after monotonic ID rewriting (every matched node keeps `old_id`).
+pub(crate) struct NodeMap {
+    pub(crate) matched_leaves: HashSet<NodeId>,
+    pub(crate) matched_containers: HashSet<NodeId>,
+    /// Unmatched monotonic positional leaf candidates (`old_leaf_id -> final_new_leaf_id`),
+    /// used only to keep multi-volume boundaries stable when a boundary chapter is `Drop`ped.
+    pub(crate) positional_boundary_anchors: HashMap<NodeId, NodeId>,
+}
+
+type AncestorEntry = (usize, NodeId, NodeKind, String);
+
+struct ContainerIndex<'a> {
+    containers: Vec<(&'a LiteraryNode, usize)>,
+    leaf_ancestors: HashMap<NodeId, Vec<AncestorEntry>>,
+}
+
+fn index_containers(nodes: &[LiteraryNode]) -> ContainerIndex<'_> {
+    fn walk<'a>(
+        nodes: &'a [LiteraryNode],
+        depth: usize,
+        trail: &mut Vec<AncestorEntry>,
+        idx: &mut ContainerIndex<'a>,
+    ) {
+        for node in nodes {
+            if node.children.is_empty() {
+                idx.leaf_ancestors.insert(node.id, trail.clone());
+            } else {
+                if !node.blocks.is_empty() {
+                    idx.leaf_ancestors.insert(node.id, trail.clone());
+                }
+                let ci = idx.containers.len();
+                idx.containers.push((node, depth));
+                trail.push((
+                    ci,
+                    node.id,
+                    node.kind,
+                    normalize_heading_compare(&node.title),
+                ));
+                walk(&node.children, depth + 1, trail, idx);
+                trail.pop();
+            }
+        }
+    }
+    let mut idx = ContainerIndex {
+        containers: Vec::new(),
+        leaf_ancestors: HashMap::new(),
+    };
+    walk(nodes, 0, &mut Vec::new(), &mut idx);
+    idx
+}
+
+fn non_empty_title(node: &LiteraryNode) -> Option<String> {
+    let norm = normalize_heading_compare(&node.title);
+    (!norm.is_empty()).then_some(norm)
+}
+
+fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
+    let mut out = String::new();
+    for block in &node.blocks {
+        let piece = collapse_ws(&block_prose_text(block));
+        if piece.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(
+            piece
+                .chars()
+                .take(max_chars.saturating_sub(out.chars().count())),
+        );
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out
+}
+
+fn node_closing_text(node: &LiteraryNode, max_chars: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for block in node.blocks.iter().rev() {
+        let piece = collapse_ws(&block_prose_text(block));
+        if piece.is_empty() {
+            continue;
+        }
+        let sep = usize::from(!parts.is_empty());
+        if total + sep >= max_chars {
+            break;
+        }
+        let need = max_chars - total - sep;
+        let len = piece.chars().count();
+        if len <= need {
+            total += len + sep;
+            parts.push(piece);
+        } else {
+            parts.push(piece.chars().skip(len - need).collect());
+            break;
+        }
+    }
+    parts.reverse();
+    parts.join(" ")
+}
+
+fn img_hex_digest(
+    work: &Work,
+    aid: &AssetId,
+    cache: &mut HashMap<AssetId, String>,
+) -> Option<String> {
+    if let Some(d) = cache.get(aid) {
+        return Some(d.clone());
+    }
+    let d = sha256_hex(&work.assets.get(aid)?.bytes);
+    cache.insert(aid.clone(), d.clone());
+    Some(d)
+}
+
+/// Opening prose digest (falling back to image byte digests for image-only leaves).
+fn opening_content_fingerprint(
+    node: &LiteraryNode,
+    work: &Work,
+    cache: &mut HashMap<AssetId, String>,
+) -> Option<[u8; 32]> {
+    fn push_imgs(
+        blocks: &[Block],
+        work: &Work,
+        cache: &mut HashMap<AssetId, String>,
+        buf: &mut Vec<u8>,
+    ) {
+        for b in blocks {
+            match b {
+                Block::Image { asset_id, .. } => {
+                    if let Some(d) = img_hex_digest(work, asset_id, cache) {
+                        buf.extend_from_slice(d.as_bytes());
+                    }
+                }
+                Block::BlockQuote(inner) => push_imgs(inner, work, cache, buf),
+                _ => {}
+            }
+        }
+    }
+    let text = node_opening_text(node, MAX_FINGERPRINT_CHARS);
+    if !text.is_empty() {
+        let mut buf = vec![b'P'];
+        buf.extend_from_slice(text.to_lowercase().as_bytes());
+        return Some(sha256_bytes(&buf));
+    }
+    let mut buf = vec![b'I'];
+    push_imgs(&node.blocks, work, cache, &mut buf);
+    (buf.len() > 1).then(|| sha256_bytes(&buf))
+}
+
+/// Closing prose digest so opening-sentence edits still corroborate renumbered chapters.
+fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
+    let text = node_closing_text(node, MAX_FINGERPRINT_CHARS);
+    if text.is_empty() {
+        return None;
+    }
+    let mut buf = vec![b'C'];
+    buf.extend_from_slice(text.to_lowercase().as_bytes());
+    Some(sha256_bytes(&buf))
+}
+
+/// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence.
+fn full_block_digest(
+    node: &LiteraryNode,
+    work: &Work,
+    cache: &mut HashMap<AssetId, String>,
+) -> [u8; 32] {
+    fn walk(
+        blocks: &[Block],
+        work: &Work,
+        cache: &mut HashMap<AssetId, String>,
+        buf: &mut Vec<u8>,
+    ) {
+        for block in blocks {
+            match block {
+                Block::Image {
+                    asset_id, caption, ..
+                } => {
+                    buf.push(b'I');
+                    if let Some(d) = img_hex_digest(work, asset_id, cache) {
+                        buf.extend_from_slice(d.as_bytes());
+                    }
+                    if let Some(cap) = caption {
+                        buf.push(0);
+                        buf.extend_from_slice(normalize_heading_compare(cap).as_bytes());
+                    }
+                }
+                Block::BlockQuote(inner) => {
+                    buf.push(b'Q');
+                    walk(inner, work, cache, buf);
+                }
+                Block::SceneBreak => buf.push(b'S'),
+                _ => {
+                    buf.push(b'T');
+                    let norm = normalize_heading_compare(&block_prose_text(block));
+                    buf.extend_from_slice(&(norm.len() as u64).to_le_bytes());
+                    buf.extend_from_slice(norm.as_bytes());
+                }
+            }
+            buf.push(0xff);
+        }
+    }
+    let mut buf = Vec::new();
+    let title = normalize_heading_compare(&node.title);
+    buf.extend_from_slice(&(title.len() as u64).to_le_bytes());
+    buf.extend_from_slice(title.as_bytes());
+    walk(&node.blocks, work, cache, &mut buf);
+    sha256_bytes(&buf)
+}
+
+/// Old leaf `NodeId`s whose migration outcome changes between `Drop` and `Keep`.
+fn leaves_with_migratable_state(
+    project: &Project,
+    old_work: &Work,
+    old_idx: &ContainerIndex<'_>,
+    preserve_nudges: bool,
+) -> HashSet<NodeId> {
+    let mut stateful = HashSet::new();
+    let old_inc = project.included_leaf_set(old_work);
+    let old_def: HashSet<NodeId> = old_work.default_book_node_ids().into_iter().collect();
+    let mut bound_conts = HashSet::new();
+    for vol in &project.volumes {
+        for (&nid, ov) in &vol.layout.chapter_overrides {
+            if ov.drop_cap_asset.is_some()
+                || (preserve_nudges
+                    && (ov.leading_delta_pt.abs() >= 1e-9 || ov.tracking_em.abs() >= 1e-9))
+            {
+                stateful.insert(nid);
+            }
+        }
+        bound_conts.extend(vol.layout.divider_page_assets.keys().copied());
+        bound_conts.extend(vol.layout.divider_page_framings.keys().copied());
+        for page in &vol.layout.added_pages {
+            if let AddedPagePosition::AfterDivider { node_id } = page.position {
+                bound_conts.insert(node_id);
+            }
+        }
+    }
+    // Uniquely titled bound containers match by title without needing descendant anchors, so
+    // only descendants of untitled or duplicate-titled bound containers depend on leaf matching.
+    let mut cont_title_counts: HashMap<String, usize> = HashMap::new();
+    for (cont, _) in &old_idx.containers {
+        let norm = normalize_heading_compare(&cont.title);
+        if !norm.is_empty() {
+            *cont_title_counts.entry(norm).or_default() += 1;
+        }
+    }
+    let leaf_dependent_conts: HashSet<NodeId> = old_idx
+        .containers
+        .iter()
+        .filter(|(cont, _)| {
+            bound_conts.contains(&cont.id) && {
+                let norm = normalize_heading_compare(&cont.title);
+                norm.is_empty() || cont_title_counts.get(&norm).copied().unwrap_or(0) > 1
+            }
+        })
+        .map(|(cont, _)| cont.id)
+        .collect();
+    for leaf in old_work.reading_order_nodes() {
+        if old_inc.contains(&leaf.id) != old_def.contains(&leaf.id)
+            || (!leaf_dependent_conts.is_empty()
+                && old_idx.leaf_ancestors.get(&leaf.id).is_some_and(|anc| {
+                    anc.iter()
+                        .any(|(_, cid, _, _)| leaf_dependent_conts.contains(cid))
+                }))
+        {
+            stateful.insert(leaf.id);
+        }
+    }
+    for spec in project.image_overrides.values() {
+        for key in spec.occurrence_caption_overrides.keys() {
+            if let Some((nid, _)) = ImageSpec::parse_occurrence_key(key) {
+                stateful.insert(nid);
+            }
+        }
+    }
+    stateful
+}
+
+/// 1-to-1 positional candidates inside monotonic gaps bounded by evidence-matched anchors.
+fn monotonic_positional_candidates(
+    bij: &Bijection,
+    old_len: usize,
+    new_len: usize,
+) -> Vec<(usize, usize)> {
+    let anchors: Vec<(usize, usize)> = bij.pairs().collect();
+    if !anchors.windows(2).all(|w| w[0].1 < w[1].1) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let (mut po, mut pn) = (0usize, 0usize);
+    for &(oi, ni) in anchors.iter().chain(std::iter::once(&(old_len, new_len))) {
+        let gap = oi.saturating_sub(po);
+        if gap > 0 && gap == ni.saturating_sub(pn) {
+            out.extend(
+                (0..gap)
+                    .map(|k| (po + k, pn + k))
+                    .filter(|&(o, n)| !bij.is_old_matched(o) && !bij.is_new_matched(n)),
+            );
+        }
+        po = oi.saturating_add(1);
+        pn = ni.saturating_add(1);
+    }
+    out
+}
+
+fn rewrite_tree_node_ids(
+    nodes: &mut [LiteraryNode],
+    raw_to_final: &mut HashMap<NodeId, NodeId>,
+    used: &mut HashSet<NodeId>,
+    alloc_next: &mut u32,
+) -> Result<(), SessionError> {
+    let bump = |next: &mut u32| -> Result<u32, SessionError> {
+        let cur = *next;
+        *next = cur
+            .checked_add(1)
+            .ok_or_else(|| SessionError::InvalidInput("node identifier space exhausted".into()))?;
+        Ok(cur)
+    };
+    for node in nodes {
+        let final_id = if let Some(&mapped) = raw_to_final.get(&node.id) {
+            mapped
+        } else {
+            let mut fresh = NodeId(bump(alloc_next)?);
+            while !used.insert(fresh) {
+                fresh = NodeId(bump(alloc_next)?);
+            }
+            raw_to_final.insert(node.id, fresh);
+            fresh
+        };
+        node.id = final_id;
+        rewrite_tree_node_ids(&mut node.children, raw_to_final, used, alloc_next)?;
+    }
+    Ok(())
+}
+
+type LeafKey = (Option<String>, Option<[u8; 32]>, Option<[u8; 32]>);
+
+fn leaf_keys(
+    leaves: &[&LiteraryNode],
+    work: &Work,
+    cache: &mut HashMap<AssetId, String>,
+) -> Vec<LeafKey> {
+    leaves
+        .iter()
+        .map(|n| {
+            (
+                non_empty_title(n),
+                opening_content_fingerprint(n, work, cache),
+                closing_content_fingerprint(n),
+            )
+        })
+        .collect()
+}
+
+fn cont_keys<'a>(
+    cidx: &ContainerIndex<'_>,
+    leaves: &'a [Vec<NodeId>],
+) -> Vec<(Option<String>, u8, &'a [NodeId])> {
+    cidx.containers
+        .iter()
+        .zip(leaves)
+        .map(|((n, _), ls)| (non_empty_title(n), n.kind as u8, ls.as_slice()))
+        .collect()
+}
+
+fn globally_unique_digests(
+    keys: &[LeafKey],
+    pick: fn(&LeafKey) -> Option<[u8; 32]>,
+) -> HashSet<[u8; 32]> {
+    let mut counts: HashMap<[u8; 32], usize> = HashMap::new();
+    for k in keys {
+        if let Some(d) = pick(k) {
+            *counts.entry(d).or_default() += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|&(_, c)| c == 1)
+        .map(|(d, _)| d)
+        .collect()
+}
+
+fn has_renumbered_titles(
+    bij: &Bijection,
+    old_titles: &[Option<&str>],
+    new_titles: &[Option<&str>],
+) -> bool {
+    let old_set: HashSet<&str> = old_titles.iter().flatten().copied().collect();
+    let new_set: HashSet<&str> = new_titles.iter().flatten().copied().collect();
+    bij.pairs().any(|(oi, ni)| {
+        matches!(
+            (old_titles[oi], new_titles[ni]),
+            (Some(ot), Some(nt)) if ot != nt && (new_set.contains(ot) || old_set.contains(nt))
+        )
+    })
+}
+
+pub(crate) fn plan_nodes(
+    project: &Project,
+    old_work: &Work,
+    old_resolved: &HashMap<NodeId, String>,
+    incoming: &mut Work,
+    hashes: &mut AssetHashCaches,
+    report: &mut ReplaceManuscriptStageReport,
+) -> Result<NodeMap, SessionError> {
+    let old_leaves = old_work.reading_order_nodes();
+    let old_cidx = index_containers(&old_work.tree);
+    let stateful =
+        leaves_with_migratable_state(project, old_work, &old_cidx, report.options.preserve_nudges);
+    let label = |res: &HashMap<NodeId, String>, n: &LiteraryNode| {
+        res.get(&n.id).cloned().unwrap_or_else(|| n.title.clone())
+    };
+
+    let (mut raw_to_final, matched_leaves, matched_containers, raw_pos_cands) = {
+        let new_leaves = incoming.reading_order_nodes();
+        let new_resolved = incoming.resolved_titles();
+        report.before_chapters = old_leaves.len();
+        report.after_chapters = new_leaves.len();
+
+        let old_k = leaf_keys(&old_leaves, old_work, &mut hashes.old);
+        let new_k = leaf_keys(&new_leaves, incoming, &mut hashes.new);
+
+        // Leaf evidence ladder: globally unique (title, opening) -> globally unique (title,
+        // closing) -> globally unique opening -> globally unique closing (skipping shared
+        // boilerplate across chapters) -> unique title (guarded against heading renumbering) ->
+        // exact full-block match for identical duplicates. Ambiguous buckets and positional gaps
+        // never apply silently.
+        let mut leaf_bij = Bijection::new(old_leaves.len(), new_leaves.len());
+        let unique_open: HashSet<[u8; 32]> = globally_unique_digests(&old_k, |k| k.1)
+            .intersection(&globally_unique_digests(&new_k, |k| k.1))
+            .copied()
+            .collect();
+        let unique_close: HashSet<[u8; 32]> = globally_unique_digests(&old_k, |k| k.2)
+            .intersection(&globally_unique_digests(&new_k, |k| k.2))
+            .copied()
+            .collect();
+        leaf_bij.pair_unique(&old_k, &new_k, |k| {
+            k.0.as_deref().zip(k.1.filter(|d| unique_open.contains(d)))
+        });
+        leaf_bij.pair_unique(&old_k, &new_k, |k| {
+            k.0.as_deref().zip(k.2.filter(|d| unique_close.contains(d)))
+        });
+        leaf_bij.pair_unique(&old_k, &new_k, |k| k.1.filter(|d| unique_open.contains(d)));
+        leaf_bij.pair_unique(&old_k, &new_k, |k| k.2.filter(|d| unique_close.contains(d)));
+
+        let old_leaf_titles: Vec<Option<&str>> = old_k.iter().map(|k| k.0.as_deref()).collect();
+        let new_leaf_titles: Vec<Option<&str>> = new_k.iter().map(|k| k.0.as_deref()).collect();
+        let renumbered_headings =
+            has_renumbered_titles(&leaf_bij, &old_leaf_titles, &new_leaf_titles);
+        let mut title_contradicted: Vec<(usize, usize)> = Vec::new();
+        leaf_bij.pair_by_key(
+            &old_k,
+            &new_k,
+            None,
+            true,
+            &|k| k.0.as_deref(),
+            &mut |oi, ni| {
+                let corroborated = old_k[oi]
+                    .1
+                    .is_some_and(|d| unique_open.contains(&d) && new_k[ni].1 == Some(d))
+                    || old_k[oi]
+                        .2
+                        .is_some_and(|d| unique_close.contains(&d) && new_k[ni].2 == Some(d));
+                if renumbered_headings && !corroborated {
+                    title_contradicted.push((oi, ni));
+                    false
+                } else {
+                    true
+                }
+            },
+        );
+        if (0..old_leaves.len()).any(|i| !leaf_bij.is_old_matched(i))
+            && (0..new_leaves.len()).any(|i| !leaf_bij.is_new_matched(i))
+        {
+            let old_full: Vec<Option<[u8; 32]>> = old_leaves
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    (!leaf_bij.is_old_matched(i))
+                        .then(|| full_block_digest(n, old_work, &mut hashes.old))
+                })
+                .collect();
+            let new_full: Vec<Option<[u8; 32]>> = new_leaves
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    (!leaf_bij.is_new_matched(i))
+                        .then(|| full_block_digest(n, incoming, &mut hashes.new))
+                })
+                .collect();
+            leaf_bij.pair_unique(&old_full, &new_full, |d| *d);
+            leaf_bij.pair_equal_cardinality(&old_full, &new_full, |d| *d);
+        }
+
+        let emit_leaf_review =
+            |oi: usize,
+             ni: usize,
+             evidence: ReplaceMatchEvidence,
+             leaf_bij: &mut Bijection,
+             report: &mut ReplaceManuscriptStageReport| {
+                let (old_leaf, new_leaf) = (old_leaves[oi], new_leaves[ni]);
+                let (old_label, new_label) = (
+                    label(old_resolved, old_leaf),
+                    label(&new_resolved, new_leaf),
+                );
+                let old_snip = node_opening_text(old_leaf, REVIEW_SNIPPET_CHARS + 8);
+                let new_snip = node_opening_text(new_leaf, REVIEW_SNIPPET_CHARS + 8);
+                let tag = row_digest8(&[&old_label, &new_label, &old_snip, &new_snip]);
+                let row_id = format!("chapter:{}->{ni}:{tag}", old_leaf.id.0);
+                // Rows past MAX_REPLACE_REVIEW_ROWS are omitted from the report and stay Drop.
+                let decision = if report.review_rows.len() < MAX_REPLACE_REVIEW_ROWS {
+                    report
+                        .options
+                        .match_overrides
+                        .get(&row_id)
+                        .copied()
+                        .unwrap_or(ReplaceMatchDecision::Drop)
+                } else {
+                    ReplaceMatchDecision::Drop
+                };
+                push_capped_limit(
+                    &mut report.review_rows,
+                    &mut report.review_rows_omitted,
+                    MAX_REPLACE_REVIEW_ROWS,
+                    ReplaceMatchReviewRow {
+                        row_id,
+                        kind: ReplaceMatchReviewKind::ChapterOverride,
+                        old_label,
+                        candidate_new_label: new_label,
+                        old_context: truncate_snippet(&old_snip, REVIEW_SNIPPET_CHARS),
+                        candidate_new_context: truncate_snippet(&new_snip, REVIEW_SNIPPET_CHARS),
+                        evidence,
+                        decision,
+                    },
+                );
+                if decision == ReplaceMatchDecision::Keep
+                    && leaf_bij.pair(oi, ni)
+                    && evidence == ReplaceMatchEvidence::PositionalOnly
+                {
+                    report.matched_by_position_fallback += 1;
+                }
+            };
+
+        let (mut reviewed_old, mut reviewed_new) = (HashSet::new(), HashSet::new());
+        let is_st = |oi: usize| stateful.contains(&old_leaves[oi].id);
+        let mut amb: Vec<(usize, usize)> = title_contradicted
+            .iter()
+            .copied()
+            .filter(|&(oi, ni)| {
+                is_st(oi) && !leaf_bij.is_old_matched(oi) && !leaf_bij.is_new_matched(ni)
+            })
+            .collect();
+        amb.extend(leaf_bij.ambiguous_candidates(&old_k, &new_k, |k| k.0.as_deref(), is_st));
+        amb.extend(leaf_bij.ambiguous_candidates(
+            &old_k,
+            &new_k,
+            |k| k.0.is_none().then_some(k.1).flatten(),
+            is_st,
+        ));
+        for (oi, ni) in amb {
+            if reviewed_old.insert(oi) && reviewed_new.insert(ni) {
+                emit_leaf_review(
+                    oi,
+                    ni,
+                    ReplaceMatchEvidence::AmbiguousCandidate,
+                    &mut leaf_bij,
+                    report,
+                );
+            }
+        }
+
+        let pos_cands =
+            monotonic_positional_candidates(&leaf_bij, old_leaves.len(), new_leaves.len());
+        let mut anchor_pairs: Vec<(usize, usize)> = pos_cands.clone();
+        let mut anchor_old: HashSet<usize> = pos_cands.iter().map(|&(oi, _)| oi).collect();
+        let mut anchor_new: HashSet<usize> = pos_cands.iter().map(|&(_, ni)| ni).collect();
+        let mut raw_pos_cands: Vec<(NodeId, NodeId)> = pos_cands
+            .iter()
+            .map(|&(oi, ni)| (new_leaves[ni].id, old_leaves[oi].id))
+            .collect();
+        for (oi, ni) in pos_cands {
+            if is_st(oi) && !reviewed_old.contains(&oi) && !reviewed_new.contains(&ni) {
+                emit_leaf_review(
+                    oi,
+                    ni,
+                    ReplaceMatchEvidence::PositionalOnly,
+                    &mut leaf_bij,
+                    report,
+                );
+            }
+        }
+        // Still-unmatched renumbering-refused title pairs act as boundary-only volume anchors only
+        // when disjoint from and monotonic with both matched pairs and positional gap anchors.
+        for (oi, ni) in title_contradicted {
+            if !leaf_bij.is_old_matched(oi)
+                && !leaf_bij.is_new_matched(ni)
+                && !anchor_old.contains(&oi)
+                && !anchor_new.contains(&ni)
+                && leaf_bij.pairs().all(|(ao, an)| (oi < ao) == (ni < an))
+                && anchor_pairs.iter().all(|&(po, pn)| (oi < po) == (ni < pn))
+            {
+                anchor_old.insert(oi);
+                anchor_new.insert(ni);
+                anchor_pairs.push((oi, ni));
+                raw_pos_cands.push((new_leaves[ni].id, old_leaves[oi].id));
+            }
+        }
+
+        let (mut raw_o2n_leaf, mut raw_to_final, mut matched_leaves) =
+            (HashMap::new(), HashMap::new(), HashSet::new());
+        for (oi, ni) in leaf_bij.pairs() {
+            let (oid, nid) = (old_leaves[oi].id, new_leaves[ni].id);
+            raw_o2n_leaf.insert(oid, nid);
+            raw_to_final.insert(nid, oid);
+            matched_leaves.insert(oid);
+        }
+        report.matched_chapters = matched_leaves.len();
+        for (ni, n) in new_leaves.iter().enumerate() {
+            if !leaf_bij.is_new_matched(ni) {
+                push_capped(
+                    &mut report.added_chapters,
+                    &mut report.added_chapters_omitted,
+                    label(&new_resolved, n),
+                );
+            }
+        }
+        for (oi, n) in old_leaves.iter().enumerate() {
+            if !leaf_bij.is_old_matched(oi) {
+                push_capped(
+                    &mut report.removed_chapters,
+                    &mut report.removed_chapters_omitted,
+                    label(old_resolved, n),
+                );
+            }
+        }
+
+        // Container matching: unique (title, matched leaves) -> unique (kind, matched leaves)
+        // for renumbered containers -> uncontradicted unique title -> innermost-first descending
+        // depth descendant-leaf matching for untitled and duplicate-titled containers.
+        let new_cidx = index_containers(&incoming.tree);
+        let mut old_cont_leaves: Vec<Vec<NodeId>> = vec![Vec::new(); old_cidx.containers.len()];
+        let mut new_cont_leaves: Vec<Vec<NodeId>> = vec![Vec::new(); new_cidx.containers.len()];
+        for (&old_lid, &new_lid) in &raw_o2n_leaf {
+            if let Some(anc) = old_cidx.leaf_ancestors.get(&old_lid) {
+                for &(ci, _, _, _) in anc {
+                    old_cont_leaves[ci].push(new_lid);
+                }
+            }
+            if let Some(anc) = new_cidx.leaf_ancestors.get(&new_lid) {
+                for &(ci, _, _, _) in anc {
+                    new_cont_leaves[ci].push(new_lid);
+                }
+            }
+        }
+        for leaves in old_cont_leaves.iter_mut().chain(new_cont_leaves.iter_mut()) {
+            leaves.sort_unstable();
+        }
+        let old_ck = cont_keys(&old_cidx, &old_cont_leaves);
+        let new_ck = cont_keys(&new_cidx, &new_cont_leaves);
+        let mut cont_bij = Bijection::new(old_cidx.containers.len(), new_cidx.containers.len());
+        // Pre-pair any content-bearing container whose own prose already matched a new container on
+        // the leaf pass, so its divider binding survives even if all child chapters were rewritten.
+        let new_cont_pos: HashMap<NodeId, usize> = new_cidx
+            .containers
+            .iter()
+            .enumerate()
+            .map(|(ni, (n, _))| (n.id, ni))
+            .collect();
+        for (oi, (old_cont, _)) in old_cidx.containers.iter().enumerate() {
+            if let Some(&new_id) = raw_o2n_leaf.get(&old_cont.id)
+                && let Some(&ni) = new_cont_pos.get(&new_id)
+            {
+                cont_bij.pair(oi, ni);
+            }
+        }
+        cont_bij.pair_unique(&old_ck, &new_ck, |c| {
+            (!c.2.is_empty())
+                .then(|| c.0.as_deref().map(|t| (t, c.2)))
+                .flatten()
+        });
+        cont_bij.pair_unique(&old_ck, &new_ck, |c| {
+            (!c.2.is_empty()).then_some((c.1, c.2))
+        });
+        let old_cont_titles: Vec<Option<&str>> = old_ck.iter().map(|c| c.0.as_deref()).collect();
+        let new_cont_titles: Vec<Option<&str>> = new_ck.iter().map(|c| c.0.as_deref()).collect();
+        let renumbered_containers =
+            has_renumbered_titles(&cont_bij, &old_cont_titles, &new_cont_titles);
+        cont_bij.pair_by_key(
+            &old_ck,
+            &new_ck,
+            None,
+            true,
+            &|c| c.0.as_deref(),
+            &mut |oi, ni| {
+                let (ol, nl) = (old_ck[oi].2, new_ck[ni].2);
+                (!renumbered_containers && ol.is_empty())
+                    || ol.iter().any(|id| nl.binary_search(id).is_ok())
+            },
+        );
+
+        let mut unmatched_old: Vec<usize> = (0..old_cidx.containers.len())
+            .filter(|&i| !cont_bij.is_old_matched(i))
+            .collect();
+        if !unmatched_old.is_empty() && !new_cidx.containers.is_empty() {
+            unmatched_old.sort_by_key(|&i| (Reverse(old_cidx.containers[i].1), i));
+            for exact_kind in [true, false] {
+                for &oi in &unmatched_old {
+                    if cont_bij.is_old_matched(oi) {
+                        continue;
+                    }
+                    let old_cont = old_cidx.containers[oi].0;
+                    let old_norm = normalize_heading_compare(&old_cont.title);
+                    let leaves = &old_cont_leaves[oi];
+                    let Some(first) = leaves
+                        .first()
+                        .and_then(|id| new_cidx.leaf_ancestors.get(id))
+                    else {
+                        continue;
+                    };
+                    let mut common = first.clone();
+                    for lid in leaves.iter().skip(1) {
+                        if let Some(anc) = new_cidx.leaf_ancestors.get(lid) {
+                            common.retain(|&(ci, _, _, _)| anc.iter().any(|&(a, _, _, _)| a == ci));
+                        }
+                    }
+                    let cands = if common.is_empty() { first } else { &common };
+                    if let Some(&(ni, _, _, _)) =
+                        cands.iter().rev().find(|&&(ni, _, kind, ref title)| {
+                            *title == old_norm
+                                && !cont_bij.is_new_matched(ni)
+                                && (!exact_kind || kind == old_cont.kind)
+                        })
+                    {
+                        cont_bij.pair(oi, ni);
+                    }
+                }
+            }
+        }
+
+        // Guard against colliding final NodeIds when a content-bearing container (carrying both
+        // blocks and children) appeared in both reading_order_nodes() and index_containers().
+        let mut used_final: HashSet<NodeId> = matched_leaves.clone();
+        let mut matched_containers = HashSet::new();
+        for (oi, ni) in cont_bij.pairs() {
+            let (oid, cid) = (old_cidx.containers[oi].0.id, new_cidx.containers[ni].0.id);
+            if raw_to_final.get(&cid) == Some(&oid) {
+                matched_containers.insert(oid);
+            } else if !raw_to_final.contains_key(&cid) && used_final.insert(oid) {
+                raw_to_final.insert(cid, oid);
+                matched_containers.insert(oid);
+            }
+        }
+        for (cont, _) in &old_cidx.containers {
+            if !matched_containers.contains(&cont.id) {
+                push_capped(
+                    &mut report.lost_containers,
+                    &mut report.lost_containers_omitted,
+                    label(old_resolved, cont),
+                );
+            }
+        }
+
+        (
+            raw_to_final,
+            matched_leaves,
+            matched_containers,
+            raw_pos_cands,
+        )
+    };
+
+    let mut alloc_next = old_work
+        .next_node_id
+        .unwrap_or(0)
+        .max(max_tree_node_id(&old_work.tree).saturating_add(1))
+        .max(1);
+    let mut used: HashSet<NodeId> = raw_to_final.values().copied().collect();
+    rewrite_tree_node_ids(
+        &mut incoming.tree,
+        &mut raw_to_final,
+        &mut used,
+        &mut alloc_next,
+    )?;
+    incoming.next_node_id = Some(alloc_next);
+
+    let positional_boundary_anchors = raw_pos_cands
+        .into_iter()
+        .filter_map(|(raw_new, old_cand)| {
+            if matched_leaves.contains(&old_cand) {
+                return None;
+            }
+            let final_new = *raw_to_final.get(&raw_new)?;
+            (!matched_leaves.contains(&final_new)).then_some((old_cand, final_new))
+        })
+        .collect();
+
+    Ok(NodeMap {
+        matched_leaves,
+        matched_containers,
+        positional_boundary_anchors,
+    })
+}

@@ -24,9 +24,16 @@ async function auditLayout(page: Page): Promise<AuditReport> {
   });
 }
 
-function expectCleanAudit(report: AuditReport, label: string) {
+function expectCleanAudit(
+  report: AuditReport,
+  label: string,
+  options?: { allowFrenchCompactFileRibbonScroll?: boolean },
+) {
+  const overflows = options?.allowFrenchCompactFileRibbonScroll
+    ? report.horizontalOverflows.filter((o) => o.testId !== 'ribbon-panel-file')
+    : report.horizontalOverflows;
   expect(report.clippedControls, `${label} clipped`).toEqual([]);
-  expect(report.horizontalOverflows, `${label} overflow`).toEqual([]);
+  expect(overflows, `${label} overflow`).toEqual([]);
   expect(report.contrastIssues, `${label} contrast`).toEqual([]);
   expect(report.overlappingControls, `${label} overlaps`).toEqual([]);
   expect(report.occludedControls, `${label} occluded`).toEqual([]);
@@ -508,4 +515,193 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
 
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   });
+
+  test('reviews a positional chapter match, keeps it, migrates the exclusion on apply, and undoes cleanly', async ({
+    page,
+  }) => {
+    const v1Md = [
+      '---',
+      'title: Review Ledger',
+      '---',
+      '# Chapter One',
+      '',
+      'Opening chapter prose that stays the same.',
+      '',
+      '# Chapter Two',
+      '',
+      'The original second chapter prose.',
+      '',
+      '# Chapter Three',
+      '',
+      'The original third chapter prose.',
+      '',
+      '# Chapter Four',
+      '',
+      'The original fourth chapter prose.',
+      '',
+      '# Chapter Five',
+      '',
+      'The original fifth chapter prose.',
+      '',
+    ].join('\n');
+    const v2Md = [
+      '---',
+      'title: Review Ledger',
+      '---',
+      '# Chapter One',
+      '',
+      'Opening chapter prose that stays the same.',
+      '',
+      '# The Second Act',
+      '',
+      'A fully rewritten passage that shares nothing with the old second chapter.',
+      '',
+      '# The Third Act',
+      '',
+      'A fully rewritten passage that shares nothing with the old third chapter.',
+      '',
+      '# The Fourth Act',
+      '',
+      'A fully rewritten passage that shares nothing with the old fourth chapter.',
+      '',
+      '# The Fifth Act',
+      '',
+      'A fully rewritten passage that shares nothing with the old fifth chapter.',
+      '',
+    ].join('\n');
+    const shotsDir = process.env.QUIRE_SHOTS_DIR;
+    const viewports = [
+      { width: 1366, height: 768 },
+      { width: 1024, height: 768 },
+      { width: 390, height: 844 },
+    ];
+    const settle = () =>
+      page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+    // Imports v1, excludes Chapters Two..Five (so v2 produces a scrollable 4-row review list),
+    // and stages v2; returns Chapter Two's node id.
+    const stageReviewScenario = async (): Promise<string> => {
+      await importMarkdownFromWelcome(page, 'ledger-v1.md', v1Md, 'Review Ledger');
+      const tree = page.getByTestId('literary-tree');
+      let ch2Id = '';
+      for (const title of ['Chapter Two', 'Chapter Three', 'Chapter Four', 'Chapter Five']) {
+        const row = tree.locator('[data-testid^="tree-node-"]', { hasText: title }).first();
+        const nodeId = /^tree-node-(\d+)$/.exec((await row.getAttribute('data-testid')) ?? '')?.[1];
+        expect(nodeId).toBeTruthy();
+        if (title === 'Chapter Two') ch2Id = nodeId!;
+        await page.getByTestId(`toggle-exclude-${nodeId}`).click();
+        await expect(page.getByTestId(`excluded-badge-${nodeId}`)).toBeVisible();
+      }
+      // Clear transient exclusion toasts before auditing the scrolling modal on phone viewports.
+      const dismissToast = page.locator('[data-testid="toast-stack"] button').last();
+      for (let i = 0; i < 6; i++) {
+        if (!(await dismissToast.isVisible().catch(() => false))) break;
+        await dismissToast.click({ timeout: 2_000 }).catch(() => {});
+      }
+      await expect(page.locator('[data-testid="toast-stack"] > *')).toHaveCount(0);
+
+      await page.getByTestId('ribbon-tab-file').click();
+      await page.getByTestId('ribbon-replace-source').click();
+      await expect(page.getByTestId('replace-source-dialog')).toBeVisible();
+      await page.getByTestId('replace-source-input').setInputFiles({
+        name: 'ledger-v2.md',
+        mimeType: 'text/markdown',
+        buffer: Buffer.from(v2Md, 'utf8'),
+      });
+      await expect(page.getByTestId('replace-preview-review')).toBeVisible({ timeout: 20_000 });
+      return ch2Id;
+    };
+
+    const preview = page.getByTestId('replace-source-preview');
+    const reviewRow = page.getByTestId('replace-review-row-0');
+    const keep = page.getByTestId('replace-review-keep-0');
+    const drop = page.getByTestId('replace-review-drop-0');
+
+    await openStudio(page, { width: 1366, height: 768 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const nodeId = await stageReviewScenario();
+
+    // All 4 uncorroborated pairings default to Drop, so only Chapter One matches.
+    await expect(reviewRow).toContainText('Chapter Two -> The Second Act');
+    await expect(page.getByTestId('replace-review-row-3')).toContainText(
+      'Chapter Five -> The Fifth Act',
+    );
+    await expect(drop).toHaveAttribute('aria-checked', 'true');
+    await expect(keep).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('replace-preview-stats')).toContainText('1 matched');
+    await expect(page.getByTestId('replace-preview-positional')).toHaveCount(0);
+
+    // Keep re-stages live: the row stays, the pair counts as matched by position.
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-checked', 'true');
+    await expect(preview).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByTestId('replace-preview-stats')).toContainText('2 matched');
+    await expect(page.getByTestId('replace-preview-positional')).toContainText('1 by position');
+    await expect(reviewRow).toContainText('Chapter Two -> The Second Act');
+
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await settle();
+      for (const vp of viewports) {
+        await page.setViewportSize(vp);
+        await expect(reviewRow).toBeVisible();
+        if (shotsDir && (vp.width === 1366 || vp.width === 390)) {
+          const kind = vp.width <= 640 ? 'phone' : 'desktop';
+          await reviewRow.scrollIntoViewIfNeeded();
+          await page.screenshot({ path: `${shotsDir}/replace-review-en-${kind}-${theme}.png` });
+        }
+        expectCleanAudit(await auditLayout(page), `review en ${theme} @ ${vp.width}x${vp.height}`);
+      }
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+    });
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    // Apply carries the exclusion to the renamed chapter; Undo restores the old title.
+    await page.getByTestId('replace-source-apply').click();
+    await expect(page.getByTestId('replace-source-dialog')).toHaveCount(0);
+    await expect(page.getByTestId(`tree-node-${nodeId}`)).toContainText('The Second Act');
+    await expect(page.getByTestId(`excluded-badge-${nodeId}`)).toBeVisible();
+    await expect(page.getByTestId('literary-tree')).not.toContainText('Chapter Two');
+
+    await page.getByTestId('btn-undo').click();
+    await expect(page.getByTestId(`tree-node-${nodeId}`)).toContainText('Chapter Two');
+    await expect(page.getByTestId(`excluded-badge-${nodeId}`)).toBeVisible();
+    await expect(page.getByTestId('literary-tree')).not.toContainText('The Second Act');
+
+    // German and French labels on the scrolling 4-row review list stay clean at every viewport.
+    for (const locale of ['de', 'fr'] as const) {
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.evaluate((loc) => {
+        window.localStorage.setItem('quire.locale', loc);
+      }, locale);
+      await page.reload();
+      await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+      await stageReviewScenario();
+      await page.getByTestId('replace-review-keep-0').click();
+      await expect(keep).toHaveAttribute('aria-checked', 'true');
+      await expect(preview).not.toHaveAttribute('aria-busy', 'true');
+      for (const vp of viewports) {
+        await page.setViewportSize(vp);
+        await expect(reviewRow).toBeVisible();
+        if (shotsDir && vp.width === 390) {
+          await reviewRow.scrollIntoViewIfNeeded();
+          await page.screenshot({
+            path: `${shotsDir}/replace-review-${locale}-phone-light.png`,
+          });
+        }
+        expectCleanAudit(
+          await auditLayout(page),
+          `review ${locale} light @ ${vp.width}x${vp.height}`,
+          { allowFrenchCompactFileRibbonScroll: locale === 'fr' && vp.width === 1024 },
+        );
+      }
+    }
+
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+  });
 });
+

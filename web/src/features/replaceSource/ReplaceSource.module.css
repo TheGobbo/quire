@@ -232,3 +232,65 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.reviewList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.reviewRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: var(--q-radius-xs);
+  background: var(--q-bg-surface-subtle);
+  min-width: 0;
+}
+
+.reviewRowTop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reviewTags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reviewEvidence {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.reviewLabels {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.reviewContext {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

@@ -1532,6 +1532,9 @@ export class LocalHttpQuireClient implements QuireClient {
     if (options?.structure_policy !== undefined) {
       payload.structure_policy = options.structure_policy;
     }
+    if (options?.match_overrides && Object.keys(options.match_overrides).length > 0) {
+      payload.match_overrides = options.match_overrides;
+    }
     return this.callTool<ReplaceManuscriptStageReport>('replace_manuscript_source', payload);
   }
 

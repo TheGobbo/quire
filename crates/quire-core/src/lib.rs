@@ -11,6 +11,7 @@ pub mod impose;
 pub mod model;
 pub mod pdf;
 pub mod policy;
+pub mod replace_plan;
 pub mod session;
 pub mod sha256;
 pub mod structure;

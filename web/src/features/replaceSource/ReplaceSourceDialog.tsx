@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
+  ReplaceMatchDecision,
 } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QDialog, usePhoneLayout } from '@/ui';
+import { QButton, QDialog, usePhoneLayout, useSingleFlightDryRun } from '@/ui';
 import { Check } from '@/ui/icons';
 import styles from './ReplaceSource.module.css';
 import {
@@ -13,6 +14,12 @@ import {
   DEFAULT_REPLACE_STAGE_OPTIONS,
   ReplaceSourceBody,
 } from './ReplaceSourceBody';
+
+function withoutMatchOverrides(
+  options: ReplaceManuscriptStageOptions,
+): ReplaceManuscriptStageOptions {
+  return { ...options, match_overrides: undefined };
+}
 
 interface HeldManuscript {
   filename: string;
@@ -48,18 +55,16 @@ export function ReplaceSourceDialog() {
     () => ({ ...DEFAULT_REPLACE_STAGE_OPTIONS }),
   );
   const [heldFile, setHeldFile] = useState<HeldManuscript | null>(null);
-  const [reportEntry, setReportEntry] = useState<{
-    gen: number;
-    report: ReplaceManuscriptStageReport;
-  } | null>(null);
-  const [staging, setStaging] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [applying, setApplying] = useState(false);
   const [staleNotice, setStaleNotice] = useState(false);
 
+  const fileSeqRef = useRef(0);
   const stageSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const projectGenRef = useRef(projectGen);
+  const optionsRef = useRef(options);
   const activeStageIdRef = useRef<string | null>(null);
 
   const discardActiveStage = useCallback(() => {
@@ -69,9 +74,44 @@ export function ReplaceSourceDialog() {
     void discardReplaceManuscript(stageId);
   }, [discardReplaceManuscript]);
 
+  // Single-flight coalescing (DA-10): rapid review toggles keep at most one stage in flight
+  // and one trailing stage with the latest options instead of re-importing on every click.
+  const stageDryRun = useSingleFlightDryRun<
+    { file: HeldManuscript; options: ReplaceManuscriptStageOptions; seq: number },
+    ReplaceManuscriptStageReport | null
+  >({
+    generation: projectGen,
+    execute: async ({ file, options: nextOptions, seq }) => {
+      const genAtStart = projectGenRef.current;
+      // Discard any previously accepted stage strictly by its stage_id (never unscoped).
+      discardActiveStage();
+      const res = await stageReplaceManuscript(file.filename, file.bytes, nextOptions);
+      const stale =
+        !mountedRef.current ||
+        !openRef.current ||
+        stageSeqRef.current !== seq ||
+        projectGenRef.current !== genAtStart;
+      if (stale) {
+        if (res) {
+          void discardReplaceManuscript(res.stage_id);
+        }
+        return null;
+      }
+      if (res) {
+        activeStageIdRef.current = res.stage_id;
+      }
+      return res;
+    },
+  });
+  const { run: runDryRun, cancel: cancelDryRun, reset: resetDryRun } = stageDryRun;
+
   useEffect(() => {
     projectGenRef.current = projectGen;
   }, [projectGen]);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -84,98 +124,100 @@ export function ReplaceSourceDialog() {
   useEffect(() => {
     openRef.current = open;
     if (!open) {
+      fileSeqRef.current += 1;
       stageSeqRef.current += 1;
+      resetDryRun();
       discardActiveStage();
     }
-  }, [open, discardActiveStage]);
+  }, [open, resetDryRun, discardActiveStage]);
 
-  const runStage = useCallback(
-    async (file: HeldManuscript, nextOptions: ReplaceManuscriptStageOptions) => {
+  const queueStage = useCallback(
+    (file: HeldManuscript, nextOptions: ReplaceManuscriptStageOptions) => {
       const seq = ++stageSeqRef.current;
-      const genAtStart = projectGenRef.current;
-      // Discard any previously accepted stage strictly by its stage_id (never unscoped).
-      discardActiveStage();
-      setStaging(true);
-      try {
-        const res = await stageReplaceManuscript(file.filename, file.bytes, nextOptions);
-        const stale =
-          !mountedRef.current ||
-          !openRef.current ||
-          stageSeqRef.current !== seq ||
-          projectGenRef.current !== genAtStart;
-        if (stale) {
-          if (res) {
-            void discardReplaceManuscript(res.stage_id);
-          }
-          return;
-        }
-        if (res) {
-          activeStageIdRef.current = res.stage_id;
-          setReportEntry({ gen: genAtStart, report: res });
-        } else {
-          setReportEntry(null);
-        }
-      } finally {
-        if (mountedRef.current && seq === stageSeqRef.current) {
-          setStaging(false);
-        }
-      }
+      runDryRun({ file, options: nextOptions, seq });
     },
-    [discardActiveStage, discardReplaceManuscript, stageReplaceManuscript],
+    [runDryRun],
   );
 
   if (!open || !structure || !canTypeset) return null;
 
-  const activeReport =
-    reportEntry && reportEntry.gen === projectGen ? reportEntry.report : null;
+  const activeReport = stageDryRun.data;
+  const staging = readingFile || stageDryRun.pending;
 
   const handleClose = () => {
     if (applying) return;
     openRef.current = false;
+    fileSeqRef.current += 1;
     stageSeqRef.current += 1;
+    resetDryRun();
     discardActiveStage();
+    setReadingFile(false);
     setHeldFile(null);
-    setReportEntry(null);
     setStaleNotice(false);
+    const cleared = withoutMatchOverrides(optionsRef.current);
+    optionsRef.current = cleared;
+    setOptions(cleared);
     setReplaceSourceOpen(false);
   };
 
   const handleSelectFile = (file: File) => {
     if (applying) return;
-    const seq = ++stageSeqRef.current;
+    const fSeq = ++fileSeqRef.current;
+    stageSeqRef.current += 1;
+    cancelDryRun();
     discardActiveStage();
     setStaleNotice(false);
-    setStaging(true);
+    setReadingFile(true);
     void file
       .arrayBuffer()
       .then((buf) => {
-        if (!mountedRef.current || !openRef.current || seq !== stageSeqRef.current) return;
+        if (!mountedRef.current || !openRef.current || fSeq !== fileSeqRef.current) return;
         const held: HeldManuscript = {
           filename: file.name,
           bytes: new Uint8Array(buf),
         };
+        // Review row IDs name nodes of the previous file's plan; never carry them to a new file.
+        const nextOptions = withoutMatchOverrides(optionsRef.current);
+        optionsRef.current = nextOptions;
+        setReadingFile(false);
+        setOptions(nextOptions);
         setHeldFile(held);
-        void runStage(held, options);
+        queueStage(held, nextOptions);
       })
       .catch(() => {
-        if (mountedRef.current && seq === stageSeqRef.current) {
-          setStaging(false);
+        if (mountedRef.current && fSeq === fileSeqRef.current) {
+          setReadingFile(false);
         }
       });
   };
 
   const handleOptionsChange = (next: ReplaceManuscriptStageOptions) => {
+    optionsRef.current = next;
     setOptions(next);
     setStaleNotice(false);
     if (heldFile) {
-      void runStage(heldFile, next);
+      queueStage(heldFile, next);
     }
+  };
+
+  const handleReviewDecision = (rowId: string, decision: ReplaceMatchDecision) => {
+    const cur = optionsRef.current;
+    const overrides = { ...cur.match_overrides };
+    if (decision === 'keep') {
+      overrides[rowId] = 'keep';
+    } else {
+      delete overrides[rowId];
+    }
+    handleOptionsChange({
+      ...cur,
+      match_overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
+    });
   };
 
   const handleApply = async () => {
     if (applying || staging || !activeReport) return;
     const fileSnapshot = heldFile;
-    const optionsSnapshot = options;
+    const optionsSnapshot = optionsRef.current;
     setApplying(true);
     setStaleNotice(false);
     // Core consumes the staged plan on apply; clear ref before awaiting so unmount on close
@@ -191,20 +233,23 @@ export function ReplaceSourceDialog() {
           openRef.current
         ) {
           setStaleNotice(true);
-          void runStage(fileSnapshot, optionsSnapshot);
+          queueStage(fileSnapshot, optionsSnapshot);
         } else {
           // If apply rejected before consuming (e.g. validation/stale when closed), discard
           // this stage_id explicitly so parsed manuscript bytes are not orphaned (`W5-10`).
           void discardReplaceManuscript(activeReport.stage_id);
           if (mountedRef.current) {
-            setReportEntry(null);
+            resetDryRun();
           }
         }
         return;
       }
+      resetDryRun();
       setHeldFile(null);
-      setReportEntry(null);
       setStaleNotice(false);
+      const cleared = withoutMatchOverrides(optionsRef.current);
+      optionsRef.current = cleared;
+      setOptions(cleared);
     } finally {
       if (mountedRef.current) {
         setApplying(false);
@@ -262,6 +307,7 @@ export function ReplaceSourceDialog() {
         staging={staging}
         staleRefreshedNotice={staleNotice}
         disabled={applying}
+        onReviewDecision={handleReviewDecision}
       />
     </QDialog>
   );
