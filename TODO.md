@@ -4,7 +4,7 @@ Remove an item when it is done. Do not keep a record of completed work here.
 
 ## Wave 5 Round 4 Audit Residuals & Architectural Pass Queue
 
-Held while pausing Wave 5 Round 5 to run an architectural and de-bloating review (Neon `xhigh` + Fable `high`). Address these structurally rather than stacking local heuristics.
+Held while pausing Wave 5 Round 5 to execute the architectural, de-bloating, and user-autonomy refactor stages. Address these structurally rather than stacking local heuristics.
 
 - **`N1` (Critical, L5) & quadratic `ClipBox` scan (`crates/quire-core/src/typeset/font_validate.rs:960`):** The COLR v1 unclipped-fill guard uses a linear scan over `ClipList` and accepts null box offsets and unsorted ranges, whereas `read-fonts` binary-searches `v1_clip_box` and treats lookup failures as unclipped, allowing a crafted font to trigger `krilla` `colr.rs:75` subtraction overflow (`SIGABRT`). The linear scan per root is also quadratic (`65k x 65k` took `9.2 s` in debug). Require strictly ascending, non-overlapping `ClipList` ranges with non-zero offsets and binary-search them, or resolve font safety at the isolation/policy boundary during the architectural pass.
 - **`N2` (Medium, L1/L8, regression in Round 4 audit fix, `crates/quire-core/src/typeset/font_validate.rs:420-428`):** The cumulative `MAX_COLR_PAINT_VISITS = 65_536` cap rejects Google's real COLR v1 `Noto Color Emoji` (354,684 expanded visits, 87,012 unique paints across 4,012 base glyphs; max 6,688 per glyph). Replace the whole-table magic cap with a per-glyph or bounded unique-paint policy (or revisit COLR v1 policy holistically).

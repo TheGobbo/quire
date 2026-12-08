@@ -15,9 +15,9 @@ edits:
 | Level | Name | Agent topology | When to use |
 |---|---|---|---|
 | **Level 0** | **Local Step** | **1 agent** (the implementer): runs `make check` (plus `make wasm` if deps/serde changed) and checks only the [AGENTS.md](../AGENTS.md#coupled-lens-impact-table) rows for touched files. | Small bugfixes, doc edits, isolated single-layer work. |
-| **Level 1** | **Diff Cross-Lens Review** | **1 fresh read-only reviewer** (ideally another model family) scoring `L1`..`L8` strictly scoped to `<base>..HEAD` and coupled surfaces. | Normal features, refactors, adding a new automated ratchet, PR reviews. |
-| **Level 2** | **Clustered Multi-Lens Audit** | **3 parallel read-only specialists** grouped by coupled seams (below), followed by Phase A/B step-size decay to the exit gate. | Major multi-layer features, post-refactor hardening, milestone health sweeps. |
-| **Level 3** | **Full Blind Release Convergence** | **2 independent full-repo blind auditors from different model families** (zero prior history or scores, each scoring `L1`..`L8`) -> reconcile (`regression` vs `pre-existing` + Decision Anchors) -> Phase A -> Phase B surgical decay -> fresh blind re-check until the exit gate clears. | Pre-release certification or major CalVer milestones. |
+| **Level 1** | **Diff Cross-Lens Review** | **1 fresh read-only reviewer** (independent, without the implementer's context) scoring `L1`..`L8` strictly scoped to `<base>..HEAD` and coupled surfaces. | Normal features, refactors, adding a new automated ratchet, PR reviews. |
+| **Level 2** | **Clustered Multi-Lens Audit** | **3 parallel read-only specialists** grouped by coupled seams (below), followed by scoped fixes and oscillation checks to the exit gate. | Major multi-layer features, post-refactor hardening, milestone health sweeps. |
+| **Level 3** | **Full Blind Release Convergence** | **2 independent full-repo blind auditors** (zero prior history or scores, each scoring `L1`..`L8`) -> reconcile (`regression` vs `pre-existing` + Decision Anchors) -> fix cycle with oscillation stop rule -> fresh blind re-check until the exit gate clears. | Pre-release certification or major CalVer milestones. |
 
 ### Level 2 Seam Clusters (also runnable individually)
 
@@ -41,30 +41,38 @@ Every audit or review report scores the same eight lenses (`L1`..`L8`, `0` to `1
 counts by severity (`Critical`, `High`, `Medium`, `Low`, matching
 [docs/QA_PLAYBOOK.md §5](QA_PLAYBOOK.md#5-report)).
 
-Every concrete finding must record four fields:
+Every concrete finding must record five fields:
 
 1. **Lens:** One primary lens (`L1`..`L8`), plus any coupled lens affected.
 2. **Severity:** `Critical`, `High`, `Medium`, or `Low`.
 3. **Origin:** `regression (since <base-sha>)` or `pre-existing`.
-4. **Decision-Anchor check:** Confirm the behavior is not an intentional tradeoff listed in
+4. **Class:** The underlying violated invariant or failure class (not just the single repro shape).
+5. **Decision-Anchor check:** Confirm the behavior is not an intentional tradeoff listed in
    [FOUNDATION.md §6](../FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) or recent
    `git log -n 5 -- <file>`. Intentional anchors are not bugs and require explicit user approval
    to change.
 
-## 3. Step-Size Decay Schedule (Trust Region)
+## 3. Scope Discipline & Oscillation Stop Rule
 
-Large fix sweeps late in a cycle cause cross-lens ripples. Decay step size as rounds progress:
+Match fix scope to the actual cause instead of blindly banning structural repairs late in a cycle:
 
 - **Phase A (Feature, Refactor, or Round 1 fixes):** Structural fixes and broader cleanups are
   allowed, provided they pass all automated ratchets (`make check`, `make wasm`) and every coupled
   lens in `AGENTS.md`.
-- **Phase B (Stabilization, Round 2+):** Restrict edits to small, surgical diffs. Fix only:
+- **Phase B (Stabilization, Round 2+):** Keep fixes strictly scoped to:
   - `Critical` and `High` findings,
   - verified `regression` findings introduced in the current cycle, and
-  - small surgical security or parity bugs with tight blast radius.
-- Never bundle speculative refactors, style rewrites, or broad CI/E2E expansions into Phase B.
-- Log deferred pre-existing `Medium` and `Low` items in [TODO.md](../TODO.md) instead of growing
-  the stabilization diff.
+  - tight security or parity bugs.
+  Prefer small, surgical diffs for isolated defects, **but never forbid a structural root-cause
+  fix** when a finding exposes a broken representation, duplicated parser, or brittle heuristic.
+- **Oscillation Stop Rule (Circuit-Breaker):** If the same module family receives a **second
+  finding within a cycle**, or if a finding is a **fix to a prior fix**, STOP patching that module
+  immediately. Escalate to a read-only architectural design pass to fix the representation, policy
+  boundary, or user-autonomy surface before writing another conditional branch, and replace
+  example-pinned tests with a generalized invariant/property suite covering the whole class.
+- Never bundle unrelated style rewrites or speculative features into Phase B. Log deferred
+  pre-existing `Medium` and `Low` items in [TODO.md](../TODO.md) instead of growing the
+  stabilization diff.
 
 ## 4. Mid-Loop Rule Freeze
 
@@ -77,7 +85,7 @@ the guardrail (ideally as an automated ratchet test) in its own commit between c
 
 ## 5. Clean Exit Gate
 
-Stop the loop and report readiness as soon as all four conditions hold:
+Stop the loop and report readiness as soon as all five conditions hold:
 
 1. `0 Critical` and `0 High` findings remain across `L1`..`L8`.
 2. Zero lenses regressed relative to the cycle baseline, verified by `make check`, `make wasm`
@@ -85,7 +93,10 @@ Stop the loop and report readiness as soon as all four conditions hold:
    surface.
 3. No Decision Anchor in [FOUNDATION.md §6](../FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors)
    was inadvertently overturned.
-4. Any deferred pre-existing `Medium`/`Low` findings are recorded cleanly in [TODO.md](../TODO.md).
+4. **Anti-overfitting check:** No fix in the cycle introduced silent heuristics without a decision
+   record, uncalibrated magic caps, finding-ID comments/test names, or single-example repro tests
+   where a class invariant test belongs.
+5. Any deferred pre-existing `Medium`/`Low` findings are recorded cleanly in [TODO.md](../TODO.md).
 
 Do not keep looping to chase `0 Medium` from cold auditors once the exit gate is green.
 

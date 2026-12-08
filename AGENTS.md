@@ -7,16 +7,18 @@ reference docs live in `docs/`:
 - [docs/LENSES.md](docs/LENSES.md): the multi-lens gradient-descent model, full `L1`..`L8` specs,
   automated ratchets, and how lenses evolve.
 - [docs/CONVERGENCE.md](docs/CONVERGENCE.md): descent levels (`Level 0`..`Level 3` and seam
-  clusters), fixed scorecard, step-size decay, mid-loop rule freeze, and the exit gate.
+  clusters), fixed scorecard, scope discipline, oscillation stop rule, mid-loop rule freeze, and
+  the exit gate.
 - [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md): live Playwright, browser, and MCP adversarial QA.
 
 ## Architecture Boundaries
 
 Quire has three layers. Each change belongs in the layer that owns it.
 
-1. **Headless Rust core.** `crates/quire-core` holds the domain model, typesetting,
-   diagnostics, and imposition. `crates/quire-import-epub` turns EPUB into the core's
-   document model. Neither knows about HTTP, the browser, or the UI.
+1. **Headless Rust core.** `crates/quire-core` holds the domain model, shared safety policies,
+   typesetting, diagnostics, and imposition. `crates/quire-import-epub` and `crates/quire-import-docx`
+   turn EPUB and DOCX into the core's document model. None of them know about HTTP, the browser,
+   or the UI.
 2. **Typed contracts.** `QuireSession` with `CoreCommand` and `CoreOutput` owns command
    semantics. The CLI, HTTP, and MCP adapters route commands through `CoreCommand`; `quire-wasm`
    binds `QuireSession` methods directly. `ts-rs` exports the shared `quire-core` DTOs to
@@ -88,7 +90,7 @@ When your diff touches an area below, verify every listed lens before reporting 
 
 | Area touched | Coupled lenses & required checks |
 |---|---|
-| `crates/quire-core/`, `crates/quire-import-epub/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make wasm` if deps or serde changed. |
+| `crates/quire-core/`, `crates/quire-import-epub/`, `crates/quire-import-docx/` | **L1, L2, L3, L4, L8**: `make ts-bindings`, `coreParity`, WASM/Native + PDF parity, `make wasm` if deps or serde changed. |
 | `crates/quire-cli/` (HTTP, MCP, bookshelf, files, assets) | **L3, L4, L5**: panic-isolated wrapper, loopback bind + Host/Origin guards, cross-OS path validator, `_meta.quire_error`, check `web/src/client/quire.worker.ts` parity. |
 | `crates/quire-wasm/`, `web/src/client/` | **L3, L4, L8**: WASM/Native + PDF parity, structured `QuireError.code`, `make wasm` size budget. |
 | `web/src/styles/`, `*.module.css`, `web/src/i18n/` | **L2, L6**: verify opposing extremes (`en`/`de`/`fr`, `390x844` + `1024x768` + `1366x768`, Light + Dark), tokens only, all 5 catalogs. |
@@ -101,7 +103,8 @@ When your diff touches an area below, verify every listed lens before reporting 
   tradeoff, check [FOUNDATION.md §6](FOUNDATION.md#6-deliberate-tradeoffs--decision-anchors) and
   `git log`. For reviews, blind audits, or release stabilization loops, follow
   [docs/CONVERGENCE.md](docs/CONVERGENCE.md) (fixed `L1`..`L8` scorecard, `regression` vs
-  `pre-existing`, step-size decay, rule freeze, `0 Critical / 0 High` exit gate).
+  `pre-existing`, finding class, oscillation stop rule, rule freeze, `0 Critical / 0 High` exit
+  gate).
 - **Sibling Sweep Rule (L7).** A bug in one dialog, store slice, or MCP tool is often in its
   siblings too. Check every sibling (including dialog save, cancel, Escape, and dirty guards) and
   fix or record each one.
@@ -118,9 +121,18 @@ When your diff touches an area below, verify every listed lens before reporting 
   on an interactive HTML mock first, then inspect Light and Dark screenshots across resting,
   stepped/extreme, and hovered states before handoff (see [docs/QA_PLAYBOOK.md](docs/QA_PLAYBOOK.md)).
 - **Invariant-Over-Ball-of-Mud Test Rule (L2).** Test invariants: state-machine transitions,
-  contract round trips, and layout grammar (see `web/e2e/13-ribbon-layout.spec.ts`). Do not mock
-  large parts of the app to pin one output. A visual or animation change needs screenshots in
-  Light and Dark before and after.
+  contract round trips, property/generalization generators, and layout grammar (see
+  `web/e2e/13-ribbon-layout.spec.ts`). Do not mock large parts of the app to pin one output. Every
+  bug fix states the invariant it restores and adds a generalized invariant or property test (or
+  notes why none applies). Never put finding or round IDs in production comments or test names;
+  name tests for the invariant they prove. A visual or animation change needs screenshots in Light
+  and Dark before and after.
+- **Explicit Policies & Observable Decisions (L1, L2, L3).** Hard safety limits belong in named
+  core policy modules with a calibration note (corpus maximum and headroom), never duplicated as
+  inline `MAX_*` constants across crates. Every heuristic normalization or migration decision
+  (heading split level, boilerplate exclusion, positional pairing, font admission) must emit a
+  structured decision record or warning rather than acting silently, paired with a simple,
+  reversible control within `DA-09`..`DA-14`.
 - **Style, Copy & Scope Discipline (L2, L6).** Write plain, factual prose without filler or
   em-dashes. Comments explain invariants the code cannot show. Colors come from
   `web/src/styles/tokens.css`. Every user-facing string (including units, `aria-label`, `title`,
@@ -143,13 +155,20 @@ When your diff touches an area below, verify every listed lens before reporting 
   (`make wasm` warns above `24.00 MiB`; Cloudflare Pages cap is `25 MiB`). Run `make wasm` after
   a core dependency or serialization change. Do not add a second `serde_json` reader or formatter,
   or a crate the core can do without.
-- **Mirror Rule (L3).** Do not add a TypeScript mirror of a core default, bound, or grammar: add
-  the field to the core contract. A mirror kept for performance carries `// mirrors <rust path>`
-  and a parity test.
+- **Mirror Rule (L3).** Do not add a TypeScript mirror of a core default, bound, grammar,
+  validation rule, or asset-library policy: expose it from `quire-core` through the contract
+  instead (`quire.worker.ts` calls core, never mirrors `quire-cli`). Restrict `// mirrors <rust
+  path>` strictly to synchronous UI preview geometry needed for interactive frame rate, always
+  paired with a behavioral parity test.
 - **Backend HTTP & MCP contracts (L3, L5).** Every MCP error populates `_meta.quire_error`. Every
-  HTTP route that touches a session goes through one shared panic-isolated session wrapper. `quire
-  serve` binds loopback only, validates loopback `Host`/`Origin` headers, and refuses host
-  filesystem paths over HTTP. Core diagnostics never name a UI menu path or an adapter.
+  MCP tool exposes one truthful required-field set (no flat bag-of-optionals hiding per-action
+  validity behind runtime `reject_some` checks), advertises only fields valid on the active
+  transport (no `path`/`output_path` over HTTP, no `upload_id` over stdio), uses standard field
+  names (`output_path`, `combine_mode`, `bytes`, `download_url`), and stays within the `tools/list`
+  byte ratchet. Every HTTP route that touches a session goes through one shared panic-isolated
+  session wrapper. `quire serve` binds loopback only, validates loopback `Host`/`Origin` headers,
+  and refuses host filesystem paths over HTTP. Core diagnostics never name a UI menu path or an
+  adapter.
 - **Frontend store & modal contracts (L7).** A mutating action called by a dialog or toast
   returns a boolean or result, and the caller reads it before clearing a draft or showing success.
   An async write scoped to a selection checks a captured sequence or generation. A guarded dialog

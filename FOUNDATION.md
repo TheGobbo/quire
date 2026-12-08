@@ -30,7 +30,8 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 ├──────────────────────────────────────────────────────────────────────┤
 │  Layer 1: Headless Rust Core (`quire-core`, format- & UI-agnostic)   │
 │  ├── Canonical Document Model (Literary Tree ≠ Physical Books)       │
-│  ├── Importers (`quire-import-epub` + built-in PDF import)           │
+│  ├── Shared Safety Policies & Contract Bounds                        │
+│  ├── Importers (`quire-import-epub`, `quire-import-docx`, MD/TXT/PDF)│
 │  ├── Typesetter (native Rust `typst` crates → PDF/SVG + metrics)     │
 │  ├── Diagnostics (short trailing pages, widows, DPI, structured code)│
 │  └── Imposer (vector PDF 2/4/8/16-up, per-leaf creep, duplex, marks) │
@@ -117,17 +118,18 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
 - **`DA-09` Bindery proofing & external bridges, not authoring or DTP (`L1`, `L2`, `L6`, `L7`, `L8`):**
   Quire edits existing manuscripts for print readiness (spot fixes, block deletion, Find & Replace,
   Smart Typography, per-block alignment, tag-wrapping markup bar, single-page binder inserts such as
-  title verso/credits/colophon and dedication, and print-prep image framing with Download All /
-  Replace All) and controls book-wide typography plus imposition. Quire deliberately stays out of
-  prose authoring from scratch ("new blank book"), WYSIWYG / `contentEditable` / ProseMirror rich
-  editors, cross-block word-processor surgery (split/merge/reorder blocks or table-structure editing),
-  and photo-editor or DTP features (free-shape non-uniform crop, text wrap around irregular art,
-  straighten/auto-trim, per-paragraph font/color overrides, or raw LaTeX editing). Heavy writing
-  belongs in LibreOffice, Word, Google Docs, Pages, Scrivener, or Obsidian; artwork in Canva, GIMP,
-  or Photoshop; bespoke page spreads in Affinity Publisher, InDesign, or raw Typst, connected via
-  clean import/export bridges and Pre-Typeset PDF imposition. *Revisit when:* a single core operation
-  earns its cross-layer cost strictly for print-prep cleanup without adding a competing document
-  model.
+  title verso/credits/colophon and dedication, chapter-boundary import repair via undoable merge
+  with previous chapter or split at an existing heading, and print-prep image framing with Download
+  All / Replace All) and controls book-wide typography plus imposition. Quire deliberately stays out
+  of prose authoring from scratch ("new blank book"), WYSIWYG / `contentEditable` / ProseMirror rich
+  editors, cross-block word-processor surgery (splitting/merging/reordering arbitrary prose blocks
+  or table-structure editing), and photo-editor or DTP features (free-shape non-uniform crop, text
+  wrap around irregular art, straighten/auto-trim, per-paragraph font/color overrides, or raw LaTeX
+  editing). Heavy writing belongs in LibreOffice, Word, Google Docs, Pages, Scrivener, or Obsidian;
+  artwork in Canva, GIMP, or Photoshop; bespoke page spreads in Affinity Publisher, InDesign, or raw
+  Typst, connected via clean import/export bridges and Pre-Typeset PDF imposition. *Revisit when:* a
+  single core operation earns its cross-layer cost strictly for print-prep cleanup without adding a
+  competing document model.
 - **`DA-10` Shared UI kit & single responsive feature body (`L2`, `L3`, `L6`, `L7`):**
   Desktop docks/dialogs and phone sheets mount the same feature body component inside a shared
   responsive shell rather than forking desktop vs phone logic. Shared interaction patterns (direct
@@ -136,6 +138,45 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   `quire-core`) live once in `web/src/ui/` (verified in the Kitchen Sink) and are reused across
   screens. *Revisit when:* a phone surface needs genuinely different domain semantics rather than
   container layout.
+- **`DA-11` Upstream-aligned parser boundary & crash quarantine (`L2`, `L3`, `L5`, `L8`):**
+  Quire does not re-implement a third-party dependency's binary parser (such as `skrifa`,
+  `read-fonts`, or `ttf-parser`) to predict its failures. Hand-rolled pre-checks stay strictly
+  limited to uncatchable resource bounds (such as container headers, duplicate tags, and `cmap`
+  range bombs). Semantic admission runs through the consumer crate's own parser/visitor traits,
+  crash guards require a release-profile reproduction, and crash-attribution quarantine (recording
+  non-bundled font digests before compile and quarantining the culprit on crash with Re-enable and
+  Remove controls) serves as the backstop for unknown upstream aborts. *Revisit when:* an upstream
+  fix eliminates the underlying panic or abort class.
+- **`DA-12` Explicit local import rules & user-fixable structure (`L1`, `L2`, `L6`):**
+  Document structure normalization across Markdown, DOCX, and plain text uses one shared Outline IR
+  and pure local rules with zero global-count heuristics and zero English titles synthesized into
+  the canonical AST (`"Chapter N"` is derived at display/typeset time). Every import takes an
+  explicit `StructurePolicy` (defaulting to `Auto`), emits a structured `StructureDecision` record,
+  and lets the user correct ambiguous boundaries via undoable chapter merge/split (`DA-09`). Keep
+  the documented in-tree Markdown subset parser rather than adding `pulldown-cmark` while WASM
+  headroom is tight. *Revisit when:* real manuscripts regularly hit CommonMark edge cases outside
+  the subset and `make wasm` confirms comfortable budget headroom.
+- **`DA-13` Evidence-backed migration, never silent positional guesses (`L1`, `L2`, `L7`):**
+  Replace Source moves overrides and captions only on explicit evidence (identity, caption, or
+  corroborated prose context). Ambiguous positional matches never apply silently: they appear as
+  reviewable rows in the staged plan defaulting conservatively to dropping uncorroborated
+  overrides unless the user explicitly accepts them. *Revisit when:* source formats carry stable
+  persistent block/figure IDs across external round trips.
+- **`DA-14` One persistence concept across runtimes (`L2`, `L4`, `L6`, `L7`):**
+  Browser Mode drafts and the Local Native Bookshelf share one mental model (`Shelf`) keyed by
+  document identity (with per-document Web Locks in Browser Mode rather than tab-slot rotation) and
+  mount the same `BookshelfDialog` surface per `DA-10`, clearly denoting Browser Storage vs Local
+  Bookshelf and exposing per-entry size, Delete, and `.quire` download from File, Welcome, and
+  storage-full recovery prompts. *Revisit when:* browser storage moves to a dedicated File System
+  Access API workspace backend.
+- **`DA-15` Truthful, transport-aware MCP tool schemas (`L2`, `L3`, `L5`):**
+  Every MCP tool exposes one clear required-field set (splitting multi-shape multiplexers instead of
+  hiding validity behind flat bags of optionals and runtime `reject_some` checks), strips fields
+  that are illegal on the active transport (`path`/`output_path` over HTTP; `upload_id` over
+  stdio), standardizes I/O field names (`output_path`, `combine_mode`, `bytes`, `download_url`),
+  and gates `tools/list` on a serialized byte-budget ratchet rather than raw tool count. *Revisit
+  when:* MCP clients universally support root-level `oneOf` / `$ref` schemas without wire
+  flattening.
 
 ### Repo, CI & Distribution
 - **`DA-05` CI and Pages trigger policy (`L3` vs `L8`, commit `188a8b7`):**

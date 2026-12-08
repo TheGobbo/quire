@@ -356,9 +356,10 @@ previews, and anything a bookbinder would not trust.
    Light and Dark screenshots for clear visual hierarchy (dialog title > section header > field
    label > helper hint), spacing rhythm, and scannability. Flag cases where distinct levels look
    visually identical.
-7. **Workflow Dead-End Check.** For every warning or diagnostic Quire shows, verify the user has
-   a clear, actionable path to resolve it inside or out of the app rather than hitting a dead
-   end.
+7. **Workflow Dead-End Check.** For every warning, diagnostic, or recovery state Quire shows
+   (including Browser Mode storage-full recovery without closing the active book, ambiguous Replace
+   Source rows, and import structure summaries), verify the user has a clear, actionable path to
+   resolve it inside or out of the app rather than hitting a dead end.
 8. **Four-State Visual Grammar & Interactive Clarity Check (on visual or preview changes).**
    Before handing off a new or redesigned visual surface, capture and personally inspect Light and
    Dark screenshots at `1366x768` and `390x844` across four states:
@@ -390,11 +391,13 @@ mcp "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\
 
 For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" mcp`.
 
-1. **Every tool, from the live list.** Iterate the tools in `tools.json` (28 today; read the
-   count, do not assume it). For each, call it with: valid arguments from its schema, no
-   arguments, `null` for each field, the wrong type for each field, unknown keys, and boundary
-   numbers (0, -1, the schema min and max, one past them, very large, fractional). Expect a
-   clear error that names the field, never a panic, a hang, or a dropped connection.
+1. **Every tool, from the live list.** Iterate every tool returned in `tools.json` (read the live
+   list; never assume a fixed count). Verify that HTTP `tools/list` advertises zero host-path
+   fields and stdio `tools/list` advertises zero `upload_id` fields. For each tool, call it with:
+   valid arguments from its schema, no arguments, `null` for each field, the wrong type for each
+   field, unknown keys, and boundary numbers (0, -1, the schema min and max, one past them, very
+   large, fractional). Expect a clear error that names the field, never a panic, a hang, or a
+   dropped connection.
 2. **PDF gating.** Import `sample.pdf` and call every tool that only makes sense for an EPUB
    (text edits, typography, chapter previews). Each must refuse with a clear message, and the
    UI must agree (compare with `getCraftTelemetry()` and the disabled ribbon tabs).
@@ -426,10 +429,17 @@ For stdio, pipe one JSON-RPC message per line into `"$REPO/target/debug/quire" m
 During fuzzing (step 1) and isolation probes, close each probe session with `DELETE /mcp` and
 its `Mcp-Session-Id` so you do not hit the session cap by accident.
 
+8. **Font scale and differential safety.** Test both large real-world color fonts (`Noto Color
+   Emoji` scale) and crafted malformed fonts in a release build (`target/release/quire`): valid
+   real-world fonts must pass cleanly within latency budgets, and malformed fonts must return a
+   structured error rather than panicking or aborting.
+
 ## 5. Report
 
-Before you report, retry each finding in a fresh context or session. Drop what does not
-reproduce.
+Before you report, retry each finding in a fresh context or session and vary the input along at
+least three axes to locate the **failure class boundary** (not just one example). Drop what does
+not reproduce. For crash, panic, or abort findings, always verify and state the build profile
+(`debug` vs `release`).
 
 Write one report, findings ordered by severity:
 
@@ -444,6 +454,8 @@ Each finding has:
 ### [Severity] Short title
 Lens: L1..L8 (primary, plus any coupled lens)
 Origin: regression (since <base-sha>) | pre-existing
+Class: violated invariant or input-grammar boundary
+Build profile: release | debug (required for crash/abort findings)
 Runtime / theme / locale / viewport: Local Native / dark / pt-BR / 1024x768
 Steps: numbered, from a fresh /studio load or a fresh MCP session
 Expected:

@@ -51,18 +51,24 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Opposing tensions:** `L8` (rich typesetting/parsing vs WASM size and large-book speed) and
   `L2` (handling real-world malformed EPUBs/PDFs without special-case sprawl).
 - **Automated ratchets:** `crates/quire-core/tests/*`, `crates/quire-import-epub/tests/*`,
+  `crates/quire-import-docx/tests/*`, generalization/property test suites (outline parity,
+  round-trip, malformed XHTML conservation, Replace Source permutation invariants),
   `web/e2e/02-bookbinding-workflow.spec.ts`, `10-bindery-imposition-exports.spec.ts`,
   `17-text-inline-markup-align.spec.ts`.
 - **Judgment surface:** Print Round-Trip verification (`pdftotext` on exported PDFs matching Spread
-  and Text previews), real bookbinding visual inspection, and Preview Fidelity
-  (`data-agent-watch=""`).
+  and Text previews), observable assumptions (every lossy or heuristic normalization emits a
+  structured decision record or warning rather than acting silently), real bookbinding visual
+  inspection, and Preview Fidelity (`data-agent-watch=""`).
 
 ### L2. Architecture, Clean Design & Anti-Slop
 
 - **Minimizes:** Violations of the [No AI Slop Manifesto](https://www.slopmanifesto.com/) and
   standard software design discipline: unjustified wrapper layers, speculative flags or settings,
-  god files or functions bundling unrelated responsibilities, copy-pasted helpers, dead code,
-  unused locale or CSS keys, non-idiomatic Rust/TS, and filler or em-dash prose.
+  god files or functions bundling unrelated responsibilities, single-pass streaming flag soup where
+  composable IR passes belong, hand-rolled duplicates of upstream parsers already in `Cargo.lock`,
+  unobservable heuristics without a decision record or reversal control, prose reverse-parsers,
+  finding-ID comments or test names, copy-pasted helpers, dead code, unused locale or CSS keys,
+  non-idiomatic Rust/TS, and filler or em-dash prose.
 - **Opposing tensions:** Short-term fixes for `L1`/`L5`/`L6` that bolt on special-case branches or
   extra abstractions instead of fixing the owning layer cleanly.
 - **Automated ratchets:** `cargo clippy --workspace --all-targets -- -D warnings`, ESLint,
@@ -82,10 +88,12 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Opposing tensions:** `L8` (fast local UI math mirrors vs pure core RPC round trips; any mirror
   kept for performance requires `// mirrors <rust path>` and a parity test).
 - **Automated ratchets:** `ts_bindings` test, `web/src/client/coreParity.test.ts`,
-  `crates/quire-cli/src/mcp/tests/{schema,contracts}.rs`, ESLint `no-restricted-imports` on
-  `@ui-sdk/*`.
+  `crates/quire-cli/src/mcp/tests/{schema,contracts}.rs` (including transport-clean `tools/list`
+  and byte-budget ceilings), `Cargo.lock` single-version dependency test, core safety-policy
+  registry test, ESLint `no-restricted-imports` on `@ui-sdk/*`.
 - **Judgment surface:** Layer ownership (headless core vs `QuireSession` contracts vs thin
-  adapters), clean structured error propagation, and docs/workflow truthfulness.
+  adapters, with zero TS mirrors of Rust validation or library rules), clean structured error
+  propagation, truthful MCP schemas, and docs/workflow truthfulness.
 
 ### L4. Runtime & Capability Parity
 
@@ -112,7 +120,9 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
   unit tests (`crates/quire-cli/src/assets/tests.rs`, `bookshelf.rs`), HTTP/1.1 parser and session
   isolation tests, EPUB/archive budget tests.
 - **Judgment surface:** Charter 2 adversarial MCP/HTTP/malformed-input probing in
-  [docs/QA_PLAYBOOK.md](QA_PLAYBOOK.md) and cross-OS path/process reasoning.
+  [docs/QA_PLAYBOOK.md](QA_PLAYBOOK.md), release-profile reproduction before adding crash or abort
+  guards (debug-only overflow panics must not reject valid inputs or bloat production code), and
+  cross-OS path/process reasoning.
 
 ### L6. UI Physics, Visual Grammar & Surface Matrix
 
@@ -149,8 +159,9 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
   `web/e2e/06-craft-editors.spec.ts`, `11-dogfooding-craft-dialogs.spec.ts`,
   `12-close-coupling-sheets.spec.ts`, MCP undo/redo walk tests.
 - **Judgment surface:** Sibling Sweep across all dialogs, slices, and MCP tools; dirty-form exit
-  matrix (Close, X, Tab+Escape, Enter+Escape, backdrop click, focused Escape); verifying
-  `useStudioSelector`/`useStudioShallow` usage.
+  matrix (Close, X, Tab+Escape, Enter+Escape, backdrop click, focused Escape); core-owned history
+  and lifecycle facts (no shadow JS undo stacks or unreachable recovery dead ends); user-visible
+  decision records; verifying `useStudioSelector`/`useStudioShallow` usage.
 
 ### L8. Resource, Bundle & Performance Budgets
 
