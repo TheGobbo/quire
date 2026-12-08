@@ -54,9 +54,9 @@ impl McpServer {
                 ));
             }
             if files.len() > MAX_COMBINE_FILES {
-                return Err(McpToolError::invalid_input(format!(
-                    "cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"
-                )));
+                return Err(McpToolError::from_session(
+                    quire_core::importer::combine_too_many_files(),
+                ));
             }
             // Validate HTTP path restrictions upfront before streaming any bytes.
             if let Some(ctx) = http_ctx
@@ -90,10 +90,7 @@ impl McpServer {
                     };
                     cumulative_bytes = cumulative_bytes.saturating_add(bytes.len());
                     if cumulative_bytes > MAX_COMBINE_INPUT_BYTES {
-                        return Err(SessionError::InvalidInput(format!(
-                            "combined input exceeds maximum {} MiB limit",
-                            MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-                        )));
+                        return Err(quire_core::importer::combine_too_large());
                     }
                     // Default missing filename to extension-less `part-NN` so binary formats
                     // (DOCX/EPUB) and HTML sniff cleanly by magic bytes.

@@ -5,6 +5,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use zip::ZipArchive;
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -212,10 +213,10 @@ fn parse_notes_xml(
         } else {
             "footnote"
         };
-        warnings.push_summary(format!(
+        warnings.push_structured_summary(StructuredWarning::general(format!(
             "{}: {omitted_over_cap} {kind_label} definition(s) exceeded the {MAX_FOOTNOTE_DEFS}-note limit and were omitted",
             short_path(part_path)
-        ));
+        )));
     }
     Ok(notes)
 }
@@ -255,10 +256,10 @@ mod tests {
         .expect("parse footnotes past cap");
 
         assert_eq!(map.len(), MAX_FOOTNOTE_DEFS);
-        let msgs = warnings.into_vec();
+        let msgs = warnings.into_structured_vec();
         assert!(
             msgs.iter()
-                .any(|m| m.contains("2 footnote definition(s) exceeded")),
+                .any(|m| m.message.contains("2 footnote definition(s) exceeded")),
             "expected note-cap overflow warning, got: {msgs:?}"
         );
     }

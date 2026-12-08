@@ -670,7 +670,7 @@ fn style_media_escaped_selectors_and_direction_precedence_resolve_like_a_reader(
 
 #[test]
 fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
-    use quire_core::diagnostics::{WarningDetail, classify_warnings};
+    use quire_core::diagnostics::WarningDetail;
 
     let over_cap = |prefix: &str| {
         (0..css::MAX_COMPLEX_ALIGN_RULES + 8)
@@ -682,7 +682,8 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
         over_cap("local")
     );
     let work = import_styled_chapter(&over_cap("sheet"), &chapter);
-    let details: Vec<WarningDetail> = classify_warnings(&work.import_warnings)
+    let details: Vec<WarningDetail> = work
+        .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
         .collect();
@@ -697,7 +698,8 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
 
     // A chapter `<style>` alone hitting the cap names that chapter once.
     let local_only = import_styled_chapter("", &chapter);
-    let local_details: Vec<WarningDetail> = classify_warnings(&local_only.import_warnings)
+    let local_details: Vec<WarningDetail> = local_only
+        .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
         .collect();
@@ -742,7 +744,8 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     let sheets = EpubImporter
         .import(&build_epub(&entries))
         .expect("multi-sheet import");
-    let capped: Vec<WarningDetail> = classify_warnings(&sheets.import_warnings)
+    let capped: Vec<WarningDetail> = sheets
+        .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
         .collect();

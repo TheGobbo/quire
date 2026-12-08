@@ -201,7 +201,7 @@ fn edit_block_preserves_ruby_on_noop_and_targeted_edits_and_warns_on_overlap() {
         edit_block_text(&mut work, NodeId(1), 0, "吾輩は犬である。修正済み。".into()).unwrap();
     assert!(overwrite.changed);
     assert_eq!(overwrite.warnings.len(), 1);
-    assert!(overwrite.warnings[0].contains("1 ruby/furigana"));
+    assert!(overwrite.warnings[0].message.contains("1 ruby/furigana"));
     assert_eq!(
         work.tree[0].blocks[0].plain_text(),
         "吾輩は犬である。修正済み。"
@@ -379,7 +379,8 @@ fn plain_edit_multi_hunk_preserves_intermediate_formatting_and_warns_on_straddle
         straddle
             .warnings
             .iter()
-            .any(|w| w.contains("inline formatting span") && w.contains("format='markup'")),
+            .any(|w| w.message.contains("inline formatting span")
+                && w.message.contains("format='markup'")),
         "expected explicit formatting loss warning, got: {:?}",
         straddle.warnings
     );
@@ -1476,13 +1477,13 @@ fn edit_block_enforces_image_caption_length_parity_and_preserves_long_imported_c
         .edit_block(NodeId(1), 0, over_ascii)
         .expect_err("501-char caption edit must be rejected");
     assert!(
-        matches!(err, SessionError::InvalidInput(ref msg) if msg.contains("500")),
+        err.code() == crate::error::ErrorCode::InvalidInput && err.to_string().contains("500"),
         "expected InvalidInput mentioning 500-char limit, got: {err:?}"
     );
     let over_unicode = "é".repeat(MAX_IMAGE_CAPTION_CHARS + 1);
     assert!(matches!(
         session.edit_block(NodeId(1), 0, over_unicode),
-        Err(SessionError::InvalidInput(_))
+        Err(SessionError::OutOfRange(_))
     ));
     assert_eq!(
         session.read_chapter(NodeId(1), 0, 1).unwrap().blocks[0]

@@ -15,12 +15,16 @@ use crate::model::{
     validate_text_field,
 };
 
+use crate::diagnostics::StructuredWarning;
+use crate::error::SpecError;
+
 const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EditBlockError {
     PlainNewlineUnsupported,
     InvalidInput(String),
+    Spec(SpecError),
 }
 
 impl EditBlockError {
@@ -28,6 +32,7 @@ impl EditBlockError {
         match self {
             Self::PlainNewlineUnsupported => PLAIN_NEWLINE_ERR.to_string(),
             Self::InvalidInput(msg) => msg,
+            Self::Spec(err) => err.to_string(),
         }
     }
 }
@@ -35,6 +40,12 @@ impl EditBlockError {
 impl From<String> for EditBlockError {
     fn from(msg: String) -> Self {
         Self::InvalidInput(msg)
+    }
+}
+
+impl From<SpecError> for EditBlockError {
+    fn from(err: SpecError) -> Self {
+        Self::Spec(err)
     }
 }
 
@@ -100,7 +111,7 @@ pub struct ReadChapterOptions {
 pub struct EditBlockResult {
     pub changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<StructuredWarning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -619,16 +630,10 @@ pub(super) fn masked_paired_image_at<'a>(
     None
 }
 
-fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> String {
+fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> StructuredWarning {
     match reason {
-        CaptionMaskReason::Override => format!(
-            "edited source caption is currently masked by an active caption_override on image '{}'; update or clear caption_override to display this change",
-            asset_id.0
-        ),
-        CaptionMaskReason::Hidden => format!(
-            "edited source caption belongs to hidden image '{}'; change image placement to display this change",
-            asset_id.0
-        ),
+        CaptionMaskReason::Override => StructuredWarning::edit_caption_masked(asset_id.0.clone()),
+        CaptionMaskReason::Hidden => StructuredWarning::edit_caption_hidden(asset_id.0.clone()),
     }
 }
 

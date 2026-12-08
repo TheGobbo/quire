@@ -8,7 +8,6 @@ import {
   abandonOwnerSentinelsInStorage,
   acquireCompileOwnerLock,
   createCompileOwnerId,
-  normalizedAssetKey,
   queryLiveFontOwners,
   readQuarantinedFontsFromStorage,
   readRawFontQuarantineJson,
@@ -16,7 +15,7 @@ import {
   writeRawFontQuarantineJson,
 } from './fontQuarantine';
 import {
-  extractOversizeErrorDetails,
+  parseErrorDetail,
   QuireError,
   type ActiveFontRef,
   type AppendInput,
@@ -49,7 +48,6 @@ import {
   type NodeId,
   type NodeKind,
   type NudgeReport,
-  type OversizeErrorDetails,
   type PhysicalSplitSpec,
   type PresetApplied,
   type PresetExported,
@@ -74,6 +72,7 @@ import {
   type VolumeEstimate,
   type VolumeSettingsView,
 } from './types';
+import type { CoreCommand } from './generated/core';
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -137,6 +136,11 @@ function patchFontFamilies(patch: TypographyPatch): string[] {
     patch.drop_cap?.mode === 'typographic' ? patch.drop_cap.font_family : undefined,
   ];
   return families.filter((f): f is string => typeof f === 'string' && f.trim() !== '');
+}
+
+/** Scope ids for an edit command; none means the whole book. */
+function scopeIds(ids: number[] | undefined): number[] | undefined {
+  return ids && ids.length > 0 ? ids : undefined;
 }
 
 const FATAL_WASM_ERROR_CODES = new Set(['wasm_panic', 'wasm_oom']);
@@ -375,7 +379,7 @@ export class WasmWorkerQuireClient implements QuireClient {
             result?: unknown;
             error?: string;
             errorCode?: string;
-            errorOversize?: OversizeErrorDetails;
+            errorDetail?: unknown;
           }
       >,
     ) => {
@@ -390,7 +394,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         }
         return;
       }
-      const { id, ok, result, error, errorCode, errorOversize } = data;
+      const { id, ok, result, error, errorCode, errorDetail } = data;
       const entry = this.pending.get(id);
       if (!entry) return;
       this.pending.delete(id);
@@ -399,7 +403,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       } else {
         const msg = error || 'WASM worker call failed';
         let err = errorCode
-          ? new QuireError(msg, errorCode, extractOversizeErrorDetails(errorOversize))
+          ? new QuireError(msg, errorCode, parseErrorDetail(errorDetail))
           : new Error(msg);
         const isTypedFatal =
           err instanceof QuireError && err.code !== undefined && FATAL_WASM_ERROR_CODES.has(err.code);
@@ -437,10 +441,12 @@ export class WasmWorkerQuireClient implements QuireClient {
       const res = await this.rawCall<{ version: string }>('init');
       this.info = { ...this.info, version: res.version };
       if (this.memoryProfile !== 'balanced') {
-        await this.rawCall('setMemoryProfile', [this.memoryProfile]);
+        await this.rawCall('command', [{ set_memory_profile: { profile: this.memoryProfile } }]);
       }
       if (this.maxCompilePagesOverride !== null) {
-        await this.rawCall('setMaxCompilePagesOverride', [this.maxCompilePagesOverride]);
+        await this.rawCall('command', [
+          { set_compile_limit: { max_pages: this.maxCompilePagesOverride } },
+        ]);
       }
       const saved = await loadBrowserAssets().catch(() => []);
       const items: Array<{
@@ -598,6 +604,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.rawCall<T>(method, args, transfer);
   }
 
+  /** Runs one `CoreCommand` through the worker's JSON dispatcher. */
+  private command<T>(cmd: CoreCommand): Promise<T> {
+    return this.call<T>('command', [cmd]);
+  }
+
   /** Runs a call that replaces the open project, updating archive font tracking only on success. */
   private async replacingProject<T>(run: () => Promise<T>, archive = false): Promise<T> {
     const res = await run();
@@ -660,49 +671,100 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
-    return this.call('inspectStructure', [offset, limit]);
+    return this.command({ inspect_structure: { tree_offset: offset, tree_limit: limit } });
   }
 
   getVolumeSettings(volumeId: number): Promise<VolumeSettingsView> {
-    return this.call('getVolumeSettings', [volumeId]);
+    return this.command({ get_volume_settings: { volume_id: volumeId } });
   }
 
-  organizeLiteraryGroup(
+  async organizeLiteraryGroup(
     kind: Extract<NodeKind, 'part' | 'volume' | 'book'>,
     title: string,
     memberIds: number[],
   ): Promise<number> {
-    return this.call('organizeLiteraryGroup', [kind, title, memberIds]);
+    const res = await this.command<{ created_node_id: number }>({
+      organize_literary: { group: { kind, title, member_ids: memberIds } },
+    });
+    return res.created_node_id;
   }
 
-  ungroupLiterary(containerId: number): Promise<number> {
-    return this.call('ungroupLiterary', [containerId]);
+  async ungroupLiterary(containerId: number): Promise<number> {
+    const res = await this.command<{ restored_children: number }>({
+      organize_literary: { ungroup: { node_id: containerId } },
+    });
+    return res.restored_children;
   }
 
-  updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
-    return this.call('updateNode', [nodeId, title, kind]);
+  async updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
+    await this.command({ organize_literary: { update: { node_id: nodeId, title, kind } } });
   }
 
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
-    return this.call('mergeLiteraryWithPrevious', [nodeId]);
+    return this.command({ organize_literary: { merge_with_previous: { node_id: nodeId } } });
   }
 
   splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
-    return this.call('splitLiteraryAtHeading', [nodeId, blockIndex]);
+    return this.command({
+      organize_literary: { split_at_heading: { node_id: nodeId, block_index: blockIndex } },
+    });
   }
 
   setPhysicalSplits(
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string; expectedStateVersion?: number },
   ): Promise<VolumeEstimate[]> {
-    return this.call('setPhysicalSplits', [specs, opts]);
+    return this.command({
+      set_physical_splits: {
+        explicit: {
+          splits: specs,
+          subtitle_pattern: opts?.subtitlePattern || undefined,
+          dry_run: false,
+          expected_state_version: opts?.expectedStateVersion,
+        },
+      },
+    });
   }
 
   previewPhysicalSplits(
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string },
   ): Promise<SplitPreviewReport> {
-    return this.call('previewPhysicalSplits', [specs, opts]);
+    return this.command({
+      set_physical_splits: {
+        explicit: {
+          splits: specs,
+          subtitle_pattern: opts?.subtitlePattern || undefined,
+          dry_run: true,
+        },
+      },
+    });
+  }
+
+  private autoSplit<T>(
+    opts: {
+      nodeIds?: number[];
+      targetPages: number;
+      titlePrefix?: string;
+      subtitlePattern?: string;
+      respectContainers: boolean;
+      expectedStateVersion?: number;
+    },
+    dryRun: boolean,
+  ): Promise<T> {
+    return this.command({
+      set_physical_splits: {
+        auto: {
+          node_ids: opts.nodeIds && opts.nodeIds.length > 0 ? opts.nodeIds : undefined,
+          target_pages: opts.targetPages,
+          title_prefix: opts.titlePrefix || undefined,
+          subtitle_pattern: opts.subtitlePattern || undefined,
+          respect_containers: opts.respectContainers,
+          dry_run: dryRun,
+          expected_state_version: opts.expectedStateVersion,
+        },
+      },
+    });
   }
 
   autoSplitVolumes(opts: {
@@ -713,7 +775,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     respectContainers: boolean;
     expectedStateVersion?: number;
   }): Promise<VolumeEstimate[]> {
-    return this.call('autoSplitVolumes', [opts]);
+    return this.autoSplit(opts, false);
   }
 
   previewAutoSplits(opts: {
@@ -723,7 +785,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     subtitlePattern?: string;
     respectContainers: boolean;
   }): Promise<SplitPreviewReport> {
-    return this.call('previewAutoSplits', [opts]);
+    return this.autoSplit(opts, true);
   }
 
   readChapter(
@@ -732,13 +794,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     limit = 80,
     options?: import('./types').ReadChapterOptions,
   ): Promise<ChapterView> {
-    return this.call('readChapter', [
-      nodeId,
-      offset,
-      limit,
-      options?.format,
-      options?.includeInlines,
-    ]);
+    return this.command({
+      read_chapter: {
+        node_id: nodeId,
+        offset,
+        limit,
+        format: options?.format,
+        include_inlines: options?.includeInlines,
+      },
+    });
   }
 
   editBlock(
@@ -747,39 +811,81 @@ export class WasmWorkerQuireClient implements QuireClient {
     patch: string | import('./types').EditBlockOptions,
   ): Promise<EditBlockResult> {
     const opts = typeof patch === 'string' ? { newText: patch } : patch;
-    return this.call('editBlock', [nodeId, blockIndex, opts.newText, opts.format, opts.align]);
+    return this.command({
+      edit_text: {
+        edit_block: {
+          node_id: nodeId,
+          block_index: blockIndex,
+          new_text: opts.newText,
+          format: opts.format,
+          align: opts.align,
+        },
+      },
+    });
   }
 
-  deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    return this.call('deleteBlock', [nodeId, blockIndex]);
+  async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
+    await this.command({
+      edit_text: { delete_block: { node_id: nodeId, block_index: blockIndex } },
+    });
   }
 
-  deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
-    return this.call('deleteBlocks', [nodeId, blockIndices]);
+  async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
+    const res = await this.command<{ deleted: number }>({
+      edit_text: { delete_blocks: { node_id: nodeId, block_indices: blockIndices } },
+    });
+    return res.deleted;
   }
 
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
-    return this.call('replaceText', [opts]);
+    return this.command({
+      edit_text: {
+        replace: {
+          scope_node_ids: scopeIds(opts.scopeNodeIds),
+          find: opts.find,
+          replace: opts.replace,
+          options: {
+            case_sensitive: opts.caseSensitive,
+            include_titles: opts.includeTitles,
+            whole_word: opts.wholeWord,
+            samples: opts.samples,
+            skip: opts.skip,
+            only: opts.only,
+          },
+          dry_run: opts.dryRun,
+          expected_state_version: opts.expectedStateVersion,
+        },
+      },
+    });
   }
 
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
-    return this.call('applySmartTypography', [opts]);
+    return this.command({
+      edit_text: {
+        smart_typography: {
+          scope_node_ids: scopeIds(opts.scopeNodeIds),
+          options: { rules: opts.rules, samples: opts.samples, skip: opts.skip, only: opts.only },
+          dry_run: opts.dryRun,
+          expected_state_version: opts.expectedStateVersion,
+        },
+      },
+    });
   }
 
   undo(): Promise<UndoReport> {
-    return this.call('undo');
+    return this.command('undo');
   }
 
   redo(): Promise<RedoReport> {
-    return this.call('redo');
+    return this.command('redo');
   }
 
   inspectImages(volumeId: number): Promise<ImageDiagnostic[]> {
-    return this.call('inspectImages', [volumeId]);
+    return this.command({ inspect_images: { volume_id: volumeId } });
   }
 
-  configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
-    return this.call('configureImage', [assetId, patch]);
+  async configureImage(assetId: string, patch: ImageSpecPatch): Promise<void> {
+    await this.command({ configure_image: { asset_id: assetId, spec: patch } });
   }
 
   replaceBookAsset(
@@ -853,11 +959,20 @@ export class WasmWorkerQuireClient implements QuireClient {
     batchId: string,
     opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
   ): Promise<AssetBatchApplyReport> {
-    return this.call('applyBookAssetBatch', [batchId, opts]);
+    return this.command({
+      apply_book_asset_batch: {
+        batch_id: batchId,
+        selected_asset_ids: opts?.selectedAssetIds,
+        expected_state_version: opts?.expectedStateVersion,
+      },
+    });
   }
 
-  discardBookAssetBatch(batchId?: string): Promise<boolean> {
-    return this.call('discardBookAssetBatch', [batchId]);
+  async discardBookAssetBatch(batchId?: string): Promise<boolean> {
+    const res = await this.command<{ discarded: boolean }>({
+      discard_book_asset_batch: { batch_id: batchId },
+    });
+    return res.discarded;
   }
 
   exportBookAssetsZip(): Promise<Uint8Array> {
@@ -871,19 +986,22 @@ export class WasmWorkerQuireClient implements QuireClient {
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
     this.memoryProfile = profile;
     if (this.worker) {
-      await this.call('setMemoryProfile', [profile]);
+      await this.command({ set_memory_profile: { profile } });
     }
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
     this.maxCompilePagesOverride = maxPages;
     if (this.worker) {
-      await this.call('setMaxCompilePagesOverride', [maxPages]);
+      await this.command({ set_compile_limit: { max_pages: maxPages } });
     }
   }
 
-  toggleNodeExcluded(nodeId: number): Promise<boolean> {
-    return this.call('toggleNodeExcluded', [nodeId]);
+  async toggleNodeExcluded(nodeId: number): Promise<boolean> {
+    const res = await this.command<{ excluded: boolean }>({
+      toggle_node_excluded: { node_id: nodeId },
+    });
+    return res.excluded;
   }
 
   setTypography(
@@ -891,7 +1009,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     patch: TypographyPatch,
     opts?: { expectedStateVersion?: number },
   ): Promise<VolumeSettingsView> {
-    return this.call('setTypography', [volumeId, patch, opts]);
+    return this.command({
+      set_typography: {
+        volume_id: volumeId,
+        patch,
+        dry_run: false,
+        expected_state_version: opts?.expectedStateVersion,
+      },
+    });
   }
 
   previewTypographyImpact(
@@ -900,19 +1025,26 @@ export class WasmWorkerQuireClient implements QuireClient {
     opts?: { expectedStateVersion?: number },
   ): Promise<TypographyPreviewReport> {
     return this.withCompileFontSentinel(volumeId, patchFontFamilies(patch), () =>
-      this.call('previewTypographyImpact', [volumeId, patch, opts]),
+      this.command({
+        set_typography: {
+          volume_id: volumeId,
+          patch,
+          dry_run: true,
+          expected_state_version: opts?.expectedStateVersion,
+        },
+      }),
     );
   }
 
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
-    return this.call('setImposition', [volumeId, patch]);
+    return this.command({ set_imposition: { volume_id: volumeId, patch } });
   }
 
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,
   ): Promise<ImpositionPreviewResult> {
-    return this.call('previewImposition', [spec, query]);
+    return this.command({ preview_imposition: { spec, query } });
   }
 
   nudgeTrailingPages(opts: {
@@ -923,7 +1055,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     expectedStateVersion?: number;
   }): Promise<NudgeReport> {
     return this.withCompileFontSentinel(opts.volumeId, [], () =>
-      this.call('nudgeTrailingPages', [opts]),
+      this.command({
+        nudge_trailing_pages: {
+          volume_id: opts.volumeId,
+          max_leading_delta_pt: opts.maxLeadingDeltaPt,
+          max_tracking_em: opts.maxTrackingEm,
+          dry_run: opts.dryRun,
+          expected_state_version: opts.expectedStateVersion,
+        },
+      }),
     );
   }
 
@@ -936,9 +1076,20 @@ export class WasmWorkerQuireClient implements QuireClient {
     pageKind?: PreviewPageKind,
     addedPageId?: string,
   ): Promise<ChapterPreview> {
-    const args: unknown[] = [volumeId, nodeId, maxPages, pageOffset, allowUnassigned, pageKind];
-    if (addedPageId !== undefined) args.push(addedPageId);
-    return this.withCompileFontSentinel(volumeId, [], () => this.call('previewChapterSvg', args));
+    return this.withCompileFontSentinel(volumeId, [], () =>
+      this.command({
+        preview_chapter: {
+          volume_id: volumeId,
+          node_id: nodeId,
+          max_pages: maxPages,
+          page_offset: pageOffset,
+          allow_unassigned: allowUnassigned,
+          format: 'svg',
+          page_kind: pageKind,
+          added_page_id: addedPageId,
+        },
+      }),
+    );
   }
 
   compileBook(
@@ -997,21 +1148,20 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
-    return this.call('exportPreset', [args ?? {}]);
+    return this.command({ export_preset: args ?? {} });
   }
 
   applyPreset(
     presetJson: string,
     opts?: { volumeId?: number | null; applyDirection?: boolean },
   ): Promise<PresetApplied> {
-    const payload: Record<string, unknown> = {};
-    if (opts?.volumeId !== undefined && opts.volumeId !== null) {
-      payload.volume_id = opts.volumeId;
-    }
-    if (opts?.applyDirection !== undefined) {
-      payload.apply_direction = opts.applyDirection;
-    }
-    return this.call('applyPreset', [presetJson, payload]);
+    return this.command({
+      apply_preset: {
+        preset_json: presetJson,
+        volume_id: opts?.volumeId ?? undefined,
+        apply_direction: opts?.applyDirection,
+      },
+    });
   }
 
   stageReplaceManuscript(
@@ -1024,11 +1174,14 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport> {
-    return this.call<StructureReport>('applyReplaceManuscript', [args]);
+    return this.command({ apply_replace_manuscript: args });
   }
 
-  discardReplaceManuscript(stageId?: string): Promise<boolean> {
-    return this.call('discardReplaceManuscript', [stageId]);
+  async discardReplaceManuscript(stageId?: string): Promise<boolean> {
+    const res = await this.command<{ discarded: boolean }>({
+      discard_replace_manuscript: { stage_id: stageId },
+    });
+    return res.discarded;
   }
 
   loadProjectArchive(_filename: string, bytes: Uint8Array): Promise<StructureReport> {
@@ -1088,15 +1241,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   /** Every library font from IndexedDB and memory, as fresh buffers safe to transfer. */
-  private async collectLibraryFonts(
-    excludeNorm?: ReadonlySet<string>,
-  ): Promise<Array<{ id: string; bytes: Uint8Array }>> {
+  private async collectLibraryFonts(): Promise<Array<{ id: string; bytes: Uint8Array }>> {
     const merged = new Map<string, Uint8Array>();
     try {
       for (const a of await loadBrowserAssets()) {
-        if (a.category === 'fonts' && !excludeNorm?.has(normalizedAssetKey(a.id))) {
-          merged.set(a.id, a.bytes);
-        }
+        if (a.category === 'fonts') merged.set(a.id, a.bytes);
       }
     } catch {
       // IndexedDB unavailable or evicted: preserve surviving in-memory fonts.
@@ -1108,8 +1257,10 @@ export class WasmWorkerQuireClient implements QuireClient {
     return Array.from(merged.entries()).map(([id, bytes]) => ({ id, bytes }));
   }
 
-  private async rebuildWorkerFonts(excludeNorm?: ReadonlySet<string>): Promise<string[] | null> {
-    const remaining = await this.collectLibraryFonts(excludeNorm);
+  private async rebuildWorkerFonts(
+    fonts?: Array<{ id: string; bytes: Uint8Array }>,
+  ): Promise<string[] | null> {
+    const remaining = fonts ?? (await this.collectLibraryFonts());
     const res = await this.call<unknown>(
       'rebuildUserFonts',
       [remaining],
@@ -1180,21 +1331,27 @@ export class WasmWorkerQuireClient implements QuireClient {
     const firstRemoval = await this.removeQuarantineRecord(assetId);
     const quarantineRemoved = firstRemoval?.removed ?? [];
     let quarantinedAfter = firstRemoval?.quarantined ?? null;
+    const library = await this.collectLibraryFonts();
     const res = await this.call<unknown>('removeLocalAsset', [
       'fonts',
       assetId,
       quarantineRemoved.map((e) => e.digest),
+      quarantineRemoved.flatMap((e) => (e.name ? [e.name] : [])),
+      library.map((f) => f.id),
     ]);
     const report =
       res && typeof res === 'object'
-        ? (res as { removedNames?: unknown; removedDigests?: unknown; removedArchive?: unknown })
+        ? (res as {
+            removedNames?: unknown;
+            removedDigests?: unknown;
+            removedArchive?: unknown;
+            matchedStored?: unknown;
+          })
         : {};
-    const workerNames = Array.isArray(report.removedNames)
-      ? report.removedNames.filter((n): n is string => typeof n === 'string')
-      : [];
-    const removedDigests = Array.isArray(report.removedDigests)
-      ? report.removedDigests.filter((d): d is string => typeof d === 'string')
-      : [];
+    const strings = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    const workerNames = strings(report.removedNames);
+    const removedDigests = strings(report.removedDigests);
     let removedQuarantine = quarantineRemoved.length > 0;
     for (const digest of removedDigests) {
       const removal = await this.removeQuarantineRecord(digest);
@@ -1204,21 +1361,12 @@ export class WasmWorkerQuireClient implements QuireClient {
       }
     }
 
-    const targets = new Set<string>([normalizedAssetKey(assetId)]);
-    for (const name of workerNames) targets.add(normalizedAssetKey(name));
-    for (const entry of quarantineRemoved) {
-      if (entry.name) targets.add(normalizedAssetKey(entry.name));
-    }
+    const gone = new Set([assetId, ...workerNames, ...strings(report.matchedStored)]);
     let removedLocal = false;
-    const removedKeys: string[] = [];
-    for (const existingKey of Array.from(this.loadedUserFonts.keys())) {
-      if (existingKey === assetId || targets.has(normalizedAssetKey(existingKey))) {
-        this.loadedUserFonts.delete(existingKey);
-        removedKeys.push(existingKey);
-        removedLocal = true;
-      }
+    for (const key of gone) {
+      if (this.loadedUserFonts.delete(key)) removedLocal = true;
     }
-    for (const key of new Set([...removedKeys, ...workerNames, assetId])) {
+    for (const key of gone) {
       try {
         await deleteBrowserAsset('fonts', key);
       } catch {
@@ -1228,7 +1376,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (removedQuarantine) {
       await this.call('setQuarantinedFontDigests', [quarantinedDigests(quarantinedAfter ?? [])]);
     }
-    await this.rebuildWorkerFonts(targets);
+    await this.rebuildWorkerFonts(library.filter((f) => !gone.has(f.id)));
     return removedLocal || removedQuarantine || report.removedArchive === true;
   }
 
@@ -1249,6 +1397,6 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   getTraces(clear = false): Promise<unknown> {
-    return this.call('getTraces', [clear]);
+    return this.command({ get_traces: { clear } });
   }
 }

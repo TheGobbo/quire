@@ -1,4 +1,3 @@
-import { parseOversizeError } from '@/client/humanizeError';
 import type { MemoryProfile } from '@/client/types';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
@@ -168,10 +167,7 @@ export function createUiSlice(
         maxCompilePagesOverride: maxPages,
         dismissedOversize: null,
         lastOversizeError: null,
-        lastError:
-          s.lastOversizeError || (s.lastError && parseOversizeError(s.lastError))
-            ? null
-            : s.lastError,
+        lastError: s.lastOversizeError ? null : s.lastError,
       }));
     },
 

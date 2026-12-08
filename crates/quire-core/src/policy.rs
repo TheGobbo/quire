@@ -82,6 +82,15 @@ pub const MAX_COLR_TOTAL_PAINTS: usize = 2_000_000;
 /// headroom for realistic revisions while bounding serialized dry-run payload size.
 pub const MAX_REPLACE_REVIEW_ROWS: usize = 200;
 
+/// Maximum node ids one undo or redo step lists in its reported `HistoryScope`; a wider step
+/// reports the whole book instead.
+///
+/// Calibration: a merge, split, or find-and-replace in a real book touches under 100 chapters.
+/// 256 keeps 2.5x headroom while capping the list that rides on every structure report at a few
+/// KiB even for 3,000-chapter appends; the whole-book fallback only widens which drafts a step
+/// invalidates.
+pub const MAX_HISTORY_SCOPE_NODES: usize = 256;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

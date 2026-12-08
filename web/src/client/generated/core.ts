@@ -59,7 +59,15 @@ export type ImportBounds = { max_combine_files: number, max_combine_input_bytes:
 
 export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, sewing_stations: IntBound, sewing_margin_mm: NumericBound, sewing_tape_width_mm: NumericBound, };
 
-export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, split_target_pages: IntBound, imposition: ImpositionBounds, };
+export type CompileLimits = { max_words: number, max_pages: number, };
+
+export type CompileBounds = { low_memory: CompileLimits, balanced: CompileLimits, fast: CompileLimits, words_per_override_page: number, };
+
+export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, split_target_pages: IntBound, 
+/**
+ * Pages one chapter preview renders.
+ */
+preview_pages: IntBound, imposition: ImpositionBounds, compile: CompileBounds, };
 
 export type TitlePageLines = { title: string, subtitle?: string | null, author?: string | null, };
 
@@ -734,7 +742,15 @@ removed_volume_id?: number | null, };
 
 export type LiterarySplitReport = { original_node_id: NodeId, created_node_id: NodeId, title: string, };
 
-export type StructureReport = { quire_version: string, source_kind: SourceKind, source_format?: SourceFormat | null, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, 
+export type StructureReport = { quire_version: string, source_kind: SourceKind, source_format?: SourceFormat | null, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, total_words: number, asset_count: number, asset_bytes: number, loaded_font_families: Array<string>, undo_depth: number, redo_depth: number, 
+/**
+ * What the next undo would change; absent when there is nothing to undo.
+ */
+undo_scope?: HistoryScope | null, 
+/**
+ * What the next redo would change; absent when there is nothing to redo.
+ */
+redo_scope?: HistoryScope | null, volumes: Array<VolumeEstimate>, boilerplate_candidates: Array<BoilerplateCandidate>, import_warnings?: Array<string>, structured_import_warnings?: Array<StructuredWarning>, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, tree_truncated: boolean, tree: Array<NodeSummary>, 
 /**
  * Observable import structure normalization decision (`DA-12`), present for Markdown/DOCX/TXT imports.
  */
@@ -776,7 +792,7 @@ export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string,
  */
 display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, };
 
-export type EditBlockResult = { changed: boolean, warnings?: Array<string>, };
+export type EditBlockResult = { changed: boolean, warnings?: Array<StructuredWarning>, };
 
 export type SmartRule = "ellipsis" | "dashes" | "double_quotes" | "single_quotes" | "primes" | "hebrew" | "spaces";
 
@@ -922,9 +938,24 @@ samples_total: number, samples: Array<TypographyDiffSample>,
  */
 state_version: number, };
 
-export type UndoReport = { reverted_action: string, remaining_undo_depth: number, redo_depth: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
+export type HistoryScope = { 
+/**
+ * `false` when the step creates, removes, or changes no literary node.
+ */
+affects_text: boolean, 
+/**
+ * Nodes the step creates, removes, or changes. Absent while `affects_text`: the whole book.
+ */
+node_ids?: Array<NodeId> | null, 
+/**
+ * Present when `node_ids` holds one node whose blocks keep their indices: the only block
+ * indices whose content changes. Absent: any block of `node_ids` may change or shift.
+ */
+blocks?: Array<number> | null, };
 
-export type RedoReport = { reapplied_action: string, undo_depth: number, remaining_redo_depth: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
+export type UndoReport = { reverted_action: string, scope: HistoryScope, remaining_undo_depth: number, redo_depth: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
+
+export type RedoReport = { reapplied_action: string, scope: HistoryScope, undo_depth: number, remaining_redo_depth: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
 
 export type DpiSeverity = "ok" | "low" | "critical";
 
@@ -1385,7 +1416,7 @@ export type TypstFontSkipReason = "license_not_editable" | "system_fonts_exclude
 
 export type ImportSplitRule = "single_chapter" | "markdown_parts_and_chapters" | "markdown_h1_chapters" | "markdown_h2_chapters" | "plain_text_hash_headings" | "html_headings" | "docx_quire_styles" | "docx_parts_and_chapters" | "docx_h1_chapters" | "docx_h2_chapters";
 
-export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "chapter_heading_font_fallback", requested_font: string, } | { "kind": "chapter_heading_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "drop_cap_cursive_skipped" } | { "kind": "font_missing_style_face", font_family: string, italic: boolean, } | { "kind": "unreadable_layout_asset", role: ImageRole, asset_id: string, letter?: string | null, } | { "kind": "creep_excessive", creep_mm: number, margin_inner_mm: number, } | { "kind": "page_range_duplicates", duplicate_count: number, sample_pages: Array<number>, } | { "kind": "page_range_invalid", reason: PageRangeErrorKind, limit?: number | null, } | { "kind": "custom_signatures_short", requested_sheets: number, needed_sheets: number, } | { "kind": "custom_signatures_extra", requested_sheets: number, extra_sheets: number, extra_blank_pages: number, needed_sheets: number, } | { "kind": "leading_blanks_verso_start", leading_blank_pages: number, } | { "kind": "sheet_orientation_mismatch", format: ImpositionFormat, sheet_w_mm: number, sheet_h_mm: number, page_w_mm: number, page_h_mm: number, } | { "kind": "spine_thick", spine_mm: number, limit_mm: number, is_pdf: boolean, } | { "kind": "collation_marks_dense", signatures: number, threshold: number, } | { "kind": "vertical_writing_fallback", right_bound: boolean, } | { "kind": "static_index_pages", node_id: number, title: string, } | { "kind": "line_overflow", page: number, overflow_mm: number, clipped: boolean, side: OverflowSide, snippet: string, } | { "kind": "line_overflow_summary", additional_pages: number, } | { "kind": "source_pdf_damaged", page?: number | null, missing_pages?: number | null, } | { "kind": "source_pdf_unflattened_annotations", page: number, count: number, } | { "kind": "source_pdf_undecodable_streams", page: number, count: number, } | { "kind": "mixed_page_sizes", min_w_mm: number, max_w_mm: number, min_h_mm: number, max_h_mm: number, } | { "kind": "dropped_content", detail: string, } | { "kind": "epub_drm_detected" } | { "kind": "archive_duplicate_entry", entry: string, } | { "kind": "epub_legacy_encoding", path: string, } | { "kind": "epub_duplicate_spine_item", idref: string, } | { "kind": "epub_missing_spine_file", path: string, } | { "kind": "epub_language_mismatch", opf_lang: string, xhtml_lang: string, } | { "kind": "epub_rtl_direction_conflict" } | { "kind": "epub_title_truncated", original_len: number, max_len: number, } | { "kind": "epub_unrecognized_direction", value: string, } | { "kind": "epub_unrecognized_writing_mode", value: string, } | { "kind": "epub_malformed_data_image", path: string, } | { "kind": "import_remote_image_omitted", path: string, url: string, } | { "kind": "import_missing_image", path: string, image_path: string, } | { "kind": "markdown_local_image_omitted", path: string, } | { "kind": "markdown_links_stripped", count: number, } | { "kind": "markdown_nested_lists_flattened", count: number, } | { "kind": "markdown_code_blocks_flattened", count: number, } | { "kind": "markdown_strikethrough_flattened", count: number, } | { "kind": "markdown_unresolved_footnote", label: string, } | { "kind": "markdown_malformed_frontmatter" } | { "kind": "markdown_complex_table_truncated", original_columns: number, max_columns: number, } | { "kind": "docx_track_changes_resolved", insertions: number, deletions: number, } | { "kind": "docx_comments_omitted", count: number, } | { "kind": "docx_headers_footers_omitted", count: number, } | { "kind": "docx_fields_omitted", count: number, } | { "kind": "docx_fields_flattened", count: number, } | { "kind": "docx_links_stripped", count: number, } | { "kind": "docx_hidden_text_omitted", count: number, } | { "kind": "docx_drop_caps_flattened", count: number, } | { "kind": "docx_bidi_overrides_flattened", count: number, } | { "kind": "docx_text_casing_flattened", count: number, } | { "kind": "docx_symbols_omitted", count: number, } | { "kind": "docx_text_boxes_dropped", count: number, } | { "kind": "docx_shapes_omitted", count: number, } | { "kind": "docx_equations_flattened", count: number, } | { "kind": "docx_floating_images_inlined", count: number, } | { "kind": "docx_unsupported_media", formats: string, count: number, } | { "kind": "docx_complex_tables_simplified", count: number, } | { "kind": "docx_nested_lists_flattened", count: number, } | { "kind": "docx_strikethrough_flattened", count: number, } | { "kind": "docx_macros_ignored" } | { "kind": "docx_export_svg_compatibility", count: number, } | { "kind": "export_hidden_images_omitted", count: number, } | { "kind": "export_webp_transcoded_to_png", count: number, } | { "kind": "export_markdown_containers_flattened", count: number, } | { "kind": "export_markdown_images_omitted", count: number, } | { "kind": "export_image_omitted", asset_id: string, } | { "kind": "typst_bundle_font_skipped", family: string, reason: TypstFontSkipReason, } | { "kind": "preset_asset_not_loaded", asset_id: string, role: string, } | { "kind": "preset_asset_hash_mismatch", asset_id: string, role: string, } | { "kind": "preset_asset_shadowed_by_book", asset_id: string, role: string, } | { "kind": "preset_font_not_loaded", font_family: string, } | { "kind": "preset_newer_version", schema_version: number, supported_version: number, } | { "kind": "preset_pdf_typography_skipped" } | { "kind": "preset_warnings_omitted", count: number, } | { "kind": "combine_language_mismatch", primary_lang: string, other_lang: string, } | { "kind": "combine_direction_mismatch" } | { "kind": "undo_budget_exceeded" } | { "kind": "import_no_headings_single_chapter", format: SourceFormat, } | { "kind": "import_structure_summary", format: SourceFormat, split_rule: ImportSplitRule, part_count: number, chapter_count: number, } | { "kind": "import_untitled_headings", untitled_chapters: number, untitled_parts: number, } | { "kind": "epub_remote_spine_item_omitted", idref: string, url: string, } | { "kind": "epub_complex_css_budget_reached", path: string, } | { "kind": "epub_css_rule_limit_reached", path: string, } | { "kind": "epub_warnings_omitted", count: number, } | { "kind": "book_rtl_direction_mismatch", lang: string, volume_id: number, } | { "kind": "book_rtl_text_direction_mismatch", lang: string, } | { "kind": "body_script_direction_mismatch", rtl_text: boolean, rtl_letters: number, ltr_letters: number, } | { "kind": "text_page_direction_mismatch", rtl_text: boolean, } | { "kind": "book_cjk_default_ltr", lang: string, } | { "kind": "plate_caption_long", asset_id: string, } | { "kind": "unreadable_image", asset_id: string, chapter_title: string, } | { "kind": "svg_ignores_raster_settings", asset_id: string, } | { "kind": "unassigned_chapters", count: number, } | { "kind": "nudge_same_page_skipped", before_count: number, after_count: number, } | { "kind": "system_font_not_embedded", family: string, reason: SystemFontSkipReason, } | { "kind": "split_container_exceeded", container_title: string, estimated_pages: number, target_pages: number, volume_count: number, } | { "kind": "split_volume_overshoot", volume_id: number, estimated_pages: number, target_pages: number, } | { "kind": "split_compile_limit_exceeded", volume_id: number, estimated_pages: number, words: number, max_pages: number, max_words: number, };
+export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "chapter_heading_font_fallback", requested_font: string, } | { "kind": "chapter_heading_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "drop_cap_cursive_skipped" } | { "kind": "font_missing_style_face", font_family: string, italic: boolean, } | { "kind": "unreadable_layout_asset", role: ImageRole, asset_id: string, letter?: string | null, } | { "kind": "creep_excessive", creep_mm: number, margin_inner_mm: number, } | { "kind": "page_range_duplicates", duplicate_count: number, sample_pages: Array<number>, } | { "kind": "page_range_invalid", reason: PageRangeErrorKind, limit?: number | null, } | { "kind": "custom_signatures_short", requested_sheets: number, needed_sheets: number, } | { "kind": "custom_signatures_extra", requested_sheets: number, extra_sheets: number, extra_blank_pages: number, needed_sheets: number, } | { "kind": "leading_blanks_verso_start", leading_blank_pages: number, } | { "kind": "sheet_orientation_mismatch", format: ImpositionFormat, sheet_w_mm: number, sheet_h_mm: number, page_w_mm: number, page_h_mm: number, } | { "kind": "spine_thick", spine_mm: number, limit_mm: number, is_pdf: boolean, } | { "kind": "collation_marks_dense", signatures: number, threshold: number, } | { "kind": "vertical_writing_fallback", right_bound: boolean, } | { "kind": "static_index_pages", node_id: number, title: string, } | { "kind": "line_overflow", page: number, overflow_mm: number, clipped: boolean, side: OverflowSide, snippet: string, } | { "kind": "line_overflow_summary", additional_pages: number, } | { "kind": "source_pdf_damaged", page?: number | null, missing_pages?: number | null, } | { "kind": "source_pdf_unflattened_annotations", page: number, count: number, } | { "kind": "source_pdf_undecodable_streams", page: number, count: number, } | { "kind": "mixed_page_sizes", min_w_mm: number, max_w_mm: number, min_h_mm: number, max_h_mm: number, } | { "kind": "dropped_content", detail: string, } | { "kind": "epub_drm_detected" } | { "kind": "archive_duplicate_entry", entry: string, } | { "kind": "epub_legacy_encoding", path: string, } | { "kind": "epub_duplicate_spine_item", idref: string, } | { "kind": "epub_missing_spine_file", path: string, } | { "kind": "epub_language_mismatch", opf_lang: string, xhtml_lang: string, } | { "kind": "epub_rtl_direction_conflict" } | { "kind": "epub_title_truncated", original_len: number, max_len: number, } | { "kind": "epub_unrecognized_direction", value: string, } | { "kind": "epub_unrecognized_writing_mode", value: string, } | { "kind": "epub_malformed_data_image", path: string, } | { "kind": "import_remote_image_omitted", path: string, url: string, } | { "kind": "import_missing_image", path: string, image_path: string, } | { "kind": "markdown_local_image_omitted", path: string, } | { "kind": "markdown_links_stripped", count: number, } | { "kind": "markdown_nested_lists_flattened", count: number, } | { "kind": "markdown_code_blocks_flattened", count: number, } | { "kind": "markdown_strikethrough_flattened", count: number, } | { "kind": "markdown_unresolved_footnote", label: string, } | { "kind": "markdown_malformed_frontmatter" } | { "kind": "markdown_complex_table_truncated", original_columns: number, max_columns: number, } | { "kind": "docx_track_changes_resolved", insertions: number, deletions: number, } | { "kind": "docx_comments_omitted", count: number, } | { "kind": "docx_headers_footers_omitted", count: number, } | { "kind": "docx_fields_omitted", count: number, } | { "kind": "docx_fields_flattened", count: number, } | { "kind": "docx_links_stripped", count: number, } | { "kind": "docx_hidden_text_omitted", count: number, } | { "kind": "docx_drop_caps_flattened", count: number, } | { "kind": "docx_bidi_overrides_flattened", count: number, } | { "kind": "docx_text_casing_flattened", count: number, } | { "kind": "docx_symbols_omitted", count: number, } | { "kind": "docx_text_boxes_dropped", count: number, } | { "kind": "docx_shapes_omitted", count: number, } | { "kind": "docx_equations_flattened", count: number, } | { "kind": "docx_floating_images_inlined", count: number, } | { "kind": "docx_unsupported_media", formats: string, count: number, } | { "kind": "docx_complex_tables_simplified", count: number, } | { "kind": "docx_nested_lists_flattened", count: number, } | { "kind": "docx_strikethrough_flattened", count: number, } | { "kind": "docx_macros_ignored" } | { "kind": "docx_export_svg_compatibility", count: number, } | { "kind": "export_hidden_images_omitted", count: number, } | { "kind": "export_webp_transcoded_to_png", count: number, } | { "kind": "export_markdown_containers_flattened", count: number, } | { "kind": "export_markdown_images_omitted", count: number, } | { "kind": "export_image_omitted", asset_id: string, } | { "kind": "typst_bundle_font_skipped", family: string, reason: TypstFontSkipReason, } | { "kind": "preset_asset_not_loaded", asset_id: string, role: string, } | { "kind": "preset_asset_hash_mismatch", asset_id: string, role: string, } | { "kind": "preset_asset_shadowed_by_book", asset_id: string, role: string, } | { "kind": "preset_font_not_loaded", font_family: string, } | { "kind": "preset_newer_version", schema_version: number, supported_version: number, } | { "kind": "preset_pdf_typography_skipped" } | { "kind": "preset_warnings_omitted", count: number, } | { "kind": "combine_language_mismatch", primary_lang: string, other_lang: string, } | { "kind": "combine_direction_mismatch" } | { "kind": "undo_budget_exceeded" } | { "kind": "edit_fallback_plain" } | { "kind": "edit_lost_ruby", count: number, } | { "kind": "edit_lost_footnotes", count: number, } | { "kind": "edit_lost_formatting", count: number, } | { "kind": "edit_caption_masked", asset_id: string, } | { "kind": "edit_caption_hidden", asset_id: string, } | { "kind": "import_no_headings_single_chapter", format: SourceFormat, } | { "kind": "import_structure_summary", format: SourceFormat, split_rule: ImportSplitRule, part_count: number, chapter_count: number, } | { "kind": "import_untitled_headings", untitled_chapters: number, untitled_parts: number, } | { "kind": "epub_remote_spine_item_omitted", idref: string, url: string, } | { "kind": "epub_complex_css_budget_reached", path: string, } | { "kind": "epub_css_rule_limit_reached", path: string, } | { "kind": "epub_warnings_omitted", count: number, } | { "kind": "book_rtl_direction_mismatch", lang: string, volume_id: number, } | { "kind": "book_rtl_text_direction_mismatch", lang: string, } | { "kind": "body_script_direction_mismatch", rtl_text: boolean, rtl_letters: number, ltr_letters: number, } | { "kind": "text_page_direction_mismatch", rtl_text: boolean, } | { "kind": "book_cjk_default_ltr", lang: string, } | { "kind": "plate_caption_long", asset_id: string, } | { "kind": "unreadable_image", asset_id: string, chapter_title: string, } | { "kind": "svg_ignores_raster_settings", asset_id: string, } | { "kind": "unassigned_chapters", count: number, } | { "kind": "nudge_same_page_skipped", before_count: number, after_count: number, } | { "kind": "system_font_not_embedded", family: string, reason: SystemFontSkipReason, } | { "kind": "split_container_exceeded", container_title: string, estimated_pages: number, target_pages: number, volume_count: number, } | { "kind": "split_volume_overshoot", volume_id: number, estimated_pages: number, target_pages: number, } | { "kind": "split_compile_limit_exceeded", volume_id: number, estimated_pages: number, words: number, max_pages: number, max_words: number, };
 
 export type StructuredWarning = { code: WarningCode, message: string, detail?: WarningDetail | null, source_file?: string | null, };
 
@@ -1466,7 +1497,7 @@ description?: string | null,
 /**
  * Opt-in: include `text_direction` and `page_direction` in `preset.direction` (default: `false`).
  */
-include_direction: boolean, };
+include_direction?: boolean, };
 
 export type ApplyPresetArgs = { 
 /**
@@ -1480,7 +1511,7 @@ volume_id?: number | null,
 /**
  * Opt-in: apply `preset.direction` when present in the preset (default: `false`).
  */
-apply_direction: boolean, };
+apply_direction?: boolean, };
 
 export type PresetExported = { name: string, preset_json: string, byte_length: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
 
@@ -1533,11 +1564,21 @@ export type ChromeAssetMigrationItem = { original_asset_id: AssetId, target_asse
 
 export type ReplaceManuscriptStageReport = { stage_id: string, state_version: number, source_digest: string, options: ReplaceManuscriptStageOptions, before_chapters: number, after_chapters: number, matched_chapters: number, matched_by_position_fallback: number, added_chapters: Array<string>, added_chapters_omitted: number, removed_chapters: Array<string>, removed_chapters_omitted: number, splits_status: SplitsMigrationStatus, replaced_image_conflicts: Array<ReplaceImageConflict>, replaced_image_conflicts_omitted: number, lost_containers: Array<string>, lost_containers_omitted: number, lost_user_renames_or_exclusions: Array<string>, lost_user_renames_or_exclusions_omitted: number, chrome_assets: Array<ChromeAssetMigrationItem>, chrome_assets_omitted: number, images_preserved_overrides: number, images_dropped_overrides: number, chapter_overrides_migrated: number, chapter_overrides_dropped: number, divider_overrides_migrated: number, divider_overrides_dropped: number, added_pages_preserved: number, added_pages_dropped: Array<string>, added_pages_dropped_omitted: number, keep_with_next_cleared: number, review_rows: Array<ReplaceMatchReviewRow>, review_rows_omitted: number, undo_available: boolean, undo_warning?: StructuredWarning | null, import_warnings: Array<string>, structured_import_warnings: Array<StructuredWarning>, };
 
-export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "plain_newline_unsupported" | "project_archive_full" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
+export type ErrorCode = "no_project" | "volume_not_found" | "node_not_found" | "asset_not_found" | "asset_exists" | "empty_volume" | "volume_too_large" | "nothing_to_undo" | "nothing_to_redo" | "unsupported_for_pdf" | "invalid_input" | "plain_newline_unsupported" | "project_archive_full" | "stale_preview" | "import_failed" | "pdf_import_failed" | "typeset_failed" | "impose_failed" | "archive_failed";
 
 export type OversizeErrorDetails = { volume_id: number, words: number, estimated_pages: number, max_words: number, max_pages: number, };
 
-export type StructuredError = { code: ErrorCode, message: string, causes?: Array<string>, oversize?: OversizeErrorDetails, };
+export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "invalid_image" | "no_illustrations" | "signature_index_min";
+
+export type RangeUnit = "mm" | "pt" | "em" | "percent" | "characters" | "pages" | "lines" | "stations";
+
+export type RangeViolation = { field: string, min: number, max: number, unit?: RangeUnit, got?: number, };
+
+export type StructuredError = { code: ErrorCode, message: string, causes?: Array<string>, oversize?: OversizeErrorDetails, reason?: ErrorReason, range?: RangeViolation, 
+/**
+ * The cap `reason` (or `project_archive_full`) refers to.
+ */
+limit?: number, volume_id?: number, };
 
 export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
 /**
@@ -1643,4 +1684,142 @@ quarantined?: Array<QuarantinedFontEntry>,
  * giant-book OOM does not turn off healthy fonts.
  */
 last_oom_key?: string | null, };
+
+export type InspectStructureArgs = { tree_offset: number, tree_limit: number, };
+
+export type GetVolumeSettingsArgs = { volume_id: number, };
+
+export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at_heading": { node_id: NodeId, block_index: number, } };
+
+export type PhysicalSplitsCommand = { "explicit": { splits: Array<PhysicalSplitSpec>, subtitle_pattern?: string, dry_run: boolean, expected_state_version?: number, } } | { "auto": { node_ids?: Array<NodeId>, target_pages: number, title_prefix?: string, subtitle_pattern?: string, respect_containers: boolean, dry_run: boolean, expected_state_version?: number, } };
+
+export type ToggleNodeExcludedArgs = { 
+/**
+ * Literary node ID to exclude from (or restore into) physical print volumes.
+ */
+node_id: NodeId, };
+
+export type ReadChapterArgs = { node_id: NodeId, offset: number, limit: number, 
+/**
+ * Block text format: `plain` (default) or `markup` (populates lossless canonical `markup` alongside plain `text`).
+ */
+format?: TextFormat, 
+/**
+ * Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
+ */
+include_inlines?: boolean, };
+
+export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean, 
+/**
+ * Match only where the find text is not glued to a letter or digit on a word edge.
+ */
+whole_word?: boolean, samples?: SampleWindow, 
+/**
+ * Specific change occurrences to exclude from this run (`ED-1`).
+ */
+skip?: Array<ChangeOccurrence>, 
+/**
+ * Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+ */
+only?: Array<ChangeOccurrence>, };
+
+export type SmartTypographyOptions = { 
+/**
+ * Rules to run; `None` runs every rule.
+ */
+rules?: Array<SmartRule>, samples?: SampleWindow, 
+/**
+ * Specific change occurrences to exclude from this run (`ED-1`).
+ */
+skip?: Array<ChangeOccurrence>, 
+/**
+ * Apply ONLY these specific change occurrences (`ED-1`, mutually exclusive with `skip`).
+ */
+only?: Array<ChangeOccurrence>, };
+
+export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, } } | { "delete_block": { node_id: NodeId, block_index: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
+
+export type InspectImagesArgs = { volume_id: number, };
+
+export type ConfigureImageArgs = { asset_id: AssetId, spec: ImageSpecPatch, };
+
+export type ApplyBookAssetBatchCommand = { batch_id: string, selected_asset_ids?: Array<AssetId>, expected_state_version?: number, };
+
+export type DiscardBookAssetBatchCommand = { batch_id?: string, };
+
+export type DiscardReplaceManuscriptArgs = { 
+/**
+ * Discards only when the staged plan has this ID, so a late cancel keeps a newer stage.
+ */
+stage_id?: string, };
+
+export type SetTypographyArgs = { volume_id: number, patch: TypographyPatch, 
+/**
+ * Preview page-count, sheet, blank, and book-pages impact without mutating state.
+ */
+dry_run: boolean, 
+/**
+ * Optional optimistic lock matching `state_version` (`StalePreview` on mismatch).
+ */
+expected_state_version?: number, };
+
+export type SetImpositionArgs = { volume_id: number, patch: ImpositionPatch, };
+
+export type PreviewImpositionArgs = { spec: ImpositionSpec, query: ImpositionPreviewQuery, };
+
+export type NudgeTrailingPagesArgs = { volume_id: number, max_leading_delta_pt: number, max_tracking_em: number, dry_run: boolean, expected_state_version?: number, };
+
+export type PreviewChapterArgs = { volume_id: number, 
+/**
+ * Optional chapter `node_id` (defaults to the first chapter in the volume).
+ */
+node_id?: NodeId, max_pages: number, 
+/**
+ * Zero-based starting page offset for sliding-window browsing through longer chapters.
+ */
+page_offset: number, 
+/**
+ * Allow previewing an excluded/unassigned chapter using the volume's typography settings.
+ */
+allow_unassigned: boolean, format: PreviewFormat, 
+/**
+ * Optional named special-page selector (`title_page`, `divider_page`, `added_page`, `end_page`).
+ */
+page_kind?: PreviewPageKind, 
+/**
+ * Required when `page_kind == "added_page"`: ID of the user-added binder page to preview.
+ */
+added_page_id?: string, };
+
+export type CompileBookArgs = { volume_id: number, };
+
+export type ImposePdfArgs = { volume_id: number, 
+/**
+ * Optional 1-based signature number to export just that signature while keeping global page numbers and collation step.
+ */
+signature_index?: number, 
+/**
+ * Export every individual signature as separate PDFs bundled into one `.zip` archive.
+ */
+all_signatures_zip: boolean, };
+
+export type SetMemoryProfileArgs = { 
+/**
+ * Memory vs. speed profile (`low_memory`, `balanced`, or `fast`).
+ */
+profile: MemoryProfile, };
+
+export type SetCompileLimitArgs = { 
+/**
+ * Estimated page ceiling override: `null` resets to profile default, `0` disables the ceiling (at user's own risk), or a positive integer raises the cap.
+ */
+max_pages: number | null, };
+
+export type GetTracesArgs = { 
+/**
+ * Clear the ring buffer after returning the report.
+ */
+clear: boolean, };
+
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "toggle_node_excluded": ToggleNodeExcludedArgs } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_memory_profile": SetMemoryProfileArgs } | { "set_compile_limit": SetCompileLimitArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

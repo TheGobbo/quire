@@ -9,9 +9,9 @@ use crate::archive::{
     export_project_archive_with_stores, import_project_archive,
 };
 use crate::diagnostics::{
-    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, classify_warning,
+    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
 };
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError, SpecError};
 use crate::export::typst_bundle::{
     TypstBundleFonts, pack_typst_bundle, prepare_typst_volume, resolve_typst_volume,
 };
@@ -26,9 +26,8 @@ use crate::export::{
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{
-    AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, SniffRejectionKind,
-    SniffedSource, StructurePolicy, append_into, merge_works, merge_works_fallible,
-    open_combine_bundle_zip,
+    AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, SniffedSource,
+    StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
 };
 use crate::impose::{
     CreepMode, ImposedResult, creep_excessive_structured_warning, effective_creep_mm,
@@ -255,9 +254,10 @@ impl QuireSession {
             Ok(SniffedSource::Literary(imp)) => {
                 self.import_source_named_with_policy(imp, filename, &bytes, structure_policy)
             }
-            Err(rej) => {
-                self.record_trace_error(rej.op, &SessionError::InvalidInput(rej.trace_message));
-                Err(SessionError::InvalidInput(rej.user_message))
+            Err(mut rej) => {
+                let trace = SessionError::InvalidInput(std::mem::take(&mut rej.trace_message));
+                self.record_trace_error(rej.op, &trace);
+                Err(rej.into_session_error())
             }
         }
     }
@@ -384,6 +384,14 @@ impl QuireSession {
         })
     }
 
+    fn reject_append(&mut self, sw: &Stopwatch) -> Result<StructureReport, SessionError> {
+        let err = SessionError::Rejected {
+            reason: ErrorReason::AppendPdfOrQuire,
+            message: "PDF and .quire files cannot be appended to a literary manuscript".into(),
+        };
+        self.record_result("append_manuscript", sw, Err(err), |_| String::new())
+    }
+
     /// Appends a single literary manuscript onto the open project WITHOUT renumbering any
     /// pre-existing `NodeId` or `NodeId`-keyed binding, in one undoable asset-delta step (`Wave 4D`).
     pub fn append_manuscript_with_registry(
@@ -400,33 +408,12 @@ impl QuireSession {
         }
         let importer = match registry.sniff(filename, &bytes) {
             Ok(SniffedSource::Literary(imp)) => imp,
-            Ok(SniffedSource::Pdf) => {
-                return self.record_result(
-                    "append_manuscript",
-                    &sw,
-                    Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot be appended to a literary manuscript".into(),
-                    )),
-                    |_| String::new(),
-                );
-            }
-            Err(rej) => {
-                if rej.kind == SniffRejectionKind::QuireArchive {
-                    return self.record_result(
-                        "append_manuscript",
-                        &sw,
-                        Err(SessionError::InvalidInput(
-                            "PDF and .quire files cannot be appended to a literary manuscript"
-                                .into(),
-                        )),
-                        |_| String::new(),
-                    );
-                }
-                self.record_trace_error(
-                    "append_manuscript",
-                    &SessionError::InvalidInput(rej.trace_message),
-                );
-                return Err(SessionError::InvalidInput(rej.user_message));
+            Ok(SniffedSource::Pdf) => return self.reject_append(&sw),
+            Err(rej) if rej.is_quire_archive() => return self.reject_append(&sw),
+            Err(mut rej) => {
+                let trace = SessionError::InvalidInput(std::mem::take(&mut rej.trace_message));
+                self.record_trace_error("append_manuscript", &trace);
+                return Err(rej.into_session_error());
             }
         };
 
@@ -481,6 +468,7 @@ impl QuireSession {
             }
 
             before_snap.asset_delta.remove_asset_ids = delta.added_asset_ids;
+            before_snap.scope = super::HistoryScope::nodes(delta.added_node_ids);
             self.invalidate_compiled_all();
             let history_dropped = self.push_snapshot(before_snap);
             let mut report = self.inspect_structure(0, 40)?;
@@ -540,33 +528,33 @@ impl QuireSession {
             if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
                 // Keep previously recorded damaged-source notices when the embedded PDF was
                 // already repaired before saving (pages whose content streams were missing still
-                // render blank even after cross-reference repair).
-                let prior_preserved_warnings: Vec<String> = pdf
+                // render blank even after cross-reference repair). Archives written before typed
+                // warnings carry only text, which loads as `General` without detail; keep those
+                // too and let the message dedupe below drop any that re-inspection regenerates.
+                let prior_preserved_warnings: Vec<StructuredWarning> = pdf
                     .import_warnings
                     .iter()
-                    .filter(|w| {
-                        w.starts_with("source PDF appears damaged or truncated:")
-                            || w.starts_with("skipped unreadable embedded font '")
+                    .filter(|w| match w.code {
+                        WarningCode::SourcePdfDamaged | WarningCode::DroppedContent => true,
+                        WarningCode::General => w.detail.is_none(),
+                        _ => false,
                     })
                     .cloned()
                     .collect();
-                let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title)).map_err(|e| {
-                    SessionError::Archive(ArchiveError::InvalidProject(format!(
-                        "invalid embedded PDF: {e}"
-                    )))
-                })?;
+                let inspected = inspect_pdf(&pdf.bytes, Some(&pdf.title))
+                    .map_err(|e| SessionError::Archive(ArchiveError::InvalidPdf(e.to_string())))?;
                 if let Some(repaired) = inspected.repaired_bytes {
                     pdf.bytes = repaired;
                 }
                 pdf.info = inspected.info;
                 let mut merged_warnings = inspected.warnings;
                 for warn in prior_preserved_warnings {
-                    let is_damage_dup = warn
-                        .starts_with("source PDF appears damaged or truncated:")
+                    let is_damage_dup = warn.code == WarningCode::SourcePdfDamaged
                         && merged_warnings
                             .iter()
-                            .any(|w| w.starts_with("source PDF appears damaged or truncated:"));
-                    if !is_damage_dup && !merged_warnings.contains(&warn) {
+                            .any(|w| w.code == WarningCode::SourcePdfDamaged);
+                    if !is_damage_dup && !merged_warnings.iter().any(|w| w.message == warn.message)
+                    {
                         merged_warnings.push(warn);
                     }
                 }
@@ -575,8 +563,9 @@ impl QuireSession {
                     && let Some(raw_range) = vol.imposition.page_range.as_deref()
                     && !raw_range.trim().is_empty()
                 {
-                    parse_page_range(raw_range, pdf.info.page_count)
-                        .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
+                    parse_page_range(raw_range, pdf.info.page_count).map_err(|e| {
+                        SessionError::Archive(ArchiveError::InvalidProject(SpecError::Settings(e)))
+                    })?;
                 }
             }
             project
@@ -1290,9 +1279,10 @@ impl QuireSession {
             .work()
             .ok_or(SessionError::UnsupportedForPdf("export_book_assets_zip"))?;
         if work.assets.is_empty() {
-            return Err(SessionError::InvalidInput(
-                "book contains no illustrations to export".into(),
-            ));
+            return Err(SessionError::Rejected {
+                reason: ErrorReason::NoIllustrations,
+                message: "book contains no illustrations to export".into(),
+            });
         }
 
         let export_entries = crate::images::compute_book_asset_export_names(work);
@@ -1341,32 +1331,29 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let res = (|| {
             if signature_index == Some(0) {
-                return Err(SessionError::InvalidInput(
-                    "signature_index must be >= 1".into(),
-                ));
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::SignatureIndexMin,
+                    message: "signature_index must be >= 1".into(),
+                });
             }
-            let is_pdf = self.project()?.is_pdf();
-            if is_pdf {
-                let project = self.project()?;
+            let project = self.project()?;
+            if let ProjectSource::PreTypesetPdf(pdf) = &project.source {
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let imp_spec = vol.imposition.clone();
-                imp_spec.validate().map_err(SessionError::InvalidInput)?;
-                let raw_pdf = project
-                    .source_pdf_bytes()
-                    .ok_or_else(|| SessionError::InvalidInput("missing source PDF bytes".into()))?;
+                imp_spec.validate().map_err(SessionError::from)?;
                 let mut imposed = impose_pdf_with_options(
-                    raw_pdf,
+                    &pdf.bytes,
                     &imp_spec,
                     vol.paper_caliper_mm,
                     signature_index,
                 )?;
-                for warn in project.source.import_warnings() {
-                    if warn.starts_with("source PDF appears damaged or truncated:")
-                        && !imposed.warnings.iter().any(|w| w == warn)
+                for warn in &pdf.import_warnings {
+                    if warn.code == WarningCode::SourcePdfDamaged
+                        && !imposed.warnings.contains(&warn.message)
                     {
-                        imposed.push_structured_warning(classify_warning(warn));
+                        imposed.push_structured_warning(warn.clone());
                     }
                 }
                 return Ok(imposed);
@@ -1386,7 +1373,7 @@ impl QuireSession {
                     vol.layout.margin_inner_mm,
                 )
             };
-            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+            imp_spec.validate().map_err(SessionError::from)?;
             let raw_pdf = &self
                 .compiled_cache
                 .get(&volume_id)
@@ -1436,7 +1423,7 @@ impl QuireSession {
                     .unwrap_or_default(),
                 (None, None) => Default::default(),
             };
-            spec.validate().map_err(SessionError::InvalidInput)?;
+            spec.validate().map_err(SessionError::from)?;
             Ok(generate_calibration_sheet_pdf(&spec)?)
         })();
         self.record_result("generate_calibration_sheet", &sw, res, |b| {
@@ -1468,7 +1455,7 @@ impl QuireSession {
                     slug,
                 )
             };
-            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+            imp_spec.validate().map_err(SessionError::from)?;
 
             let loaded = {
                 let raw_pdf: &[u8] = if is_pdf {
@@ -1599,7 +1586,7 @@ impl QuireSession {
                 let real_max = sheets_per_sig.into_iter().max().unwrap_or(1).max(1);
                 (imp, vol.paper_caliper_mm, real_max)
             };
-            imp_spec.validate().map_err(SessionError::InvalidInput)?;
+            imp_spec.validate().map_err(SessionError::from)?;
 
             // Scale creep for the single-sheet test print so its nested bifolia match the
             // outer sheet of the real signature instead of absorbing the full book's creep.
@@ -1730,13 +1717,14 @@ impl QuireSession {
                 let prev = std::mem::replace(&mut project.volumes, prepared.next_volumes);
                 if let Err(err) = project.validate() {
                     project.volumes = prev;
-                    return Err(SessionError::InvalidInput(err));
+                    return Err(err.into());
                 }
                 prev
             };
 
             let snap = super::ProjectSnapshot {
                 action: "apply_preset".into(),
+                scope: super::HistoryScope::default(),
                 tree: super::TreeSnapshot::Unchanged,
                 volumes: old_volumes,
                 image_overrides: image_overrides_snap,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QuireError } from '@/client/types';
+import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import {
@@ -259,7 +259,11 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       return {
         changed: true,
         warnings: [
-          "edited span crossed 1 inline formatting span(s) (emphasis, strong, super/subscript, or line break); use format='markup' for lossless inline edits",
+          {
+            code: 'general' as const,
+            message: 'edited span crossed 1 inline formatting span(s)',
+            detail: { kind: 'edit_lost_formatting' as const, count: 1 },
+          },
         ],
       };
     });
@@ -295,7 +299,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     store.getState().setTextDraft('1:0', { value: '<b>closed</b>', format: 'markup' });
     expect(store.getState().textBlockErrors['1:0']).toBeUndefined();
 
-    // 3. Valid alignment-only patch succeeds and localizes formatting-loss warnings via humanizeWarningText.
+    // 3. Valid alignment-only patch succeeds and localizes structured formatting-loss warnings.
     const alignRes = await store.getState().editBlock(1, 0, { align: 'center' });
     expect(alignRes?.changed).toBe(true);
     expect(editBlock).toHaveBeenLastCalledWith(1, 0, { align: 'center' });
@@ -376,6 +380,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     //    while undoing edit_block or apply_smart_typography clears open drafts.
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'edit_block_align',
+      scope: { affects_text: true, node_ids: [1], blocks: [] },
       remaining_undo_depth: 2,
       redo_depth: 1,
     });
@@ -388,12 +393,55 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'apply_smart_typography',
+      scope: { affects_text: true },
       remaining_undo_depth: 1,
       redo_depth: 2,
     });
     await store.getState().undo();
     expect(store.getState().textDrafts).toEqual({});
 
+    handle.dispose();
+  });
+
+  it('drops and announces every draft the reported undo step rewrote even when the cached scope was stale', async () => {
+    const client = createMockClient({
+      // The cached scope claims the next undo touches no text (for example after an MCP edit).
+      inspectStructure: vi.fn(async () =>
+        makeEpubReport({ undo_depth: 2, undo_scope: { affects_text: false } }),
+      ),
+      undo: vi.fn(async () => ({
+        reverted_action: 'edit_block',
+        scope: { affects_text: true, node_ids: [1], blocks: [3] },
+        remaining_undo_depth: 1,
+        redo_depth: 1,
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    store.getState().setTextDraft('1:3', { value: 'draft on rewritten block', format: 'plain' });
+    store.getState().setTextDraft('1:4', { value: 'draft on untouched block', format: 'plain' });
+
+    await store.getState().undo();
+
+    expect(client.undo).toHaveBeenCalledTimes(1);
+    expect(store.getState().textDrafts['1:3']).toBeUndefined();
+    expect(store.getState().textDrafts['1:4']).toEqual({
+      value: 'draft on untouched block',
+      format: 'plain',
+    });
+    expect(store.getState().toasts).toContainEqual(
+      expect.objectContaining({
+        tone: 'warn',
+        message: 'Discarded 1 unsaved draft on rewritten text',
+      }),
+    );
     handle.dispose();
   });
 
@@ -421,6 +469,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       readChapter,
       undo: vi.fn(async () => ({
         reverted_action: 'edit_block',
+        scope: { affects_text: true, node_ids: [1], blocks: [0] },
         remaining_undo_depth: 0,
         redo_depth: 1,
       })),
@@ -591,35 +640,51 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
   });
 
   it('preserves sibling-block and other-chapter drafts on undo/redo and refuses to drop conflicting drafts', async () => {
-    let undoDepth = 0;
-    let redoDepth = 0;
+    // Models the engine's history: each entry carries the scope the core reports for it.
+    const undoStack: HistoryScope[] = [];
+    const redoStack: HistoryScope[] = [];
+    const push = (scope: HistoryScope) => {
+      undoStack.push(scope);
+      redoStack.length = 0;
+    };
     const client = createMockClient({
-      editBlock: vi.fn(async () => {
-        undoDepth += 1;
-        redoDepth = 0;
+      editBlock: vi.fn(async (nodeId: number, blockIndex: number) => {
+        push({
+          affects_text: true,
+          node_ids: [nodeId],
+          blocks: [blockIndex],
+        });
         return { changed: true, warnings: [] };
       }),
-      deleteBlock: vi.fn(async () => {
-        undoDepth += 1;
-        redoDepth = 0;
+      deleteBlock: vi.fn(async (nodeId: number) => {
+        push({ affects_text: true, node_ids: [nodeId] });
       }),
-      inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth, redo_depth: redoDepth })),
+      inspectStructure: vi.fn(async () =>
+        makeEpubReport({
+          undo_depth: undoStack.length,
+          redo_depth: redoStack.length,
+          undo_scope: undoStack.at(-1) ?? null,
+          redo_scope: redoStack.at(-1) ?? null,
+        }),
+      ),
       undo: vi.fn(async () => {
-        undoDepth = Math.max(0, undoDepth - 1);
-        redoDepth += 1;
+        const scope = undoStack.pop()!;
+        redoStack.push(scope);
         return {
           reverted_action: 'edit_block',
-          remaining_undo_depth: undoDepth,
-          redo_depth: redoDepth,
+          scope,
+          remaining_undo_depth: undoStack.length,
+          redo_depth: redoStack.length,
         };
       }),
       redo: vi.fn(async () => {
-        undoDepth += 1;
-        redoDepth = Math.max(0, redoDepth - 1);
+        const scope = redoStack.pop()!;
+        undoStack.push(scope);
         return {
           reapplied_action: 'edit_block',
-          undo_depth: undoDepth,
-          remaining_redo_depth: redoDepth,
+          scope,
+          undo_depth: undoStack.length,
+          remaining_redo_depth: redoStack.length,
         };
       }),
     });
@@ -650,6 +715,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       format: 'plain',
     });
     expect(store.getState().hasUnsavedChanges).toBe(true);
+    expect(store.getState().toasts.some((t) => t.message.includes('Discarded'))).toBe(false);
 
     // Drafting on the exact conflicting block 1:0 blocks Redo without calling client.redo() or losing the draft.
     store.getState().setTextDraft('1:0', 'Conflicting ch 1 block 0 draft');
@@ -918,6 +984,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     });
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'delete_block',
+      scope: { affects_text: true, node_ids: [1] },
       remaining_undo_depth: 1,
       redo_depth: 1,
     });
@@ -965,6 +1032,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         undoDepth = Math.max(0, undoDepth - 1);
         return {
           reverted_action: 'append_manuscript',
+          scope: { affects_text: true, node_ids: [3] },
           remaining_undo_depth: undoDepth,
           redo_depth: 1,
         };
@@ -1045,6 +1113,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       undoDepth = 1;
       return {
         reverted_action: 'edit_block',
+        scope: { affects_text: true, node_ids: [1], blocks: [0] },
         remaining_undo_depth: 1,
         redo_depth: 1,
       };
@@ -1072,6 +1141,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         undoDepth = Math.max(0, undoDepth - 1);
         return {
           reverted_action: 'edit_block',
+          scope: { affects_text: true, node_ids: [1], blocks: [0] },
           remaining_undo_depth: undoDepth,
           redo_depth: 1,
         };
@@ -1174,6 +1244,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         hasAppendedNode = false;
         return {
           reverted_action: 'append_manuscript',
+          scope: { affects_text: true, node_ids: [99] },
           remaining_undo_depth: undoDepth,
           redo_depth: 1,
         };

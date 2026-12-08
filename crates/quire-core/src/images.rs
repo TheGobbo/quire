@@ -14,6 +14,7 @@ use typst::visualize::SvgImage;
 use typst::{Library, LibraryExt, World};
 
 use crate::diagnostics::StructuredWarning;
+use crate::error::{ErrorReason, SessionError};
 use crate::model::bounds::{
     CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
 };
@@ -949,19 +950,48 @@ pub fn image_mime_to_ext(mime: &str) -> &'static str {
     }
 }
 
+/// Why image bytes were refused as an asset.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImageRejection {
+    #[error("empty image file (0 bytes)")]
+    Empty,
+    #[error("image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes")]
+    TooLarge,
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl From<String> for ImageRejection {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
+impl From<ImageRejection> for SessionError {
+    fn from(err: ImageRejection) -> Self {
+        let reason = match err {
+            ImageRejection::Empty => ErrorReason::EmptyFile,
+            ImageRejection::TooLarge => ErrorReason::ImageTooLarge,
+            ImageRejection::Invalid(_) => ErrorReason::InvalidImage,
+        };
+        SessionError::Rejected {
+            reason,
+            message: err.to_string(),
+        }
+    }
+}
+
 /// Validates image bytes, sniffs canonical MIME from content (never trusting extension/MIME
 /// alone), enforces `MAX_IMAGE_ASSET_BYTES`, and decodes intrinsic dimensions in one pass (`BP-11`).
 pub fn validate_and_decode_image_asset(
     mime_hint: &str,
     bytes: &[u8],
-) -> Result<(&'static str, ImageIntrinsicDims), String> {
+) -> Result<(&'static str, ImageIntrinsicDims), ImageRejection> {
     if bytes.is_empty() {
-        return Err("empty image file (0 bytes)".into());
+        return Err(ImageRejection::Empty);
     }
     if bytes.len() > MAX_IMAGE_ASSET_BYTES {
-        return Err(format!(
-            "image file exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes"
-        ));
+        return Err(ImageRejection::TooLarge);
     }
     // Sniff raster magic bytes first so a valid PNG/JPEG/GIF/WebP misnamed `.svg` still
     // decodes cleanly instead of failing UTF-8 SVG validation.
@@ -974,7 +1004,8 @@ pub fn validate_and_decode_image_asset(
             other => {
                 return Err(format!(
                     "unsupported raster image format {other:?}; use PNG, JPEG, WebP, GIF, or SVG"
-                ));
+                )
+                .into());
             }
         };
         let dims = validate_image_intrinsic_dims(canonical, bytes)?;
@@ -1009,7 +1040,8 @@ pub fn validate_and_decode_image_asset(
         other => {
             return Err(format!(
                 "unsupported image MIME type '{other}'; use PNG, JPEG, WebP, GIF, or SVG"
-            ));
+            )
+            .into());
         }
     };
     let dims = validate_image_intrinsic_dims(canonical, bytes)?;
@@ -1019,7 +1051,9 @@ pub fn validate_and_decode_image_asset(
 /// Validates image bytes and normalizes their MIME type to a canonical value matching the
 /// decoded payload (PNG, JPEG, GIF, WebP, or SVG).
 pub fn canonical_image_mime(mime_hint: &str, bytes: &[u8]) -> Result<&'static str, String> {
-    validate_and_decode_image_asset(mime_hint, bytes).map(|(mime, _)| mime)
+    validate_and_decode_image_asset(mime_hint, bytes)
+        .map(|(mime, _)| mime)
+        .map_err(|e| e.to_string())
 }
 
 /// Empty virtual Typst `World` used solely to parse SVGs through Typst's exact `usvg` + linked-image

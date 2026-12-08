@@ -33,8 +33,8 @@ pub use crate::replace_plan::{
 };
 pub use import_export::ArchiveExportResult;
 pub use patches::{
-    ChapterOverridePatch, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
-    NudgeAction, NudgeReport, RedoReport, SewingMarksPatch, StructureReport, TocPatch,
+    ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
+    NodeSummary, NudgeAction, NudgeReport, RedoReport, SewingMarksPatch, StructureReport, TocPatch,
     TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 
@@ -114,6 +114,7 @@ pub(super) struct ReplacedAssetMetaDelta {
 /// swapped binary assets or added-asset removal keys).
 pub(super) struct ProjectSnapshot {
     pub(super) action: String,
+    pub(super) scope: HistoryScope,
     pub(super) tree: TreeSnapshot,
     pub(super) volumes: Vec<PhysicalBook>,
     pub(super) image_overrides: BTreeMap<AssetId, ImageSpec>,
@@ -414,7 +415,9 @@ impl QuireSession {
             Some(0) => (usize::MAX, usize::MAX, Some(0)),
             Some(n) => {
                 let est_pages = n.max(base_pages);
-                let max_words = est_pages.saturating_mul(350).max(base_words);
+                let max_words = est_pages
+                    .saturating_mul(crate::model::bounds::WORDS_PER_OVERRIDE_PAGE)
+                    .max(base_words);
                 let actual_pages = est_pages
                     .saturating_mul(3)
                     .saturating_div(2)
@@ -1050,6 +1053,7 @@ impl QuireSession {
         let p = self.project.as_ref()?;
         Some(ProjectSnapshot {
             action: action.into(),
+            scope: HistoryScope::default(),
             tree: TreeSnapshot::Unchanged,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
@@ -1071,6 +1075,7 @@ impl QuireSession {
         };
         Some(ProjectSnapshot {
             action: action.into(),
+            scope: HistoryScope::nodes(vec![node_id]),
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
@@ -1081,7 +1086,8 @@ impl QuireSession {
     }
 
     /// Captures a `Nodes` delta when `scope` targets a strict subset of pure leaf nodes (no
-    /// children), falling back to `capture_full_snapshot` for whole-book or container scopes.
+    /// children), falling back to `capture_full_snapshot` for whole-book or container scopes. The
+    /// caller narrows the history scope to the nodes its report says changed.
     fn capture_scoped_text_snapshot(
         &self,
         action: impl Into<String>,
@@ -1111,6 +1117,7 @@ impl QuireSession {
             if all_leaves && saved.len() < node_map.len() {
                 return Some(ProjectSnapshot {
                     action: action.into(),
+                    scope: HistoryScope::whole_book(),
                     tree: TreeSnapshot::Nodes(saved),
                     volumes: p.volumes.clone(),
                     image_overrides: p.image_overrides.clone(),
@@ -1131,6 +1138,7 @@ impl QuireSession {
         };
         Some(ProjectSnapshot {
             action: action.into(),
+            scope: HistoryScope::whole_book(),
             tree,
             volumes: p.volumes.clone(),
             image_overrides: p.image_overrides.clone(),
@@ -1411,6 +1419,7 @@ impl QuireSession {
             action.clone(),
             ProjectSnapshot {
                 action,
+                scope: snap.scope,
                 tree: inverse_tree,
                 volumes: inverse_volumes,
                 image_overrides: inverse_images,
@@ -1442,6 +1451,7 @@ impl QuireSession {
                 .pop_back()
                 .ok_or(SessionError::NothingToUndo)?;
             let (action, redo_snap) = self.swap_snapshot(snap)?;
+            let scope = redo_snap.scope.clone();
             let mut structured_warnings = Vec::new();
             // OD-12 Option A: strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
             if redo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
@@ -1464,6 +1474,7 @@ impl QuireSession {
                 .collect();
             Ok(UndoReport {
                 reverted_action: action,
+                scope,
                 remaining_undo_depth: self.undo_stack.len(),
                 redo_depth: self.redo_stack.len(),
                 warnings,
@@ -1490,6 +1501,7 @@ impl QuireSession {
                 .pop_back()
                 .ok_or(SessionError::NothingToRedo)?;
             let (action, undo_snap) = self.swap_snapshot(snap)?;
+            let scope = undo_snap.scope.clone();
             let mut structured_warnings = Vec::new();
             if undo_snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.undo_stack.clear();
@@ -1511,6 +1523,7 @@ impl QuireSession {
                 .collect();
             Ok(RedoReport {
                 reapplied_action: action,
+                scope,
                 undo_depth: self.undo_stack.len(),
                 remaining_redo_depth: self.redo_stack.len(),
                 warnings,
@@ -1621,8 +1634,7 @@ impl QuireSession {
         let key_str = id.into();
         let res = (|| {
             self.require_editable_work("add_custom_asset")?;
-            let (canonical_mime, dims) = validate_and_decode_image_asset(&raw_mime, &bytes)
-                .map_err(SessionError::InvalidInput)?;
+            let (canonical_mime, dims) = validate_and_decode_image_asset(&raw_mime, &bytes)?;
             let check_id = AssetId(key_str.clone());
             self.check_custom_asset_headroom(&check_id, byte_len)?;
             let project = self.project_mut()?;
@@ -1855,6 +1867,21 @@ mod tests {
     use super::*;
     use crate::archive::export_project_archive;
     use crate::model::{Block, Inline, NodeKind, Work, WorkMetadata};
+
+    #[test]
+    fn history_scope_above_the_node_limit_reports_the_whole_book() {
+        let limit = crate::policy::MAX_HISTORY_SCOPE_NODES;
+        let ids = |n: usize| (1..=n as u32).map(NodeId).collect::<Vec<_>>();
+        assert_eq!(
+            HistoryScope::nodes(ids(limit)).node_ids.map(|v| v.len()),
+            Some(limit)
+        );
+        assert_eq!(
+            HistoryScope::nodes(ids(limit + 1)),
+            HistoryScope::whole_book()
+        );
+        assert!(!HistoryScope::nodes(Vec::new()).affects_text);
+    }
 
     fn make_svg(size: u32) -> Vec<u8> {
         format!(
@@ -2459,6 +2486,7 @@ mod tests {
         // Forward undo snapshot stores only the asset key (0 asset bytes!).
         let dropped_push = session_budget.push_snapshot(ProjectSnapshot {
             action: "Append manuscript".into(),
+            scope: HistoryScope::default(),
             tree: TreeSnapshot::Full(prev_tree),
             volumes: prev_volumes,
             image_overrides: prev_overrides,
@@ -2668,7 +2696,7 @@ mod tests {
                 crate::importer::AppendOptions::default(),
             )
             .expect_err("legacy .doc must fail sniff");
-        assert!(matches!(sniff_err, SessionError::InvalidInput(_)));
+        assert_eq!(sniff_err.code(), crate::error::ErrorCode::InvalidInput);
         let traces = session.export_trace_report().traces;
         assert_eq!(
             traces.len(),

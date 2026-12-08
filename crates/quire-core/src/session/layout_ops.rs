@@ -3,12 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
+use crate::error::RangeUnit;
 use crate::error::SessionError;
 use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
-use crate::model::bounds::{
-    MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NUDGE_MAX_LEADING_PT, NUDGE_MAX_TRACKING_EM,
-    NUDGE_MIN_LEADING_PT, NUDGE_MIN_TRACKING_EM, PAPER_CALIPER_MAX_MM, PAPER_CALIPER_MIN_MM,
-};
+use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
     PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact,
@@ -53,11 +51,16 @@ fn apply_typography_patch(
 
     if let Some(v) = patch.title {
         let trimmed = v.trim().to_string();
-        if trimmed.is_empty() || trimmed.chars().count() > MAX_PAGE_TITLE_CHARS {
-            return Err(SessionError::InvalidInput(format!(
-                "volume title must be between 1 and {MAX_PAGE_TITLE_CHARS} characters"
-            )));
+        IntBound {
+            min: 1,
+            max: MAX_PAGE_TITLE_CHARS,
+            default: 1,
         }
+        .check(
+            "volume title",
+            trimmed.chars().count(),
+            Some(RangeUnit::Characters),
+        )?;
         if trimmed.chars().any(|c| c.is_control()) {
             return Err(SessionError::InvalidInput(
                 "volume title must not contain control characters".into(),
@@ -443,10 +446,10 @@ fn apply_typography_patch(
     }
 
     // Validate candidate settings strictly BEFORE mutating live volume.
-    next.toc.validate().map_err(SessionError::InvalidInput)?;
+    next.toc.validate().map_err(SessionError::from)?;
     next.layout
         .validate(Some(&work.assets), Some(&project.custom_assets))
-        .map_err(SessionError::InvalidInput)?;
+        .map_err(SessionError::from)?;
 
     let will_change = next != *vol;
     Ok((next, will_change))
@@ -485,6 +488,7 @@ impl QuireSession {
                 if will_change {
                     snap = Some(super::ProjectSnapshot {
                         action: "set_typography".into(),
+                        scope: super::HistoryScope::default(),
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
@@ -720,17 +724,15 @@ impl QuireSession {
                     next_imp.source_rotation = v;
                 }
                 if let Some(v) = patch.paper_caliper_mm {
-                    if !v.is_finite() || !(PAPER_CALIPER_MIN_MM..=PAPER_CALIPER_MAX_MM).contains(&v)
-                    {
-                        return Err(SessionError::InvalidInput(format!(
-                            "paper_caliper_mm must be between {PAPER_CALIPER_MIN_MM} and {PAPER_CALIPER_MAX_MM} mm (got {})",
-                            format_f64_compact(v)
-                        )));
-                    }
+                    BOUNDS.imposition.paper_caliper_mm.check(
+                        "paper_caliper_mm",
+                        v,
+                        Some(RangeUnit::Mm),
+                    )?;
                     next_caliper = v;
                 }
 
-                next_imp.validate().map_err(SessionError::InvalidInput)?;
+                next_imp.validate().map_err(SessionError::from)?;
                 if let (Some(raw_range), Some(total_pages)) =
                     (next_imp.page_range.as_deref(), compiled_total_pages)
                 {
@@ -752,6 +754,7 @@ impl QuireSession {
                 if will_change {
                     snap = Some(super::ProjectSnapshot {
                         action: "set_imposition".into(),
+                        scope: super::HistoryScope::default(),
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: project.volumes.clone(),
                         image_overrides: project.image_overrides.clone(),
@@ -850,26 +853,15 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("nudge_trailing_pages")?;
             self.check_expected_state_version(expected_state_version)?;
-            if !max_leading_delta_pt.is_finite()
-                || !(NUDGE_MIN_LEADING_PT..=NUDGE_MAX_LEADING_PT).contains(&max_leading_delta_pt)
-            {
-                return Err(SessionError::InvalidInput(format!(
-                    "max_leading_delta_pt must be between {} and {} (got {})",
-                    format_f64_compact(NUDGE_MIN_LEADING_PT),
-                    format_f64_compact(NUDGE_MAX_LEADING_PT),
-                    format_f64_compact(max_leading_delta_pt)
-                )));
-            }
-            if !max_tracking_em.is_finite()
-                || !(NUDGE_MIN_TRACKING_EM..=NUDGE_MAX_TRACKING_EM).contains(&max_tracking_em)
-            {
-                return Err(SessionError::InvalidInput(format!(
-                    "max_tracking_em must be between {} and {} (got {})",
-                    format_f64_compact(NUDGE_MIN_TRACKING_EM),
-                    format_f64_compact(NUDGE_MAX_TRACKING_EM),
-                    format_f64_compact(max_tracking_em)
-                )));
-            }
+            BOUNDS.nudge.max_leading_delta_pt.check(
+                "max_leading_delta_pt",
+                max_leading_delta_pt,
+                None,
+            )?;
+            BOUNDS
+                .nudge
+                .max_tracking_em
+                .check("max_tracking_em", max_tracking_em, None)?;
             let max_leading_bits = normalized_f64_bits(max_leading_delta_pt);
             let max_tracking_bits = normalized_f64_bits(max_tracking_em);
             let cache_matches = self.nudge_cache.as_ref().is_some_and(|c| {
@@ -1230,7 +1222,7 @@ impl QuireSession {
             page_offset,
             allow_unassigned,
             format,
-            20,
+            BOUNDS.preview_pages.max,
         )
     }
 
@@ -1295,11 +1287,7 @@ impl QuireSession {
                     "page_offset must be 0 when page_kind is set".into(),
                 ));
             }
-            if !(1..=20).contains(&max_pages) {
-                return Err(SessionError::InvalidInput(format!(
-                    "max_pages must be between 1 and 20 (got {max_pages})"
-                )));
-            }
+            BOUNDS.preview_pages.check("max_pages", max_pages, None)?;
             let project = self.project()?;
             let work = project
                 .work()
@@ -1437,11 +1425,11 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let res = (|| {
             self.require_editable_work("preview_chapter")?;
-            if !(1..=max_allowed_pages).contains(&max_pages) {
-                return Err(SessionError::InvalidInput(format!(
-                    "max_pages must be between 1 and {max_allowed_pages} (got {max_pages})"
-                )));
+            IntBound {
+                max: max_allowed_pages,
+                ..BOUNDS.preview_pages
             }
+            .check("max_pages", max_pages, None)?;
             let project = self.project()?;
             let work = project
                 .work()
@@ -1547,9 +1535,7 @@ impl QuireSession {
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
 
-            vol.imposition
-                .validate()
-                .map_err(SessionError::InvalidInput)?;
+            vol.imposition.validate().map_err(SessionError::from)?;
 
             let work = match &project.source {
                 ProjectSource::PreTypesetPdf(pdf) => {
@@ -1565,8 +1551,8 @@ impl QuireSession {
 
             vol.layout
                 .validate(Some(&work.assets), Some(&project.custom_assets))
-                .map_err(SessionError::InvalidInput)?;
-            vol.toc.validate().map_err(SessionError::InvalidInput)?;
+                .map_err(SessionError::from)?;
+            vol.toc.validate().map_err(SessionError::from)?;
 
             // Pre-compile memory/size guardrail using the exact same volume estimator as `inspect_structure`
             // so compiling an unsplit 2.7M-word webnovel, pathological trim/font, or giant multi-thousand-cell

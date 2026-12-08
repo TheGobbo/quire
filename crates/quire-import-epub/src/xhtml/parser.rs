@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use quick_xml::Reader;
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, short_path,
@@ -1354,10 +1355,11 @@ impl<'b, 'a> SectionParser<'b, 'a> {
     }
 
     fn push_complex_css_budget_warning(&mut self) {
-        self.import_warnings.push_summary(format!(
-            "{}: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
-            short_path(self.input.source_path)
-        ));
+        self.import_warnings.push_structured_summary(
+            StructuredWarning::epub_complex_css_budget_reached(
+                short_path(self.input.source_path).into_owned(),
+            ),
+        );
     }
 
     fn push_head_style(&mut self, txt: &str) {
@@ -1383,7 +1385,7 @@ impl<'b, 'a> SectionParser<'b, 'a> {
             );
             if rules.take_rule_cap_reached() && self.content_budget.note_css_rule_cap_reached() {
                 self.import_warnings
-                    .push_summary(css_rule_limit_warning(self.input.source_path));
+                    .push_structured_summary(css_rule_limit_warning(self.input.source_path));
             }
             if rules.complex_revision != prev_rev {
                 let raw = self.html_class_attr.as_deref().unwrap_or("");
@@ -2215,10 +2217,10 @@ impl<'b, 'a> SectionParser<'b, 'a> {
                 if is_noteref {
                     let src_s = short_path(self.input.source_path).into_owned();
                     let href_s = short_path(trimmed_href).into_owned();
-                    self.import_warnings.push_with(|| {
-                        format!(
+                    self.import_warnings.push_structured_with(|| {
+                        StructuredWarning::general(format!(
                             "{src_s}: unresolved cross-file note reference '{href_s}' was kept as plain text"
-                        )
+                        ))
                     });
                 }
             } else if let Some(fn_def) = self.footnote_defs.get(frag)

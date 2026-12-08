@@ -20,7 +20,8 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, analyze_document, classify_warning, detect_line_overflows,
+    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document,
+    detect_line_overflows,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
@@ -123,14 +124,14 @@ impl MemoryProfile {
         }
     }
 
-    pub fn max_compile_words(self) -> usize {
+    pub const fn max_compile_words(self) -> usize {
         match self {
             Self::LowMemory => 150_000,
             Self::Balanced | Self::Fast => MAX_COMPILE_WORDS,
         }
     }
 
-    pub fn max_compile_est_pages(self) -> usize {
+    pub const fn max_compile_est_pages(self) -> usize {
         match self {
             Self::LowMemory => 500,
             Self::Balanced | Self::Fast => MAX_COMPILE_EST_PAGES,
@@ -185,6 +186,35 @@ pub enum TypesetError {
 /// accumulate unboundedly across native HTTP sessions or exhaust wasm32's 4 GiB memory space.
 pub fn evict_typst_cache() {
     comemo::evict(0);
+}
+
+/// Typst's own warnings are upstream text, not Quire prose, so this is the one place that reads
+/// warning text: Typst reports content it skipped as "... was ignored".
+fn typst_warning(message: &str) -> StructuredWarning {
+    if message.ends_with(" was ignored")
+        || message.contains("may not occur inside of a paragraph and was ignored")
+    {
+        return StructuredWarning::new(
+            WarningCode::DroppedContent,
+            message.to_string(),
+            Some(WarningDetail::DroppedContent {
+                detail: message.to_string(),
+            }),
+        );
+    }
+    StructuredWarning::general(message.to_string())
+}
+
+fn push_typst_warnings(
+    out: &mut Vec<StructuredWarning>,
+    warnings: &[typst::diag::SourceDiagnostic],
+) {
+    let mut seen = HashSet::new();
+    for w in warnings {
+        if seen.insert(w.message.as_str()) {
+            out.push(typst_warning(&w.message));
+        }
+    }
 }
 
 /// Builds a reusable Typst standard library handle so sessions avoid
@@ -535,13 +565,7 @@ pub fn preview_chapter_window(
             )));
         }
     }
-    let mut seen_typst_warnings = HashSet::new();
-    for w in warned.warnings {
-        let msg = w.message.to_string();
-        if seen_typst_warnings.insert(msg.clone()) {
-            structured_warnings.push(classify_warning(&msg));
-        }
-    }
+    push_typst_warnings(&mut structured_warnings, &warned.warnings);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -712,13 +736,7 @@ pub fn preview_divider_page(
         fonts,
         &bad_assets,
     );
-    let mut seen_typst_warnings = HashSet::new();
-    for w in warned.warnings {
-        let msg = w.message.to_string();
-        if seen_typst_warnings.insert(msg.clone()) {
-            structured_warnings.push(classify_warning(&msg));
-        }
-    }
+    push_typst_warnings(&mut structured_warnings, &warned.warnings);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -895,13 +913,7 @@ pub fn preview_special_page(
             reason,
         ));
     }
-    let mut seen_typst_warnings = HashSet::new();
-    for w in warned.warnings {
-        let msg = w.message.to_string();
-        if seen_typst_warnings.insert(msg.clone()) {
-            structured_warnings.push(classify_warning(&msg));
-        }
-    }
+    push_typst_warnings(&mut structured_warnings, &warned.warnings);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -1045,13 +1057,7 @@ pub fn preview_added_page(
             reason,
         ));
     }
-    let mut seen_typst_warnings = HashSet::new();
-    for w in warned.warnings {
-        let msg = w.message.to_string();
-        if seen_typst_warnings.insert(msg.clone()) {
-            structured_warnings.push(classify_warning(&msg));
-        }
-    }
+    push_typst_warnings(&mut structured_warnings, &warned.warnings);
     let document = match warned.output {
         Ok(doc) => doc,
         Err(errs) => {
@@ -1299,13 +1305,7 @@ pub fn compile_document_with_options(
         image_overrides,
         &bad_assets,
     );
-    let mut seen_typst_warnings = HashSet::new();
-    for w in warned.warnings {
-        let msg = w.message.to_string();
-        if seen_typst_warnings.insert(msg.clone()) {
-            structured_warnings.push(classify_warning(&msg));
-        }
-    }
+    push_typst_warnings(&mut structured_warnings, &warned.warnings);
 
     let document = match warned.output {
         Ok(doc) => doc,
@@ -1406,6 +1406,21 @@ fn truncate_block_for_preview(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typst_ignored_content_warnings_are_dropped_content_and_others_general() {
+        use crate::diagnostics::{WarningCode, WarningDetail};
+        let dropped =
+            super::typst_warning("block may not occur inside of a paragraph and was ignored");
+        assert_eq!(dropped.code, WarningCode::DroppedContent);
+        assert!(matches!(
+            dropped.detail,
+            Some(WarningDetail::DroppedContent { .. })
+        ));
+        let other = super::typst_warning("unknown font family: page_range 'x'");
+        assert_eq!(other.code, WarningCode::General);
+        assert!(other.detail.is_none());
+    }
+
     use super::script_fonts::{build_font_list_expr, collect_cjk_ext_b_chars};
     use super::*;
     use crate::model::{Block, Inline};

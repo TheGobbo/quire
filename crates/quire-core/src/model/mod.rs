@@ -1,16 +1,20 @@
 pub mod bounds;
 pub mod imposition;
 pub mod layout;
+mod lenient;
 pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{RangeUnit, SpecError};
+use bounds::BOUNDS;
+
 pub use bounds::{
-    ChapterOverrideBounds, ContractBounds, EditBounds, ImageBounds, ImportBounds, ImpositionBounds,
-    IntBound, LayoutBounds, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound,
-    PageArtworkBounds, PageDesignBounds,
+    ChapterOverrideBounds, CompileBounds, CompileLimits, ContractBounds, EditBounds, ImageBounds,
+    ImportBounds, ImpositionBounds, IntBound, LayoutBounds, MAX_COMBINE_FILES,
+    MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound, PageArtworkBounds, PageDesignBounds,
 };
 
 pub(crate) use imposition::parse_page_range_segments;
@@ -172,7 +176,7 @@ pub struct PdfProject {
     pub authors: Vec<String>,
     pub info: PdfSourceInfo,
     pub source_page_direction: Option<PageDirection>,
-    pub import_warnings: Vec<String>,
+    pub import_warnings: Vec<crate::diagnostics::StructuredWarning>,
     pub bytes: Vec<u8>,
 }
 
@@ -213,13 +217,6 @@ impl ProjectSource {
         match self {
             Self::Literary(w) => &w.metadata.authors,
             Self::PreTypesetPdf(p) => &p.authors,
-        }
-    }
-
-    pub fn import_warnings(&self) -> &[String] {
-        match self {
-            Self::Literary(w) => &w.import_warnings,
-            Self::PreTypesetPdf(p) => &p.import_warnings,
         }
     }
 
@@ -320,7 +317,7 @@ impl Project {
         title: String,
         authors: Vec<String>,
         page_direction: Option<PageDirection>,
-        import_warnings: Vec<String>,
+        import_warnings: Vec<crate::diagnostics::StructuredWarning>,
         pdf_info: PdfSourceInfo,
         pdf_bytes: Vec<u8>,
     ) -> Self {
@@ -483,25 +480,21 @@ impl Project {
     fn validate_volume_common(
         vol: &PhysicalBook,
         seen_vol_ids: &mut HashSet<u32>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpecError> {
         if vol.id == 0 {
-            return Err("volume id must be >= 1".into());
+            return Err(SpecError::Structure("volume id must be >= 1".into()));
         }
         if !seen_vol_ids.insert(vol.id) {
-            return Err(format!("duplicate physical volume id {}", vol.id));
+            return Err(SpecError::Structure(format!(
+                "duplicate physical volume id {}",
+                vol.id
+            )));
         }
-        if !vol.paper_caliper_mm.is_finite()
-            || !(bounds::PAPER_CALIPER_MIN_MM..=bounds::PAPER_CALIPER_MAX_MM)
-                .contains(&vol.paper_caliper_mm)
-        {
-            return Err(format!(
-                "volume {} paper_caliper_mm must be between {} and {} mm (got {})",
-                vol.id,
-                bounds::PAPER_CALIPER_MIN_MM,
-                bounds::PAPER_CALIPER_MAX_MM,
-                format_f64_compact(vol.paper_caliper_mm)
-            ));
-        }
+        BOUNDS.imposition.paper_caliper_mm.check(
+            "paper_caliper_mm",
+            vol.paper_caliper_mm,
+            Some(RangeUnit::Mm),
+        )?;
         vol.toc.validate()?;
         Ok(())
     }
@@ -514,24 +507,26 @@ impl Project {
         volumes: &[PhysicalBook],
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
         asset_exists: impl Fn(&AssetId) -> bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpecError> {
         if !is_supported_archive_version(version) {
-            return Err(format!(
+            return Err(SpecError::UnsupportedVersion(format!(
                 "unsupported or invalid project archive version '{version}' (expected CalVer YYYY.MM.DD)"
-            ));
+            )));
         }
         if volumes.is_empty() {
-            return Err("project must contain at least one physical volume".into());
+            return Err(SpecError::Structure(
+                "project must contain at least one physical volume".into(),
+            ));
         }
         work.validate()?;
         let node_map = work.node_map();
 
         for (aid, spec) in image_overrides {
             if !asset_exists(aid) {
-                return Err(format!(
+                return Err(SpecError::MissingAsset(format!(
                     "image_overrides references unknown asset '{}'",
                     aid.0
-                ));
+                )));
             }
             spec.validate()?;
         }
@@ -544,83 +539,89 @@ impl Project {
             vol.imposition.validate()?;
             for &nid in vol.layout.chapter_overrides.keys() {
                 if !node_map.contains_key(&nid) {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "volume {} chapter_overrides references unknown node_id {}",
                         vol.id, nid.0
-                    ));
+                    )));
                 }
             }
             for &nid in vol.layout.divider_page_assets.keys() {
                 if !node_map.contains_key(&nid) {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "volume {} divider_page_assets references unknown node_id {}",
                         vol.id, nid.0
-                    ));
+                    )));
                 }
             }
             for &nid in vol.layout.divider_page_framings.keys() {
                 if !node_map.contains_key(&nid) {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "volume {} divider_page_framings references unknown node_id {}",
                         vol.id, nid.0
-                    ));
+                    )));
                 }
             }
             for page in &vol.layout.added_pages {
                 if let AddedPagePosition::AfterDivider { node_id } = page.position {
                     let Some(&node) = node_map.get(&node_id) else {
-                        return Err(format!(
+                        return Err(SpecError::Structure(format!(
                             "volume {} added_pages '{}' references unknown divider node_id {}",
                             vol.id, page.id, node_id.0
-                        ));
+                        )));
                     };
                     if node.children.is_empty() {
-                        return Err(format!(
+                        return Err(SpecError::Structure(format!(
                             "volume {} added_pages '{}' references non-container node_id {}",
                             vol.id, page.id, node_id.0
-                        ));
+                        )));
                     }
                 }
             }
             for (&nid, indices) in &vol.layout.keep_with_next_blocks {
                 let Some(&node) = node_map.get(&nid) else {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "volume {} keep_with_next_blocks references unknown node_id {}",
                         vol.id, nid.0
-                    ));
+                    )));
                 };
                 for &idx in indices {
                     if idx >= node.blocks.len() {
-                        return Err(format!(
+                        return Err(SpecError::Structure(format!(
                             "volume {} keep_with_next_blocks node {} block index {} out of bounds (len {})",
                             vol.id,
                             nid.0,
                             idx,
                             node.blocks.len()
-                        ));
+                        )));
                     }
                 }
             }
             if vol.node_ids.is_empty() {
-                return Err(format!("volume {} has empty node_ids", vol.id));
+                return Err(SpecError::Structure(format!(
+                    "volume {} has empty node_ids",
+                    vol.id
+                )));
             }
             let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)?;
             if expanded.is_empty() {
-                return Err(format!("volume {} resolved to zero content nodes", vol.id));
+                return Err(SpecError::Structure(format!(
+                    "volume {} resolved to zero content nodes",
+                    vol.id
+                )));
             }
             let mut seen_in_vol = HashSet::with_capacity(expanded.len());
             for nid in expanded {
                 if !seen_in_vol.insert(nid) {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "volume {} contains duplicate node_id {}",
                         vol.id, nid.0
-                    ));
+                    )));
                 }
                 if !seen_across_books.insert(nid) {
-                    return Err(format!(
+                    return Err(SpecError::Structure(format!(
                         "node_id {} appears in more than one physical volume (overlapping splits)",
                         nid.0
-                    ));
+                    )));
                 }
             }
         }
@@ -661,7 +662,7 @@ impl Project {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), SpecError> {
         if let ProjectSource::Literary(work) = &self.source {
             return Self::validate_literary_plan(
                 &self.version,
@@ -673,30 +674,32 @@ impl Project {
         }
 
         if !is_supported_archive_version(&self.version) {
-            return Err(format!(
+            return Err(SpecError::UnsupportedVersion(format!(
                 "unsupported or invalid project archive version '{}' (expected CalVer YYYY.MM.DD)",
                 self.version
-            ));
+            )));
         }
         if self.volumes.is_empty() {
-            return Err("project must contain at least one physical volume".into());
+            return Err(SpecError::Structure(
+                "project must contain at least one physical volume".into(),
+            ));
         }
 
         let ProjectSource::PreTypesetPdf(pdf) = &self.source else {
             unreachable!("literary handled above");
         };
         if self.volumes.len() != 1 {
-            return Err(format!(
+            return Err(SpecError::Structure(format!(
                 "PDF project must contain exactly one physical volume (got {})",
                 self.volumes.len()
-            ));
+            )));
         }
         let info = &pdf.info;
         if info.page_count == 0 || info.page_count > MAX_PAGE_RANGE_PAGES {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "PDF project page_count must be between 1 and {MAX_PAGE_RANGE_PAGES} (got {})",
                 info.page_count
-            ));
+            )));
         }
         if !info.page_width_mm.is_finite()
             || info.page_width_mm <= 0.0
@@ -709,18 +712,22 @@ impl Project {
                 .max_page_height_mm
                 .is_some_and(|v| !v.is_finite() || v <= 0.0)
         {
-            return Err("PDF project page dimensions must be finite and positive".into());
+            return Err(SpecError::Settings(
+                "PDF project page dimensions must be finite and positive".into(),
+            ));
         }
         if pdf.bytes.is_empty() {
-            return Err("PDF project is missing source PDF bytes".into());
+            return Err(SpecError::MissingAsset(
+                "PDF project is missing source PDF bytes".into(),
+            ));
         }
 
         for (aid, spec) in &self.image_overrides {
             if self.custom_assets.get(aid).is_none() {
-                return Err(format!(
+                return Err(SpecError::MissingAsset(format!(
                     "image_overrides references unknown asset '{}'",
                     aid.0
-                ));
+                )));
             }
             spec.validate()?;
         }
@@ -731,40 +738,40 @@ impl Project {
             vol.layout.validate(None, Some(&self.custom_assets))?;
             vol.imposition.validate()?;
             if let Some(&nid) = vol.layout.chapter_overrides.keys().next() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "volume {} chapter_overrides references unknown node_id {}",
                     vol.id, nid.0
-                ));
+                )));
             }
             if let Some(&nid) = vol.layout.divider_page_assets.keys().next() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "volume {} divider_page_assets references unknown node_id {}",
                     vol.id, nid.0
-                ));
+                )));
             }
             if let Some(&nid) = vol.layout.divider_page_framings.keys().next() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "volume {} divider_page_framings references unknown node_id {}",
                     vol.id, nid.0
-                ));
+                )));
             }
             if let Some(&nid) = vol.layout.keep_with_next_blocks.keys().next() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "volume {} keep_with_next_blocks references unknown node_id {}",
                     vol.id, nid.0
-                ));
+                )));
             }
             if !vol.layout.added_pages.is_empty() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "PDF volume {} must not contain added_pages",
                     vol.id
-                ));
+                )));
             }
             if !vol.node_ids.is_empty() {
-                return Err(format!(
+                return Err(SpecError::Structure(format!(
                     "PDF volume {} must not reference literary node_ids",
                     vol.id
-                ));
+                )));
             }
         }
         Ok(())
@@ -1032,7 +1039,7 @@ mod tests {
             .validate()
             .expect_err("volume id 0 must be rejected by Project::validate");
         assert!(
-            err.contains(">= 1"),
+            err.to_string().contains(">= 1"),
             "unexpected validation message for volume id 0: {err}"
         );
 
@@ -1058,7 +1065,7 @@ mod tests {
             .validate()
             .expect_err("Pre-Typeset PDF volume id 0 must be rejected by Project::validate");
         assert!(
-            pdf_err.contains(">= 1"),
+            pdf_err.to_string().contains(">= 1"),
             "unexpected validation message for PDF volume id 0: {pdf_err}"
         );
     }

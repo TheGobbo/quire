@@ -11,7 +11,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
-use crate::importer::{ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource};
+use crate::importer::{ImportContext, ImporterRegistry, SniffedSource};
 use crate::model::{Asset, AssetId};
 use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::replace_plan::{
@@ -21,7 +21,9 @@ use crate::replace_plan::{
 use crate::sha256::sha256_hex;
 use crate::trace::Stopwatch;
 
-use super::{AssetDeltaSnapshot, ProjectSnapshot, QuireSession, StructureReport, TreeSnapshot};
+use super::{
+    AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, StructureReport, TreeSnapshot,
+};
 
 impl QuireSession {
     /// Stages a literary manuscript replacement against the active project. Validates every
@@ -55,12 +57,12 @@ impl QuireSession {
                         "PDF and .quire files cannot replace a literary manuscript source".into(),
                     ));
                 }
-                Err(rej) if rej.kind == SniffRejectionKind::QuireArchive => {
+                Err(rej) if rej.is_quire_archive() => {
                     return Err(SessionError::InvalidInput(
                         "PDF and .quire files cannot replace a literary manuscript source".into(),
                     ));
                 }
-                Err(rej) => return Err(SessionError::InvalidInput(rej.user_message)),
+                Err(rej) => return Err(rej.into_session_error()),
             };
 
             let source_digest = sha256_hex(&bytes);
@@ -204,6 +206,7 @@ impl QuireSession {
 
             let mut before_snap = ProjectSnapshot {
                 action: "replace_manuscript_source".into(),
+                scope: HistoryScope::whole_book(),
                 tree: TreeSnapshot::Unchanged,
                 volumes: Vec::new(),
                 image_overrides: BTreeMap::new(),
@@ -283,9 +286,7 @@ impl QuireSession {
             // Final commit-time invariants: validate full project & archive headroom before
             // bumping `state_version` or invalidating compiled caches; roll back atomically on error.
             let commit_check: Result<(), SessionError> = (|| {
-                self.project()?
-                    .validate()
-                    .map_err(SessionError::InvalidInput)?;
+                self.project()?.validate().map_err(SessionError::from)?;
                 if self.project_archive_headroom_bytes()? < 0 {
                     return Err(SessionError::ProjectArchiveFull {
                         max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
@@ -1290,7 +1291,7 @@ mod tests {
                 ReplaceManuscriptStageOptions::default(),
             )
             .expect_err("invalid volume caliper must fail pre-stage validation");
-        assert!(matches!(val_err, SessionError::InvalidInput(_)));
+        assert_eq!(val_err.code(), crate::error::ErrorCode::InvalidInput);
         assert_eq!(bad_session.state_version(), ver_before);
         assert!(bad_session.staged_replace.is_none());
 

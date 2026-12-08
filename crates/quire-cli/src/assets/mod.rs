@@ -13,19 +13,21 @@ use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
 use quire_core::images::{image_mime_to_ext, validate_and_decode_image_asset};
+use quire_core::library_rules::{
+    CRAFT_CATEGORIES, check_font_conflicts, normalized_asset_key, validate_asset_id,
+    validate_craft_upload, validate_font_upload,
+};
 use quire_core::model::AssetId;
 use quire_core::session::QuireSession;
 use quire_core::typeset::{
     FontRegistry, QuarantinedFontEntry, extract_fonts_from_zip, font_bytes_digest,
-    font_family_names, is_zip_bytes, validate_font_for_typst,
+    font_family_names, is_zip_bytes,
 };
 
 use self::quarantine::FontQuarantineStore;
 
 use crate::files::sanitize_filename;
-use crate::host::{
-    HostOpError, atomic_write, is_regular_non_symlink_file, validate_safe_path_segment,
-};
+use crate::host::{HostOpError, atomic_write, is_regular_non_symlink_file};
 
 pub use self::system_fonts::shared_system_fonts;
 
@@ -54,7 +56,6 @@ pub struct LocalAssetListing {
 pub const MAX_CUSTOM_THEME_CSS_BYTES: usize = 256 * 1024;
 /// Bound on the per-process craft-asset change journal so long-running servers stay O(1) RAM.
 const MAX_CRAFT_HISTORY_ENTRIES: usize = 4096;
-const CRAFT_CATEGORIES: [&str; 3] = ["initials", "ornaments", "pages"];
 
 /// Failure from [`ThemeCssStore`] distinguishing oversized files (HTTP 413), caller validation
 /// errors (HTTP 400), and host filesystem I/O failures (HTTP 500).
@@ -494,7 +495,7 @@ impl AssetLibrary {
 
             for font in extracted.fonts {
                 let mut safe_name = normalize_font_filename(&font.filename, &font.bytes)?;
-                if !seen_lower.insert(normalized_fs_key(&safe_name)) {
+                if !seen_lower.insert(normalized_asset_key(&safe_name)) {
                     let (stem, ext) = safe_name.rsplit_once('.').unwrap_or((&safe_name, "ttf"));
                     let mut n = 2usize;
                     loop {
@@ -504,50 +505,31 @@ impl AssetLibrary {
                         let trimmed = prefix.trim_end_matches(['.', '-']);
                         let stem_part = if trimmed.is_empty() { "font" } else { trimmed };
                         let candidate = format!("{stem_part}{suffix}.{ext}");
-                        if seen_lower.insert(normalized_fs_key(&candidate)) {
+                        if seen_lower.insert(normalized_asset_key(&candidate)) {
                             safe_name = candidate;
                             break;
                         }
                         n += 1;
                     }
                 }
-                let faces = validate_font_for_typst(&font.bytes)
-                    .map_err(|e| HostOpError::invalid_input(e.to_string()))?;
+                let faces = validate_font_upload(&font.bytes)?;
                 faces_added = faces_added.saturating_add(faces);
                 prepared.push((safe_name, font.bytes));
             }
 
             let mut st = self.write_state();
             let dst_dir = self.root.join("fonts");
-            let mut existed_any = false;
-            let mut conflicts = Vec::new();
+            let mut stored_names = Vec::new();
             let mut existing_paths: Vec<Option<PathBuf>> = Vec::with_capacity(prepared.len());
             for (safe_name, _) in &prepared {
                 let existing = find_colliding_font_file(&dst_dir, safe_name)?;
                 if let Some(ref existing_path) = existing {
-                    existed_any = true;
-                    if !overwrite {
-                        let existing_name = existing_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(safe_name.as_str());
-                        conflicts.push(existing_name.to_string());
-                    }
+                    stored_names.push(stored_file_name(existing_path, safe_name));
                 }
                 existing_paths.push(existing);
             }
-            if !conflicts.is_empty() {
-                if conflicts.len() == 1 {
-                    return Err(HostOpError::conflict(format!(
-                        "font '{}' already exists in local library; pass overwrite: true or remove it first",
-                        conflicts[0]
-                    )));
-                }
-                return Err(HostOpError::conflict(format!(
-                    "fonts ({}) already exist in local library; pass overwrite: true or remove them first",
-                    conflicts.join(", ")
-                )));
-            }
+            check_font_conflicts(&stored_names, overwrite)?;
+            let existed_any = !stored_names.is_empty();
 
             fs::create_dir_all(&dst_dir)
                 .map_err(|e| HostOpError::io(format!("create fonts dir: {e}")))?;
@@ -636,26 +618,19 @@ impl AssetLibrary {
         overwrite: bool,
     ) -> Result<(String, usize, u64), HostOpError> {
         let safe_name = normalize_font_filename(raw_filename, &bytes)?;
-
-        // Validate font container, shaping, and PDF subsetting upfront before locking or touching
-        // disk/session state (`R3-03`, `R3-12`).
-        let faces = validate_font_for_typst(&bytes)
-            .map_err(|e| HostOpError::invalid_input(e.to_string()))?;
+        // Validate before locking or touching disk/session state.
+        let faces = validate_font_upload(&bytes)?;
 
         let mut st = self.write_state();
         let dst_dir = self.root.join("fonts");
         let dst = dst_dir.join(&safe_name);
         let existing = find_colliding_font_file(&dst_dir, &safe_name)?;
         let existed = existing.is_some();
-        if !overwrite && let Some(ref existing_path) = existing {
-            let existing_name = existing_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(safe_name.as_str());
-            return Err(HostOpError::conflict(format!(
-                "font '{existing_name}' already exists in local library; pass overwrite: true or remove it first"
-            )));
-        }
+        let stored_names: Vec<String> = existing
+            .iter()
+            .map(|path| stored_file_name(path, &safe_name))
+            .collect();
+        check_font_conflicts(&stored_names, overwrite)?;
 
         let old_digest = existing
             .as_ref()
@@ -708,53 +683,25 @@ impl AssetLibrary {
         bytes: Vec<u8>,
         overwrite: bool,
     ) -> Result<(String, u64), HostOpError> {
-        if !CRAFT_CATEGORIES.contains(&category) {
-            return Err(HostOpError::invalid_input(
-                "category must be 'initials', 'ornaments', or 'pages'",
-            ));
-        }
-        validate_asset_id(asset_id)?;
-        if asset_id.contains('.') {
-            return Err(HostOpError::invalid_input(
-                "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
-            ));
-        }
-        let safe_upload = sanitize_filename(raw_filename);
-        let hint_mime = guess_mime(Path::new(&safe_upload));
-        let (canonical_mime, _dims) =
-            validate_and_decode_image_asset(hint_mime, &bytes).map_err(|reason| {
-                HostOpError::invalid_input(format!("invalid image asset '{asset_id}': {reason}"))
-            })?;
-        let ext = image_mime_to_ext(canonical_mime);
-        let stored_name = format!("{asset_id}.{ext}");
-        let mime = canonical_mime;
+        let hint_mime = guess_mime(Path::new(&sanitize_filename(raw_filename)));
+        let upload = validate_craft_upload(category, asset_id, hint_mime, &bytes)?;
+        let mime = upload.mime;
+        let stored_name = format!("{asset_id}.{}", image_mime_to_ext(mime));
 
         let mut st = self.write_state();
-        for other_cat in CRAFT_CATEGORIES {
-            if other_cat != category
-                && find_asset_file_by_id(&self.root.join(other_cat), asset_id).is_some()
-            {
-                return Err(HostOpError::invalid_input(format!(
-                    "asset '{asset_id}' already exists in {other_cat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from {other_cat} first"
-                )));
-            }
-        }
         let dst_dir = self.root.join(category);
-        let existing = find_asset_file_by_id(&dst_dir, asset_id);
-        if !overwrite && existing.is_some() {
-            return Err(HostOpError::conflict(format!(
-                "asset '{asset_id}' already exists in {category}; pass overwrite: true or remove it first"
-            )));
-        }
-        if !overwrite
-            && session.has_project()
+        let in_open_book = session.has_project()
             && !session.project().is_ok_and(|p| p.is_pdf())
-            && session.has_custom_asset(asset_id)
-        {
-            return Err(HostOpError::conflict(format!(
-                "asset '{asset_id}' already exists in the open book; pass overwrite: true or remove it first"
-            )));
-        }
+            && session.has_custom_asset(asset_id);
+        let mut existing = None;
+        let replaced_stem = upload.check_conflicts(overwrite, in_open_book, |cat| {
+            let path = find_asset_file_by_id(&self.root.join(cat), asset_id)?;
+            let stem = path.file_stem().and_then(|s| s.to_str()).map(String::from);
+            if cat == category {
+                existing = Some(path);
+            }
+            stem
+        })?;
 
         if session.has_project() && !session.project().is_ok_and(|p| p.is_pdf()) {
             session
@@ -766,12 +713,6 @@ impl AssetLibrary {
             .map_err(|e| HostOpError::io(format!("create {category} dir: {e}")))?;
         let dst = dst_dir.join(&stored_name);
         atomic_write(&dst, &bytes)?;
-        let replaced_stem = existing
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .and_then(|s| s.to_str())
-            .filter(|&stem| stem != asset_id)
-            .map(String::from);
         if let Some(old_path) = existing {
             remove_superseded_file(&dst_dir, &old_path, &stored_name);
         }
@@ -1155,14 +1096,8 @@ fn remove_local_asset_in(
     Ok(None)
 }
 
-/// Canonical case-folded NFC key for detecting filename collisions across POSIX, NTFS, and APFS.
-fn normalized_fs_key(s: &str) -> String {
-    let lowered: String = s.nfc().flat_map(char::to_lowercase).collect();
-    lowered.nfc().collect()
-}
-
 /// Removes `old_path` after an overwrite only when `dir` holds both `old_path`'s entry and a
-/// distinct entry for `new_name`. Comparing `new_name` via `normalized_fs_key` also handles HFS+
+/// distinct entry for `new_name`. Comparing `new_name` via `normalized_asset_key` also handles HFS+
 /// (which stores NFD names), while never deleting the freshly written file when an insensitive
 /// filesystem replaced the entry in place.
 fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
@@ -1175,7 +1110,7 @@ fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let new_key = normalized_fs_key(new_name);
+    let new_key = normalized_asset_key(new_name);
     let mut saw_old = false;
     let mut saw_other_new = false;
     for entry in entries.flatten() {
@@ -1183,7 +1118,7 @@ fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
         if let Some(s) = name.to_str() {
             if s == old_name {
                 saw_old = true;
-            } else if s == new_name || normalized_fs_key(s) == new_key {
+            } else if s == new_name || normalized_asset_key(s) == new_key {
                 saw_other_new = true;
             }
         }
@@ -1193,8 +1128,16 @@ fn remove_superseded_file(dir: &Path, old_path: &Path, new_name: &str) {
     }
 }
 
+/// The on-disk name of a stored file that an upload named `fallback` collides with.
+fn stored_file_name(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 fn find_colliding_font_file(dir: &Path, safe_name: &str) -> Result<Option<PathBuf>, HostOpError> {
-    let target_key = normalized_fs_key(safe_name);
+    let target_key = normalized_asset_key(safe_name);
     let mut normalized_match: Option<PathBuf> = None;
     match fs::read_dir(dir) {
         Ok(entries) => {
@@ -1217,7 +1160,7 @@ fn find_colliding_font_file(dir: &Path, safe_name: &str) -> Result<Option<PathBu
                     }
                     return Ok(Some(path));
                 }
-                if normalized_match.is_none() && normalized_fs_key(name) == target_key {
+                if normalized_match.is_none() && normalized_asset_key(name) == target_key {
                     let meta = fs::symlink_metadata(&path)
                         .map_err(|e| HostOpError::io(format!("stat font destination: {e}")))?;
                     if !meta.file_type().is_file() {
@@ -1283,7 +1226,7 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     paths.sort();
     let mut normalized_match = None;
-    let target_key = normalized_fs_key(asset_id);
+    let target_key = normalized_asset_key(asset_id);
     for path in paths {
         if is_dotfile(&path) || !is_regular_non_symlink_file(&path) {
             continue;
@@ -1294,7 +1237,7 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
         if stem == asset_id {
             return Some(path);
         }
-        if normalized_match.is_none() && normalized_fs_key(stem) == target_key {
+        if normalized_match.is_none() && normalized_asset_key(stem) == target_key {
             normalized_match = Some(path);
         }
     }
@@ -1310,15 +1253,6 @@ fn find_asset_file_by_id(dir: &Path, asset_id: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn validate_asset_id(asset_id: &str) -> Result<(), HostOpError> {
-    if !validate_safe_path_segment(asset_id, 80, false) {
-        return Err(HostOpError::invalid_input(
-            "asset_id must be 1..=80 characters without leading '-' or '.', trailing '.', spaces at ends, Windows-illegal or reserved filename characters, path separators, '..', or control characters",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Default)]

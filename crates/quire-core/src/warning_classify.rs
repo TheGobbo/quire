@@ -408,6 +408,22 @@ pub enum WarningDetail {
     },
     CombineDirectionMismatch,
     UndoBudgetExceeded,
+    EditFallbackPlain,
+    EditLostRuby {
+        count: usize,
+    },
+    EditLostFootnotes {
+        count: usize,
+    },
+    EditLostFormatting {
+        count: usize,
+    },
+    EditCaptionMasked {
+        asset_id: String,
+    },
+    EditCaptionHidden {
+        asset_id: String,
+    },
     ImportNoHeadingsSingleChapter {
         format: SourceFormat,
     },
@@ -516,9 +532,8 @@ fn round2(v: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
-/// Direct constructors for core-emitted structured warnings so internal producers build
-/// `(code, message, detail)` once at the source instead of formatting English prose and
-/// re-parsing it back through `classify_warning`.
+/// Constructors for core-emitted structured warnings: each producer builds the code, the
+/// English message, and the typed detail together at the source.
 impl StructuredWarning {
     pub fn new(code: WarningCode, message: String, detail: Option<WarningDetail>) -> Self {
         Self {
@@ -534,7 +549,7 @@ impl StructuredWarning {
         self
     }
 
-    pub(crate) fn general(message: String) -> Self {
+    pub fn general(message: String) -> Self {
         Self::new(WarningCode::General, message, None)
     }
 
@@ -580,6 +595,116 @@ impl StructuredWarning {
             WarningCode::General,
             format!("... and {count} additional import warning(s) omitted"),
             Some(WarningDetail::EpubWarningsOmitted { count }),
+        )
+    }
+
+    pub fn import_legacy_encoding(path: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{path}: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1"),
+            Some(WarningDetail::EpubLegacyEncoding { path }),
+        )
+    }
+
+    pub fn archive_duplicate_entry(entry: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("archive contains duplicate entry '{entry}'; using last occurrence"),
+            Some(WarningDetail::ArchiveDuplicateEntry { entry }),
+        )
+    }
+
+    pub fn epub_drm_detected() -> Self {
+        Self::new(
+            WarningCode::General,
+            "EPUB contains META-INF/encryption.xml declaring encrypted/DRM content; protected chapters may fail to parse or render as unreadable text".into(),
+            Some(WarningDetail::EpubDrmDetected),
+        )
+    }
+
+    pub fn epub_duplicate_spine_item(idref: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("OPF spine repeats itemref '{idref}'; duplicate chapter content imported"),
+            Some(WarningDetail::EpubDuplicateSpineItem { idref }),
+        )
+    }
+
+    pub fn epub_missing_spine_file(path: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("spine file '{path}' is missing from the EPUB archive and was skipped"),
+            Some(WarningDetail::EpubMissingSpineFile { path }),
+        )
+    }
+
+    pub fn epub_remote_spine_item_omitted(idref: String, url: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "spine item '{idref}' references external resource '{url}' which is not fetched offline and was skipped"
+            ),
+            Some(WarningDetail::EpubRemoteSpineItemOmitted { idref, url }),
+        )
+    }
+
+    pub fn epub_language_mismatch(opf_lang: String, xhtml_lang: String, rtl: bool) -> Self {
+        let rtl_note = if rtl { " (dir=\"rtl\")" } else { "" };
+        Self::new(
+            WarningCode::General,
+            format!(
+                "OPF metadata declares language '{opf_lang}', but chapter XHTML declares '{xhtml_lang}'{rtl_note}; using '{xhtml_lang}' for typesetting"
+            ),
+            Some(WarningDetail::EpubLanguageMismatch {
+                opf_lang,
+                xhtml_lang,
+            }),
+        )
+    }
+
+    pub fn epub_rtl_direction_conflict() -> Self {
+        Self::new(
+            WarningCode::General,
+            "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content; Quire defaults to RTL text and right-bound pages".into(),
+            Some(WarningDetail::EpubRtlDirectionConflict),
+        )
+    }
+
+    pub fn epub_unrecognized_direction(value: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "OPF spine declares unrecognized page-progression-direction='{value}'; ignoring"
+            ),
+            Some(WarningDetail::EpubUnrecognizedDirection { value }),
+        )
+    }
+
+    pub fn epub_unrecognized_writing_mode(origin: &str, value: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{origin} declares unrecognized primary-writing-mode='{value}'; ignoring"),
+            Some(WarningDetail::EpubUnrecognizedWritingMode { value }),
+        )
+    }
+
+    pub fn epub_complex_css_budget_reached(path: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{path}: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules"
+            ),
+            Some(WarningDetail::EpubComplexCssBudgetReached { path }),
+        )
+    }
+
+    pub fn epub_css_rule_limit_reached(path: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{path}: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped"
+            ),
+            Some(WarningDetail::EpubCssRuleLimitReached { path }),
         )
     }
 
@@ -859,6 +984,64 @@ impl StructuredWarning {
             WarningCode::General,
             "undo/redo history exceeded the 128 MiB asset memory limit, so the oversized history entry was dropped".into(),
             Some(WarningDetail::UndoBudgetExceeded),
+        )
+    }
+
+    pub(crate) fn edit_fallback_plain() -> Self {
+        Self::new(
+            WarningCode::General,
+            "block structure could not be partially spliced; replaced block with plain text (use format='markup' for lossless inline edits)".into(),
+            Some(WarningDetail::EditFallbackPlain),
+        )
+    }
+
+    pub(crate) fn edit_lost_ruby(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "edited span overlapped {count} ruby/furigana annotation(s) which were replaced by plain text; untouched ruby annotations in this block were preserved"
+            ),
+            Some(WarningDetail::EditLostRuby { count }),
+        )
+    }
+
+    pub(crate) fn edit_lost_footnotes(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "edited span overlapped {count} inline footnote(s) which were flattened to plain text"
+            ),
+            Some(WarningDetail::EditLostFootnotes { count }),
+        )
+    }
+
+    pub(crate) fn edit_lost_formatting(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "edited span crossed {count} inline formatting span(s) (emphasis, strong, super/subscript, or line break); use format='markup' for lossless inline edits"
+            ),
+            Some(WarningDetail::EditLostFormatting { count }),
+        )
+    }
+
+    pub(crate) fn edit_caption_masked(asset_id: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "edited source caption is currently masked by an active caption_override on image '{asset_id}'; update or clear caption_override to display this change"
+            ),
+            Some(WarningDetail::EditCaptionMasked { asset_id }),
+        )
+    }
+
+    pub(crate) fn edit_caption_hidden(asset_id: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "edited source caption belongs to hidden image '{asset_id}'; change image placement to display this change"
+            ),
+            Some(WarningDetail::EditCaptionHidden { asset_id }),
         )
     }
 
@@ -1511,6 +1694,33 @@ impl StructuredWarning {
         }
     }
 
+    pub(crate) fn mixed_page_sizes(
+        min_w_mm: f64,
+        max_w_mm: f64,
+        min_h_mm: f64,
+        max_h_mm: f64,
+    ) -> Self {
+        let (min_w_mm, max_w_mm, min_h_mm, max_h_mm) = (
+            round1(min_w_mm),
+            round1(max_w_mm),
+            round1(min_h_mm),
+            round1(max_h_mm),
+        );
+        Self {
+            code: WarningCode::MixedPageSizes,
+            message: format!(
+                "source PDF contains mixed page sizes ({min_w_mm:.1}–{max_w_mm:.1} × {min_h_mm:.1}–{max_h_mm:.1} mm); each page will be scaled/placed individually inside its sheet cell"
+            ),
+            detail: Some(WarningDetail::MixedPageSizes {
+                min_w_mm,
+                max_w_mm,
+                min_h_mm,
+                max_h_mm,
+            }),
+            source_file: None,
+        }
+    }
+
     pub(crate) fn source_pdf_unflattened_annotations(page: usize, count: usize) -> Self {
         Self {
             code: WarningCode::General,
@@ -1917,1018 +2127,34 @@ impl StructuredWarning {
     }
 }
 
-/// Classifies an engine warning string into a structured `(WarningCode, message, detail)` payload.
-/// Every rule anchors to its emitter's fixed prefix (and general/import warnings run before the
-/// Typst `"was ignored"` fallback) so book-derived filenames, titles, font names, or snippets
-/// cannot hijack another warning code.
-pub fn classify_warning(raw: &str) -> StructuredWarning {
-    let (code, detail) = if let Some(d) = parse_path_led_epub_warning(raw) {
-        (WarningCode::General, Some(d))
-    } else if let Some(d) = parse_line_overflow(raw) {
-        (WarningCode::LineOverflow, Some(d))
-    } else if let Some(d) = parse_static_index(raw) {
-        (WarningCode::StaticIndexPages, Some(d))
-    } else if let Some(d) = parse_font_fallback(raw) {
-        (WarningCode::General, Some(d))
-    } else if let Some(d) = parse_source_pdf_damaged(raw) {
-        (WarningCode::SourcePdfDamaged, Some(d))
-    } else if let Some(d) = parse_source_pdf_unflattened_annotations(raw) {
-        (WarningCode::General, Some(d))
-    } else if let Some(d) = parse_source_pdf_undecodable_streams(raw) {
-        (WarningCode::SourcePdfDamaged, Some(d))
-    } else if let Some(d) = parse_mixed_page_sizes(raw) {
-        (WarningCode::MixedPageSizes, Some(d))
-    } else if let Some(d) = parse_creep_excessive(raw) {
-        (WarningCode::CreepExcessive, Some(d))
-    } else if let Some(d) = parse_leading_blanks_verso(raw) {
-        (WarningCode::LeadingBlanksVersoStart, Some(d))
-    } else if let Some(d) = parse_sheet_orientation_mismatch(raw) {
-        (WarningCode::SheetOrientationMismatch, Some(d))
-    } else if raw.starts_with("trim_marks is enabled, ") {
-        (
-            WarningCode::TrimMarksSuppressed,
-            Some(WarningDetail::TrimMarksSuppressed),
-        )
-    } else if let Some(d) = parse_pages_scaled_down(raw) {
-        (WarningCode::PagesScaledDown, Some(d))
-    } else if let Some(d) = parse_inner_gutter_narrow(raw) {
-        (WarningCode::InnerGutterNarrow, Some(d))
-    } else if let Some(d) = parse_outer_margins_narrow(raw) {
-        (WarningCode::OuterMarginsNarrow, Some(d))
-    } else if let Some(d) = parse_missing_glyphs(raw) {
-        (WarningCode::MissingGlyphs, Some(d))
-    } else if let Some(d) = parse_page_range_duplicates(raw) {
-        (WarningCode::PageRangeApplied, Some(d))
-    } else if let Some(d) = parse_page_range_invalid(raw) {
-        (WarningCode::PageRangeInvalid, Some(d))
-    } else if raw.starts_with("page_range ") {
-        (WarningCode::PageRangeInvalid, None)
-    } else if let Some(d) = parse_custom_signatures_mismatch(raw) {
-        (WarningCode::CustomSignaturesMismatch, Some(d))
-    } else if raw.starts_with("custom_signatures sums to ") {
-        (WarningCode::CustomSignaturesMismatch, None)
-    } else if let Some(d) = parse_spine_thick(raw) {
-        (WarningCode::SpineThick, Some(d))
-    } else if let Some(d) = parse_collation_marks_dense(raw) {
-        (WarningCode::CollationMarksDense, Some(d))
-    } else if let Some(d) = parse_vertical_writing_fallback(raw) {
-        (WarningCode::VerticalWritingFallback, Some(d))
-    } else if let Some(d) = parse_general_detail(raw) {
-        (WarningCode::General, Some(d))
-    } else if raw.contains("may not occur inside of a paragraph and was ignored")
-        || raw.ends_with(" was ignored")
-    {
-        (
-            WarningCode::DroppedContent,
-            Some(WarningDetail::DroppedContent {
-                detail: raw.to_string(),
-            }),
-        )
-    } else {
-        (WarningCode::General, None)
-    };
-
-    StructuredWarning {
-        code,
-        message: raw.to_string(),
-        detail,
-        source_file: None,
-    }
-}
-
-pub fn classify_warnings(warnings: &[String]) -> Vec<StructuredWarning> {
-    warnings.iter().map(|w| classify_warning(w)).collect()
-}
-
-fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
-    let idx = s.find(start)? + start.len();
-    let rest = &s[idx..];
-    let end_idx = rest.find(end)?;
-    Some(&rest[..end_idx])
-}
-
-/// Splits the `idref' references external resource 'url` middle of a remote spine warning.
-///
-/// Both halves come from the EPUB, so the separator text can also occur inside either one. The
-/// URL is what made the item remote, so the separator is the first one a remote scheme follows.
-/// With no such match the last separator is used.
-fn split_remote_spine_item(middle: &str) -> Option<(&str, &str)> {
-    const SEPARATOR: &str = "' references external resource '";
-    let has_remote_scheme = |url: &str| {
-        ["http://", "https://", "data:"].iter().any(|scheme| {
-            url.get(..scheme.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-        })
-    };
-    middle
-        .match_indices(SEPARATOR)
-        .map(|(at, _)| (&middle[..at], &middle[at + SEPARATOR.len()..]))
-        .find(|(_, url)| has_remote_scheme(url))
-        .or_else(|| middle.rsplit_once(SEPARATOR))
-}
-
-fn parse_leading_usize(s: &str) -> Option<(usize, &str)> {
-    let trimmed = s.trim_start();
-    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 {
-        return None;
-    }
-    let val = trimmed[..digits].parse::<usize>().ok()?;
-    Some((val, &trimmed[digits..]))
-}
-
-fn parse_leading_f64(s: &str) -> Option<(f64, &str)> {
-    let trimmed = s.trim_start();
-    let len = trimmed
-        .bytes()
-        .take_while(|b| b.is_ascii_digit() || *b == b'.')
-        .count();
-    if len == 0 {
-        return None;
-    }
-    let val = trimmed[..len].parse::<f64>().ok()?;
-    val.is_finite().then_some((val, &trimmed[len..]))
-}
-
-fn parse_dim_pair_mm(s: &str) -> Option<(f64, f64)> {
-    let inner = s.strip_suffix(" mm")?.trim();
-    let (w_str, h_str) = inner.split_once('×').or_else(|| inner.split_once('x'))?;
-    let w = w_str.trim().parse::<f64>().ok()?;
-    let h = h_str.trim().parse::<f64>().ok()?;
-    (w.is_finite() && h.is_finite()).then_some((w, h))
-}
-
-fn detect_format_name(s: &str) -> Option<ImpositionFormat> {
-    if s.contains("Sextodecimo") || s.contains("16-up") || s.contains("sixteenth of") {
-        Some(ImpositionFormat::Sextodecimo)
-    } else if s.contains("Octavo") || s.contains("8-up") || s.contains("eighth of") {
-        Some(ImpositionFormat::Octavo)
-    } else if s.contains("Quarto") || s.contains("4-up") || s.contains("quarter of") {
-        Some(ImpositionFormat::Quarto)
-    } else if s.contains("Folio")
-        || s.contains("2-up")
-        || s.contains("half of sheet")
-        || s.contains("half of the configured imposition sheet")
-    {
-        Some(ImpositionFormat::Folio)
-    } else {
-        None
-    }
-}
-
-fn parse_line_overflow(raw: &str) -> Option<WarningDetail> {
-    if let Some(rest) = raw.strip_prefix("page ") {
-        let (page, after_page) = parse_leading_usize(rest)?;
-        let (side, after_side) =
-            if let Some(r) = after_page.strip_prefix(": line overflows right margin by ") {
-                (OverflowSide::Right, r)
-            } else {
-                let r = after_page.strip_prefix(": line overflows left margin by ")?;
-                (OverflowSide::Left, r)
-            };
-        let (overflow_mm, after_mm) = parse_leading_f64(after_side)?;
-        let after_unit = after_mm.strip_prefix(" mm")?;
-        let (clipped, after_clip) =
-            if let Some(r) = after_unit.strip_prefix(" (clipped past trim edge)") {
-                (true, r)
-            } else {
-                (false, after_unit)
-            };
-        let snippet = after_clip
-            .strip_prefix(": \"")
-            .and_then(|r| r.strip_suffix('"'))
-            .unwrap_or("")
-            .to_string();
-        return Some(WarningDetail::LineOverflow {
-            page,
-            overflow_mm,
-            clipped,
-            side,
-            snippet,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("… and ")
-        && let Some((additional_pages, after_num)) = parse_leading_usize(rest)
-        && after_num.starts_with(" more page(s) with line overflows (showing first ")
-    {
-        return Some(WarningDetail::LineOverflowSummary { additional_pages });
-    }
-    None
-}
-
-/// Path-led EPUB import warnings start with an untrusted archive path; classify them first by
-/// their exact fixed suffixes so no chapter filename (e.g. `trim_marks is enabled.xhtml`) can
-/// match a prefix-anchored rule.
-fn parse_path_led_epub_warning(raw: &str) -> Option<WarningDetail> {
-    if let Some(path) =
-        raw.strip_suffix(": non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1")
-    {
-        return Some(WarningDetail::EpubLegacyEncoding {
-            path: path.to_string(),
-        });
-    }
-    if let Some(path) = raw.strip_suffix(": unsupported or malformed data: URI image was omitted") {
-        return Some(WarningDetail::EpubMalformedDataImage {
-            path: path.to_string(),
-        });
-    }
-    if let Some((path, rest)) = raw.split_once(": remote image '")
-        && let Some(url) = rest.strip_suffix("' is not fetched offline and was omitted")
-    {
-        return Some(WarningDetail::ImportRemoteImageOmitted {
-            path: path.to_string(),
-            url: url.to_string(),
-        });
-    }
-    if let Some((path, rest)) = raw.split_once(": missing image '")
-        && let Some(image_path) = rest
-            .strip_suffix("' not found in EPUB archive")
-            .or_else(|| rest.strip_suffix("' not found in source file"))
-    {
-        return Some(WarningDetail::ImportMissingImage {
-            path: path.to_string(),
-            image_path: image_path.to_string(),
-        });
-    }
-    if let Some(path) = raw.strip_suffix(
-        ": complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
-    ) {
-        return Some(WarningDetail::EpubComplexCssBudgetReached {
-            path: path.to_string(),
-        });
-    }
-    if let Some(path) = raw.strip_suffix(
-        ": CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped",
-    ) {
-        return Some(WarningDetail::EpubCssRuleLimitReached {
-            path: path.to_string(),
-        });
-    }
-    if let Some(value) = between(
-        raw,
-        "declares unrecognized primary-writing-mode='",
-        "'; ignoring",
-    ) {
-        return Some(WarningDetail::EpubUnrecognizedWritingMode {
-            value: value.to_string(),
-        });
-    }
-    None
-}
-
-fn parse_static_index(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("node ")?;
-    let (node_id_usize, after_id) = parse_leading_usize(rest)?;
-    let node_id = u32::try_from(node_id_usize).ok()?;
-    let after_open = after_id.strip_prefix(" ('")?;
-    let idx =
-        after_open.rfind("') appears to contain static page numbers from the source edition")?;
-    Some(WarningDetail::StaticIndexPages {
-        node_id,
-        title: after_open[..idx].to_string(),
-    })
-}
-
-fn parse_font_fallback(raw: &str) -> Option<WarningDetail> {
-    if let Some(rest) = raw.strip_prefix("requested chapter-heading font '")
-        && let Some(font) = rest.strip_suffix("' is not loaded; Typst fell back to the body font")
-    {
-        return Some(WarningDetail::ChapterHeadingFontFallback {
-            requested_font: font.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("chapter-heading font '")
-        && let Some((font_family, after_font)) = rest.split_once("' lacks ")
-        && let Some((count, after_count)) = parse_leading_usize(after_font)
-        && let Some(after_phrase) =
-            after_count.strip_prefix(" distinct character(s) used in headings")
-    {
-        let samples = between(after_phrase, "(e.g. ", "); those glyphs fall back")
-            .unwrap_or("")
-            .to_string();
-        return Some(WarningDetail::ChapterHeadingFontMissingGlyphs {
-            font_family: font_family.to_string(),
-            count,
-            samples,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("requested drop-cap font '")
-        && let Some(font) = rest.strip_suffix("' is not loaded; Typst fell back to another font")
-    {
-        return Some(WarningDetail::DropCapFontFallback {
-            requested_font: font.to_string(),
-        });
-    }
-    let body = raw
-        .strip_prefix("requested font '")?
-        .strip_suffix("); Typst fell back to another font")?;
-    let (requested_font, loaded_fonts) = body.split_once("' is not loaded (loaded: ")?;
-    Some(WarningDetail::FontFallback {
-        requested_font: requested_font.to_string(),
-        loaded_fonts: loaded_fonts.to_string(),
-    })
-}
-
-fn parse_source_pdf_damaged(raw: &str) -> Option<WarningDetail> {
-    if let Some(rest) = raw.strip_prefix("source PDF page ")
-        && rest.ends_with("referenced a missing content object and was rendered blank")
-    {
-        let (page, _) = parse_leading_usize(rest)?;
-        return Some(WarningDetail::SourcePdfDamaged {
-            page: Some(page),
-            missing_pages: None,
-        });
-    }
-    let rest = raw.strip_prefix("source PDF appears damaged or truncated: ")?;
-    let missing_pages = rest
-        .find(" page(s) reference missing content objects")
-        .and_then(|pos| {
-            let prefix = &rest[..pos];
-            prefix
-                .rsplit(|c: char| !c.is_ascii_digit())
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-        });
-    Some(WarningDetail::SourcePdfDamaged {
-        page: None,
-        missing_pages,
-    })
-}
-
-fn parse_source_pdf_unflattened_annotations(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("source PDF page ")?;
-    let (page, after_page) = parse_leading_usize(rest)?;
-    let after_has = after_page.strip_prefix(" has ")?;
-    let (count, after_count) = parse_leading_usize(after_has)?;
-    if !after_count.starts_with(" printable annotation(s) without an appearance stream") {
-        return None;
-    }
-    Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count })
-}
-
-fn parse_source_pdf_undecodable_streams(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("source PDF page ")?;
-    let (page, after_page) = parse_leading_usize(rest)?;
-    let after_contained = after_page.strip_prefix(" contained ")?;
-    let (count, after_count) = parse_leading_usize(after_contained)?;
-    if !after_count.starts_with(" undecodable content stream(s)") {
-        return None;
-    }
-    Some(WarningDetail::SourcePdfUndecodableStreams { page, count })
-}
-
-fn parse_mixed_page_sizes(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("source PDF contains mixed page sizes (")?;
-    let dims = rest.split_once(" mm)")?.0;
-    let (w_range, h_range) = dims.split_once(" × ")?;
-    let (min_w_s, max_w_s) = w_range
-        .split_once('–')
-        .or_else(|| w_range.split_once('-'))?;
-    let (min_h_s, max_h_s) = h_range
-        .split_once('–')
-        .or_else(|| h_range.split_once('-'))?;
-    Some(WarningDetail::MixedPageSizes {
-        min_w_mm: min_w_s.trim().parse().ok()?,
-        max_w_mm: max_w_s.trim().parse().ok()?,
-        min_h_mm: min_h_s.trim().parse().ok()?,
-        max_h_mm: max_h_s.trim().parse().ok()?,
-    })
-}
-
-fn parse_creep_excessive(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("creep (")?;
-    let (creep_mm, after_creep) = parse_leading_f64(rest)?;
-    let inner_str = between(after_creep, "margin_inner_mm (", " mm)")?;
-    let margin_inner_mm = inner_str.trim().parse::<f64>().ok()?;
-    Some(WarningDetail::CreepExcessive {
-        creep_mm,
-        margin_inner_mm,
-    })
-}
-
-fn parse_leading_blanks_verso(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("blank placement puts ")?;
-    let (leading_blank_pages, after) = parse_leading_usize(rest)?;
-    if !after.starts_with(" leading blank page(s) before page 1, starting page 1 on a verso") {
-        return None;
-    }
-    Some(WarningDetail::LeadingBlanksVersoStart {
-        leading_blank_pages,
-    })
-}
-
-fn parse_sheet_orientation_mismatch(raw: &str) -> Option<WarningDetail> {
-    let format = if raw.starts_with("Quarto (4-up) is configured on a landscape sheet (") {
-        ImpositionFormat::Quarto
-    } else if raw.starts_with("Sextodecimo (16-up) is configured on a landscape sheet (") {
-        ImpositionFormat::Sextodecimo
-    } else {
-        return None;
-    };
-    let sheet_part = between(raw, "landscape sheet (", ")")?;
-    let (sheet_w_mm, sheet_h_mm) = parse_dim_pair_mm(sheet_part)?;
-    let page_part = between(raw, "portrait pages (", ")")?;
-    let (page_w_mm, page_h_mm) = parse_dim_pair_mm(page_part)?;
-    Some(WarningDetail::SheetOrientationMismatch {
-        format,
-        sheet_w_mm,
-        sheet_h_mm,
-        page_w_mm,
-        page_h_mm,
-    })
-}
-
-fn parse_pages_scaled_down(raw: &str) -> Option<WarningDetail> {
-    let rest = raw
-        .strip_prefix("trim size (")
-        .or_else(|| raw.strip_prefix("PDF page size ("))
-        .or_else(|| raw.strip_prefix("source pages ("))?;
-    let (page_dims, after_page) = rest.split_once(')')?;
-    let (page_w_mm, page_h_mm) = parse_dim_pair_mm(page_dims)?;
-    let after_exceed = after_page
-        .strip_prefix(" exceeds ")
-        .or_else(|| after_page.strip_prefix(" exceed "))?;
-    // Find the `(<w>×<h> mm)` cell dimensions parenthetical.
-    let mut cell_dims = None;
-    let mut scan = after_exceed;
-    while let Some(open) = scan.find('(') {
-        let inside = &scan[open + 1..];
-        let Some(close) = inside.find(')') else {
-            break;
-        };
-        let candidate = &inside[..close];
-        if let Some(pair) = parse_dim_pair_mm(candidate) {
-            cell_dims = Some(pair);
-            break;
-        }
-        scan = &inside[close + 1..];
-    }
-    let (cell_w_mm, cell_h_mm) = cell_dims?;
-    let scale_percent = between(after_exceed, "scaled down to ", "%")
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite());
-    Some(WarningDetail::PagesScaledDown {
-        page_w_mm,
-        page_h_mm,
-        cell_w_mm,
-        cell_h_mm,
-        format: detect_format_name(after_exceed),
-        scale_percent,
-    })
-}
-
-fn parse_inner_gutter_narrow(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("inner gutter margin (")?;
-    let (inner_mm, after_inner) = parse_leading_f64(rest)?;
-    let spine_str = between(after_inner, "is narrow for a ", " mm spine")?;
-    let spine_mm = spine_str.trim().parse::<f64>().ok()?;
-    let rec_str = between(after_inner, "(>= ", " mm recommended")?;
-    let recommended_mm = rec_str.trim().parse::<f64>().ok()?;
-    Some(WarningDetail::InnerGutterNarrow {
-        inner_mm,
-        spine_mm,
-        recommended_mm,
-    })
-}
-
-fn parse_outer_margins_narrow(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("outer/top/bottom margins (")?;
-    let (triple, after_triple) = rest.split_once(" mm) are below ")?;
-    let mut parts = triple.split('/');
-    let outer_mm = parts.next()?.trim().parse::<f64>().ok()?;
-    let top_mm = parts.next()?.trim().parse::<f64>().ok()?;
-    let bottom_mm = parts.next()?.trim().parse::<f64>().ok()?;
-    let (min_mm, _) = parse_leading_f64(after_triple)?;
-    Some(WarningDetail::OuterMarginsNarrow {
-        outer_mm,
-        top_mm,
-        bottom_mm,
-        min_mm,
-    })
-}
-
-fn parse_missing_glyphs(raw: &str) -> Option<WarningDetail> {
-    let (distinct_count, after_count) = parse_leading_usize(raw)?;
-    let after_phrase =
-        after_count.strip_prefix(" distinct character(s) have no glyph in loaded fonts")?;
-    let samples = between(after_phrase, "(e.g. ", ") and may render")
-        .unwrap_or("")
-        .to_string();
-    Some(WarningDetail::MissingGlyphs {
-        distinct_count,
-        samples,
-    })
-}
-
-fn parse_page_range_duplicates(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("page_range selects ")?;
-    let (duplicate_count, after_count) = parse_leading_usize(rest)?;
-    if !after_count.starts_with(" duplicate page(s)") {
-        return None;
-    }
-    let sample_pages = between(after_count, "(e.g. ", ")")
-        .map(|s| {
-            s.split(',')
-                .filter_map(|tok| tok.trim().strip_prefix("p. ")?.trim().parse::<usize>().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(WarningDetail::PageRangeDuplicates {
-        duplicate_count,
-        sample_pages,
-    })
-}
-
-fn parse_page_range_invalid(raw: &str) -> Option<WarningDetail> {
-    if let Some(rest) = raw.strip_prefix("page_range selects more than ")
-        && let Some((limit, _)) = parse_leading_usize(rest)
-    {
-        return Some(WarningDetail::PageRangeInvalid {
-            reason: PageRangeErrorKind::TooManyPages,
-            limit: Some(limit),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("page_range '")
-        && let Some((_, tail)) = rest.split_once('\'')
-    {
-        if let Some(after) = tail.strip_prefix(" references page(s) past the document's ")
-            && let Some((limit, _)) = parse_leading_usize(after)
-        {
-            return Some(WarningDetail::PageRangeInvalid {
-                reason: PageRangeErrorKind::OutOfBounds,
-                limit: Some(limit),
-            });
-        }
-        if tail.starts_with(": ") || tail == " contains an empty range entry" {
-            return Some(WarningDetail::PageRangeInvalid {
-                reason: PageRangeErrorKind::Invalid,
-                limit: None,
-            });
-        }
-    }
-    if raw == "page_range cannot be empty" {
-        return Some(WarningDetail::PageRangeInvalid {
-            reason: PageRangeErrorKind::Invalid,
-            limit: None,
-        });
-    }
-    None
-}
-
-fn parse_custom_signatures_mismatch(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("custom_signatures sums to ")?;
-    let (requested_sheets, after_req) = parse_leading_usize(rest)?;
-    if let Some(after_fewer) = after_req.strip_prefix(" sheet(s), fewer than the ") {
-        let (needed_sheets, _) = parse_leading_usize(after_fewer)?;
-        return Some(WarningDetail::CustomSignaturesShort {
-            requested_sheets,
-            needed_sheets,
-        });
-    }
-    if let Some(after_add) = after_req.strip_prefix(" sheet(s), adding ") {
-        let (extra_sheets, after_extra) = parse_leading_usize(after_add)?;
-        let after_paren = after_extra.strip_prefix(" extra blank sheet(s) (")?;
-        let (extra_blank_pages, after_blanks) = parse_leading_usize(after_paren)?;
-        let after_beyond = after_blanks.strip_prefix(" extra blank pages) beyond the ")?;
-        let (needed_sheets, _) = parse_leading_usize(after_beyond)?;
-        return Some(WarningDetail::CustomSignaturesExtra {
-            requested_sheets,
-            extra_sheets,
-            extra_blank_pages,
-            needed_sheets,
-        });
-    }
-    None
-}
-
-fn parse_spine_thick(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("estimated spine thickness (")?;
-    let (spine_mm, after_spine) = parse_leading_f64(rest)?;
-    let after_exceeds = after_spine.strip_prefix(" mm) exceeds ")?;
-    let (limit_mm, after_limit) = parse_leading_f64(after_exceeds)?;
-    Some(WarningDetail::SpineThick {
-        spine_mm,
-        limit_mm,
-        is_pdf: after_limit.contains("use a page range"),
-    })
-}
-
-fn parse_collation_marks_dense(raw: &str) -> Option<WarningDetail> {
-    let rest = raw.strip_prefix("collation_marks enabled with ")?;
-    let (signatures, after_sigs) = parse_leading_usize(rest)?;
-    let after_thresh = after_sigs.strip_prefix(" signatures (> ")?;
-    let (threshold, _) = parse_leading_usize(after_thresh)?;
-    Some(WarningDetail::CollationMarksDense {
-        signatures,
-        threshold,
-    })
-}
-
-fn parse_vertical_writing_fallback(raw: &str) -> Option<WarningDetail> {
-    if raw.starts_with("EPUB declares vertical-rl (tategaki) writing mode")
-        || raw.starts_with("HTML file declares vertical-rl (tategaki) writing mode")
-        || raw.starts_with("manuscript declares vertical-rl (tategaki) writing mode")
-    {
-        return Some(WarningDetail::VerticalWritingFallback {
-            right_bound: raw.contains("with right-bound page progression"),
-        });
-    }
-    None
-}
-
-fn parse_unreadable_layout_asset(raw: &str) -> Option<WarningDetail> {
-    if let Some(rest) = raw.strip_prefix("unreadable chapter_heading_ornament_asset '") {
-        let idx = rest.rfind("' (")?;
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::ChapterHeadingOrnament,
-            asset_id: rest[..idx].to_string(),
-            letter: None,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable scene_break_asset '") {
-        let idx = rest.rfind("' (")?;
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::SceneBreak,
-            asset_id: rest[..idx].to_string(),
-            letter: None,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable title_page_asset '") {
-        let idx = rest.rfind("' (")?;
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::TitlePage,
-            asset_id: rest[..idx].to_string(),
-            letter: None,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable end_page_asset '") {
-        let idx = rest.rfind("' (")?;
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::EndPage,
-            asset_id: rest[..idx].to_string(),
-            letter: None,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable divider_page_asset '") {
-        let idx = rest.rfind("' for node ").or_else(|| rest.rfind("' ("))?;
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::DividerPage,
-            asset_id: rest[..idx].to_string(),
-            letter: None,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable woodcut drop-cap asset '")
-        && let Some((asset_id, after_id)) = rest.split_once("' for letter '")
-        && let Some((letter, _)) = after_id.split_once("' (")
-    {
-        return Some(WarningDetail::UnreadableLayoutAsset {
-            role: ImageRole::DropCap,
-            asset_id: asset_id.to_string(),
-            letter: Some(letter.to_string()),
-        });
-    }
-    None
-}
-
-fn parse_general_detail(raw: &str) -> Option<WarningDetail> {
-    if let Some(d) = parse_unreadable_layout_asset(raw) {
-        return Some(d);
-    }
-    if raw.starts_with("drop_cap skipped on chapter(s) starting with cursive-joining script") {
-        return Some(WarningDetail::DropCapCursiveSkipped);
-    }
-    if let Some(rest) = raw.strip_prefix("font family '") {
-        if let Some(idx) = rest.rfind("' has no bold face loaded") {
-            return Some(WarningDetail::FontMissingStyleFace {
-                font_family: rest[..idx].to_string(),
-                italic: false,
-            });
-        }
-        if let Some(idx) = rest.rfind("' has no italic face loaded") {
-            return Some(WarningDetail::FontMissingStyleFace {
-                font_family: rest[..idx].to_string(),
-                italic: true,
-            });
-        }
-    }
-    if let Some(rest) = raw.strip_prefix("body text is predominantly right-to-left script (")
-        && let Some((rtl_letters, after_rtl)) = parse_leading_usize(rest)
-        && let Some(after_vs) = after_rtl.strip_prefix(" RTL vs ")
-        && let Some((ltr_letters, _)) = parse_leading_usize(after_vs)
-    {
-        return Some(WarningDetail::BodyScriptDirectionMismatch {
-            rtl_text: true,
-            rtl_letters,
-            ltr_letters,
-        });
-    }
-    if let Some(rest) = raw.strip_prefix(
-        "text_direction is 'rtl', but body text is predominantly left-to-right script (",
-    ) && let Some((ltr_letters, after_ltr)) = parse_leading_usize(rest)
-        && let Some(after_vs) = after_ltr.strip_prefix(" LTR vs ")
-        && let Some((rtl_letters, _)) = parse_leading_usize(after_vs)
-    {
-        return Some(WarningDetail::BodyScriptDirectionMismatch {
-            rtl_text: false,
-            rtl_letters,
-            ltr_letters,
-        });
-    }
-    if raw.starts_with("text_direction is 'rtl' while page_direction is 'ltr'") {
-        return Some(WarningDetail::TextPageDirectionMismatch { rtl_text: true });
-    }
-    if raw.starts_with("text_direction is 'ltr' while page_direction is 'rtl'") {
-        return Some(WarningDetail::TextPageDirectionMismatch { rtl_text: false });
-    }
-    if raw.starts_with("EPUB contains META-INF/encryption.xml declaring encrypted/DRM content") {
-        return Some(WarningDetail::EpubDrmDetected);
-    }
-    if let Some(rest) = raw
-        .strip_prefix("archive contains duplicate entry '")
-        .or_else(|| raw.strip_prefix("EPUB archive contains duplicate entry '"))
-        && let Some(entry) = rest.strip_suffix("'; using last occurrence")
-    {
-        return Some(WarningDetail::ArchiveDuplicateEntry {
-            entry: entry.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("OPF spine repeats itemref '")
-        && let Some(idref) = rest.strip_suffix("'; duplicate chapter content imported")
-    {
-        return Some(WarningDetail::EpubDuplicateSpineItem {
-            idref: idref.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("spine file '")
-        && let Some(path) = rest.strip_suffix("' is missing from the EPUB archive and was skipped")
-    {
-        return Some(WarningDetail::EpubMissingSpineFile {
-            path: path.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("spine item '")
-        && let Some(middle) = rest.strip_suffix("' which is not fetched offline and was skipped")
-        && let Some((idref, url)) = split_remote_spine_item(middle)
-    {
-        return Some(WarningDetail::EpubRemoteSpineItemOmitted {
-            idref: idref.to_string(),
-            url: url.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("... and ")
-        && let Some((count, after_count)) = parse_leading_usize(rest)
-        && after_count == " additional import warning(s) omitted"
-    {
-        return Some(WarningDetail::EpubWarningsOmitted { count });
-    }
-    if let Some(rest) = raw.strip_prefix("OPF metadata declares language '")
-        && let Some((opf_lang, after_opf)) = rest.split_once("', but chapter XHTML declares '")
-        && let Some((xhtml_lang, _)) = after_opf.split_once('\'')
-    {
-        return Some(WarningDetail::EpubLanguageMismatch {
-            opf_lang: opf_lang.to_string(),
-            xhtml_lang: xhtml_lang.to_string(),
-        });
-    }
-    if raw.starts_with(
-        "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content",
-    ) {
-        return Some(WarningDetail::EpubRtlDirectionConflict);
-    }
-    if let Some(rest) = raw
-        .strip_prefix("EPUB metadata title was overly long (")
-        .or_else(|| raw.strip_prefix("manuscript title was overly long ("))
-        && let Some((original_len, after_orig)) = parse_leading_usize(rest)
-        && let Some(after_trunc) = after_orig.strip_prefix(" chars) and was truncated to ")
-        && let Some((max_len, _)) = parse_leading_usize(after_trunc)
-    {
-        return Some(WarningDetail::EpubTitleTruncated {
-            original_len,
-            max_len,
-        });
-    }
-    if let Some(rest) =
-        raw.strip_prefix("OPF spine declares unrecognized page-progression-direction='")
-        && let Some(value) = rest.strip_suffix("'; ignoring")
-    {
-        return Some(WarningDetail::EpubUnrecognizedDirection {
-            value: value.to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("book language '") {
-        if let Some((lang, after_lang)) = rest.split_once("' is right-to-left, but volume ")
-            && let Some((vol_usize, _)) = parse_leading_usize(after_lang)
-            && let Ok(volume_id) = u32::try_from(vol_usize)
-        {
-            return Some(WarningDetail::BookRtlDirectionMismatch {
-                lang: lang.to_string(),
-                volume_id,
-            });
-        }
-        if let Some((lang, _)) =
-            rest.split_once("' is right-to-left, but text_direction is set to 'ltr'")
-        {
-            return Some(WarningDetail::BookRtlTextDirectionMismatch {
-                lang: lang.to_string(),
-            });
-        }
-        if let Some((lang, _)) = rest.split_once("' has no OPF page-progression-direction") {
-            return Some(WarningDetail::BookCjkDefaultLtr {
-                lang: lang.to_string(),
-            });
-        }
-    }
-    if let Some(rest) = raw.strip_prefix("plate caption for '")
-        && let Some(idx) = rest.rfind("' is very long for this trim size")
-    {
-        return Some(WarningDetail::PlateCaptionLong {
-            asset_id: rest[..idx].to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("unreadable image '")
-        && let Some((asset_id, after_id)) = rest.split_once("' in '")
-        && let Some(idx) = after_id.rfind("' (")
-    {
-        return Some(WarningDetail::UnreadableImage {
-            asset_id: asset_id.to_string(),
-            chapter_title: after_id[..idx].to_string(),
-        });
-    }
-    if let Some(rest) = raw.strip_prefix("vector SVG '")
-        && let Some(idx) = rest.rfind("' ignores grayscale/levels raster settings")
-    {
-        return Some(WarningDetail::SvgIgnoresRasterSettings {
-            asset_id: rest[..idx].to_string(),
-        });
-    }
-    if let Some((count, after_count)) = parse_leading_usize(raw)
-        && after_count
-            .starts_with(" non-boilerplate chapter(s) are not assigned to any physical volume")
-    {
-        return Some(WarningDetail::UnassignedChapters { count });
-    }
-    if let Some(rest) = raw.strip_prefix(
-        "chapter_start is 'same_page' and nudging did not reduce total short trailing pages (",
-    ) && let Some((before_count, after_before)) = parse_leading_usize(rest)
-        && let Some(after_arrow) = after_before.strip_prefix(" -> ")
-        && let Some((after_count, _)) = parse_leading_usize(after_arrow)
-    {
-        return Some(WarningDetail::NudgeSamePageSkipped {
-            before_count,
-            after_count,
-        });
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::impose::{
-        ImpositionSpec, creep_excessive_warning, imposition_plan_warnings,
-        leading_blanks_verso_warning, plan_signatures_for_document,
-        sheet_orientation_mismatch_warning,
+        ImpositionSpec, creep_excessive_structured_warning, imposition_plan_structured_warnings,
+        plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
     };
     use crate::model::BlankPlacement;
 
     #[test]
-    fn book_derived_text_cannot_hijack_warning_codes() {
-        let cases: &[(&str, WarningCode, WarningDetail)] = &[
-            (
-                "OEBPS/page_range.xhtml: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1",
-                WarningCode::General,
-                WarningDetail::EpubLegacyEncoding {
-                    path: "OEBPS/page_range.xhtml".into(),
-                },
-            ),
-            (
-                "spine file 'text/vertical-rl.xhtml' is missing from the EPUB archive and was skipped",
-                WarningCode::General,
-                WarningDetail::EpubMissingSpineFile {
-                    path: "text/vertical-rl.xhtml".into(),
-                },
-            ),
-            (
-                "trim_marks is enabled, bad.xhtml: missing image 'fig.png' not found in EPUB archive",
-                WarningCode::General,
-                WarningDetail::ImportMissingImage {
-                    path: "trim_marks is enabled, bad.xhtml".into(),
-                    image_path: "fig.png".into(),
-                },
-            ),
-            (
-                "trim_marks is enabled, ch1.xhtml: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules",
-                WarningCode::General,
-                WarningDetail::EpubComplexCssBudgetReached {
-                    path: "trim_marks is enabled, ch1.xhtml".into(),
-                },
-            ),
-            (
-                "trim_marks is enabled, style.css: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped",
-                WarningCode::General,
-                WarningDetail::EpubCssRuleLimitReached {
-                    path: "trim_marks is enabled, style.css".into(),
-                },
-            ),
-            (
-                "spine item 'remote1' references external resource 'https://example.test/ch.xhtml' which is not fetched offline and was skipped",
-                WarningCode::General,
-                WarningDetail::EpubRemoteSpineItemOmitted {
-                    idref: "remote1".into(),
-                    url: "https://example.test/ch.xhtml".into(),
-                },
-            ),
-            (
-                "spine item 'remote1' references external resource 'https://example.test/a' references external resource 'b.xhtml' which is not fetched offline and was skipped",
-                WarningCode::General,
-                WarningDetail::EpubRemoteSpineItemOmitted {
-                    idref: "remote1".into(),
-                    url: "https://example.test/a' references external resource 'b.xhtml".into(),
-                },
-            ),
-            (
-                "... and 14 additional import warning(s) omitted",
-                WarningCode::General,
-                WarningDetail::EpubWarningsOmitted { count: 14 },
-            ),
-            (
-                "trim_marks is enabled, bad.xhtml declares unrecognized primary-writing-mode='sideways-lr'; ignoring",
-                WarningCode::General,
-                WarningDetail::EpubUnrecognizedWritingMode {
-                    value: "sideways-lr".into(),
-                },
-            ),
-            (
-                "requested font 'Estimated Spine Thickness Sans' is not loaded (loaded: Foo (Pro), Odd ' is not loaded Family); Typst fell back to another font",
-                WarningCode::General,
-                WarningDetail::FontFallback {
-                    requested_font: "Estimated Spine Thickness Sans".into(),
-                    loaded_fonts: "Foo (Pro), Odd ' is not loaded Family".into(),
-                },
-            ),
-            (
-                "unreadable image 'fig1.png' in 'King's Gambit' (bad header); skipped with placeholder; replace asset or set placement to 'hidden'",
-                WarningCode::General,
-                WarningDetail::UnreadableImage {
-                    asset_id: "fig1.png".into(),
-                    chapter_title: "King's Gambit".into(),
-                },
-            ),
-            (
-                "… and 4 more page(s) with line overflows (showing first 10)",
-                WarningCode::LineOverflow,
-                WarningDetail::LineOverflowSummary {
-                    additional_pages: 4,
-                },
-            ),
-            (
-                "EPUB declares vertical-rl (tategaki) writing mode with right-bound page progression; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally with right-bound pages (page_direction: 'rtl')",
-                WarningCode::VerticalWritingFallback,
-                WarningDetail::VerticalWritingFallback { right_bound: true },
-            ),
-            (
-                "EPUB declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)",
-                WarningCode::VerticalWritingFallback,
-                WarningDetail::VerticalWritingFallback { right_bound: false },
-            ),
-            (
-                "page 12: line overflows right margin by 3.2 mm: \"creep_mm scaled down trim_marks is enabled\"",
-                WarningCode::LineOverflow,
-                WarningDetail::LineOverflow {
-                    page: 12,
-                    overflow_mm: 3.2,
-                    clipped: false,
-                    side: OverflowSide::Right,
-                    snippet: "creep_mm scaled down trim_marks is enabled".into(),
-                },
-            ),
-        ];
-
-        for (raw, expected_code, expected_detail) in cases {
-            let sw = classify_warning(raw);
-            assert_eq!(sw.code, *expected_code, "raw: {raw}");
-            assert_eq!(sw.detail.as_ref(), Some(expected_detail), "raw: {raw}");
-        }
-    }
-
-    #[test]
-    fn real_emitters_round_trip_with_exact_typed_details() {
-        // 1. Real imposition_plan_warnings (page_range duplicates, custom_signatures short/extra, leading blanks verso)
+    fn imposition_emitters_produce_exact_typed_details() {
         let dup_spec = ImpositionSpec {
             page_range: Some("1-4, 3-6".into()),
             custom_signatures: Some(vec![1]),
             ..Default::default()
         };
-        let dup_warns = imposition_plan_warnings(20, &dup_spec);
+        let dup_warns = imposition_plan_structured_warnings(20, &dup_spec);
+        assert_eq!(dup_warns[0].code, WarningCode::PageRangeApplied);
         assert_eq!(
-            classify_warning(&dup_warns[0]).detail,
+            dup_warns[0].detail,
             Some(WarningDetail::PageRangeDuplicates {
                 duplicate_count: 2,
                 sample_pages: vec![3, 4],
             })
         );
+        assert_eq!(dup_warns[1].code, WarningCode::CustomSignaturesMismatch);
         assert_eq!(
-            classify_warning(&dup_warns[1]).detail,
+            dup_warns[1].detail,
             Some(WarningDetail::CustomSignaturesShort {
                 requested_sheets: 1,
                 needed_sheets: 2,
@@ -2941,32 +2167,30 @@ mod tests {
             ..Default::default()
         };
         let verso_plan = plan_signatures_for_document(9, &verso_spec);
-        let verso_msg = leading_blanks_verso_warning(&verso_plan).expect("odd leading blanks");
+        let verso = imposition_plan_structured_warnings(9, &verso_spec)
+            .into_iter()
+            .find(|w| w.code == WarningCode::LeadingBlanksVersoStart)
+            .expect("odd leading blanks");
         assert_eq!(
-            classify_warning(&verso_msg),
-            StructuredWarning {
-                code: WarningCode::LeadingBlanksVersoStart,
-                message: verso_msg.clone(),
-                detail: Some(WarningDetail::LeadingBlanksVersoStart {
-                    leading_blank_pages: 3,
-                }),
-                source_file: None,
-            }
+            verso.detail,
+            Some(WarningDetail::LeadingBlanksVersoStart {
+                leading_blank_pages: 3,
+            })
         );
 
-        // 2. Real sheet_orientation_mismatch_warning (fires when portrait improves scale, quiet when 1:1 fits)
         let quarto_land = ImpositionSpec {
             format: ImpositionFormat::Quarto,
             sheet_width_mm: 297.0,
             sheet_height_mm: 210.0,
             ..Default::default()
         };
-        let orient_msg =
-            sheet_orientation_mismatch_warning(&quarto_land, Some((105.0, 148.0)), true).expect(
-                "A4 landscape Quarto with A6 portrait pages shrinks and improves on portrait",
-            );
+        let orient =
+            sheet_orientation_mismatch_structured_warning(&quarto_land, Some((105.0, 148.0)), true)
+                .expect(
+                    "A4 landscape Quarto with A6 portrait pages shrinks and improves on portrait",
+                );
         assert_eq!(
-            classify_warning(&orient_msg).detail,
+            orient.detail,
             Some(WarningDetail::SheetOrientationMismatch {
                 format: ImpositionFormat::Quarto,
                 sheet_w_mm: 297.0,
@@ -2982,245 +2206,26 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            sheet_orientation_mismatch_warning(&huge_land, Some((105.0, 148.0)), true).is_none(),
+            sheet_orientation_mismatch_structured_warning(&huge_land, Some((105.0, 148.0)), true)
+                .is_none(),
             "landscape sheet where pages already fit 1:1 must not warn"
         );
 
-        // 3. Real creep_excessive_warning
         let creep_spec = ImpositionSpec {
             creep_mm: 6.5,
             ..Default::default()
         };
-        let creep_msg =
-            creep_excessive_warning(&creep_spec, 0.105, &verso_plan, 8.0).expect("excessive creep");
+        let creep = creep_excessive_structured_warning(&creep_spec, 0.105, &verso_plan, 8.0)
+            .expect("excessive creep");
         assert_eq!(
-            classify_warning(&creep_msg).detail,
+            creep.detail,
             Some(WarningDetail::CreepExcessive {
                 creep_mm: 6.5,
                 margin_inner_mm: 8.0,
             })
         );
 
-        // 4. All 4 real fold cell_desc_short & cell_desc_long strings classify with exact ImpositionFormat
-        for fmt in [
-            ImpositionFormat::Folio,
-            ImpositionFormat::Quarto,
-            ImpositionFormat::Octavo,
-            ImpositionFormat::Sextodecimo,
-        ] {
-            let layout = fmt.layout();
-            let diag_msg = format!(
-                "trim size (148.0×210.0 mm) exceeds {} (148.5×105.0 mm); imposition will scale pages down instead of printing 1:1",
-                layout.cell_desc_long
-            );
-            assert_eq!(
-                classify_warning(&diag_msg).detail,
-                Some(WarningDetail::PagesScaledDown {
-                    page_w_mm: 148.0,
-                    page_h_mm: 210.0,
-                    cell_w_mm: 148.5,
-                    cell_h_mm: 105.0,
-                    format: Some(fmt),
-                    scale_percent: None,
-                }),
-                "cell_desc_long failed for {fmt:?}"
-            );
-            let render_msg = format!(
-                "source pages (148.0×210.0 mm) exceed {} (148.5×105.0 mm) and were scaled down to 50.00%; adjust trim, sheet size, or switch Scaling to Fit",
-                layout.cell_desc_short
-            );
-            assert_eq!(
-                classify_warning(&render_msg).detail,
-                Some(WarningDetail::PagesScaledDown {
-                    page_w_mm: 148.0,
-                    page_h_mm: 210.0,
-                    cell_w_mm: 148.5,
-                    cell_h_mm: 105.0,
-                    format: Some(fmt),
-                    scale_percent: Some(50.0),
-                }),
-                "cell_desc_short failed for {fmt:?}"
-            );
-        }
-
-        // 5. Real font, layout-asset, and direction warnings from typeset/fonts.rs (M5)
-        let font_cases: &[(&str, WarningDetail)] = &[
-            (
-                "requested chapter-heading font 'Cinzel' is not loaded; Typst fell back to the body font",
-                WarningDetail::ChapterHeadingFontFallback {
-                    requested_font: "Cinzel".into(),
-                },
-            ),
-            (
-                "chapter-heading font 'Cinzel' lacks 2 distinct character(s) used in headings (e.g. '★' (U+2605), '✦' (U+2726)); those glyphs fall back to the body font",
-                WarningDetail::ChapterHeadingFontMissingGlyphs {
-                    font_family: "Cinzel".into(),
-                    count: 2,
-                    samples: "'★' (U+2605), '✦' (U+2726)".into(),
-                },
-            ),
-            (
-                "unreadable chapter_heading_ornament_asset 'ch-flourish' (bad png); fell back to plain chapter heading",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::ChapterHeadingOrnament,
-                    asset_id: "ch-flourish".into(),
-                    letter: None,
-                },
-            ),
-            (
-                "requested drop-cap font 'Cinzel' is not loaded; Typst fell back to another font",
-                WarningDetail::DropCapFontFallback {
-                    requested_font: "Cinzel".into(),
-                },
-            ),
-            (
-                "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment",
-                WarningDetail::DropCapCursiveSkipped,
-            ),
-            (
-                "font family 'EB Garamond' has no bold face loaded; bold text will render in regular weight or fall back to another font",
-                WarningDetail::FontMissingStyleFace {
-                    font_family: "EB Garamond".into(),
-                    italic: false,
-                },
-            ),
-            (
-                "font family 'EB Garamond' has no italic face loaded; italic text will render in regular style or fall back to another font",
-                WarningDetail::FontMissingStyleFace {
-                    font_family: "EB Garamond".into(),
-                    italic: true,
-                },
-            ),
-            (
-                "unreadable scene_break_asset 'fleuron' (bad png); fell back to text scene break",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::SceneBreak,
-                    asset_id: "fleuron".into(),
-                    letter: None,
-                },
-            ),
-            (
-                "unreadable title_page_asset 'cover-art' (bad png); fell back to typographic title page",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::TitlePage,
-                    asset_id: "cover-art".into(),
-                    letter: None,
-                },
-            ),
-            (
-                "unreadable end_page_asset 'colophon' (bad png); fell back to typographic end page",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::EndPage,
-                    asset_id: "colophon".into(),
-                    letter: None,
-                },
-            ),
-            (
-                "unreadable divider_page_asset 'part-1' for node 4 (bad png); fell back to typographic divider",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::DividerPage,
-                    asset_id: "part-1".into(),
-                    letter: None,
-                },
-            ),
-            (
-                "unreadable woodcut drop-cap asset 'init-a' for letter 'A' (bad png); fell back to regular opening paragraph",
-                WarningDetail::UnreadableLayoutAsset {
-                    role: ImageRole::DropCap,
-                    asset_id: "init-a".into(),
-                    letter: Some("A".into()),
-                },
-            ),
-            (
-                "book language 'ar' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding",
-                WarningDetail::BookRtlTextDirectionMismatch { lang: "ar".into() },
-            ),
-            (
-                "body text is predominantly right-to-left script (320 RTL vs 12 LTR letters), but text_direction is 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding",
-                WarningDetail::BodyScriptDirectionMismatch {
-                    rtl_text: true,
-                    rtl_letters: 320,
-                    ltr_letters: 12,
-                },
-            ),
-            (
-                "text_direction is 'rtl', but body text is predominantly left-to-right script (400 LTR vs 5 RTL letters); punctuation and alignment may misbehave",
-                WarningDetail::BodyScriptDirectionMismatch {
-                    rtl_text: false,
-                    rtl_letters: 5,
-                    ltr_letters: 400,
-                },
-            ),
-            (
-                "text_direction is 'rtl' while page_direction is 'ltr' (left-bound); RTL books normally use right-bound pages (page_direction: 'rtl')",
-                WarningDetail::TextPageDirectionMismatch { rtl_text: true },
-            ),
-            (
-                "text_direction is 'ltr' while page_direction is 'rtl' (right-bound); verify this binding direction is intentional",
-                WarningDetail::TextPageDirectionMismatch { rtl_text: false },
-            ),
-        ];
-        for (raw, expected) in font_cases {
-            let sw = classify_warning(raw);
-            assert_eq!(sw.code, WarningCode::General, "raw: {raw}");
-            assert_eq!(sw.detail.as_ref(), Some(expected), "raw: {raw}");
-        }
-
-        // 6. Direct constructors agree with classify_warning on both booleans and rounding edges
-        //    (e.g. 6.35 mm where raw `{:.1}` banker's rounding would otherwise disagree with round1).
-        let direct_parity_cases = [
-            StructuredWarning::body_script_direction_mismatch(true, 320, 12),
-            StructuredWarning::body_script_direction_mismatch(false, 5, 400),
-            StructuredWarning::text_page_direction_mismatch(true),
-            StructuredWarning::text_page_direction_mismatch(false),
-            StructuredWarning::inner_gutter_narrow(6.35, 22.35, 10.05),
-            StructuredWarning::outer_margins_narrow(6.35, 7.15, 8.25, 9.05),
-            StructuredWarning::creep_excessive(6.355, 6.35),
-            StructuredWarning::spine_thick(42.35, 40.0, false),
-            StructuredWarning::line_overflow(4, 2.35, true, OverflowSide::Right, "word".into()),
-            StructuredWarning::pages_scaled_down_impose(
-                148.35,
-                210.0,
-                105.0,
-                148.0,
-                ImpositionFormat::Quarto,
-                70.755,
-            ),
-            StructuredWarning::sheet_orientation_mismatch(
-                ImpositionFormat::Quarto,
-                297.0,
-                210.0,
-                105.35,
-                148.0,
-            ),
-            StructuredWarning::chapter_heading_font_fallback("Cinzel".into()),
-            StructuredWarning::chapter_heading_font_missing_glyphs(
-                "Liberation Serif".into(),
-                2,
-                "'★' (U+2605), '✦' (U+2726)".into(),
-            ),
-            StructuredWarning::chapter_heading_font_missing_glyphs(
-                "Liberation Serif".into(),
-                1,
-                String::new(),
-            ),
-            StructuredWarning::unreadable_layout_asset(
-                ImageRole::ChapterHeadingOrnament,
-                "ch-flourish".into(),
-                None,
-                None,
-                "bad png",
-            ),
-        ];
-        for emitted in direct_parity_cases {
-            assert_eq!(
-                classify_warning(&emitted.message),
-                emitted,
-                "direct constructor diverged from classify_warning: {}",
-                emitted.message
-            );
-        }
-        // L-13: negative zero must never format as "-0.0 mm".
+        // Negative zero must never format as "-0.0 mm".
         let neg_zero = StructuredWarning::inner_gutter_narrow(-0.0, 20.0, 10.0);
         assert!(
             !neg_zero.message.contains("-0.0"),
@@ -3421,7 +2426,97 @@ mod tests {
             },
             WarningDetail::EpubWarningsOmitted { count: 12 },
             WarningDetail::VerticalWritingFallback { right_bound: true },
+            WarningDetail::SourcePdfDamaged {
+                page: Some(3),
+                missing_pages: None,
+            },
         ];
+        // Kinds a compile, imposition, edit, export, or structure report rebuilds on demand and a
+        // `Work` never stores. `mixed_page_sizes` is stored but rebuilt from the PDF on load.
+        const NOT_STORED: &[&str] = &[
+            "body_script_direction_mismatch",
+            "book_cjk_default_ltr",
+            "book_rtl_direction_mismatch",
+            "book_rtl_text_direction_mismatch",
+            "chapter_heading_font_fallback",
+            "chapter_heading_font_missing_glyphs",
+            "collation_marks_dense",
+            "creep_excessive",
+            "custom_signatures_extra",
+            "custom_signatures_short",
+            "drop_cap_cursive_skipped",
+            "drop_cap_font_fallback",
+            "dropped_content",
+            "edit_caption_hidden",
+            "edit_caption_masked",
+            "edit_fallback_plain",
+            "edit_lost_footnotes",
+            "edit_lost_formatting",
+            "edit_lost_ruby",
+            "font_fallback",
+            "font_missing_style_face",
+            "inner_gutter_narrow",
+            "leading_blanks_verso_start",
+            "line_overflow",
+            "line_overflow_summary",
+            "missing_glyphs",
+            "mixed_page_sizes",
+            "nudge_same_page_skipped",
+            "outer_margins_narrow",
+            "page_range_duplicates",
+            "page_range_invalid",
+            "pages_scaled_down",
+            "plate_caption_long",
+            "sheet_orientation_mismatch",
+            "source_pdf_undecodable_streams",
+            "source_pdf_unflattened_annotations",
+            "spine_thick",
+            "split_compile_limit_exceeded",
+            "split_container_exceeded",
+            "split_volume_overshoot",
+            "static_index_pages",
+            "svg_ignores_raster_settings",
+            "system_font_not_embedded",
+            "text_page_direction_mismatch",
+            "trim_marks_suppressed",
+            "unassigned_chapters",
+            "unreadable_image",
+            "unreadable_layout_asset",
+        ];
+        // serde lists every kind (and alias) in its unknown-variant error, so a new variant fails
+        // here until it is either stored with a sample above or listed in `NOT_STORED`.
+        let unknown = serde_json::from_str::<WarningDetail>(r#"{"kind":"?"}"#)
+            .unwrap_err()
+            .to_string();
+        let all_kinds: std::collections::BTreeSet<&str> =
+            unknown.split('`').skip(3).step_by(2).collect();
+        let mut covered: std::collections::BTreeSet<String> = all_import_details
+            .iter()
+            .map(|d| {
+                serde_json::to_value(d).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        covered.extend(NOT_STORED.iter().map(|k| (*k).to_string()));
+        // Legacy wire aliases of stored kinds, checked above.
+        covered.extend(
+            [
+                "epub_duplicate_archive_entry",
+                "epub_missing_image",
+                "epub_remote_image_omitted",
+            ]
+            .map(String::from),
+        );
+        let missing: Vec<&&str> = all_kinds
+            .iter()
+            .filter(|k| !covered.contains(**k))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "classify these warning kinds: {missing:?}"
+        );
         let mut work = crate::model::Work::default();
         for (idx, det) in all_import_details.iter().enumerate() {
             work.structured_import_warnings.push(StructuredWarning::new(

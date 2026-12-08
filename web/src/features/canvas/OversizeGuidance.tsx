@@ -1,5 +1,4 @@
 import { Split, TriangleAlert, X } from '@/ui/icons';
-import { MEMORY_PROFILE_LIMITS, parseOversizeError } from '@/client/humanizeError';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
@@ -36,45 +35,40 @@ export function computeOversizeSplitTarget(
 
 /** Size check for the active physical volume against the single-compile limits. */
 export function useOversizeInfo(): OversizeInfo | null {
-  const {
-    structure,
-    activeVolumeId,
-    lastError,
-    lastOversizeError,
-    memoryProfile,
-    maxCompilePagesOverride,
-  } = useStudioShallow((s) => ({
-    structure: s.structure,
-    activeVolumeId: s.activeVolumeId,
-    lastError: s.lastError,
-    lastOversizeError: s.lastOversizeError,
-    memoryProfile: s.memoryProfile,
-    maxCompilePagesOverride: s.maxCompilePagesOverride,
-  }));
+  const { structure, activeVolumeId, lastOversizeError, memoryProfile, maxCompilePagesOverride } =
+    useStudioShallow((s) => ({
+      structure: s.structure,
+      activeVolumeId: s.activeVolumeId,
+      lastOversizeError: s.lastOversizeError,
+      memoryProfile: s.memoryProfile,
+      maxCompilePagesOverride: s.maxCompilePagesOverride,
+    }));
   if (structure?.source_kind === 'pdf') return null;
   if (maxCompilePagesOverride === 0) return null;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
-  const fromError = lastOversizeError ?? (lastError ? parseOversizeError(lastError) : null);
-  const errorForVol = fromError && fromError.volumeId === activeVolumeId ? fromError : null;
-  const limits = MEMORY_PROFILE_LIMITS[memoryProfile];
+  if (!structure) return null;
+  const errorForVol = lastOversizeError?.volume_id === activeVolumeId ? lastOversizeError : null;
+  const compile = structure.bounds.compile;
+  const limits = compile[memoryProfile];
   // Match `QuireSession::compile_limits` (`n.max(base_pages)`): an override can raise, not lower, the floor.
   const overridePages =
     maxCompilePagesOverride !== null && maxCompilePagesOverride > 0
-      ? Math.max(limits.maxPages, maxCompilePagesOverride)
+      ? Math.max(limits.max_pages, maxCompilePagesOverride)
       : null;
   // Ignore an older oversize error if the user has since raised the limit above its threshold.
   const errorStillApplies =
-    errorForVol !== null &&
-    (overridePages === null || errorForVol.maxPages >= overridePages);
+    errorForVol !== null && (overridePages === null || errorForVol.max_pages >= overridePages);
   const activeError = errorStillApplies ? errorForVol : null;
-  const maxPages = activeError?.maxPages ?? overridePages ?? limits.maxPages;
+  const maxPages = activeError?.max_pages ?? overridePages ?? limits.max_pages;
   const maxWords =
-    activeError?.maxWords ??
-    (overridePages !== null ? Math.max(limits.maxWords, overridePages * 350) : limits.maxWords);
+    activeError?.max_words ??
+    (overridePages !== null
+      ? Math.max(limits.max_words, overridePages * compile.words_per_override_page)
+      : limits.max_words);
   const words = vol?.word_count ?? activeError?.words ?? 0;
-  const pages = vol?.estimated_pages ?? activeError?.estimatedPages ?? 0;
+  const pages = vol?.estimated_pages ?? activeError?.estimated_pages ?? 0;
   const oversize = Boolean(activeError) || words > maxWords || pages > maxPages;
-  if (!structure || !oversize) return null;
+  if (!oversize) return null;
   return { key: `${activeVolumeId}:${words}:${maxPages}`, words, pages, maxWords, maxPages };
 }
 

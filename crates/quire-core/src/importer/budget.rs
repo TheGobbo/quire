@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::importer::ImportError;
 use crate::model::{Inline, count_script_words};
-use crate::warning_classify::{StructuredWarning, classify_warning};
+use crate::warning_classify::StructuredWarning;
 
 /// Maximum literary nodes (sections/chapters) accepted in a single import.
 pub const MAX_IMPORT_NODES: usize = 20_000;
@@ -128,7 +128,7 @@ pub fn short_path(path: &str) -> Cow<'_, str> {
 ///
 /// Caps per-item warnings at `MAX_IMPORT_WARNINGS` (skipping message formatting once full) and
 /// truncates individual warnings to `MAX_WARNING_BYTES`, while always allowing book-level summary
-/// warnings via `push_structured_summary` / `push_summary`.
+/// warnings via `push_structured_summary`.
 #[derive(Debug, Default)]
 pub struct ImportWarningLog {
     /// `(warning, is_summary)` so multi-file combine can merge per-file summaries without losing
@@ -195,21 +195,6 @@ impl ImportWarningLog {
         }
     }
 
-    /// Legacy string-based per-item warning helper; classifies into a typed `StructuredWarning`.
-    pub fn push_with(&mut self, make: impl FnOnce() -> String) {
-        self.push_structured_with(|| {
-            let raw = make();
-            let bounded = truncate_utf8(&raw, MAX_WARNING_BYTES).into_owned();
-            classify_warning(&bounded)
-        });
-    }
-
-    /// Legacy string-based summary warning helper; classifies into a typed `StructuredWarning`.
-    pub fn push_summary(&mut self, msg: impl AsRef<str>) {
-        let bounded = truncate_utf8(msg.as_ref(), MAX_WARNING_BYTES).into_owned();
-        self.push_structured_summary(classify_warning(&bounded));
-    }
-
     pub fn into_structured_vec(self) -> Vec<StructuredWarning> {
         let mut out: Vec<StructuredWarning> = self.entries.into_iter().map(|(w, _)| w).collect();
         if self.omitted_count > 0 {
@@ -218,13 +203,6 @@ impl ImportWarningLog {
             ));
         }
         out
-    }
-
-    pub fn into_vec(self) -> Vec<String> {
-        self.into_structured_vec()
-            .into_iter()
-            .map(|w| w.message)
-            .collect()
     }
 }
 
@@ -268,7 +246,7 @@ impl ImportContentBudget {
 
     pub fn check_node_total(total: usize) -> Result<(), ImportError> {
         if total > MAX_IMPORT_NODES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_NODES} sections/chapters); split the source into smaller files first"
             )));
         }
@@ -278,7 +256,7 @@ impl ImportContentBudget {
     pub fn add_blocks(&mut self, count: usize) -> Result<(), ImportError> {
         let next = self.blocks.saturating_add(count);
         if next > MAX_IMPORT_BLOCKS {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_BLOCKS} paragraphs/blocks); split the source into smaller files first"
             )));
         }
@@ -299,7 +277,7 @@ impl ImportContentBudget {
 
     fn check_inline_total(total: usize) -> Result<(), ImportError> {
         if total > MAX_IMPORT_INLINES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_INLINES} inline elements); split the source into smaller files first"
             )));
         }
@@ -309,7 +287,7 @@ impl ImportContentBudget {
     pub fn add_words(&mut self, count: usize) -> Result<(), ImportError> {
         let next = self.words.saturating_add(count);
         if next > MAX_IMPORT_WORDS {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_WORDS} words); split the source into smaller files first"
             )));
         }
@@ -320,7 +298,7 @@ impl ImportContentBudget {
     pub fn add_xml_element(&mut self) -> Result<(), ImportError> {
         let next = self.xml_elements.saturating_add(1);
         if next > MAX_IMPORT_XML_ELEMENTS {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_XML_ELEMENTS} XML elements); simplify or split the source first"
             )));
         }
@@ -331,7 +309,7 @@ impl ImportContentBudget {
     pub fn add_text_bytes(&mut self, bytes: usize) -> Result<(), ImportError> {
         let next = self.text_bytes.saturating_add(bytes);
         if next > MAX_IMPORT_TEXT_BYTES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {} MiB of text); split the source into smaller files first",
                 MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
             )));
@@ -343,7 +321,7 @@ impl ImportContentBudget {
     pub fn add_spine_work(&mut self, units: usize) -> Result<(), ImportError> {
         let next = self.spine_work.saturating_add(units);
         if next > MAX_IMPORT_SPINE_WORK {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {} MiB of spine path work); simplify or split the source first",
                 MAX_IMPORT_SPINE_WORK / (1024 * 1024)
             )));
@@ -355,7 +333,7 @@ impl ImportContentBudget {
     pub fn add_path_work(&mut self, bytes: usize) -> Result<(), ImportError> {
         let next = self.path_work.saturating_add(bytes);
         if next > MAX_IMPORT_PATH_WORK {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {} MiB of internal path resolution); simplify or split the source first",
                 MAX_IMPORT_PATH_WORK / (1024 * 1024)
             )));
@@ -367,13 +345,13 @@ impl ImportContentBudget {
     pub fn add_toc_entry(&mut self, bytes: usize) -> Result<(), ImportError> {
         let next_entries = self.toc_entries.saturating_add(1);
         if next_entries > MAX_IMPORT_TOC_ENTRIES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_TOC_ENTRIES} table of contents entries); simplify or split the source first"
             )));
         }
         let next_bytes = self.toc_bytes.saturating_add(bytes);
         if next_bytes > MAX_IMPORT_TOC_BYTES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {} MiB of table of contents data); simplify or split the source first",
                 MAX_IMPORT_TOC_BYTES / (1024 * 1024)
             )));
@@ -386,7 +364,7 @@ impl ImportContentBudget {
     pub fn add_inline_steps(&mut self, steps: usize) -> Result<(), ImportError> {
         let next = self.inline_steps.saturating_add(steps);
         if next > MAX_IMPORT_INLINE_STEPS {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_INLINE_STEPS} inline parser steps); simplify or split the source first"
             )));
         }

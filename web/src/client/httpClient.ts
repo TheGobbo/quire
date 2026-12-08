@@ -1,5 +1,5 @@
 import {
-  extractOversizeErrorDetails,
+  parseErrorDetail,
   QuireError,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
@@ -62,7 +62,6 @@ import { APP_VERSION } from './version';
 interface StructuredErrorMeta {
   code?: unknown;
   message?: unknown;
-  oversize?: unknown;
 }
 
 interface JsonRpcResponse {
@@ -90,22 +89,25 @@ interface RawApiInfo {
   local_mcp_url?: string;
 }
 
+/** `fetch` whose network failures reject with a typed `network_error`. */
+async function request(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new QuireError(`Failed to reach Local Native server: ${detail}`, 'network_error');
+  }
+}
+
 const SESSION_EXPIRED_MESSAGE = 'Local Quire session expired or server restarted';
 
 export function isSessionExpiredError(status: number, bodyText: string): boolean {
   if (status !== 404) return false;
-  const trimmed = bodyText.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(trimmed) as { code?: unknown; error?: unknown };
-      if (parsed?.code === 'session_expired') return true;
-      if (typeof parsed?.code === 'string' && parsed.code.length > 0) return false;
-      if (typeof parsed?.error === 'string') return /session/i.test(parsed.error);
-    } catch {
-      // Fall through to plain-text fallback below.
-    }
+  try {
+    return (JSON.parse(bodyText) as { code?: unknown })?.code === 'session_expired';
+  } catch {
+    return false;
   }
-  return /session/i.test(bodyText);
 }
 
 const STATELESS_RECOVERABLE_TOOLS = new Set([
@@ -130,8 +132,7 @@ function buildQuireError(fallbackMessage: string, meta?: StructuredErrorMeta): E
   const code = typeof meta?.code === 'string' && meta.code ? meta.code : undefined;
   const metaMsg = typeof meta?.message === 'string' ? meta.message.trim() : '';
   const message = fallbackMessage || metaMsg;
-  const oversize = extractOversizeErrorDetails(meta?.oversize);
-  return code ? new QuireError(message, code, oversize) : new Error(message);
+  return code ? new QuireError(message, code, parseErrorDetail(meta)) : new Error(message);
 }
 
 function buildHttpQuireError(
@@ -144,18 +145,12 @@ function buildHttpQuireError(
   const trimmed = raw.trim();
   if (trimmed) {
     try {
-      const parsed = JSON.parse(trimmed) as {
-        error?: unknown;
-        code?: unknown;
-        oversize?: unknown;
-      };
+      const parsed = JSON.parse(trimmed) as { error?: unknown; code?: unknown };
       const detail =
         typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error.trim() : fallback;
       const message = messagePrefix ? `${messagePrefix}${detail}` : detail;
-      const code =
-        typeof parsed?.code === 'string' && parsed.code ? parsed.code : defaultCode;
-      const oversize = extractOversizeErrorDetails(parsed?.oversize);
-      return code ? new QuireError(message, code, oversize) : new Error(message);
+      const code = typeof parsed?.code === 'string' && parsed.code ? parsed.code : defaultCode;
+      return code ? new QuireError(message, code, parseErrorDetail(parsed)) : new Error(message);
     } catch {
       // Plain-text response body.
     }
@@ -327,18 +322,19 @@ export class LocalHttpQuireClient implements QuireClient {
     };
   }
 
-  private notifySessionLost(expiredSid: string | null, reason: string): void {
-    if (expiredSid !== null && this.lastNotifiedExpiredSid === expiredSid) {
-      return;
-    }
-    this.lastNotifiedExpiredSid = expiredSid;
-    for (const listener of this.sessionLostListeners) {
-      try {
-        listener(reason);
-      } catch {
-        // Never allow a UI listener failure to break HTTP client recovery.
+  /** Tells listeners the session is gone once per session id, and returns the error to throw. */
+  private sessionLost(expiredSid: string | null): QuireError {
+    if (expiredSid === null || this.lastNotifiedExpiredSid !== expiredSid) {
+      this.lastNotifiedExpiredSid = expiredSid;
+      for (const listener of this.sessionLostListeners) {
+        try {
+          listener(SESSION_EXPIRED_MESSAGE);
+        } catch {
+          // Never allow a UI listener failure to break HTTP client recovery.
+        }
       }
     }
+    return new QuireError(SESSION_EXPIRED_MESSAGE, 'session_expired');
   }
 
   private mapRuntimeInfo(raw?: RawApiInfo): RuntimeInfo {
@@ -416,7 +412,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) return;
     const sentSid = this.sessionId;
-    const resp = await fetch(`${this.baseUrl}/api/compile-limit`, {
+    const resp = await request(`${this.baseUrl}/api/compile-limit`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ max_pages: maxPages }),
@@ -447,7 +443,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) return;
     const sentSid = this.sessionId;
-    const resp = await fetch(`${this.baseUrl}/api/memory-profile`, {
+    const resp = await request(`${this.baseUrl}/api/memory-profile`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ profile }),
@@ -474,18 +470,7 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async init(): Promise<RuntimeInfo> {
     if (!this.hasInitialInfo) {
-      let infoResp: Response;
-      try {
-        infoResp = await fetch(`${this.baseUrl}/api/info`, {
-          headers: this.headers(),
-        });
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
-        throw new QuireError(
-          `Failed to reach Local Native server (/api/info): ${detail}`,
-          'network_error',
-        );
-      }
+      const infoResp = await request(`${this.baseUrl}/api/info`, { headers: this.headers() });
       if (!infoResp.ok) {
         const raw = await infoResp.text().catch(() => infoResp.statusText);
         throw buildHttpQuireError(
@@ -506,7 +491,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async closeProject(): Promise<void> {
     this.compiledPdfUrls.clear();
     if (!this.sessionId) return;
-    const resp = await fetch(`${this.baseUrl}/api/close`, {
+    const resp = await request(`${this.baseUrl}/api/close`, {
       method: 'POST',
       headers: this.headers(),
     });
@@ -523,7 +508,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const sid = this.sessionId;
     this.sessionId = null;
     try {
-      await fetch(`${this.baseUrl}/mcp`, {
+      await request(`${this.baseUrl}/mcp`, {
         method: 'DELETE',
         keepalive: true,
         headers: this.headers({ 'Mcp-Session-Id': sid }),
@@ -545,7 +530,7 @@ export class LocalHttpQuireClient implements QuireClient {
     }
     const sentSid = this.sessionId;
     const id = this.rpcSeq++;
-    const resp = await fetch(`${this.baseUrl}/mcp`, {
+    const resp = await request(`${this.baseUrl}/mcp`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
@@ -629,12 +614,10 @@ export class LocalHttpQuireClient implements QuireClient {
       if (isRecoverableTool(name, args)) {
         outcome = await this.rpc('tools/call', { name, arguments: args });
         if (outcome.sessionExpired) {
-          this.notifySessionLost(outcome.expiredSessionId, SESSION_EXPIRED_MESSAGE);
-          throw new Error(SESSION_EXPIRED_MESSAGE);
+          throw this.sessionLost(outcome.expiredSessionId);
         }
       } else {
-        this.notifySessionLost(expiredSid, SESSION_EXPIRED_MESSAGE);
-        throw new Error(SESSION_EXPIRED_MESSAGE);
+        throw this.sessionLost(expiredSid);
       }
     }
     const resp = outcome.response;
@@ -664,7 +647,7 @@ export class LocalHttpQuireClient implements QuireClient {
       bytes.byteLength === bytes.buffer.byteLength
         ? bytes.buffer
         : new Uint8Array(bytes);
-    const resp = await fetch(`${this.baseUrl}/api/upload?filename=${q}`, {
+    const resp = await request(`${this.baseUrl}/api/upload?filename=${q}`, {
       method: 'POST',
       headers: this.headers({
         'Content-Type': 'application/octet-stream',
@@ -687,13 +670,12 @@ export class LocalHttpQuireClient implements QuireClient {
     await this.waitForSessionReady();
     const sentSid = this.sessionId;
     const target = url.startsWith('http') ? url : `${this.baseUrl}${url}`;
-    const resp = await fetch(target, { headers: this.headers() });
+    const resp = await request(target, { headers: this.headers() });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => '');
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
-        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
-        throw new Error(SESSION_EXPIRED_MESSAGE);
+        throw this.sessionLost(sentSid);
       }
       throw new Error(`Download failed (${resp.status})`);
     }
@@ -1138,7 +1120,7 @@ export class LocalHttpQuireClient implements QuireClient {
     await this.waitForSessionReady();
     const sentSid = this.sessionId;
     const catQuery = category ? `&category=${encodeURIComponent(category)}` : '';
-    const resp = await fetch(
+    const resp = await request(
       `${this.baseUrl}/api/asset?id=${encodeURIComponent(assetId)}${catQuery}`,
       {
         cache: 'no-store',
@@ -1152,8 +1134,7 @@ export class LocalHttpQuireClient implements QuireClient {
         if (category !== undefined && allowRetry) {
           return this.fetchAssetBytes(assetId, category, false);
         }
-        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
-        throw new Error(SESSION_EXPIRED_MESSAGE);
+        throw this.sessionLost(sentSid);
       }
       throw new Error(`Asset '${assetId}' unavailable (${resp.status})`);
     }
@@ -1201,7 +1182,7 @@ export class LocalHttpQuireClient implements QuireClient {
     query: ImpositionPreviewQuery,
   ): Promise<ImpositionPreviewResult> {
     await this.waitForSessionReady();
-    const resp = await fetch(`${this.baseUrl}/api/impose/preview`, {
+    const resp = await request(`${this.baseUrl}/api/impose/preview`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ spec, query }),
@@ -1334,7 +1315,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async toggleNodeExcluded(nodeId: number): Promise<boolean> {
     await this.waitForSessionReady();
     const sentSid = this.sessionId;
-    const resp = await fetch(`${this.baseUrl}/api/structure/toggle-exclude`, {
+    const resp = await request(`${this.baseUrl}/api/structure/toggle-exclude`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ node_id: nodeId }),
@@ -1342,8 +1323,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const text = await resp.text();
     if (isSessionExpiredError(resp.status, text)) {
       await this.initializeSession(sentSid);
-      this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
-      throw new Error(SESSION_EXPIRED_MESSAGE);
+      throw this.sessionLost(sentSid);
     }
     if (!resp.ok) {
       throw buildHttpQuireError(text, `HTTP ${resp.status}`);
@@ -1364,7 +1344,7 @@ export class LocalHttpQuireClient implements QuireClient {
   ): Promise<Uint8Array> {
     await this.waitForSessionReady();
     const sentSid = this.sessionId;
-    const resp = await fetch(`${this.baseUrl}/api/test-print`, {
+    const resp = await request(`${this.baseUrl}/api/test-print`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
@@ -1378,8 +1358,7 @@ export class LocalHttpQuireClient implements QuireClient {
       const raw = await resp.text().catch(() => resp.statusText);
       if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
-        this.notifySessionLost(sentSid, SESSION_EXPIRED_MESSAGE);
-        throw new Error(SESSION_EXPIRED_MESSAGE);
+        throw this.sessionLost(sentSid);
       }
       throw buildHttpQuireError(raw, `Test print failed (${resp.status})`);
     }
@@ -1656,7 +1635,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async saveCustomThemeCss(
     cssText: string,
   ): Promise<{ custom_theme_css_present: boolean; custom_theme_css_path?: string }> {
-    const resp = await fetch(`${this.baseUrl}/api/theme.css`, {
+    const resp = await request(`${this.baseUrl}/api/theme.css`, {
       method: 'POST',
       headers: this.headers({ 'Content-Type': 'text/css; charset=utf-8' }),
       body: cssText,
@@ -1681,7 +1660,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async deleteCustomThemeCss(): Promise<boolean> {
-    const resp = await fetch(`${this.baseUrl}/api/theme.css`, {
+    const resp = await request(`${this.baseUrl}/api/theme.css`, {
       method: 'DELETE',
       headers: this.headers(),
     });
@@ -1730,7 +1709,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async shutdownServer(): Promise<void> {
-    const resp = await fetch(`${this.baseUrl}/api/shutdown`, {
+    const resp = await request(`${this.baseUrl}/api/shutdown`, {
       method: 'POST',
       headers: this.headers(),
     });

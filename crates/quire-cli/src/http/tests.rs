@@ -2398,7 +2398,7 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
     );
     assert!(bad_preview.contains("spec.creep_mode"), "{bad_preview}");
 
-    // Router returns 503 server_busy when all MAX_SESSIONS slots hold loaded projects.
+    // Router returns 503 session_limit when all MAX_SESSIONS slots hold loaded projects.
     let cap_state = Arc::new(
         HttpAppState::new(
             test_endpoints(),
@@ -2440,7 +2440,7 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         at_cap.starts_with("HTTP/1.1 503 Service Unavailable"),
         "router must return 503 at session cap: {at_cap}"
     );
-    assert!(at_cap.contains("\"code\":\"server_busy\""), "{at_cap}");
+    assert!(at_cap.contains("\"code\":\"session_limit\""), "{at_cap}");
 
     let _ = fs::remove_dir_all(&tmp_root);
 }

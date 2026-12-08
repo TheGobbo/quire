@@ -1,6 +1,5 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import type { BrowserDraftStore } from '@/client/draftStore';
-import type { OversizeDetails } from '@/client/humanizeError';
 import type { Shelf, ShelfEntry, ShelfUsage } from '@/client/shelf';
 import type {
   AppendInput,
@@ -9,6 +8,7 @@ import type {
   AssetBatchStageReport,
   BookDiagnostics,
   BootProgress,
+  OversizeErrorDetails,
   ChapterPreview,
   ChapterView,
   CombineInput,
@@ -180,14 +180,6 @@ export interface PendingImposition {
   resolvers: Array<(ok: boolean) => void>;
 }
 
-export interface HistoryScopeEntry {
-  action: string;
-  /** Affected chapter node IDs, or `null` when scope is whole-book or unknown. */
-  nodeIds: readonly number[] | null;
-  /** Exact `${nodeId}:${blockIndex}` keys when the edit affects specific blocks without shifting indices. */
-  blockKeys?: readonly string[];
-}
-
 export interface TextDraft {
   value: string;
   format: TextFormat;
@@ -325,7 +317,7 @@ export interface StudioState {
 
   compileState: CompileState;
   lastError: string | null;
-  lastOversizeError: OversizeDetails | null;
+  lastOversizeError: OversizeErrorDetails | null;
   lastToast: string | null;
   dryRunSummary: string | null;
   diagnostics: BookDiagnostics | null;
@@ -792,8 +784,6 @@ export interface StudioRuntime {
   lastProblem: { raw: string; at: number } | null;
   togglingExclude: Set<number>;
   loadingMoreBlocks: Set<string>;
-  undoScopes: HistoryScopeEntry[];
-  redoScopes: HistoryScopeEntry[];
   pendingPreviewRefresh: boolean;
   pendingReimpose: boolean;
   editRevision: number;

@@ -7,7 +7,7 @@ use crate::common;
 #[test]
 fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
     use quire_core::command::{CoreCommand, CoreOutput, ReplaceBookAssetCommand};
-    use quire_core::error::SessionError;
+    use quire_core::error::{ErrorReason, SessionError};
     use quire_core::images::DpiSeverity;
 
     let low_res_png = common::make_png(40, 30);
@@ -218,8 +218,14 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
             .replace_book_asset(&fig1, "image/svg+xml", bad_svg.to_vec())
             .expect_err(&format!("{label} SVG must be rejected upfront"));
         assert!(
-            matches!(err, SessionError::InvalidInput(_)),
-            "{label}: expected InvalidInput, got {err:?}"
+            matches!(
+                err,
+                SessionError::Rejected {
+                    reason: ErrorReason::InvalidImage,
+                    ..
+                }
+            ),
+            "{label}: expected an invalid-image rejection, got {err:?}"
         );
         assert!(
             err.to_string().contains("SVG"),
@@ -232,18 +238,24 @@ fn replace_book_asset_updates_dpi_invalidates_cache_and_roundtrips_undo_redo() {
     ));
     assert!(matches!(
         session.replace_book_asset(&fig1, "image/png", b"not-a-valid-image".to_vec()),
-        Err(SessionError::InvalidInput(_))
+        Err(SessionError::Rejected {
+            reason: ErrorReason::InvalidImage,
+            ..
+        })
     ));
     assert!(matches!(
         session.replace_book_asset(&fig1, "image/png", Vec::new()),
-        Err(SessionError::InvalidInput(_))
+        Err(SessionError::Rejected {
+            reason: ErrorReason::EmptyFile,
+            ..
+        })
     ));
 }
 
 #[test]
 fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books() {
     use quire_core::command::{CoreCommand, CoreOutput};
-    use quire_core::error::SessionError;
+    use quire_core::error::{ErrorReason, SessionError};
     use std::collections::BTreeSet;
     use std::io::{Cursor, Read};
 
@@ -384,7 +396,13 @@ fn export_book_assets_zip_sanitizes_resolves_collisions_and_rejects_empty_books(
     };
     let err = empty_session.export_book_assets_zip().unwrap_err();
     assert!(
-        matches!(err, SessionError::InvalidInput(ref msg) if msg.contains("no illustrations to export")),
-        "expected empty-illustrations InvalidInput, got: {err:?}"
+        matches!(
+            err,
+            SessionError::Rejected {
+                reason: ErrorReason::NoIllustrations,
+                ..
+            }
+        ),
+        "expected empty-illustrations rejection, got: {err:?}"
     );
 }

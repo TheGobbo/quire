@@ -24,7 +24,7 @@ Guided by the [No AI Slop Manifesto](https://www.slopmanifesto.com/):
 │  `CoreCommand`/`CoreOutput`: inspect_structure · edit_text ·         │
 │  set_physical_splits · set_typography · compile_book · impose_pdf    │
 │  Session methods: import, `.quire` archives, fonts, custom assets    │
-│  CLI/HTTP/MCP route `CoreCommand`; `quire-wasm` binds the session    │
+│  CLI/HTTP/MCP and `quire-wasm` `execute_command` route `CoreCommand` │
 │  Contracts: `ts-rs` → `web/src/client/generated/core.ts` (DTOs)      │
 │             `schemars` → live MCP tool input schemas                 │
 ├──────────────────────────────────────────────────────────────────────┤

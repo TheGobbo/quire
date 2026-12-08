@@ -57,17 +57,18 @@ describe('caliperStack', () => {
     expect(boundConst('PAPER_CALIPER_MIN_MM')).toBe(CALIPER_MIN_MM);
     expect(boundConst('PAPER_CALIPER_MAX_MM')).toBe(CALIPER_MAX_MM);
 
-    // Both validators must check against the bounds.rs constants, not their own literals.
-    expect(modelRust.replace(/\s+/g, '')).toContain(
-      '(bounds::PAPER_CALIPER_MIN_MM..=bounds::PAPER_CALIPER_MAX_MM).contains(&vol.paper_caliper_mm)',
+    // Both validators must check the ContractBounds entry built from the bounds.rs constants.
+    expect(boundsRust.replace(/\s+/g, '')).toContain(
+      'paper_caliper_mm:NumericBound{min:PAPER_CALIPER_MIN_MM,max:PAPER_CALIPER_MAX_MM,',
     );
-
     const layoutOpsRust = readFileSync(
       path.join(repoRoot, 'crates/quire-core/src/session/layout_ops.rs'),
       'utf8',
     );
-    expect(layoutOpsRust).toMatch(
-      /patch\.paper_caliper_mm[\s\S]*?!\(PAPER_CALIPER_MIN_MM\.\.=PAPER_CALIPER_MAX_MM\)\s*\.contains\(&v\)/,
-    );
+    for (const src of [modelRust, layoutOpsRust]) {
+      expect(src.replace(/\s+/g, '')).toContain(
+        'BOUNDS.imposition.paper_caliper_mm.check("paper_caliper_mm",',
+      );
+    }
   });
 });

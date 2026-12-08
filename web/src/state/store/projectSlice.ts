@@ -1,11 +1,6 @@
 import { createBrowserShelf } from '@/client/draftStore';
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
-import {
-  formatByteLimit,
-  formatStructuredWarning,
-  humanizeWarningText,
-  MEMORY_PROFILE_LIMITS,
-} from '@/client/humanizeError';
+import { formatByteLimit, formatStructuredWarning } from '@/client/humanizeError';
 import { createNativeShelf } from '@/client/shelf';
 import {
   type AppendInput,
@@ -25,11 +20,11 @@ import {
 } from '@/client/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
-  ENGINE_MAX_UNDO_DEPTH,
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   findFirstLeafNodeId,
   initialEditToolState,
+  MEMORY_PROFILE_VIEW,
   slugFile,
   sniffDroppedFileKind,
   structureSlicePatch,
@@ -137,8 +132,6 @@ export function createProjectSlice(
     rt.pendingReimpose = false;
     rt.compiledByVol.clear();
     rt.loadingMoreBlocks.clear();
-    rt.undoScopes.length = 0;
-    rt.redoScopes.length = 0;
 
     rt.imposeSeq += 1;
     rt.previewReqSeq += 1;
@@ -377,7 +370,7 @@ export function createProjectSlice(
         }
         // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
         try {
-          const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+          const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
           if (get().projectGen !== nextGen) return false;
           set({ chapterPreview: prev, previewSpreadPage: 1 });
@@ -963,12 +956,6 @@ export function createProjectSlice(
           if (report.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
           }
-          if (report.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
-            h.recordUndoScope('append_manuscript', []);
-          } else {
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
-          }
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
           const refreshed = await internals.refreshStructureAndSettings(
             get().activeVolumeId,
@@ -1039,10 +1026,9 @@ export function createProjectSlice(
           // The downloaded file is at least as new as any shelf copy, so that copy can go.
           rt.savedShelfId = null;
           h.markSaved(revAtStart, depthAtStart);
-          const notes =
-            exported.structured_warnings.length > 0
-              ? exported.structured_warnings.map((w) => formatStructuredWarning(w, deps.i18n))
-              : exported.warnings.map((w) => humanizeWarningText(w, deps.i18n.t));
+          const notes = exported.structured_warnings.map((w) =>
+            formatStructuredWarning(w, deps.i18n),
+          );
           if (notes.length > 0) {
             h.pushToast(
               'warn',
@@ -1148,7 +1134,6 @@ export function createProjectSlice(
         async (client) => {
           const res = await client.applyPreset(presetJson, opts);
           if (get().projectGen !== genAtStart) return;
-          h.recordUndoScope('apply_preset', []);
           const targetVol = opts?.volumeId ?? get().activeVolumeId;
           const refreshed = await internals.refreshStructureAndSettings(targetVol);
           if (!refreshed || get().projectGen !== genAtStart) return;
@@ -1245,12 +1230,6 @@ export function createProjectSlice(
           if (get().projectGen !== genAtStart) return false;
           if (report.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
-          }
-          if (report.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
-            h.recordUndoScope('replace_manuscript_source', null);
-          } else {
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
           }
           h.clearTextDrafts();
           set((s) => ({
@@ -1545,7 +1524,7 @@ export function createProjectSlice(
           }
           try {
             const reqSeq = ++rt.previewReqSeq;
-            const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+            const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
             const prev = await client.previewChapterSvg(
               volumeId,
               firstNode ?? undefined,

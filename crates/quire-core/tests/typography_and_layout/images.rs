@@ -1890,7 +1890,7 @@ fn occurrence_caption_overrides_bounds_anchoring_pruning_and_explicit_clear() {
     let err = oversized_spec
         .validate()
         .expect_err(">256 occurrence overrides must be rejected");
-    assert!(err.contains("256"), "unexpected error: {err}");
+    assert!(err.to_string().contains("256"), "unexpected error: {err}");
 
     // Build a 2-chapter work with two assets so anchoring can verify missing node, paragraph block,
     // and wrong asset_id rejections.

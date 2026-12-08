@@ -6,6 +6,7 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
     AssetId, AssetStore, ImageSpec, MAX_SOURCE_PDF_BYTES, PdfProject, PdfSourceInfo, PhysicalBook,
@@ -40,7 +41,29 @@ pub enum ArchiveError {
     #[error("archive exceeds decompressed size limit ({0} bytes)")]
     SizeLimitExceeded(usize),
     #[error("invalid project data: {0}")]
-    InvalidProject(String),
+    InvalidProject(#[from] SpecError),
+    #[error("invalid embedded PDF: {0}")]
+    InvalidPdf(String),
+    #[error("invalid embedded font '{0}': {1}")]
+    InvalidFont(String, String),
+}
+
+impl ArchiveError {
+    pub const fn reason(&self) -> Option<ErrorReason> {
+        Some(match self {
+            Self::Zip(_) => ErrorReason::CorruptZip,
+            Self::Json(_) => ErrorReason::BadManifest,
+            Self::MissingManifest => ErrorReason::MissingManifest,
+            Self::MissingAsset | Self::MissingSourcePdf | Self::MissingPdfMetadata => {
+                ErrorReason::MissingAsset
+            }
+            Self::InvalidEntryPath(_) => ErrorReason::UnsafePath,
+            Self::SizeLimitExceeded(_) => ErrorReason::ArchiveSizeLimit,
+            Self::InvalidProject(err) => err.reason(),
+            Self::InvalidPdf(_) => ErrorReason::PdfInvalid,
+            Self::Io(_) | Self::InvalidFont(..) => return None,
+        })
+    }
 }
 
 fn is_epub_source(kind: &SourceKind) -> bool {
@@ -123,8 +146,12 @@ pub(crate) fn export_project_archive_with_stores(
                 source_page_direction: pdf.source_page_direction,
                 source_writing_mode: None,
                 detected_language: None,
-                import_warnings: pdf.import_warnings.clone(),
-                structured_import_warnings: Vec::new(),
+                import_warnings: pdf
+                    .import_warnings
+                    .iter()
+                    .map(|w| w.message.clone())
+                    .collect(),
+                structured_import_warnings: pdf.import_warnings.clone(),
                 next_node_id: None,
                 replaced_asset_ids: std::collections::BTreeSet::new(),
                 replaced_asset_source_hashes: std::collections::BTreeMap::new(),
@@ -140,8 +167,7 @@ pub(crate) fn export_project_archive_with_stores(
 
     // Enforce tree depth before serializing so no archive can exceed `serde_json`'s recursion limit.
     if let ProjectSource::Literary(work) = &project.source {
-        work.validate_tree_depth()
-            .map_err(ArchiveError::InvalidProject)?;
+        work.validate_tree_depth().map_err(SpecError::Structure)?;
     }
 
     let manifest_view = ExportManifest {
@@ -237,7 +263,16 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     manifest
         .work
         .validate_tree_depth()
-        .map_err(ArchiveError::InvalidProject)?;
+        .map_err(SpecError::Structure)?;
+    // Archives written before structured warnings stored only the message text.
+    if manifest.work.structured_import_warnings.is_empty() {
+        manifest.work.structured_import_warnings = manifest
+            .work
+            .import_warnings
+            .iter()
+            .map(|w| crate::diagnostics::StructuredWarning::general(w.clone()))
+            .collect();
+    }
 
     for (id, asset) in &mut manifest.work.assets.items {
         let bytes = read_archive_asset(&mut archive, "assets", id, &mut remaining_total)?;
@@ -258,9 +293,8 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
         // Keep the fast container/TTC bomb guard as a hard archive error (`R3A-03`), while
         // dropping unsubsettable or glyf-corrupted embedded fonts with a clear warning so one
         // damaged font never locks the user out of their entire `.quire` project/draft.
-        validate_font_container_bytes(&bytes).map_err(|reason| {
-            ArchiveError::InvalidProject(format!("invalid embedded font '{}': {reason}", id.0))
-        })?;
+        validate_font_container_bytes(&bytes)
+            .map_err(|reason| ArchiveError::InvalidFont(id.0.clone(), reason.to_string()))?;
         if let Err(reason) = validate_font_for_typst(&bytes) {
             dropped_font_warnings.push(format!(
                 "skipped unreadable embedded font '{}': {reason}",
@@ -275,24 +309,16 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     for id in invalid_font_ids {
         manifest.custom_fonts.items.remove(&id);
     }
-    if !dropped_font_warnings.is_empty() {
-        if manifest.work.structured_import_warnings.is_empty()
-            && !manifest.work.import_warnings.is_empty()
-        {
-            manifest.work.structured_import_warnings =
-                crate::diagnostics::classify_warnings(&manifest.work.import_warnings);
-        }
-        for msg in dropped_font_warnings {
-            if !manifest.work.import_warnings.contains(&msg) {
-                manifest.work.import_warnings.push(msg.clone());
-                manifest.work.structured_import_warnings.push(
-                    crate::diagnostics::StructuredWarning::new(
-                        crate::diagnostics::WarningCode::DroppedContent,
-                        msg,
-                        None,
-                    ),
-                );
-            }
+    for msg in dropped_font_warnings {
+        if !manifest.work.import_warnings.contains(&msg) {
+            manifest.work.import_warnings.push(msg.clone());
+            manifest.work.structured_import_warnings.push(
+                crate::diagnostics::StructuredWarning::new(
+                    crate::diagnostics::WarningCode::DroppedContent,
+                    msg,
+                    None,
+                ),
+            );
         }
     }
 
@@ -314,7 +340,7 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
                 authors: manifest.work.metadata.authors,
                 info,
                 source_page_direction: manifest.work.source_page_direction,
-                import_warnings: manifest.work.import_warnings,
+                import_warnings: manifest.work.structured_import_warnings,
                 bytes: pdf_bytes,
             })
         }
@@ -331,11 +357,12 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
     for spec in project.image_overrides.values() {
         if spec.occurrence_caption_overrides.len() > crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES
         {
-            return Err(ArchiveError::InvalidProject(format!(
+            return Err(SpecError::Settings(format!(
                 "occurrence_caption_overrides exceeds maximum of {} entries (got {})",
                 crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES,
                 spec.occurrence_caption_overrides.len()
-            )));
+            ))
+            .into());
         }
     }
     project.prune_orphaned_occurrence_caption_overrides();

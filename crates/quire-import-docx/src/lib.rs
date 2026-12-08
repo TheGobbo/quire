@@ -291,7 +291,7 @@ impl Importer for DocxImporter {
         };
 
         if items.is_empty() {
-            return Err(ImportError::InvalidStructure(
+            return Err(ImportError::NoContent(
                 "Word (.docx) document contains no readable text or images".into(),
             ));
         }

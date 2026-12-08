@@ -469,7 +469,7 @@ fn latest_checkpoint_matches(cp_dir: &Path, bytes: &[u8], expected_tag: Option<&
 }
 
 fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
-    if !crate::host::validate_safe_path_segment(id, 80, false)
+    if !quire_core::library_rules::is_safe_path_segment(id, 80, false)
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -482,7 +482,9 @@ fn validate_slug_id(id: &str, field: &str) -> Result<(), HostOpError> {
 }
 
 fn validate_checkpoint_name(name: &str) -> Result<(), HostOpError> {
-    if !crate::host::validate_safe_path_segment(name, 200, false) || !name.ends_with(".quire") {
+    if !quire_core::library_rules::is_safe_path_segment(name, 200, false)
+        || !name.ends_with(".quire")
+    {
         return Err(HostOpError::invalid_input("invalid checkpoint filename"));
     }
     Ok(())
@@ -492,7 +494,7 @@ fn slugify_id(raw: &str) -> String {
     let clean = quire_core::slugify_ascii(raw, 48);
     if clean.is_empty() {
         "untitled-book".to_string()
-    } else if crate::host::is_windows_reserved_name(&clean) {
+    } else if quire_core::library_rules::is_windows_reserved_name(&clean) {
         format!("{clean}-book")
     } else {
         clean

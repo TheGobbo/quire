@@ -21,7 +21,8 @@ Quire has three layers. Each change belongs in the layer that owns it.
    or the UI.
 2. **Typed contracts.** `QuireSession` with `CoreCommand` and `CoreOutput` owns command
    semantics. The CLI, HTTP, and MCP adapters route commands through `CoreCommand`; `quire-wasm`
-   binds `QuireSession` methods directly. `ts-rs` exports the shared `quire-core` DTOs to
+   sends JSON commands through one `execute_command` and binds only binary transfers directly.
+   `ts-rs` exports the shared `quire-core` DTOs to
    `web/src/client/generated/core.ts`, and `schemars` derives the MCP tool input schemas. Never
    edit the generated file by hand: change the Rust type and run `make ts-bindings`.
 3. **Thin adapters.** `crates/quire-cli` (CLI, HTTP server, MCP), `crates/quire-wasm`

@@ -1,0 +1,15 @@
+[
+  { "name": "Fleuron", "key": "fleuron" },
+  { "name": "CAFÉ", "key": "café" },
+  { "name": "Café", "key": "café" },
+  { "name": "Straße", "key": "straße" },
+  { "name": "STRASSE", "key": "strasse" },
+  { "name": "ẞRIF", "key": "ßrif" },
+  { "name": "İstanbul", "key": "i̇stanbul" },
+  { "name": "ΟΔΟΣ", "key": "οδοσ" },
+  { "name": "οδος", "key": "οδος" },
+  { "name": "龍の書", "key": "龍の書" },
+  { "name": "가", "key": "가" },
+  { "name": "Å", "key": "å" },
+  { "name": "Ǆ", "key": "ǆ" }
+]

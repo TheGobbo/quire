@@ -136,7 +136,7 @@ describe('L4 Browser WASM and Local Native client parity', () => {
       "case 'listLocalAssets':",
       /\bs\.(?:has|add|remove)_custom_asset\(/,
       /!s\.is_pdf\(\)/,
-      4,
+      3,
     );
     checkEveryCallGuarded(
       'crates/quire-cli/src/assets/mod.rs',

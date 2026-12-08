@@ -17,6 +17,16 @@ import type {
 import type { CachedVolumeCompile, EditToolState, StorageLike } from './types';
 import type { SmartRule } from '@/client/types';
 
+/** Preview window and canvas sharpness per memory profile; UI choices, not core limits. */
+export const MEMORY_PROFILE_VIEW: Record<
+  MemoryProfile,
+  { previewPages: number; maxCanvasDpr: number }
+> = {
+  low_memory: { previewPages: 2, maxCanvasDpr: 1 },
+  balanced: { previewPages: 6, maxCanvasDpr: 2 },
+  fast: { previewPages: 6, maxCanvasDpr: 2 },
+};
+
 export const ALL_SMART_RULES: readonly SmartRule[] = [
   'double_quotes',
   'single_quotes',

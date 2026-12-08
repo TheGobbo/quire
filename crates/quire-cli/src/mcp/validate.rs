@@ -3,6 +3,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde_json::{Map, Value};
 
+use quire_core::error::{RangeViolation, SessionError};
 use quire_core::model::format_f64_compact;
 
 use super::McpToolError;
@@ -37,7 +38,7 @@ pub(super) fn parse_args<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
         ));
     }
     let schema = cached_validation_schema::<T>();
-    validate_json_against_schema(args, &schema, "").map_err(McpToolError::invalid_input)?;
+    validate_json_against_schema(args, &schema, "")?;
     serde_json::from_value(args.clone())
         .map_err(|e| McpToolError::invalid_input(sanitize_serde_error(&e.to_string())))
 }
@@ -50,12 +51,12 @@ fn join_arg_path(base: &str, segment: &str) -> String {
     }
 }
 
-fn format_arg_error(path: &str, detail: &str) -> String {
-    if path.is_empty() {
+fn format_arg_error(path: &str, detail: &str) -> McpToolError {
+    McpToolError::invalid_input(if path.is_empty() {
         format!("invalid arguments: {detail}")
     } else {
         format!("invalid argument '{path}': {detail}")
-    }
+    })
 }
 
 fn format_json_number_compact(num: &serde_json::Number) -> String {
@@ -155,7 +156,7 @@ fn validate_number_bounds(
     num: &serde_json::Number,
     schema_obj: &Map<String, Value>,
     path: &str,
-) -> Result<(), String> {
+) -> Result<(), McpToolError> {
     let min_num = schema_obj.get("minimum").and_then(Value::as_number);
     let max_num = schema_obj.get("maximum").and_then(Value::as_number);
     let below_min = min_num.is_some_and(|lo| {
@@ -165,13 +166,15 @@ fn validate_number_bounds(
         compare_json_numbers(num, hi).is_none_or(|ord| ord == std::cmp::Ordering::Greater)
     });
     if below_min || above_max {
+        if let (Some(min), Some(max), Some(got)) = (
+            min_num.and_then(serde_json::Number::as_f64),
+            max_num.and_then(serde_json::Number::as_f64),
+            num.as_f64(),
+        ) {
+            return Err(range_error(path, min, max, got));
+        }
         let got = format_json_number_compact(num);
         let detail = match (min_num, max_num) {
-            (Some(lo), Some(hi)) => format!(
-                "must be between {} and {} (got {got})",
-                format_json_number_compact(lo),
-                format_json_number_compact(hi)
-            ),
             (Some(lo), None) => format!(
                 "must be at least {} (got {got})",
                 format_json_number_compact(lo)
@@ -180,7 +183,7 @@ fn validate_number_bounds(
                 "must be at most {} (got {got})",
                 format_json_number_compact(hi)
             ),
-            (None, None) => format!("out of range (got {got})"),
+            _ => format!("out of range (got {got})"),
         };
         return Err(format_arg_error(path, &detail));
     }
@@ -225,17 +228,36 @@ fn validate_number_bounds(
         if let Some(hi) = fmt_max
             && num.as_u64().is_none_or(|v| v > hi)
         {
-            let got = format_json_number_compact(num);
+            let lo = min_num.and_then(serde_json::Number::as_f64).unwrap_or(0.0);
+            let mut err = range_error(path, lo, hi as f64, num.as_f64().unwrap_or(f64::NAN));
+            // Format maxima pass 1e9, where the range's own text turns exponential; keep the
+            // English message in exact integers.
             let lo_str = min_num
                 .map(format_json_number_compact)
                 .unwrap_or_else(|| "0".to_string());
-            return Err(format_arg_error(
+            let got = format_json_number_compact(num);
+            err.structured.message = format_arg_error(
                 path,
                 &format!("must be between {lo_str} and {hi} (got {got})"),
-            ));
+            )
+            .structured
+            .message;
+            return Err(err);
         }
     }
     Ok(())
+}
+
+/// A two-sided schema or integer-format range rejection, typed like the core's own range errors so every adapter
+/// phrases it the same way. The schema carries no unit, so `unit` stays empty.
+fn range_error(path: &str, min: f64, max: f64, got: f64) -> McpToolError {
+    McpToolError::from_session(SessionError::OutOfRange(RangeViolation {
+        field: path.to_string(),
+        min,
+        max,
+        unit: None,
+        got,
+    }))
 }
 
 fn match_pattern_property<'a>(
@@ -243,7 +265,7 @@ fn match_pattern_property<'a>(
     pat_props: &'a Map<String, Value>,
     reject_unmatched: bool,
     child_path: &str,
-) -> Result<Option<&'a Value>, String> {
+) -> Result<Option<&'a Value>, McpToolError> {
     for (pattern, subschema) in pat_props {
         let matched = match pattern.as_str() {
             "^[0-9]+$" | r"^\d+$" => {
@@ -288,7 +310,7 @@ fn validate_property_name(
     key: &str,
     prop_names: &Map<String, Value>,
     child_path: &str,
-) -> Result<(), String> {
+) -> Result<(), McpToolError> {
     let char_len = key.chars().count() as u64;
     let min_len = prop_names.get("minLength").and_then(Value::as_u64);
     let max_len = prop_names.get("maxLength").and_then(Value::as_u64);
@@ -365,7 +387,11 @@ fn extract_tagged_object_variants(variants: &[Value]) -> Option<(&str, Vec<(&str
     Some((tag_key.as_str(), out))
 }
 
-fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
+fn validate_json_against_schema(
+    value: &Value,
+    schema: &Value,
+    path: &str,
+) -> Result<(), McpToolError> {
     let Some(schema_obj) = schema.as_object() else {
         return Ok(());
     };
@@ -409,7 +435,9 @@ fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Re
         };
         let tag_path = join_arg_path(path, tag_key);
         let Some(tag_val) = obj.get(tag_key) else {
-            return Err(format!("missing required argument '{tag_path}'"));
+            return Err(McpToolError::invalid_input(format!(
+                "missing required argument '{tag_path}'"
+            )));
         };
         let Some(tag_str) = tag_val.as_str() else {
             return Err(format_arg_error(
@@ -552,10 +580,10 @@ fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Re
                 if let Some(req_key) = req.as_str()
                     && !obj.contains_key(req_key)
                 {
-                    return Err(format!(
+                    return Err(McpToolError::invalid_input(format!(
                         "missing required argument '{}'",
                         join_arg_path(path, req_key)
-                    ));
+                    )));
                 }
             }
         }
@@ -586,7 +614,9 @@ fn validate_json_against_schema(value: &Value, schema: &Value, path: &str) -> Re
             }
             match add_props {
                 Some(Value::Bool(false)) => {
-                    return Err(format!("unknown argument '{child_path}'"));
+                    return Err(McpToolError::invalid_input(format!(
+                        "unknown argument '{child_path}'"
+                    )));
                 }
                 Some(add_schema @ Value::Object(_)) => {
                     validate_json_against_schema(v, add_schema, &child_path)?;

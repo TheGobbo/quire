@@ -250,11 +250,17 @@ impl Default for SampleWindow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
 pub struct ReplaceOptions {
     pub case_sensitive: bool,
     pub include_titles: bool,
     /// Match only where the find text is not glued to a letter or digit on a word edge.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub whole_word: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
     /// Specific change occurrences to exclude from this run (`ED-1`).
     #[serde(default)]

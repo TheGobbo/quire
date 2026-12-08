@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
-import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { DuplexMode, SignaturePlan } from '@/client/types';
 import {
   decodeOutputSide,
@@ -27,6 +26,14 @@ import {
 } from '@/state/store/helpers';
 import { estimateSpineThicknessMm } from '@/state/store/renderSlice';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import {
+  WasmQuireSession,
+  check_font_conflicts,
+  find_colliding_asset_name,
+  initSync,
+  normalized_asset_key,
+  validate_font_upload,
+} from '@/wasm-pkg/quire_wasm.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -82,29 +89,27 @@ function rustOrderSides(
 }
 
 describe('quire-core mirror parity', () => {
-  it('matches MEMORY_PROFILE_LIMITS against crates/quire-core/src/typeset/mod.rs', () => {
+  it('keeps the compile limits test fixture equal to crates/quire-core/src/typeset/mod.rs', () => {
     const rust = readRust('crates/quire-core/src/typeset/mod.rs');
+    const bounds = readRust('crates/quire-core/src/model/bounds.rs');
     const maxWords = /pub const MAX_COMPILE_WORDS: usize = ([0-9_]+);/.exec(rust);
     const maxPages = /pub const MAX_COMPILE_EST_PAGES: usize = ([0-9_]+);/.exec(rust);
     const lowWords = /fn max_compile_words[\s\S]*?Self::LowMemory => ([0-9_]+),/.exec(rust);
     const lowPages = /fn max_compile_est_pages[\s\S]*?Self::LowMemory => ([0-9_]+),/.exec(rust);
+    const perPage = /pub const WORDS_PER_OVERRIDE_PAGE: usize = ([0-9_]+);/.exec(bounds);
+    const full = {
+      max_words: parseRustNumber(maxWords![1]),
+      max_pages: parseRustNumber(maxPages![1]),
+    };
 
-    expect(maxWords).not.toBeNull();
-    expect(maxPages).not.toBeNull();
-    expect(lowWords).not.toBeNull();
-    expect(lowPages).not.toBeNull();
-
-    expect(MEMORY_PROFILE_LIMITS.low_memory).toMatchObject({
-      maxWords: parseRustNumber(lowWords![1]),
-      maxPages: parseRustNumber(lowPages![1]),
-    });
-    expect(MEMORY_PROFILE_LIMITS.balanced).toMatchObject({
-      maxWords: parseRustNumber(maxWords![1]),
-      maxPages: parseRustNumber(maxPages![1]),
-    });
-    expect(MEMORY_PROFILE_LIMITS.fast).toMatchObject({
-      maxWords: parseRustNumber(maxWords![1]),
-      maxPages: parseRustNumber(maxPages![1]),
+    expect(TEST_CONTRACT_BOUNDS.compile).toEqual({
+      low_memory: {
+        max_words: parseRustNumber(lowWords![1]),
+        max_pages: parseRustNumber(lowPages![1]),
+      },
+      balanced: full,
+      fast: full,
+      words_per_override_page: parseRustNumber(perPage![1]),
     });
   });
 
@@ -385,24 +390,80 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('keeps browser craft asset_id validation aligned with crates/quire-cli/src/host.rs', () => {
-    const workerSrc = readRust('web/src/client/quire.worker.ts');
-    const hostRust = readRust('crates/quire-cli/src/host.rs');
-    const assetsRust = readRust('crates/quire-cli/src/assets/mod.rs');
+  it('runs browser asset-library keys and rules through the quire-core WASM exports', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const cases = JSON.parse(
+      readRust('crates/quire-core/tests/fixtures/asset_keys.json'),
+    ) as Array<{ name: string; key: string }>;
+    for (const { name, key } of cases) {
+      expect(normalized_asset_key(name), JSON.stringify(name)).toBe(key);
+    }
+    expect(find_colliding_asset_name(['FLEURON', 'fleuron'], 'fleuron')).toBe('fleuron');
+    expect(find_colliding_asset_name(['FLEURON', 'Cafe\u0301'], 'café')).toBe('Cafe\u0301');
+    expect(find_colliding_asset_name(['vine'], 'fleuron')).toBeUndefined();
 
-    expect(assetsRust).toContain('validate_safe_path_segment(asset_id, 80, false)');
-    expect(assetsRust).toContain("asset_id.contains('.')");
-    expect(workerSrc).toContain('// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment');
-    expect(workerSrc).toContain('UTF8_ENCODER.encode(trimmed).byteLength > 80');
-    expect(workerSrc).toContain("trimmed.includes('.')");
-    const extErr =
-      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')";
-    expect(assetsRust).toContain(extErr);
-    expect(workerSrc).toContain(extErr);
-    expect(hostRust).toContain('base.eq_ignore_ascii_case("CON")');
-    expect(hostRust).toContain('base.eq_ignore_ascii_case("NUL")');
-    expect(hostRust).toContain("'\\u{00B9}' | '\\u{00B2}' | '\\u{00B3}'");
-    expect(workerSrc).toContain('con|prn|aux|nul|conin\\$|conout\\$|(?:com|lpt)[0-9\\u00B9\\u00B2\\u00B3]');
+    const codeOf = (run: () => unknown) => {
+      try {
+        run();
+      } catch (err) {
+        return (err as { code?: string }).code;
+      }
+      return 'ok';
+    };
+    expect(codeOf(() => check_font_conflicts(['A.ttf'], false))).toBe('asset_exists');
+    expect(codeOf(() => check_font_conflicts(['A.ttf'], true))).toBe('ok');
+    expect(codeOf(() => validate_font_upload(new Uint8Array([1, 2, 3])))).toBe('invalid_input');
+
+    const s = new WasmQuireSession();
+    try {
+      const stored = JSON.stringify({ ornaments: ['con'], initials: ['fleuron'] });
+      const notAnImage = new Uint8Array([1, 2, 3]);
+      // An invalid ID or image is reported before the collision it also has.
+      expect(
+        codeOf(() =>
+          s.check_craft_upload('ornaments', 'CON', 'image/png', notAnImage, false, stored),
+        ),
+      ).toBe('invalid_input');
+      const svg = new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>',
+      );
+      expect(
+        codeOf(() => s.check_craft_upload('ornaments', 'Con', 'image/svg+xml', svg, false, stored)),
+      ).toBe('invalid_input');
+      expect(
+        codeOf(() =>
+          s.check_craft_upload('ornaments', 'fleuron', 'image/svg+xml', svg, true, stored),
+        ),
+      ).toBe('invalid_input');
+      expect(
+        codeOf(() =>
+          s.check_craft_upload(
+            'ornaments',
+            'vine',
+            'image/svg+xml',
+            svg,
+            false,
+            JSON.stringify({ ornaments: ['Vine'] }),
+          ),
+        ),
+      ).toBe('asset_exists');
+      expect(
+        s.check_craft_upload(
+          'ornaments',
+          'vine',
+          'image/svg+xml',
+          svg,
+          true,
+          JSON.stringify({ ornaments: ['Vine'] }),
+        ),
+      ).toBe('Vine');
+    } finally {
+      s.free();
+    }
+
+    const workerSrc = readRust('web/src/client/quire.worker.ts');
+    expect(workerSrc).not.toContain('// mirrors crates/quire-cli');
+    expect(workerSrc).not.toContain(".normalize('NFC')");
   });
 
   it('matches ImposePreview marks, back-side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
@@ -487,8 +548,8 @@ describe('quire-core mirror parity', () => {
       return { min: Number(minMatch![1]), max: Number(maxMatch![1]) };
     };
 
-    // validate() must name the bounds.rs constants, and the UI literals must sit inside their
-    // values, so drift on either side of the contract fails here.
+    // validate() must check each field against its ContractBounds entry, that entry must name the
+    // bounds.rs constants, and the UI literals must sit inside their values.
     const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
     const boundConst = (name: string): number => {
       const m = new RegExp(`pub const ${name}: f64 = (-?[0-9.]+);`).exec(boundsRust);
@@ -503,8 +564,12 @@ describe('quire-core mirror parity', () => {
     ): [number, number] => {
       expect(
         src.replace(/\s+/g, ''),
-        `validate() should check ${field} against ${minConst}..=${maxConst}`,
-      ).toContain(`(${minConst}..=${maxConst}).contains(&self.${field})`);
+        `validate() should check ${field} against its ContractBounds entry`,
+      ).toContain(`.${field}.check("${field}",self.${field},`);
+      expect(
+        boundsRust.replace(/\s+/g, ''),
+        `ContractBounds.${field} should span ${minConst}..=${maxConst}`,
+      ).toContain(`${field}:NumericBound{min:${minConst},max:${maxConst},`);
       return [boundConst(minConst), boundConst(maxConst)];
     };
 
@@ -536,7 +601,7 @@ describe('quire-core mirror parity', () => {
     );
     // LayoutSpec::validate() requires every page margin >= 0 and horizontal/vertical sums to leave
     // at least `minTextMm` on the page. Verify the Rust anchors and that UI bounds respect >= 0.
-    expect(layoutRust).toContain('if !val.is_finite() || val < MARGIN_MIN_MM');
+    validatedRange(layoutRust, 'margin_inner_mm', 'MARGIN_MIN_MM', 'MARGIN_H_MAX_MM');
     const marginMinMm = boundConst('MARGIN_MIN_MM');
     const minTextMatch = /self\.margin_inner_mm \+ self\.margin_outer_mm > self\.trim_width_mm - ([0-9.]+)/.exec(layoutRust);
     expect(minTextMatch).not.toBeNull();

@@ -97,6 +97,14 @@ pub struct StructureReport {
     pub loaded_font_families: Vec<String>,
     pub undo_depth: usize,
     pub redo_depth: usize,
+    /// What the next undo would change; absent when there is nothing to undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub undo_scope: Option<HistoryScope>,
+    /// What the next redo would change; absent when there is nothing to redo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub redo_scope: Option<HistoryScope>,
     pub volumes: Vec<VolumeEstimate>,
     pub boilerplate_candidates: Vec<BoilerplateCandidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -212,10 +220,56 @@ pub struct TypographyPreviewReport {
     pub book_pages: Vec<BookPageEntry>,
 }
 
+/// Literary content one undo history step changes, in both directions, so a client knows which
+/// open text drafts the step invalidates.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct HistoryScope {
+    /// `false` when the step creates, removes, or changes no literary node.
+    pub affects_text: bool,
+    /// Nodes the step creates, removes, or changes. Absent while `affects_text`: the whole book.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub node_ids: Option<Vec<NodeId>>,
+    /// Present when `node_ids` holds one node whose blocks keep their indices: the only block
+    /// indices whose content changes. Absent: any block of `node_ids` may change or shift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub blocks: Option<Vec<usize>>,
+}
+
+impl HistoryScope {
+    pub(super) fn whole_book() -> Self {
+        Self {
+            affects_text: true,
+            node_ids: None,
+            blocks: None,
+        }
+    }
+
+    pub(super) fn nodes(node_ids: Vec<NodeId>) -> Self {
+        if node_ids.len() > crate::policy::MAX_HISTORY_SCOPE_NODES {
+            return Self::whole_book();
+        }
+        Self {
+            affects_text: !node_ids.is_empty(),
+            node_ids: Some(node_ids),
+            blocks: None,
+        }
+    }
+
+    /// Narrows a one-node scope to the listed block indices, rewritten without shifting others.
+    pub(super) fn in_place(mut self, blocks: Vec<usize>) -> Self {
+        self.blocks = Some(blocks);
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct UndoReport {
     pub reverted_action: String,
+    pub scope: HistoryScope,
     pub remaining_undo_depth: usize,
     pub redo_depth: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -228,6 +282,7 @@ pub struct UndoReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct RedoReport {
     pub reapplied_action: String,
+    pub scope: HistoryScope,
     pub undo_depth: usize,
     pub remaining_redo_depth: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

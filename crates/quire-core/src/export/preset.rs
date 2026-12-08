@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
-use crate::model::bounds::{
-    DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT, PAPER_CALIPER_MAX_MM, PAPER_CALIPER_MIN_MM,
-};
+use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
 use crate::model::{
     AssetId, AssetStore, BlankPlacement, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
     ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM, DropCapStyle, DuplexMode, FlipEdge,
@@ -477,6 +475,7 @@ pub struct ExportPresetArgs {
     pub description: Option<String>,
     /// Opt-in: include `text_direction` and `page_direction` in `preset.direction` (default: `false`).
     #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_direction: bool,
 }
 
@@ -495,6 +494,7 @@ pub struct ApplyPresetArgs {
     pub volume_id: Option<u32>,
     /// Opt-in: apply `preset.direction` when present in the preset (default: `false`).
     #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub apply_direction: bool,
 }
 
@@ -572,8 +572,7 @@ pub(crate) fn build_craft_preset(
                 trimmed.to_string()
             }
         });
-    validate_text_field(&raw_name, "name", MAX_PRESET_NAME_CHARS)
-        .map_err(SessionError::InvalidInput)?;
+    validate_text_field(&raw_name, "name", MAX_PRESET_NAME_CHARS).map_err(SessionError::from)?;
     if raw_name.chars().any(|c| c.is_control()) {
         return Err(SessionError::InvalidInput(
             "name must not contain control characters".into(),
@@ -588,7 +587,7 @@ pub(crate) fn build_craft_preset(
         .map(str::to_string);
     if let Some(ref desc) = description {
         validate_text_field(desc, "description", MAX_PRESET_DESC_CHARS)
-            .map_err(SessionError::InvalidInput)?;
+            .map_err(SessionError::from)?;
     }
 
     let work_assets = project.work().map(|w| &w.assets);
@@ -893,11 +892,10 @@ pub(crate) fn prepare_preset_application(
         ));
     }
 
-    validate_text_field(&preset.name, "name", MAX_PRESET_NAME_CHARS)
-        .map_err(SessionError::InvalidInput)?;
+    validate_text_field(&preset.name, "name", MAX_PRESET_NAME_CHARS).map_err(SessionError::from)?;
     if let Some(ref desc) = preset.description {
         validate_text_field(desc, "description", MAX_PRESET_DESC_CHARS)
-            .map_err(SessionError::InvalidInput)?;
+            .map_err(SessionError::from)?;
     }
 
     if let PresetDropCapSpec::WoodcutImages {
@@ -1069,7 +1067,7 @@ pub(crate) fn prepare_preset_application(
             .map(PageArtworkFraming::from);
         if let Some(ref tf) = parsed_title_framing {
             tf.validate("title_page_framing")
-                .map_err(SessionError::InvalidInput)?;
+                .map_err(SessionError::from)?;
         }
         let parsed_end_framing = preset
             .layout
@@ -1078,7 +1076,7 @@ pub(crate) fn prepare_preset_application(
             .map(PageArtworkFraming::from);
         if let Some(ref ef) = parsed_end_framing {
             ef.validate("end_page_framing")
-                .map_err(SessionError::InvalidInput)?;
+                .map_err(SessionError::from)?;
         }
 
         let normalized_font_family = {
@@ -1152,21 +1150,19 @@ pub(crate) fn prepare_preset_application(
 
     // Validate every updated volume's LayoutSpec, TocConfig, ImpositionSpec, and caliper before commit.
     for vol in &next_volumes {
-        if !vol.paper_caliper_mm.is_finite()
-            || !(PAPER_CALIPER_MIN_MM..=PAPER_CALIPER_MAX_MM).contains(&vol.paper_caliper_mm)
-        {
-            return Err(SessionError::InvalidInput(format!(
-                "paper_caliper_mm must be between {PAPER_CALIPER_MIN_MM} and {PAPER_CALIPER_MAX_MM} mm (got {})",
-                crate::model::format_f64_compact(vol.paper_caliper_mm)
-            )));
-        }
-        vol.toc.validate().map_err(SessionError::InvalidInput)?;
+        crate::model::bounds::BOUNDS
+            .imposition
+            .paper_caliper_mm
+            .check(
+                "paper_caliper_mm",
+                vol.paper_caliper_mm,
+                Some(crate::error::RangeUnit::Mm),
+            )?;
+        vol.toc.validate().map_err(SessionError::from)?;
         vol.layout
             .validate(work_assets, Some(&project.custom_assets))
-            .map_err(SessionError::InvalidInput)?;
-        vol.imposition
-            .validate()
-            .map_err(SessionError::InvalidInput)?;
+            .map_err(SessionError::from)?;
+        vol.imposition.validate().map_err(SessionError::from)?;
     }
 
     if omitted_warnings > 0 {
@@ -1428,8 +1424,9 @@ mod tests {
                     apply_direction: false,
                 })
                 .expect_err("invalid preset must be rejected");
-            assert!(
-                matches!(err, SessionError::InvalidInput(_)),
+            assert_eq!(
+                err.code(),
+                crate::error::ErrorCode::InvalidInput,
                 "expected InvalidInput for {bad}, got {err:?}"
             );
         }

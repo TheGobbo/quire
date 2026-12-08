@@ -1,8 +1,13 @@
-import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
 import type { QuireClient } from '@/client/types';
 import { activeImageWarnings, collectEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
-import { cacheCompiledVolume, imposedFilenameSuffix, sheetSizeSlug, slugFile } from './helpers';
+import {
+  cacheCompiledVolume,
+  imposedFilenameSuffix,
+  MEMORY_PROFILE_VIEW,
+  sheetSizeSlug,
+  slugFile,
+} from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   StoreGet,
@@ -79,7 +84,7 @@ export function createRenderSlice(
         const reqSeq = ++rt.previewReqSeq;
         const gen = get().projectGen;
         try {
-          const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+          const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(
             current.volId,
             current.nodeId ?? undefined,
@@ -213,8 +218,7 @@ export function createRenderSlice(
       const gen = s.projectGen;
       const volId = s.activeVolumeId;
       const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
-      const previewPages =
-        opts?.maxPages ?? MEMORY_PROFILE_LIMITS[s.memoryProfile].previewPages;
+      const previewPages = opts?.maxPages ?? MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       await h.withBusy(
         deps.i18n.t('busy.preview'),
         async () => {

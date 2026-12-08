@@ -2,11 +2,9 @@ use std::sync::Once;
 
 use wasm_bindgen::prelude::*;
 
-use quire_core::edit::{
-    ChangeOccurrence, ReplaceOptions, SampleWindow, SmartTypographyOptions, TextFormat,
-};
-use quire_core::error::{SessionError, format_error_chain};
-use quire_core::export::{ApplyPresetArgs, ExportManuscriptArgs, ExportPresetArgs};
+use quire_core::command::{CoreCommand, CoreOutput};
+use quire_core::error::SessionError;
+use quire_core::export::ExportManuscriptArgs;
 use quire_core::images::{
     AssetBatchPayload, StagedBatchFileInput, validate_and_decode_image_asset,
 };
@@ -14,16 +12,11 @@ use quire_core::importer::{
     AppendOptions, CombineOptions, ImporterRegistry, MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES,
     StructurePolicy,
 };
-use quire_core::impose::{ImpositionPreviewQuery, ImpositionSpec, preview_imposition};
-use quire_core::model::{AssetId, ImageSpecPatch, NodeId, NodeKind, QUIRE_VERSION};
-use quire_core::session::{
-    ApplyReplaceManuscriptArgs, ImpositionPatch, QuireSession, ReplaceManuscriptStageOptions,
-    TypographyPatch,
-};
-use quire_core::structure::PhysicalSplitSpec;
+use quire_core::library_rules::{self, LibraryRuleError};
+use quire_core::model::{AssetId, NodeId, QUIRE_VERSION};
+use quire_core::session::{QuireSession, ReplaceManuscriptStageOptions};
 use quire_core::typeset::{
-    ActiveFontRef, FontQuarantineState, MemoryProfile, PreviewFormat,
-    extract_fonts_from_zip as core_extract_fonts_from_zip,
+    ActiveFontRef, FontQuarantineState, extract_fonts_from_zip as core_extract_fonts_from_zip,
     font_bytes_digest as core_font_bytes_digest,
 };
 use quire_import_docx::DocxImporter;
@@ -47,11 +40,11 @@ extern "C" {
 export function record_last_panic(msg) {
   globalThis.__quireLastPanic = msg;
 }
-export function create_quire_error(code, message, oversize_json) {
+export function create_quire_error(code, message, structured_json) {
   const err = new Error(message);
   err.code = code;
-  if (oversize_json) {
-    err.oversize = JSON.parse(oversize_json);
+  if (structured_json) {
+    err.structured = JSON.parse(structured_json);
   }
   return err;
 }
@@ -68,7 +61,7 @@ export function create_manuscript_export_result(report_json, bytes) {
 ")]
 extern "C" {
     fn record_last_panic(msg: &str);
-    fn create_quire_error(code: &str, message: &str, oversize_json: &str) -> JsValue;
+    fn create_quire_error(code: &str, message: &str, structured_json: &str) -> JsValue;
     fn create_font_zip_result(skipped_variable_count: f64) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8]);
     fn create_manuscript_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
@@ -86,37 +79,14 @@ fn install_panic_hook() {
     });
 }
 
-fn parse_expected_state_version(v: Option<f64>) -> Result<Option<u64>, JsValue> {
-    const MAX_SAFE_JS_INT: f64 = 9_007_199_254_740_991.0;
-    let Some(n) = v else {
-        return Ok(None);
-    };
-    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > MAX_SAFE_JS_INT {
-        return Err(session_err(SessionError::InvalidInput(format!(
-            "invalid expected_state_version '{n}': expected a non-negative integer"
-        ))));
-    }
-    Ok(Some(n as u64))
+fn session_err(err: SessionError) -> JsValue {
+    let se = err.to_structured();
+    let json = serde_json::to_string(&se).unwrap_or_default();
+    create_quire_error(se.code.as_str(), &se.message, &json)
 }
 
-fn session_err(err: SessionError) -> JsValue {
-    let code = err.code().as_str();
-    let msg = format_error_chain(&err);
-    match err {
-        SessionError::VolumeTooLarge {
-            volume_id,
-            words,
-            estimated_pages,
-            max_words,
-            max_pages,
-        } => {
-            let oversize = format!(
-                "{{\"volume_id\":{volume_id},\"words\":{words},\"estimated_pages\":{estimated_pages},\"max_words\":{max_words},\"max_pages\":{max_pages}}}"
-            );
-            create_quire_error(code, &msg, &oversize)
-        }
-        _ => create_quire_error(code, &msg, ""),
-    }
+fn rule_err(err: LibraryRuleError) -> JsValue {
+    create_quire_error(err.code.as_str(), &err.message, "")
 }
 
 fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
@@ -143,30 +113,6 @@ fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
 
 fn parse_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
     deserialize_json_with_path(raw).map_err(|msg| create_quire_error("invalid_input", &msg, ""))
-}
-
-fn parse_scope(scope_node_ids_json: Option<String>) -> Result<Option<Vec<NodeId>>, JsValue> {
-    scope_node_ids_json.as_deref().map(parse_json).transpose()
-}
-
-/// Optional JSON options; absent means every default.
-fn parse_options<T: serde::de::DeserializeOwned + Default>(
-    options_json: Option<String>,
-) -> Result<T, JsValue> {
-    match options_json {
-        Some(raw) => parse_json(&raw),
-        None => Ok(T::default()),
-    }
-}
-
-fn parse_text_format(format: Option<&str>) -> Result<TextFormat, JsValue> {
-    match format {
-        None | Some("plain") => Ok(TextFormat::Plain),
-        Some("markup") => Ok(TextFormat::Markup),
-        Some(other) => Err(session_err(SessionError::InvalidInput(format!(
-            "invalid format '{other}': expected 'plain' or 'markup'"
-        )))),
-    }
 }
 
 #[wasm_bindgen]
@@ -198,6 +144,29 @@ pub fn inspect_font_families(bytes: &[u8]) -> String {
 #[wasm_bindgen]
 pub fn font_bytes_digest(bytes: &[u8]) -> String {
     core_font_bytes_digest(bytes)
+}
+
+#[wasm_bindgen]
+pub fn normalized_asset_key(name: &str) -> String {
+    library_rules::normalized_asset_key(name)
+}
+
+/// The stored asset name that `name` collides with, exact match first.
+#[wasm_bindgen]
+pub fn find_colliding_asset_name(stored: Vec<String>, name: &str) -> Option<String> {
+    library_rules::find_colliding_name(stored.iter().map(String::as_str), name).map(String::from)
+}
+
+/// Validates one uploaded font; returns its face count.
+#[wasm_bindgen]
+pub fn validate_font_upload(bytes: &[u8]) -> Result<usize, JsValue> {
+    library_rules::validate_font_upload(bytes).map_err(rule_err)
+}
+
+/// Throws `asset_exists` naming every stored font that an upload collides with.
+#[wasm_bindgen]
+pub fn check_font_conflicts(stored: Vec<String>, overwrite: bool) -> Result<(), JsValue> {
+    library_rules::check_font_conflicts(&stored, overwrite).map_err(rule_err)
 }
 
 fn parse_quarantine_state(state_json: &str) -> FontQuarantineState {
@@ -297,7 +266,8 @@ pub fn font_quarantine_remove(state_json: &str, query: &str) -> String {
 #[wasm_bindgen]
 pub struct WasmQuireSession {
     inner: QuireSession,
-    last_imposed: Option<(u32, Vec<u8>)>,
+    /// PDF bytes of the last `impose_pdf` command, held until `last_imposed_pdf` takes them.
+    last_imposed: Option<Vec<u8>>,
 }
 
 #[wasm_bindgen]
@@ -367,32 +337,52 @@ impl WasmQuireSession {
         self.inner.project().is_ok_and(|p| p.is_pdf())
     }
 
-    pub fn close_project(&mut self) {
-        self.last_imposed = None;
-        self.inner.close_project();
-    }
-
-    pub fn set_memory_profile(&mut self, profile: &str) -> Result<(), JsValue> {
-        let parsed = MemoryProfile::from_str_opt(profile).ok_or_else(|| {
-            session_err(SessionError::InvalidInput(format!(
-                "unknown memory profile '{profile}'; expected 'low_memory', 'balanced', or 'fast'"
-            )))
-        })?;
-        self.inner.set_memory_profile(parsed);
-        if parsed == MemoryProfile::LowMemory {
-            self.last_imposed = None;
+    /// Runs one JSON `CoreCommand` and returns its `CoreOutput` JSON.
+    pub fn execute_command(&mut self, cmd_json: &str) -> Result<String, JsValue> {
+        let cmd: CoreCommand = parse_json(cmd_json)?;
+        if cmd.returns_bytes() {
+            return Err(session_err(SessionError::InvalidInput(
+                "use the binary export call".into(),
+            )));
         }
-        Ok(())
+        self.last_imposed = None;
+        let mut out = self.inner.execute(cmd).map_err(session_err)?;
+        if let CoreOutput::ImposedPdf(imposed) = &mut out {
+            self.last_imposed = Some(std::mem::take(&mut imposed.pdf_bytes));
+        }
+        serde_json::to_string(&out)
+            .map_err(|e| session_err(SessionError::InvalidInput(e.to_string())))
     }
 
-    pub fn set_max_compile_pages_override(&mut self, max_pages: Option<usize>) {
-        self.inner.set_max_compile_pages_override(max_pages);
+    /// Validates a craft-image upload, then checks it against `stored_json`, the library IDs per
+    /// category (`{ "initials": [..], .. }`), and this session's open book. Returns the stored
+    /// ID the upload supersedes under a different spelling.
+    pub fn check_craft_upload(
+        &self,
+        category: &str,
+        asset_id: &str,
+        mime: &str,
+        bytes: &[u8],
+        overwrite: bool,
+        stored_json: &str,
+    ) -> Result<Option<String>, JsValue> {
+        let upload = library_rules::validate_craft_upload(category, asset_id, mime, bytes)
+            .map_err(rule_err)?;
+        let stored: std::collections::BTreeMap<String, Vec<String>> = parse_json(stored_json)?;
+        let in_open_book =
+            self.inner.has_project() && !self.is_pdf() && self.inner.has_custom_asset(asset_id);
+        upload
+            .check_conflicts(overwrite, in_open_book, |cat| {
+                let names = stored.get(cat)?.iter().map(String::as_str);
+                library_rules::find_colliding_name(names, asset_id).map(String::from)
+            })
+            .map_err(rule_err)
     }
 
     pub fn validate_image_asset(&self, mime: &str, bytes: &[u8]) -> Result<(), JsValue> {
         validate_and_decode_image_asset(mime, bytes)
             .map(|_| ())
-            .map_err(|e| session_err(SessionError::InvalidInput(e)))
+            .map_err(|e| session_err(e.into()))
     }
 
     pub fn add_custom_asset(
@@ -414,8 +404,8 @@ impl WasmQuireSession {
         mime: &str,
         bytes: &[u8],
     ) -> Result<bool, JsValue> {
-        let (clean_mime, _) = validate_and_decode_image_asset(mime, bytes)
-            .map_err(|e| session_err(SessionError::InvalidInput(e)))?;
+        let (clean_mime, _) =
+            validate_and_decode_image_asset(mime, bytes).map_err(|e| session_err(e.into()))?;
         Ok(self
             .inner
             .ensure_custom_asset(id, clean_mime, bytes.to_vec()))
@@ -452,7 +442,6 @@ impl WasmQuireSession {
         bytes: Vec<u8>,
         structure_policy_json: Option<String>,
     ) -> Result<String, JsValue> {
-        self.last_imposed = None;
         let policy: StructurePolicy = match structure_policy_json {
             Some(raw) => parse_json(&raw)?,
             None => StructurePolicy::default(),
@@ -481,7 +470,6 @@ impl WasmQuireSession {
             byte_offset: usize,
             byte_len: usize,
         }
-        self.last_imposed = None;
         let entries: Vec<CombineManifestEntry> = parse_json(manifest_json)?;
         let options: CombineOptions = parse_json(options_json)?;
         if entries.is_empty() {
@@ -490,15 +478,10 @@ impl WasmQuireSession {
             )));
         }
         if entries.len() > MAX_COMBINE_FILES {
-            return Err(session_err(SessionError::InvalidInput(format!(
-                "cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"
-            ))));
+            return Err(session_err(quire_core::importer::combine_too_many_files()));
         }
         if concatenated_bytes.len() > MAX_COMBINE_INPUT_BYTES {
-            return Err(session_err(SessionError::InvalidInput(format!(
-                "combined input exceeds maximum {} MiB limit",
-                MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-            ))));
+            return Err(session_err(quire_core::importer::combine_too_large()));
         }
         let mut total_declared = 0usize;
         for entry in &entries {
@@ -517,10 +500,7 @@ impl WasmQuireSession {
             }
             total_declared = total_declared.saturating_add(entry.byte_len);
             if total_declared > MAX_COMBINE_INPUT_BYTES {
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "combined input exceeds maximum {} MiB limit",
-                    MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-                ))));
+                return Err(session_err(quire_core::importer::combine_too_large()));
             }
         }
         let registry = full_importer_registry();
@@ -547,7 +527,6 @@ impl WasmQuireSession {
         bytes: Vec<u8>,
         options_json: &str,
     ) -> Result<String, JsValue> {
-        self.last_imposed = None;
         let options: AppendOptions = parse_json(options_json)?;
         let registry = full_importer_registry();
         let report = self
@@ -555,335 +534,6 @@ impl WasmQuireSession {
             .append_manuscript_with_registry(&registry, Some(filename), bytes, options)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn inspect_structure(&self, offset: usize, limit: usize) -> Result<String, JsValue> {
-        let report = self
-            .inner
-            .inspect_structure(offset, limit)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn get_volume_settings(&self, volume_id: u32) -> Result<String, JsValue> {
-        let view = self
-            .inner
-            .get_volume_settings(volume_id)
-            .map_err(session_err)?;
-        serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn organize_literary_group(
-        &mut self,
-        kind_json: &str,
-        title: &str,
-        member_ids_json: &str,
-    ) -> Result<u32, JsValue> {
-        let kind: NodeKind = parse_json(kind_json)?;
-        let member_ids: Vec<NodeId> = parse_json(member_ids_json)?;
-        let new_id = self
-            .inner
-            .group_literary(kind, title.to_string(), &member_ids)
-            .map_err(session_err)?;
-        Ok(new_id.0)
-    }
-
-    pub fn ungroup_literary(&mut self, container_id: u32) -> Result<usize, JsValue> {
-        self.inner
-            .ungroup_literary(NodeId(container_id))
-            .map_err(session_err)
-    }
-
-    pub fn merge_literary_with_previous(&mut self, node_id: u32) -> Result<String, JsValue> {
-        let report = self
-            .inner
-            .merge_literary_with_previous(NodeId(node_id))
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn split_literary_at_heading(
-        &mut self,
-        node_id: u32,
-        block_index: usize,
-    ) -> Result<String, JsValue> {
-        let report = self
-            .inner
-            .split_literary_at_heading(NodeId(node_id), block_index)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn undo(&mut self) -> Result<String, JsValue> {
-        let report = self.inner.undo().map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn redo(&mut self) -> Result<String, JsValue> {
-        let report = self.inner.redo().map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn update_node(
-        &mut self,
-        node_id: u32,
-        title: Option<String>,
-        kind_json: Option<String>,
-    ) -> Result<(), JsValue> {
-        let kind: Option<NodeKind> = kind_json.as_deref().map(parse_json).transpose()?;
-        self.inner
-            .update_node(NodeId(node_id), title, kind)
-            .map_err(session_err)
-    }
-
-    pub fn set_physical_splits(
-        &mut self,
-        splits_json: &str,
-        subtitle_pattern: Option<String>,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let specs: Vec<PhysicalSplitSpec> = parse_json(splits_json)?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let vols = self
-            .inner
-            .set_physical_splits_with_options(specs, subtitle_pattern.as_deref(), expected)
-            .map_err(session_err)?;
-        serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn preview_physical_splits(
-        &mut self,
-        splits_json: &str,
-        subtitle_pattern: Option<String>,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let specs: Vec<PhysicalSplitSpec> = parse_json(splits_json)?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let report = self
-            .inner
-            .preview_physical_splits_with_version(specs, subtitle_pattern.as_deref(), expected)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn auto_split_volumes(
-        &mut self,
-        node_ids_json: Option<String>,
-        target_pages: usize,
-        title_prefix: Option<String>,
-        subtitle_pattern: Option<String>,
-        respect_containers: bool,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let node_ids: Option<Vec<NodeId>> = node_ids_json.as_deref().map(parse_json).transpose()?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let vols = self
-            .inner
-            .auto_split_volumes_with_version(
-                node_ids,
-                target_pages,
-                title_prefix.as_deref(),
-                subtitle_pattern.as_deref(),
-                respect_containers,
-                expected,
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&vols).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn preview_auto_splits(
-        &mut self,
-        node_ids_json: Option<String>,
-        target_pages: usize,
-        title_prefix: Option<String>,
-        subtitle_pattern: Option<String>,
-        respect_containers: bool,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let node_ids: Option<Vec<NodeId>> = node_ids_json.as_deref().map(parse_json).transpose()?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let report = self
-            .inner
-            .preview_auto_splits_with_version(
-                node_ids,
-                target_pages,
-                title_prefix.as_deref(),
-                subtitle_pattern.as_deref(),
-                respect_containers,
-                expected,
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn read_chapter(
-        &self,
-        node_id: u32,
-        offset: usize,
-        limit: usize,
-        format: Option<String>,
-        include_inlines: Option<bool>,
-    ) -> Result<String, JsValue> {
-        let fmt = parse_text_format(format.as_deref())?;
-        let view = self
-            .inner
-            .read_chapter_with(
-                NodeId(node_id),
-                offset,
-                limit,
-                quire_core::edit::ReadChapterOptions {
-                    format: fmt,
-                    include_inlines: include_inlines.unwrap_or(false),
-                },
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn edit_block(
-        &mut self,
-        node_id: u32,
-        block_index: usize,
-        new_text: Option<String>,
-        format: Option<String>,
-        align: Option<String>,
-    ) -> Result<String, JsValue> {
-        let fmt = parse_text_format(format.as_deref())?;
-        let align_patch = match align.as_deref() {
-            None => None,
-            Some("inherit") => Some(quire_core::edit::BlockAlignPatch::Inherit),
-            Some("left") => Some(quire_core::edit::BlockAlignPatch::Left),
-            Some("center") => Some(quire_core::edit::BlockAlignPatch::Center),
-            Some("right") => Some(quire_core::edit::BlockAlignPatch::Right),
-            Some(other) => {
-                return Err(session_err(SessionError::InvalidInput(format!(
-                    "invalid align '{other}': expected 'inherit', 'left', 'center', or 'right'"
-                ))));
-            }
-        };
-        let res = self
-            .inner
-            .edit_block_with(NodeId(node_id), block_index, new_text, fmt, align_patch)
-            .map_err(session_err)?;
-        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn delete_block(&mut self, node_id: u32, block_index: usize) -> Result<(), JsValue> {
-        self.inner
-            .delete_block(NodeId(node_id), block_index)
-            .map_err(session_err)
-    }
-
-    pub fn delete_blocks(&mut self, node_id: u32, indices_json: &str) -> Result<usize, JsValue> {
-        let indices: Vec<usize> = parse_json(indices_json)?;
-        self.inner
-            .delete_blocks(NodeId(node_id), &indices)
-            .map_err(session_err)
-    }
-
-    /// `options_json` (optional): `{ "whole_word": bool, "samples": { ... }, "skip": [...], "only": [...], "expected_state_version": u64 }`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn replace_text(
-        &mut self,
-        scope_node_ids_json: Option<String>,
-        find: &str,
-        replace: &str,
-        case_sensitive: bool,
-        dry_run: bool,
-        include_titles: bool,
-        options_json: Option<String>,
-    ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct Extra {
-            #[serde(default)]
-            whole_word: bool,
-            #[serde(default)]
-            samples: SampleWindow,
-            #[serde(default)]
-            skip: Option<Vec<ChangeOccurrence>>,
-            #[serde(default)]
-            only: Option<Vec<ChangeOccurrence>>,
-            #[serde(default)]
-            expected_state_version: Option<u64>,
-        }
-        let scope = parse_scope(scope_node_ids_json)?;
-        let extra: Extra = parse_options(options_json)?;
-        let opts = ReplaceOptions {
-            case_sensitive,
-            include_titles,
-            whole_word: extra.whole_word,
-            samples: extra.samples,
-            skip: extra.skip,
-            only: extra.only,
-        };
-        let report = self
-            .inner
-            .replace_text_with_version(
-                scope.as_deref(),
-                find,
-                replace,
-                &opts,
-                dry_run,
-                extra.expected_state_version,
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// `options_json` (optional): `{ "rules": ["dashes", ...], "samples": { ... }, "skip": [...], "only": [...], "expected_state_version": u64 }`.
-    pub fn apply_smart_typography(
-        &mut self,
-        scope_node_ids_json: Option<String>,
-        dry_run: bool,
-        options_json: Option<String>,
-    ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct Extra {
-            #[serde(default)]
-            rules: Option<Vec<quire_core::edit::SmartRule>>,
-            #[serde(default)]
-            samples: SampleWindow,
-            #[serde(default)]
-            skip: Option<Vec<ChangeOccurrence>>,
-            #[serde(default)]
-            only: Option<Vec<ChangeOccurrence>>,
-            #[serde(default)]
-            expected_state_version: Option<u64>,
-        }
-        let scope = parse_scope(scope_node_ids_json)?;
-        let extra: Extra = parse_options(options_json)?;
-        let opts = SmartTypographyOptions {
-            rules: extra.rules,
-            samples: extra.samples,
-            skip: extra.skip,
-            only: extra.only,
-        };
-        let report = self
-            .inner
-            .apply_smart_typography_with_version(
-                scope.as_deref(),
-                dry_run,
-                &opts,
-                extra.expected_state_version,
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn inspect_images(&self, volume_id: u32) -> Result<String, JsValue> {
-        let imgs = self.inner.inspect_images(volume_id).map_err(session_err)?;
-        serde_json::to_string(&imgs).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn configure_image(&mut self, asset_id: &str, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ImageSpecPatch = parse_json(patch_json)?;
-        let updated = self
-            .inner
-            .configure_image(AssetId(asset_id.to_string()), patch)
-            .map_err(session_err)?;
-        serde_json::to_string(&updated).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// `volume_id` selects the volume whose layout the returned print DPI is computed against.
@@ -896,7 +546,6 @@ impl WasmQuireSession {
         bytes: Vec<u8>,
         volume_id: Option<u32>,
     ) -> Result<String, JsValue> {
-        self.last_imposed = None;
         let diag = self
             .inner
             .replace_book_asset_for_volume(&AssetId(asset_id.to_string()), mime, bytes, volume_id)
@@ -974,137 +623,6 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    pub fn apply_book_asset_batch(
-        &mut self,
-        batch_id: &str,
-        selected_asset_ids_json: Option<String>,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        self.last_imposed = None;
-        let selected: Option<Vec<AssetId>> = selected_asset_ids_json
-            .as_deref()
-            .map(parse_json)
-            .transpose()?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let report = self
-            .inner
-            .apply_book_asset_batch(batch_id, selected.as_deref(), expected)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn discard_book_asset_batch(&mut self, batch_id: Option<String>) -> bool {
-        self.inner.discard_book_asset_batch(batch_id.as_deref())
-    }
-
-    pub fn set_typography(
-        &mut self,
-        volume_id: u32,
-        patch_json: &str,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let patch: TypographyPatch = parse_json(patch_json)?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let view = self
-            .inner
-            .set_typography_with_version(volume_id, patch, expected)
-            .map_err(session_err)?;
-        serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn preview_typography_impact(
-        &mut self,
-        volume_id: u32,
-        patch_json: &str,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let patch: TypographyPatch = parse_json(patch_json)?;
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let report = self
-            .inner
-            .preview_typography_impact(volume_id, patch, expected)
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn set_imposition(&mut self, volume_id: u32, patch_json: &str) -> Result<String, JsValue> {
-        let patch: ImpositionPatch = parse_json_with_path(patch_json)?;
-        let view = self
-            .inner
-            .set_imposition(volume_id, patch)
-            .map_err(session_err)?;
-        serde_json::to_string(&view).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn nudge_trailing_pages(
-        &mut self,
-        volume_id: u32,
-        max_leading_delta_pt: f64,
-        max_tracking_em: f64,
-        dry_run: bool,
-        expected_state_version: Option<f64>,
-    ) -> Result<String, JsValue> {
-        let expected = parse_expected_state_version(expected_state_version)?;
-        let report = self
-            .inner
-            .nudge_trailing_pages_with_version(
-                volume_id,
-                max_leading_delta_pt,
-                max_tracking_em,
-                dry_run,
-                expected,
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Sliding-window single-chapter SVG preview starting at 0-based `page_offset`,
-    /// optionally allowing preview of excluded/unassigned chapters or a named special page
-    /// (`title_page`, `divider_page`, `end_page`, or `added_page` with `added_page_id`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn preview_chapter_svg_window(
-        &mut self,
-        volume_id: u32,
-        node_id: Option<u32>,
-        max_pages: usize,
-        page_offset: usize,
-        allow_unassigned: bool,
-        page_kind: Option<String>,
-        added_page_id: Option<String>,
-    ) -> Result<String, JsValue> {
-        let kind: Option<quire_core::typeset::PreviewPageKind> = match page_kind.as_deref() {
-            None | Some("") => None,
-            Some(raw) => {
-                let quoted = serde_json::to_string(raw)
-                    .map_err(|e| create_quire_error("invalid_input", &e.to_string(), ""))?;
-                Some(parse_json(&quoted)?)
-            }
-        };
-        let preview = self
-            .inner
-            .preview_chapter_with_selector(
-                volume_id,
-                node_id.map(NodeId),
-                max_pages,
-                page_offset,
-                allow_unassigned,
-                PreviewFormat::Svg,
-                kind,
-                added_page_id.as_deref(),
-            )
-            .map_err(session_err)?;
-        serde_json::to_string(&preview).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn compile_book(&mut self, volume_id: u32) -> Result<String, JsValue> {
-        self.last_imposed = None;
-        let diag = self
-            .inner
-            .compile_and_inspect(volume_id)
-            .map_err(session_err)?;
-        serde_json::to_string(&diag).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
     /// Returns the compiled un-imposed reading PDF bytes for a volume after `compile_book`.
     pub fn compiled_pdf(&self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
         self.inner
@@ -1117,56 +635,12 @@ impl WasmQuireSession {
             })
     }
 
-    /// Imposes a volume (or a single 1-based `signature_index`) and returns full metadata JSON
-    /// (`output_pdf_pages`, `scale_factor`, `warnings`, `plan`) matching the native MCP `impose_pdf`
-    /// response; retrieve the PDF bytes via `last_imposed_pdf(volume_id)`.
-    pub fn impose_volume(&mut self, volume_id: u32) -> Result<String, JsValue> {
-        self.impose_volume_signature(volume_id, None)
-    }
-
-    pub fn impose_volume_signature(
-        &mut self,
-        volume_id: u32,
-        signature_index: Option<usize>,
-    ) -> Result<String, JsValue> {
-        let imposed = self
-            .inner
-            .impose_volume_signature(volume_id, signature_index)
-            .map_err(session_err)?;
-        let meta = serde_json::json!({
-            "output_pdf_pages": imposed.output_pdf_pages,
-            "scale_factor": imposed.scale_factor,
-            "warnings": imposed.warnings,
-            "structured_warnings": imposed.structured_warnings,
-            "plan": imposed.plan,
-        });
-        self.last_imposed = Some((volume_id, imposed.pdf_bytes));
-        serde_json::to_string(&meta).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Computes live sheet geometry, marks, signature plan, creep ladder, and summary from Rust
-    /// so the Studio UI shares a single source of truth with the PDF imposer.
-    pub fn preview_imposition(&self, spec_json: &str, query_json: &str) -> Result<String, JsValue> {
-        let spec: ImpositionSpec = parse_json_with_path(spec_json)?;
-        let query: ImpositionPreviewQuery = parse_json_with_path(query_json)?;
-        let result = preview_imposition(&spec, &query)
-            .map_err(|e| create_quire_error("invalid_input", &e, ""))?;
-        serde_json::to_string(&result).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn last_imposed_pdf(&mut self, volume_id: u32) -> Result<Vec<u8>, JsValue> {
-        match self.last_imposed.take() {
-            Some((vid, bytes)) if vid == volume_id => Ok(bytes),
-            Some(other) => {
-                self.last_imposed = Some(other);
-                Err(session_err(SessionError::InvalidInput(
-                    "volume has not been imposed yet".into(),
-                )))
-            }
-            None => Err(session_err(SessionError::InvalidInput(
+    pub fn last_imposed_pdf(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.last_imposed.take().ok_or_else(|| {
+            session_err(SessionError::InvalidInput(
                 "volume has not been imposed yet".into(),
-            ))),
-        }
+            ))
+        })
     }
 
     pub fn calibration_sheet_pdf(&mut self, volume_id: Option<u32>) -> Result<Vec<u8>, JsValue> {
@@ -1195,13 +669,6 @@ impl WasmQuireSession {
             .map_err(session_err)
     }
 
-    pub fn toggle_node_excluded(&mut self, node_id: u32) -> Result<bool, JsValue> {
-        self.last_imposed = None;
-        self.inner
-            .toggle_node_excluded(NodeId(node_id))
-            .map_err(session_err)
-    }
-
     pub fn export_project_archive(&mut self) -> Result<Vec<u8>, JsValue> {
         self.inner.export_project_archive().map_err(session_err)
     }
@@ -1214,48 +681,6 @@ impl WasmQuireSession {
         let report_json =
             serde_json::to_string(&res.report()).map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(create_manuscript_export_result(&report_json, &res.bytes))
-    }
-
-    /// Exports a portable `.quire-preset.json` craft recipe (`Wave 4F`).
-    pub fn export_preset(&mut self, options_json: &str) -> Result<String, JsValue> {
-        let args: ExportPresetArgs = parse_json_with_path(options_json)?;
-        let res = self.inner.export_preset(&args).map_err(session_err)?;
-        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Validates and applies a portable `.quire-preset.json` onto one or all volumes (`Wave 4F`).
-    pub fn apply_preset(
-        &mut self,
-        preset_json: &str,
-        options_json: &str,
-    ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize, Default)]
-        #[serde(deny_unknown_fields)]
-        struct ApplyPresetOptions {
-            #[serde(default)]
-            volume_id: Option<u32>,
-            #[serde(default)]
-            apply_direction: bool,
-        }
-        // Enforce size cap BEFORE parsing options, copying buffers, or clearing `last_imposed` (`W4F-14`).
-        if preset_json.len() > quire_core::export::MAX_PRESET_JSON_BYTES {
-            return Err(session_err(SessionError::InvalidInput(format!(
-                "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
-                quire_core::export::MAX_PRESET_JSON_BYTES / 1024,
-                preset_json.len()
-            ))));
-        }
-        let opts: ApplyPresetOptions = parse_json_with_path(options_json)?;
-        let res = self
-            .inner
-            .apply_preset(&ApplyPresetArgs {
-                preset_json: preset_json.to_string(),
-                volume_id: opts.volume_id,
-                apply_direction: opts.apply_direction,
-            })
-            .map_err(session_err)?;
-        self.last_imposed = None;
-        serde_json::to_string(&res).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Stages a literary manuscript replacement and returns the exact dry-run report (`Wave 4F`).
@@ -1274,42 +699,12 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Commits the staged manuscript replacement atomically (`Wave 4F`).
-    pub fn apply_replace_manuscript(&mut self, args_json: &str) -> Result<String, JsValue> {
-        let args: ApplyReplaceManuscriptArgs = parse_json_with_path(args_json)?;
-        let report = self
-            .inner
-            .apply_replace_manuscript(args)
-            .map_err(session_err)?;
-        self.last_imposed = None;
-        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Discards the currently staged manuscript replacement and frees its memory (`Wave 4F`).
-    /// When `expected_stage_id` is provided, only discards if the active staged plan matches that
-    /// stage ID so a late cancel cannot wipe a newer staged replacement (`P5-01`).
-    pub fn discard_replace_manuscript(&mut self, expected_stage_id: Option<String>) -> bool {
-        self.inner
-            .discard_replace_manuscript_matching(expected_stage_id.as_deref())
-    }
-
     pub fn load_project_archive(&mut self, archive_bytes: &[u8]) -> Result<String, JsValue> {
-        self.last_imposed = None;
         let report = self
             .inner
             .load_project_archive(archive_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    /// Returns a privacy-safe JSON diagnostic bundle (version, font count, settings, recent traces).
-    pub fn get_traces(&self) -> Result<String, JsValue> {
-        let bundle = self.inner.export_trace_report();
-        serde_json::to_string(&bundle).map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
-    pub fn clear_traces(&mut self) {
-        self.inner.clear_traces();
     }
 }
 
@@ -1324,24 +719,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_type_errors_name_offending_imposition_fields() {
-        for (raw, expected_field) in [
-            (r#"{"creep_mode":123}"#, "creep_mode"),
-            (r#"{"flip_edge":true}"#, "flip_edge"),
+    fn export_and_replace_option_type_errors_name_the_offending_field() {
+        for (raw, field) in [
             (r#"{"format":42}"#, "format"),
+            (r#"{"format":"epub","volume_id":"one"}"#, "volume_id"),
+            (
+                r#"{"format":"epub","bundle_images":"yes"}"#,
+                "bundle_images",
+            ),
         ] {
-            let patch_err = deserialize_json_with_path::<ImpositionPatch>(raw)
-                .expect_err("wrong-typed patch must fail");
-            assert!(
-                patch_err.contains(expected_field),
-                "ImpositionPatch error must name '{expected_field}': {patch_err}"
-            );
-            let spec_err = deserialize_json_with_path::<ImpositionSpec>(raw)
-                .expect_err("wrong-typed spec must fail");
-            assert!(
-                spec_err.contains(expected_field),
-                "ImpositionSpec error must name '{expected_field}': {spec_err}"
-            );
+            let err = deserialize_json_with_path::<ExportManuscriptArgs>(raw)
+                .expect_err("wrong-typed export options must fail");
+            assert!(err.contains(field), "error must name '{field}': {err}");
+        }
+        for (raw, field) in [
+            (r#"{"preserve_nudges":1}"#, "preserve_nudges"),
+            (r#"{"image_conflict_policy":true}"#, "image_conflict_policy"),
+        ] {
+            let err = deserialize_json_with_path::<ReplaceManuscriptStageOptions>(raw)
+                .expect_err("wrong-typed replace options must fail");
+            assert!(err.contains(field), "error must name '{field}': {err}");
         }
     }
 

@@ -23,11 +23,6 @@ const IN_FLIGHT_BY_OWNER_KEY = 'in_flight_by_owner' satisfies keyof FontQuaranti
 
 const EMPTY_STATE_JSON = '{}';
 
-// mirrors crates/quire-cli/src/assets/mod.rs::normalized_fs_key (NFC -> lowercase -> NFC)
-export function normalizedAssetKey(name: string): string {
-  return name.normalize('NFC').toLowerCase().normalize('NFC');
-}
-
 function defaultStorage(): Storage | null {
   try {
     const storage = (globalThis as { localStorage?: Storage }).localStorage;

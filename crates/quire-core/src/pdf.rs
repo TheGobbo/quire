@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use thiserror::Error;
 
+use crate::diagnostics::StructuredWarning;
+use crate::error::ErrorReason;
 use crate::model::{
     MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, MM_TO_PT, PageDirection, PdfSourceInfo,
 };
@@ -22,8 +24,23 @@ pub enum ImposeError {
     EmptyDocument,
     #[error("invalid imposition option: {0}")]
     InvalidOption(String),
+    #[error("{0}")]
+    TooLarge(String),
     #[error("failed to serialize imposed PDF")]
     Io(#[from] std::io::Error),
+}
+
+impl ImposeError {
+    pub const fn reason(&self) -> Option<ErrorReason> {
+        Some(match self {
+            Self::NotAPdf | Self::Pdf(_) | Self::InvalidStructure(_) => ErrorReason::PdfInvalid,
+            Self::EncryptedDocument => ErrorReason::PdfEncrypted,
+            Self::EmptyDocument => ErrorReason::PdfEmpty,
+            Self::TooLarge(_) => ErrorReason::PdfTooLarge,
+            Self::InvalidOption(_) => ErrorReason::InvalidImposeOption,
+            Self::Io(_) => return None,
+        })
+    }
 }
 
 /// Summary extracted by inspecting an arbitrary user-supplied PDF before import.
@@ -33,7 +50,7 @@ pub struct InspectedPdf {
     pub authors: Vec<String>,
     pub page_direction: Option<PageDirection>,
     pub info: PdfSourceInfo,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<StructuredWarning>,
     /// Re-serialized valid PDF bytes when the source PDF was damaged or truncated;
     /// `None` for intact PDFs so clean source files remain bit-for-bit untouched.
     pub repaired_bytes: Option<Vec<u8>>,
@@ -113,7 +130,7 @@ pub(crate) fn dominant_page_size_pt(
 pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
     if bytes.len() > MAX_SOURCE_PDF_BYTES {
         let mib = (bytes.len() as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
-        return Err(ImposeError::InvalidStructure(format!(
+        return Err(ImposeError::TooLarge(format!(
             "source PDF is too large ({mib:.1} MiB; maximum is {} MiB)",
             MAX_SOURCE_PDF_BYTES / (1024 * 1024)
         )));
@@ -126,7 +143,7 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
     let page_ids: Vec<ObjectId> = page_map.into_values().collect();
     let page_count = page_ids.len();
     if page_count > MAX_PAGE_RANGE_PAGES {
-        return Err(ImposeError::InvalidStructure(format!(
+        return Err(ImposeError::TooLarge(format!(
             "source PDF has {page_count} pages, exceeding the {MAX_PAGE_RANGE_PAGES}-page limit"
         )));
     }
@@ -188,11 +205,15 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
                 format!("{n} page(s) reference missing content objects and will render blank")
             }
         };
-        warnings.push(format!("source PDF appears damaged or truncated: {detail}"));
+        warnings.push(StructuredWarning::source_pdf_damaged(
+            None,
+            (pages_with_missing_contents > 0).then_some(pages_with_missing_contents),
+            format!("source PDF appears damaged or truncated: {detail}"),
+        ));
     }
     if mixed_page_sizes {
-        warnings.push(format!(
-            "source PDF contains mixed page sizes ({min_w:.1}–{max_w:.1} × {min_h:.1}–{max_h:.1} mm); each page will be scaled/placed individually inside its sheet cell"
+        warnings.push(StructuredWarning::mixed_page_sizes(
+            min_w, max_w, min_h, max_h,
         ));
     }
 

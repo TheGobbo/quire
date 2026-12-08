@@ -106,7 +106,7 @@ impl Importer for PlainTextImporter {
         flush_para(&mut para_lines, &mut items, ctx)?;
 
         if items.is_empty() {
-            return Err(ImportError::InvalidStructure(
+            return Err(ImportError::NoContent(
                 "plain text file contains no readable text".into(),
             ));
         }

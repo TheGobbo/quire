@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type DragEvent } from 'react';
-import { formatByteLimit, formatStructuredWarning, humanizeWarningText } from '@/client/humanizeError';
+import { formatByteLimit, formatStructuredWarning } from '@/client/humanizeError';
 import type {
   ApplyReplaceManuscriptArgs,
   ChromeAssetAction,
@@ -41,13 +41,10 @@ export function buildApplyReplaceArgs(
 }
 
 export function localizeReplaceImportWarnings(
-  report: Pick<ReplaceManuscriptStageReport, 'import_warnings' | 'structured_import_warnings'>,
+  report: Pick<ReplaceManuscriptStageReport, 'structured_import_warnings'>,
   i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,
 ): string[] {
-  if (report.structured_import_warnings.length > 0) {
-    return report.structured_import_warnings.map((w) => formatStructuredWarning(w, i18n));
-  }
-  return report.import_warnings.map((w) => humanizeWarningText(w, i18n.t));
+  return report.structured_import_warnings.map((w) => formatStructuredWarning(w, i18n));
 }
 
 export function hasStructuralLosses(

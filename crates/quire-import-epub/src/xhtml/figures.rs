@@ -421,11 +421,7 @@ impl ImageImporter<'_, '_> {
             let mut img_bytes = Vec::new();
             match read_zip_into(archive, zip_index, &path, &mut img_bytes, zip_budget) {
                 Ok(()) => {}
-                Err(ImportError::InvalidArchive(msg))
-                    if msg.contains("decompressed size limit") =>
-                {
-                    return Err(ImportError::InvalidArchive(msg));
-                }
+                Err(err @ ImportError::SizeLimit(_)) => return Err(err),
                 Err(_) => {
                     import_warnings.push_structured_with(|| {
                         StructuredWarning::import_missing_image(

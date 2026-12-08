@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::batch_zip::{MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_ZIP_ENTRIES};
+use crate::error::{RangeUnit, RangeViolation, SpecError};
 use crate::images::MAX_IMAGE_ASSET_BYTES;
+use crate::typeset::MemoryProfile;
 
 use super::DEFAULT_PAPER_CALIPER_MM;
 use super::imposition::{
@@ -131,6 +133,11 @@ pub const SPLIT_TARGET_PAGES_MIN: usize = 24;
 pub const SPLIT_TARGET_PAGES_MAX: usize = 1200;
 pub const SPLIT_TARGET_PAGES_DEFAULT: usize = 300;
 
+// ---- Chapter preview bounds ----
+pub const PREVIEW_PAGES_MIN: usize = 1;
+pub const PREVIEW_PAGES_MAX: usize = 20;
+pub const PREVIEW_PAGES_DEFAULT: usize = 4;
+
 // ---- Imposition bounds ----
 pub const SHEET_DIM_MIN_MM: f64 = 100.0;
 pub const SHEET_DIM_MAX_MM: f64 = 1000.0;
@@ -167,6 +174,22 @@ pub struct NumericBound {
     pub default: f64,
 }
 
+impl NumericBound {
+    /// Rejects a value that is not finite or lies outside `min..=max`.
+    pub fn check(self, field: &str, value: f64, unit: Option<RangeUnit>) -> Result<(), SpecError> {
+        if value.is_finite() && (self.min..=self.max).contains(&value) {
+            return Ok(());
+        }
+        Err(SpecError::Range(RangeViolation {
+            field: field.to_string(),
+            min: self.min,
+            max: self.max,
+            unit,
+            got: value,
+        }))
+    }
+}
+
 /// Authoritative min/max/default for an integer core setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -175,6 +198,26 @@ pub struct IntBound {
     pub min: usize,
     pub max: usize,
     pub default: usize,
+}
+
+impl IntBound {
+    pub fn check(
+        self,
+        field: &str,
+        value: usize,
+        unit: Option<RangeUnit>,
+    ) -> Result<(), SpecError> {
+        if (self.min..=self.max).contains(&value) {
+            return Ok(());
+        }
+        Err(SpecError::Range(RangeViolation {
+            field: field.to_string(),
+            min: self.min as f64,
+            max: self.max as f64,
+            unit,
+            got: value as f64,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -304,8 +347,47 @@ pub struct ContractBounds {
     pub edit: EditBounds,
     pub import: ImportBounds,
     pub split_target_pages: IntBound,
+    /// Pages one chapter preview renders.
+    pub preview_pages: IntBound,
     pub imposition: ImpositionBounds,
+    pub compile: CompileBounds,
 }
+
+/// Pre-compile size guard of one memory profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct CompileLimits {
+    pub max_words: usize,
+    pub max_pages: usize,
+}
+
+impl CompileLimits {
+    const fn of(profile: MemoryProfile) -> Self {
+        Self {
+            max_words: profile.max_compile_words(),
+            max_pages: profile.max_compile_est_pages(),
+        }
+    }
+}
+
+/// Pre-compile size guards per memory profile. A page-limit override `n` raises the word guard
+/// to `n * words_per_override_page`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct CompileBounds {
+    pub low_memory: CompileLimits,
+    pub balanced: CompileLimits,
+    pub fast: CompileLimits,
+    pub words_per_override_page: usize,
+}
+
+/// Words per page the compile guard allows when the user overrides the page limit.
+pub const WORDS_PER_OVERRIDE_PAGE: usize = 350;
+
+/// The bounds every core validator checks against.
+pub const BOUNDS: ContractBounds = ContractBounds::current();
 
 impl Default for ContractBounds {
     fn default() -> Self {
@@ -498,6 +580,11 @@ impl ContractBounds {
                 max: SPLIT_TARGET_PAGES_MAX,
                 default: SPLIT_TARGET_PAGES_DEFAULT,
             },
+            preview_pages: IntBound {
+                min: PREVIEW_PAGES_MIN,
+                max: PREVIEW_PAGES_MAX,
+                default: PREVIEW_PAGES_DEFAULT,
+            },
             imposition: ImpositionBounds {
                 sheet_width_mm: NumericBound {
                     min: SHEET_DIM_MIN_MM,
@@ -564,6 +651,12 @@ impl ContractBounds {
                     max: SEWING_TAPE_MAX_MM,
                     default: SEWING_TAPE_DEFAULT_MM,
                 },
+            },
+            compile: CompileBounds {
+                low_memory: CompileLimits::of(MemoryProfile::LowMemory),
+                balanced: CompileLimits::of(MemoryProfile::Balanced),
+                fast: CompileLimits::of(MemoryProfile::Fast),
+                words_per_override_page: WORDS_PER_OVERRIDE_PAGE,
             },
         }
     }

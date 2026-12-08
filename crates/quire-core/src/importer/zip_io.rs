@@ -5,6 +5,7 @@ use base64::Engine as _;
 use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
+use crate::diagnostics::StructuredWarning;
 use crate::images::{
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, sanitize_mime_essence, sanitize_mime_type,
     validate_image_intrinsic_dims,
@@ -528,7 +529,7 @@ impl ZipIndex {
         for name in archive.file_names().flatten() {
             let owned = name.into_owned();
             if owned.len() > MAX_IMPORT_PATH_BYTES {
-                return Err(ImportError::InvalidStructure(format!(
+                return Err(ImportError::ContentLimit(format!(
                     "source exceeds import content limit (maximum {MAX_IMPORT_PATH_BYTES} bytes per archive path); simplify or repack the source archive first"
                 )));
             }
@@ -540,11 +541,8 @@ impl ZipIndex {
                 && (!exact.insert(owned.clone()) || by_nfc.contains_key(&norm_nfc))
                 && warned_dups.insert(norm_nfc.clone())
             {
-                warnings.push_with(|| {
-                    format!(
-                        "archive contains duplicate entry '{}'; using last occurrence",
-                        short_path(&owned)
-                    )
+                warnings.push_structured_with(|| {
+                    StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
                 });
             }
             by_nfc.insert(norm_nfc, owned);
@@ -614,12 +612,12 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     if read_bytes > allowed {
         budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
         if read_bytes > MAX_ARCHIVE_ENTRY_BYTES {
-            return Err(ImportError::InvalidArchive(format!(
+            return Err(ImportError::SizeLimit(format!(
                 "{}: entry exceeds per-entry decompressed size limit ({MAX_ARCHIVE_ENTRY_BYTES} bytes)",
                 short_path(&normalized)
             )));
         }
-        return Err(ImportError::InvalidArchive(format!(
+        return Err(ImportError::SizeLimit(format!(
             "{}: archive exceeds aggregate decompressed size limit ({MAX_ARCHIVE_TOTAL_BYTES} bytes total)",
             short_path(&normalized)
         )));
@@ -650,7 +648,7 @@ fn decode_strict_utf16(
 ) -> Result<String, ImportError> {
     let endian = if big_endian { "BE" } else { "LE" };
     if !body.len().is_multiple_of(2) {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::TextEncoding(format!(
             "text file must be valid UTF-8 or UTF-16 with BOM (truncated UTF-16 {endian} data)"
         )));
     }
@@ -660,7 +658,7 @@ fn decode_strict_utf16(
     }
     let units = decode_utf16_units(body, big_endian);
     String::from_utf16(&units).map_err(|_| {
-        ImportError::InvalidStructure(format!(
+        ImportError::TextEncoding(format!(
             "text file must be valid UTF-8 or UTF-16 with BOM (invalid UTF-16 {endian} sequence)"
         ))
     })
@@ -707,11 +705,8 @@ pub fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut ImportWarningLog)
         return s.to_string();
     }
     // 4) Non-UTF-8 legacy single-byte encoding (Latin-1 / Windows-1252) -> decode cleanly + warn
-    warnings.push_with(|| {
-        format!(
-            "{}: non-UTF-8 bytes detected; decoded as Windows-1252/Latin-1",
-            short_path(path)
-        )
+    warnings.push_structured_with(|| {
+        StructuredWarning::import_legacy_encoding(short_path(path).into_owned())
     });
     decode_windows_1252(body)
 }
@@ -737,7 +732,7 @@ pub fn decode_html_text_bytes(raw: &[u8]) -> Result<String, ImportError> {
     let decoded = decode_text_bytes_bounded(raw, MAX_ARCHIVE_TOTAL_BYTES, &raw_limit_msg)?;
     let non_image_bytes = count_html_non_data_image_bytes(&decoded);
     if non_image_bytes > MAX_IMPORT_TEXT_BYTES {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::ContentLimit(format!(
             "source exceeds import content limit (maximum {} MiB of text excluding embedded images); split the source into smaller files first",
             MAX_IMPORT_TEXT_BYTES / (1024 * 1024)
         )));
@@ -808,7 +803,7 @@ fn decode_text_bytes_bounded(
     // Reject UTF-32 BOMs explicitly (UTF-32 LE starts with FF FE 00 00, which would otherwise
     // look like UTF-16 LE BOM followed by NUL).
     if raw.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || raw.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
-        return Err(ImportError::InvalidStructure(
+        return Err(ImportError::TextEncoding(
             "text file must be valid UTF-8 or UTF-16 with BOM (UTF-32 is not supported)".into(),
         ));
     }
@@ -823,13 +818,13 @@ fn decode_text_bytes_bounded(
             return Err(ImportError::InvalidStructure(limit_msg.to_string()));
         }
         if body.contains(&0) {
-            return Err(ImportError::InvalidStructure(
+            return Err(ImportError::TextEncoding(
                 "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
             ));
         }
         std::str::from_utf8(body)
             .map_err(|_| {
-                ImportError::InvalidStructure(
+                ImportError::TextEncoding(
                     "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
                 )
             })?
@@ -840,7 +835,7 @@ fn decode_text_bytes_bounded(
         return Err(ImportError::InvalidStructure(limit_msg.to_string()));
     }
     if decoded.contains('\0') {
-        return Err(ImportError::InvalidStructure(
+        return Err(ImportError::TextEncoding(
             "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
         ));
     }
@@ -1310,9 +1305,7 @@ mod tests {
         let err = ZipIndex::build(&archive, &mut warnings)
             .err()
             .expect("entry past MAX_IMPORT_PATH_BYTES must fail");
-        assert!(
-            matches!(err, ImportError::InvalidStructure(msg) if msg.contains("exceeds import content limit") && msg.contains("archive path"))
-        );
+        assert!(matches!(err, ImportError::ContentLimit(msg) if msg.contains("archive path")));
 
         let payload = vec![b'Z'; 128 * 1024];
         let mut bad_buf = Cursor::new(Vec::new());

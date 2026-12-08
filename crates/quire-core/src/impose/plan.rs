@@ -105,12 +105,6 @@ pub(crate) fn leading_blanks_verso_structured_warning(
         .then(|| StructuredWarning::leading_blanks_verso_start(plan.leading_blank_pages))
 }
 
-/// Emits a core imposition diagnostic when `leading_blank_pages` is odd, which places logical
-/// page 1 on a verso (back) page instead of a recto.
-pub fn leading_blanks_verso_warning(plan: &SignaturePlan) -> Option<String> {
-    leading_blanks_verso_structured_warning(plan).map(|w| w.message)
-}
-
 /// Computes non-fatal structured imposition planning warnings directly at the source.
 pub(crate) fn imposition_plan_structured_warnings(
     total_pages: usize,
@@ -163,17 +157,6 @@ pub(crate) fn imposition_plan_structured_warnings(
         warnings.push(w);
     }
     warnings
-}
-
-/// Computes non-fatal imposition planning warnings (`page_range` duplicate pages,
-/// `custom_signatures` short-extension / extra-blank-sheet notices, and odd leading blank pages
-/// that place logical page 1 on a verso) so `set_imposition`, `compile_book`, and `impose_pdf`
-/// report identical guidance.
-pub fn imposition_plan_warnings(total_pages: usize, spec: &ImpositionSpec) -> Vec<String> {
-    imposition_plan_structured_warnings(total_pages, spec)
-        .into_iter()
-        .map(|w| w.message)
-        .collect()
 }
 
 /// Computes default Folio (2-up) signature layout with optional even balancing to avoid 1-sheet stub signatures; use `plan_signatures_for_spec` for Quarto, Octavo, or Sextodecimo.

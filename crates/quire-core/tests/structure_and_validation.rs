@@ -1,6 +1,7 @@
 mod common;
 
 use quire_core::archive::export_project_archive;
+use quire_core::command::CoreCommand;
 use quire_core::error::SessionError;
 use quire_core::model::{
     AssetStore, Block, DropCapStyle, ImageSpecPatch, Inline, LiteraryNode, NodeId, NodeKind,
@@ -1178,41 +1179,50 @@ fn core_validation_formats_extreme_floats_compactly() {
         trim_width_mm: 1e308,
         ..Default::default()
     };
-    assert_compact(layout.validate(None, None).unwrap_err(), "1e308");
+    assert_compact(
+        layout.validate(None, None).unwrap_err().to_string(),
+        "1e308",
+    );
 
     let layout_nan = LayoutSpec {
         font_size_pt: f64::NAN,
         ..Default::default()
     };
-    assert_compact(layout_nan.validate(None, None).unwrap_err(), "NaN");
+    assert_compact(
+        layout_nan.validate(None, None).unwrap_err().to_string(),
+        "NaN",
+    );
 
     let layout_inf = LayoutSpec {
         margin_inner_mm: f64::NEG_INFINITY,
         ..Default::default()
     };
-    assert_compact(layout_inf.validate(None, None).unwrap_err(), "-inf");
+    assert_compact(
+        layout_inf.validate(None, None).unwrap_err().to_string(),
+        "-inf",
+    );
 
     let img = ImageSpec {
         width_percent: 1e308,
         ..Default::default()
     };
-    assert_compact(img.validate().unwrap_err(), "1e308");
+    assert_compact(img.validate().unwrap_err().to_string(), "1e308");
 
     let img_contrast = ImageSpec {
         contrast: 1e-6,
         ..Default::default()
     };
-    assert_compact(img_contrast.validate().unwrap_err(), "1e-6");
+    assert_compact(img_contrast.validate().unwrap_err().to_string(), "1e-6");
 
     let imp = ImpositionSpec {
         sheet_width_mm: 1e308,
         ..Default::default()
     };
-    assert_compact(imp.validate().unwrap_err(), "1e308");
+    assert_compact(imp.validate().unwrap_err().to_string(), "1e308");
 
     let mut imp_sm = ImpositionSpec::default();
     imp_sm.sewing_marks.margin_mm = 1e308;
-    assert_compact(imp_sm.validate().unwrap_err(), "1e308");
+    assert_compact(imp_sm.validate().unwrap_err().to_string(), "1e308");
 
     let preview_err = preview_imposition(
         &ImpositionSpec::default(),
@@ -6121,4 +6131,466 @@ mod replace_source_properties {
             );
         });
     }
+}
+
+/// Wire name of a JSON-reachable command; the exhaustive match makes a new variant fail here
+/// until its wire form is listed below.
+fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
+    match cmd {
+        CoreCommand::InspectStructure(_) => "inspect_structure",
+        CoreCommand::GetVolumeSettings(_) => "get_volume_settings",
+        CoreCommand::OrganizeLiterary(_) => "organize_literary",
+        CoreCommand::SetPhysicalSplits(_) => "set_physical_splits",
+        CoreCommand::ToggleNodeExcluded(_) => "toggle_node_excluded",
+        CoreCommand::ReadChapter(_) => "read_chapter",
+        CoreCommand::EditText(_) => "edit_text",
+        CoreCommand::Undo => "undo",
+        CoreCommand::Redo => "redo",
+        CoreCommand::InspectImages(_) => "inspect_images",
+        CoreCommand::ConfigureImage(_) => "configure_image",
+        CoreCommand::ApplyBookAssetBatch(_) => "apply_book_asset_batch",
+        CoreCommand::DiscardBookAssetBatch(_) => "discard_book_asset_batch",
+        CoreCommand::ExportPreset(_) => "export_preset",
+        CoreCommand::ApplyPreset(_) => "apply_preset",
+        CoreCommand::ApplyReplaceManuscript(_) => "apply_replace_manuscript",
+        CoreCommand::DiscardReplaceManuscript(_) => "discard_replace_manuscript",
+        CoreCommand::SetTypography(_) => "set_typography",
+        CoreCommand::SetImposition(_) => "set_imposition",
+        CoreCommand::PreviewImposition(_) => "preview_imposition",
+        CoreCommand::NudgeTrailingPages(_) => "nudge_trailing_pages",
+        CoreCommand::PreviewChapter(_) => "preview_chapter",
+        CoreCommand::CompileBook(_) => "compile_book",
+        CoreCommand::ImposePdf(_) => "impose_pdf",
+        CoreCommand::SetMemoryProfile(_) => "set_memory_profile",
+        CoreCommand::SetCompileLimit(_) => "set_compile_limit",
+        CoreCommand::GetTraces(_) => "get_traces",
+        CoreCommand::CloseProject => "close_project",
+        CoreCommand::ReplaceBookAsset(_)
+        | CoreCommand::StageBookAssetBatch(_)
+        | CoreCommand::ExportBookAssetsZip
+        | CoreCommand::ExportManuscript(_)
+        | CoreCommand::ExportTestPrint(_)
+        | CoreCommand::GenerateCalibrationSheet(_) => {
+            unreachable!("byte-carrying commands have no JSON wire form")
+        }
+    }
+}
+
+#[test]
+fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() {
+    let spec = serde_json::to_string(&quire_core::impose::ImpositionSpec::default()).unwrap();
+    let preview_imposition = format!(r#"{{"preview_imposition":{{"spec":{spec},"query":{{}}}}}}"#);
+    let wire = [
+        r#"{"inspect_structure":{"tree_offset":0,"tree_limit":50}}"#,
+        r#"{"get_volume_settings":{"volume_id":1}}"#,
+        r#"{"organize_literary":{"group":{"kind":"part","title":"I","member_ids":[1,2]}}}"#,
+        r#"{"organize_literary":{"ungroup":{"node_id":3}}}"#,
+        r#"{"organize_literary":{"update":{"node_id":3,"title":"T","kind":"chapter"}}}"#,
+        r#"{"organize_literary":{"merge_with_previous":{"node_id":3}}}"#,
+        r#"{"organize_literary":{"split_at_heading":{"node_id":3,"block_index":2}}}"#,
+        r#"{"set_physical_splits":{"explicit":{"splits":[{"title":"A","node_ids":[1]}],"subtitle_pattern":"Book {n}","dry_run":true,"expected_state_version":4}}}"#,
+        r#"{"set_physical_splits":{"auto":{"node_ids":[1],"target_pages":300,"title_prefix":"P","respect_containers":false,"dry_run":false}}}"#,
+        r#"{"toggle_node_excluded":{"node_id":1}}"#,
+        r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
+        r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
+        r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
+        r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
+        r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
+        r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
+        r#""undo""#,
+        r#""redo""#,
+        r#"{"inspect_images":{"volume_id":1}}"#,
+        r#"{"configure_image":{"asset_id":"img","spec":{}}}"#,
+        r#"{"apply_book_asset_batch":{"batch_id":"b","selected_asset_ids":["img"],"expected_state_version":1}}"#,
+        r#"{"discard_book_asset_batch":{"batch_id":"b"}}"#,
+        r#"{"export_preset":{"volume_id":1}}"#,
+        r#"{"apply_preset":{"preset_json":"{}","apply_direction":true}}"#,
+        r#"{"apply_replace_manuscript":{"stage_id":"s","expected_state_version":1,"source_digest":"d"}}"#,
+        r#"{"discard_replace_manuscript":{"stage_id":"s"}}"#,
+        r#"{"set_typography":{"volume_id":1,"patch":{},"dry_run":true,"expected_state_version":3}}"#,
+        r#"{"set_imposition":{"volume_id":1,"patch":{}}}"#,
+        &preview_imposition,
+        r#"{"nudge_trailing_pages":{"volume_id":1,"max_leading_delta_pt":0.5,"max_tracking_em":0.01,"dry_run":true}}"#,
+        r#"{"preview_chapter":{"volume_id":1,"node_id":2,"max_pages":4,"page_offset":0,"allow_unassigned":false,"format":"svg","page_kind":"added_page","added_page_id":"x"}}"#,
+        r#"{"compile_book":{"volume_id":1}}"#,
+        r#"{"impose_pdf":{"volume_id":1,"signature_index":2,"all_signatures_zip":false}}"#,
+        r#"{"set_memory_profile":{"profile":"low_memory"}}"#,
+        r#"{"set_compile_limit":{"max_pages":null}}"#,
+        r#"{"get_traces":{"clear":true}}"#,
+        r#""close_project""#,
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in wire {
+        let cmd: CoreCommand =
+            serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw} must parse: {e}"));
+        let name = core_command_wire_name(&cmd);
+        assert!(
+            raw.starts_with(&format!(r#"{{"{name}":"#)) || raw == format!(r#""{name}""#),
+            "{raw} parsed as '{name}'"
+        );
+        assert!(!cmd.returns_bytes(), "{raw} answers in JSON");
+        seen.insert(name);
+    }
+    let zip: CoreCommand =
+        serde_json::from_str(r#"{"impose_pdf":{"volume_id":1,"all_signatures_zip":true}}"#)
+            .unwrap();
+    assert!(
+        zip.returns_bytes(),
+        "a JSON adapter must refuse the signatures zip"
+    );
+    assert_eq!(
+        seen.len(),
+        28,
+        "every JSON command variant has a wire sample"
+    );
+
+    for raw in [
+        r#"{"replace_book_asset":{}}"#,
+        r#"{"stage_book_asset_batch":{}}"#,
+        r#""export_book_assets_zip""#,
+        r#"{"export_manuscript":{}}"#,
+        r#"{"export_test_print":{"volume_id":1}}"#,
+        r#"{"generate_calibration_sheet":{}}"#,
+        r#"{"inspect_structure":{"tree_offset":"0"}}"#,
+        r#"{"toggle_node_excluded":{"node_id":1,"extra":true}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<CoreCommand>(raw).is_err(),
+            "{raw} must be rejected"
+        );
+    }
+}
+
+/// Seeded random walk over `CoreCommand` on an EPUB and a PDF project: a failed command leaves
+/// `state_version`, history, and the project untouched; the project always validates; redo after
+/// undo restores the exact project; and the `HistoryScope` the core reports for each history step
+/// covers every literary node and block the step actually changed.
+#[test]
+fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
+    use std::collections::BTreeMap;
+
+    use quire_core::command::CoreOutput;
+    use quire_core::impose::{ImpositionSpec, generate_calibration_sheet_pdf};
+    use quire_core::model::AssetId;
+    use quire_core::session::HistoryScope;
+    use quire_core::testkit::{SeededRng, run_seeded};
+    use serde_json::{Value, json};
+
+    const STEPS: usize = 160;
+    const MISSING: u32 = 9_999;
+
+    fn strip_align(v: &mut Value) {
+        match v {
+            Value::Object(map) => {
+                map.remove("align");
+                map.values_mut().for_each(strip_align);
+            }
+            Value::Array(items) => items.iter_mut().for_each(strip_align),
+            _ => {}
+        }
+    }
+
+    /// Per-node text facts (kind, title, blocks without alignment); children are their own entries.
+    #[derive(PartialEq)]
+    struct NodeFacts {
+        head: Value,
+        blocks: Vec<Value>,
+    }
+
+    fn node_facts(session: &QuireSession) -> BTreeMap<NodeId, NodeFacts> {
+        fn walk(nodes: &[LiteraryNode], out: &mut BTreeMap<NodeId, NodeFacts>) {
+            for n in nodes {
+                let blocks = n
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        let mut v = serde_json::to_value(b).unwrap();
+                        strip_align(&mut v);
+                        v
+                    })
+                    .collect();
+                out.insert(
+                    n.id,
+                    NodeFacts {
+                        head: json!([n.kind, n.title]),
+                        blocks,
+                    },
+                );
+                walk(&n.children, out);
+            }
+        }
+        let mut out = BTreeMap::new();
+        if let Some(work) = session.project().unwrap().work() {
+            walk(&work.tree, &mut out);
+        }
+        out
+    }
+
+    fn canonical(session: &QuireSession) -> Value {
+        let p = session.project().unwrap();
+        json!({
+            "work": p.work(),
+            "volumes": p.volumes,
+            "image_overrides": p.image_overrides,
+        })
+    }
+
+    fn assert_scope_covers(
+        scope: &HistoryScope,
+        before: &BTreeMap<NodeId, NodeFacts>,
+        after: &BTreeMap<NodeId, NodeFacts>,
+        ctx: &str,
+    ) {
+        let ids: std::collections::BTreeSet<NodeId> =
+            before.keys().chain(after.keys()).copied().collect();
+        for id in ids {
+            let (b, a) = (before.get(&id), after.get(&id));
+            if b == a {
+                continue;
+            }
+            assert!(
+                scope.affects_text,
+                "{ctx}: node {id:?} changed outside {scope:?}"
+            );
+            if let Some(nodes) = &scope.node_ids {
+                assert!(
+                    nodes.len() <= quire_core::policy::MAX_HISTORY_SCOPE_NODES,
+                    "{ctx}: {scope:?}"
+                );
+                assert!(
+                    nodes.contains(&id),
+                    "{ctx}: node {id:?} changed outside {scope:?}"
+                );
+            }
+            if let Some(blocks) = &scope.blocks {
+                assert_eq!(
+                    scope.node_ids.as_ref().map(Vec::len),
+                    Some(1),
+                    "{ctx}: {scope:?}"
+                );
+                let (Some(b), Some(a)) = (b, a) else {
+                    panic!("{ctx}: in-place scope created or removed node {id:?}");
+                };
+                assert_eq!(
+                    b.blocks.len(),
+                    a.blocks.len(),
+                    "{ctx}: in-place scope shifted blocks"
+                );
+                for (i, (x, y)) in b.blocks.iter().zip(&a.blocks).enumerate() {
+                    assert!(
+                        x == y || blocks.contains(&i),
+                        "{ctx}: block {id:?}:{i} changed outside {scope:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn cmd(v: Value) -> CoreCommand {
+        serde_json::from_value(v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"))
+    }
+
+    fn random_command(rng: &mut SeededRng, session: &QuireSession) -> CoreCommand {
+        let work = session.project().unwrap().work();
+        let leaves: Vec<(u32, usize)> = work
+            .map(|w| {
+                w.reading_order_nodes()
+                    .into_iter()
+                    .map(|n| (n.id.0, n.blocks.len()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let containers: Vec<u32> = work
+            .map(|w| {
+                w.tree
+                    .iter()
+                    .filter(|n| !n.children.is_empty())
+                    .map(|n| n.id.0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bad = rng.bool_pct(20);
+        let invalid = leaves.is_empty() || bad;
+        let (leaf, len) = if invalid {
+            (MISSING, 1)
+        } else {
+            *rng.choose(&leaves)
+        };
+        let block = if invalid && rng.bool_pct(50) {
+            10_000
+        } else {
+            rng.range(len.max(1))
+        };
+        let word = *rng.choose(&["quire", "leaf", "\"fold\"", "sewn -- thread"]);
+        match rng.range(17) {
+            0..=2 => cmd(json!({"edit_text": {"edit_block": {
+                "node_id": leaf, "block_index": block, "new_text": format!("{word} {}", rng.range(9))}}})),
+            3 => cmd(json!({"edit_text": {"edit_block": {
+                "node_id": leaf, "block_index": block,
+                "align": *rng.choose(&["center", "right", "inherit"])}}})),
+            4 => {
+                cmd(json!({"edit_text": {"delete_block": {"node_id": leaf, "block_index": block}}}))
+            }
+            5 => cmd(json!({"edit_text": {"delete_blocks": {
+                "node_id": leaf, "block_indices": [block, block + 1]}}})),
+            6 => cmd(json!({"edit_text": {"replace": {
+                "scope_node_ids": if rng.bool_pct(50) { json!(null) } else { json!([leaf]) },
+                "find": *rng.choose(&["quire", "Lead", "Sub", "zzz"]), "replace": word,
+                "options": {"case_sensitive": rng.bool_pct(50), "include_titles": rng.bool_pct(50)},
+                "dry_run": false}}})),
+            7 => cmd(json!({"edit_text": {"smart_typography": {
+                "scope_node_ids": if rng.bool_pct(50) { json!(null) } else { json!([leaf]) },
+                "options": {}, "dry_run": false}}})),
+            8 => {
+                let start = rng.range(leaves.len().max(1));
+                let members: Vec<u32> = leaves.iter().skip(start).take(2).map(|l| l.0).collect();
+                cmd(json!({"organize_literary": {"group": {
+                    "kind": "part", "title": "Part", "member_ids": members}}}))
+            }
+            9 => {
+                let id = containers.first().copied().unwrap_or(MISSING);
+                cmd(json!({"organize_literary": {"ungroup": {"node_id": id}}}))
+            }
+            10 => cmd(json!({"organize_literary": {"update": {
+                "node_id": leaf, "title": format!("Renamed {}", rng.range(9))}}})),
+            11 => cmd(json!({"organize_literary": {"merge_with_previous": {"node_id": leaf}}})),
+            12 => cmd(json!({"organize_literary": {"split_at_heading": {
+                "node_id": leaf, "block_index": block}}})),
+            13 => {
+                let ids: Vec<u32> = leaves.iter().map(|l| l.0).collect();
+                let cut = 1 + rng.range(ids.len().max(2) - 1);
+                let splits = if invalid || ids.len() < 2 {
+                    json!([{"title": "Only", "node_ids": [MISSING]}])
+                } else {
+                    json!([{"title": "I", "node_ids": ids[..cut]}, {"title": "II", "node_ids": ids[cut..]}])
+                };
+                cmd(
+                    json!({"set_physical_splits": {"explicit": {"splits": splits, "dry_run": false}}}),
+                )
+            }
+            14 => cmd(json!({"set_typography": {"patch": if bad {
+                json!({"font_size_pt": 1000.0})
+            } else {
+                json!({"font_size_pt": 9.0 + rng.range(6) as f64, "justify": rng.bool_pct(50)})
+            }}})),
+            15 => cmd(json!({"set_imposition": {"patch": if bad {
+                json!({"sheet_width_mm": -5.0})
+            } else {
+                json!({"sheets_per_signature": 1 + rng.range(8), "balance_signatures": rng.bool_pct(50)})
+            }}})),
+            _ => {
+                if rng.bool_pct(50) {
+                    cmd(json!({"toggle_node_excluded": {"node_id": leaf}}))
+                } else {
+                    let id = if bad { "missing.png" } else { "img/fig.png" };
+                    cmd(json!({"configure_image": {
+                        "asset_id": id, "spec": {"grayscale": rng.bool_pct(50)}}}))
+                }
+            }
+        }
+    }
+
+    fn epub_session(seed: u64) -> QuireSession {
+        let mut assets = AssetStore::default();
+        assets.insert("img/fig.png", "image/png", common::make_png(8, 8));
+        let tree = (1..=5u32)
+            .map(|i| {
+                let mut blocks = vec![
+                    Block::paragraph(vec![Inline::Text(format!("Lead quire {seed:x} {i}."))]),
+                    Block::heading(2, vec![Inline::Text(format!("Sub {i}"))]),
+                    Block::paragraph(vec![Inline::Text(format!("\"Tail\" -- leaf {i}."))]),
+                ];
+                if i == 2 {
+                    blocks.push(Block::Image {
+                        asset_id: AssetId("img/fig.png".into()),
+                        alt: "fig".into(),
+                        caption: None,
+                    });
+                }
+                LiteraryNode {
+                    id: NodeId(i),
+                    kind: NodeKind::Chapter,
+                    title: format!("Chapter {i}"),
+                    blocks,
+                    children: Vec::new(),
+                }
+            })
+            .collect();
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "History Walk".into(),
+                ..Default::default()
+            },
+            tree,
+            assets,
+            next_node_id: Some(6),
+            ..Default::default()
+        };
+        common::make_session(work, false).unwrap()
+    }
+
+    let pdf_bytes = generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
+    run_seeded("history_scope_walk", 6, |seed, rng| {
+        let mut pdf = QuireSession::new();
+        pdf.import_pdf(Some("walk.pdf"), pdf_bytes.clone()).unwrap();
+        for (label, mut session) in [("epub", epub_session(seed)), ("pdf", pdf)] {
+            for step in 0..STEPS {
+                let ctx = format!("{label} step {step}");
+                let version = session.state_version();
+                let depth = (session.undo_depth(), session.redo_depth());
+                let state = canonical(&session);
+                let facts = node_facts(&session);
+                let structure = session.inspect_structure(0, 0).unwrap();
+                let roll = rng.range(10);
+                let command = match roll {
+                    0 => CoreCommand::Undo,
+                    1 => CoreCommand::Redo,
+                    _ => random_command(rng, &session),
+                };
+                let described = format!("{command:?}");
+                match session.execute(command) {
+                    Err(_) => {
+                        assert_eq!(session.state_version(), version, "{ctx}: {described}");
+                        assert_eq!((session.undo_depth(), session.redo_depth()), depth, "{ctx}");
+                        assert_eq!(
+                            canonical(&session),
+                            state,
+                            "{ctx}: failed {described} mutated"
+                        );
+                    }
+                    Ok(CoreOutput::Undone(rep)) => {
+                        assert_eq!(Some(&rep.scope), structure.undo_scope.as_ref(), "{ctx}");
+                        let undone = node_facts(&session);
+                        assert_scope_covers(&rep.scope, &facts, &undone, &ctx);
+                        let CoreOutput::Redone(redo) = session.execute(CoreCommand::Redo).unwrap()
+                        else {
+                            panic!("{ctx}: redo output");
+                        };
+                        assert_eq!(redo.scope, rep.scope, "{ctx}: redo scope");
+                        assert_eq!(canonical(&session), state, "{ctx}: redo after undo differs");
+                        if rng.bool_pct(50) {
+                            session.execute(CoreCommand::Undo).unwrap();
+                        }
+                    }
+                    Ok(CoreOutput::Redone(rep)) => {
+                        assert_eq!(Some(&rep.scope), structure.redo_scope.as_ref(), "{ctx}");
+                        assert_scope_covers(&rep.scope, &facts, &node_facts(&session), &ctx);
+                    }
+                    Ok(_) => {
+                        if canonical(&session) != state {
+                            let after = session.inspect_structure(0, 0).unwrap();
+                            assert_eq!(after.redo_depth, 0, "{ctx}: {described} kept redo");
+                            let Some(scope) = after.undo_scope else {
+                                panic!("{ctx}: {described} changed the project without history");
+                            };
+                            assert_scope_covers(&scope, &facts, &node_facts(&session), &ctx);
+                        }
+                    }
+                }
+                if let Err(err) = session.project().unwrap().validate() {
+                    panic!("{ctx}: project invalid after {described}: {err}");
+                }
+            }
+        }
+    });
 }

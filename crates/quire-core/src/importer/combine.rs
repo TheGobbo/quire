@@ -6,14 +6,12 @@ use zip::ZipArchive;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::batch_zip::sanitize_display_filename;
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog, MAX_IMPORT_NODES};
 use crate::importer::zip_io::{
     ZipBudget, ZipSniffError, has_zip_magic, sanitized_filename_stem, sniff_zip_container,
 };
-use crate::importer::{
-    ImportContext, ImporterRegistry, SniffRejectionKind, SniffedSource, StructurePolicy,
-};
+use crate::importer::{ImportContext, ImporterRegistry, SniffedSource, StructurePolicy};
 use crate::model::bounds::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, AssetStore, Block, LiteraryNode, NodeId, NodeKind, PageDirection,
@@ -22,6 +20,30 @@ use crate::model::{
 };
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
 use crate::warning_classify::StructuredWarning;
+
+pub fn combine_too_many_files() -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::CombineTooManyFiles,
+        message: format!("cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"),
+    }
+}
+
+pub fn combine_too_large() -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::CombineTooLarge,
+        message: format!(
+            "combined input exceeds maximum {} MiB limit",
+            MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
+        ),
+    }
+}
+
+fn combine_rejected() -> SessionError {
+    SessionError::Rejected {
+        reason: ErrorReason::CombinePdfOrQuire,
+        message: "PDF and .quire files cannot be combined with literary manuscripts".into(),
+    }
+}
 
 const MAX_BUNDLE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// Maximum byte length of a manifest `filename` inside a combine batch `.zip` (`W4D-22`).
@@ -387,38 +409,20 @@ pub fn merge_works_fallible(
             ))
         })?;
         if file_count > MAX_COMBINE_FILES {
-            return Err(SessionError::InvalidInput(format!(
-                "cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"
-            )));
+            return Err(combine_too_many_files());
         }
-        total_input_bytes = total_input_bytes.checked_add(bytes.len()).ok_or_else(|| {
-            SessionError::InvalidInput(format!(
-                "combined input exceeds maximum {} MiB limit",
-                MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-            ))
-        })?;
+        total_input_bytes = total_input_bytes
+            .checked_add(bytes.len())
+            .ok_or_else(combine_too_large)?;
         if total_input_bytes > MAX_COMBINE_INPUT_BYTES {
-            return Err(SessionError::InvalidInput(format!(
-                "combined input exceeds maximum {} MiB limit",
-                MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-            )));
+            return Err(combine_too_large());
         }
 
         let importer = match registry.sniff(Some(&filename), &bytes) {
             Ok(SniffedSource::Literary(imp)) => imp,
-            Ok(SniffedSource::Pdf) => {
-                return Err(SessionError::InvalidInput(
-                    "PDF and .quire files cannot be combined with literary manuscripts".into(),
-                ));
-            }
-            Err(rej) => {
-                if rej.kind == SniffRejectionKind::QuireArchive {
-                    return Err(SessionError::InvalidInput(
-                        "PDF and .quire files cannot be combined with literary manuscripts".into(),
-                    ));
-                }
-                return Err(SessionError::InvalidInput(rej.user_message));
-            }
+            Ok(SniffedSource::Pdf) => return Err(combine_rejected()),
+            Err(rej) if rej.is_quire_archive() => return Err(combine_rejected()),
+            Err(rej) => return Err(rej.into_session_error()),
         };
 
         let mut file_warnings = ImportWarningLog::new();
@@ -560,13 +564,14 @@ pub fn merge_works_fallible(
         ));
     }
     if combined_tree.is_empty() {
-        return Err(SessionError::InvalidInput(
-            "combined manuscripts contain no readable chapters".into(),
-        ));
+        return Err(SessionError::Rejected {
+            reason: ErrorReason::NoContent,
+            message: "combined manuscripts contain no readable chapters".into(),
+        });
     }
     if count_tree_nodes(&combined_tree) > MAX_IMPORT_NODES {
         return Err(SessionError::Import(
-            crate::importer::ImportError::InvalidStructure(format!(
+            crate::importer::ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_NODES} sections/chapters); split the source into smaller files first"
             )),
         ));
@@ -665,7 +670,7 @@ pub fn append_into(
             ));
         }
         validate_text_field(trimmed, "new_volume_title", MAX_PAGE_TITLE_CHARS)
-            .map_err(SessionError::InvalidInput)?;
+            .map_err(SessionError::from)?;
         if trimmed.chars().any(char::is_control) {
             return Err(SessionError::InvalidInput(
                 "new_volume_title must not contain control characters".into(),
@@ -714,7 +719,7 @@ pub fn append_into(
         > MAX_IMPORT_NODES
     {
         return Err(SessionError::Import(
-            crate::importer::ImportError::InvalidStructure(format!(
+            crate::importer::ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_NODES} sections/chapters); split the source into smaller files first"
             )),
         ));
@@ -1021,7 +1026,7 @@ pub fn append_into(
                 .truncate(prev_struct_warn_len);
             work.structure_decision = prev_structure_decision;
         }
-        return Err(SessionError::InvalidInput(err));
+        return Err(err.into());
     }
 
     Ok(AppendDelta {
@@ -1105,10 +1110,7 @@ impl Iterator for CombineBundleStream {
                 ))
             })?;
             if out.len() > allowed {
-                return Err(SessionError::InvalidInput(format!(
-                    "combined input exceeds maximum {} MiB limit",
-                    MAX_COMBINE_INPUT_BYTES / (1024 * 1024)
-                )));
+                return Err(combine_too_large());
             }
             self.remaining_bytes = self.remaining_bytes.saturating_sub(out.len());
             Ok((item.filename, out))
@@ -1189,9 +1191,7 @@ pub fn open_combine_bundle_zip(bundle_bytes: Vec<u8>) -> Result<CombineBundleStr
         ));
     }
     if manifest.files.len() > MAX_COMBINE_FILES {
-        return Err(SessionError::InvalidInput(format!(
-            "cannot combine more than {MAX_COMBINE_FILES} manuscript files at once"
-        )));
+        return Err(combine_too_many_files());
     }
 
     let mut seen_entries = HashSet::with_capacity(manifest.files.len());
@@ -1890,8 +1890,9 @@ mod tests {
                 Some("b.md"),
             )
             .expect_err("control characters in new_volume_title must be rejected");
-            assert!(
-                matches!(err, SessionError::InvalidInput(_)),
+            assert_eq!(
+                err.code(),
+                crate::error::ErrorCode::InvalidInput,
                 "expected InvalidInput for {bad_title:?}, got {err:?}"
             );
         }

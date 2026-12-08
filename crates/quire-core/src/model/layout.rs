@@ -3,26 +3,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{
-    CHAPTER_BREAK_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_MAX_MM, CHAPTER_BREAK_SPACE_MIN_MM,
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM, CHAPTER_OVERRIDE_LEADING_MAX_PT,
-    CHAPTER_OVERRIDE_LEADING_MIN_PT, CHAPTER_OVERRIDE_TRACKING_MAX_EM,
-    CHAPTER_OVERRIDE_TRACKING_MIN_EM, CHAPTER_TOP_SPACE_DEFAULT_MM, CHAPTER_TOP_SPACE_MAX_MM,
-    CHAPTER_TOP_SPACE_MIN_MM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_GAP_MAX_MM, DROP_CAP_GAP_MIN_MM,
-    DROP_CAP_LINES_DEFAULT, DROP_CAP_LINES_MAX, DROP_CAP_LINES_MIN, FONT_SIZE_DEFAULT_PT,
-    FONT_SIZE_MAX_PT, FONT_SIZE_MIN_PT, IMAGE_BRIGHTNESS_MAX, IMAGE_BRIGHTNESS_MIN,
-    IMAGE_CONTRAST_MAX, IMAGE_CONTRAST_MIN, IMAGE_OFFSET_MAX, IMAGE_OFFSET_MIN,
-    IMAGE_WIDTH_DEFAULT_PCT, IMAGE_WIDTH_MAX_PCT, IMAGE_WIDTH_MIN_PCT, IMAGE_ZOOM_MAX,
-    IMAGE_ZOOM_MIN, INDENT_DEFAULT_EM, INDENT_MAX_EM, INDENT_MIN_EM, LEADING_DEFAULT_PT,
-    MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_MIN_MM, MARGIN_OUTER_DEFAULT_MM,
+    BOUNDS, CHAPTER_BREAK_SPACE_DEFAULT_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM,
+    CHAPTER_TOP_SPACE_DEFAULT_MM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT,
+    FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT, INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT,
+    MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM,
     MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
     MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
-    PAGE_ARTWORK_ZOOM_MAX, PAGE_ARTWORK_ZOOM_MIN, SCENE_BREAK_HEIGHT_DEFAULT_MM,
-    SCENE_BREAK_HEIGHT_MAX_MM, SCENE_BREAK_HEIGHT_MIN_MM, TOC_DEPTH_DEFAULT, TOC_DEPTH_MAX,
-    TOC_DEPTH_MIN, TRIM_HEIGHT_DEFAULT_MM, TRIM_HEIGHT_MAX_MM, TRIM_HEIGHT_MIN_MM,
-    TRIM_WIDTH_DEFAULT_MM, TRIM_WIDTH_MAX_MM, TRIM_WIDTH_MIN_MM,
+    NumericBound, SCENE_BREAK_HEIGHT_DEFAULT_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM,
+    TRIM_WIDTH_DEFAULT_MM,
 };
 use super::work::{AssetId, AssetStore, Caption, NodeId};
+use crate::error::{RangeUnit, SpecError};
 
 /// Reading / binding progression of physical pages across spreads and signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -167,28 +158,29 @@ impl Default for TocConfig {
 }
 
 impl TocConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        if !(TOC_DEPTH_MIN..=TOC_DEPTH_MAX).contains(&(self.depth as usize)) {
-            return Err(format!("toc.depth must be 1, 2, or 3 (got {})", self.depth));
-        }
-        validate_text_field(&self.title, "toc.title", 200)?;
-        Ok(())
+    pub fn validate(&self) -> Result<(), SpecError> {
+        BOUNDS
+            .layout
+            .toc_depth
+            .check("toc.depth", self.depth as usize, None)?;
+        validate_text_field(&self.title, "toc.title", 200)
     }
 }
 
 /// Validates a short metadata/typography string: rejects NUL bytes and unbounded lengths
 /// that would break PDF page layout or title-page rendering.
-pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result<(), String> {
+pub fn validate_text_field(value: &str, field: &str, max_chars: usize) -> Result<(), SpecError> {
     if value.contains('\0') {
-        return Err(format!("{field} must not contain NUL bytes"));
+        return Err(SpecError::Settings(format!(
+            "{field} must not contain NUL bytes"
+        )));
     }
-    let count = value.chars().count();
-    if count > max_chars {
-        return Err(format!(
-            "{field} exceeds maximum length of {max_chars} characters (got {count})"
-        ));
-    }
-    Ok(())
+    let length = IntBound {
+        min: 0,
+        max: max_chars,
+        default: 0,
+    };
+    length.check(field, value.chars().count(), Some(RangeUnit::Characters))
 }
 
 /// Formats a floating-point value compactly for validation errors, using scientific notation for
@@ -503,32 +495,13 @@ impl PageArtworkFraming {
         }
     }
 
-    pub fn validate(&self, prefix: &str) -> Result<(), String> {
-        if !self.zoom.is_finite()
-            || !(PAGE_ARTWORK_ZOOM_MIN..=PAGE_ARTWORK_ZOOM_MAX).contains(&self.zoom)
-        {
-            return Err(format!(
-                "{prefix}.zoom must be between 0.25 and 3.0 (got {})",
-                format_f64_compact(self.zoom)
-            ));
-        }
-        if !self.offset_x.is_finite()
-            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_x)
-        {
-            return Err(format!(
-                "{prefix}.offset_x must be between -1.0 and 1.0 (got {})",
-                format_f64_compact(self.offset_x)
-            ));
-        }
-        if !self.offset_y.is_finite()
-            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_y)
-        {
-            return Err(format!(
-                "{prefix}.offset_y must be between -1.0 and 1.0 (got {})",
-                format_f64_compact(self.offset_y)
-            ));
-        }
-        Ok(())
+    pub fn validate(&self, prefix: &str) -> Result<(), SpecError> {
+        let b = BOUNDS.page_artwork;
+        b.zoom.check(&format!("{prefix}.zoom"), self.zoom, None)?;
+        b.offset_x
+            .check(&format!("{prefix}.offset_x"), self.offset_x, None)?;
+        b.offset_y
+            .check(&format!("{prefix}.offset_y"), self.offset_y, None)
     }
 }
 
@@ -927,67 +900,33 @@ impl ImageSpec {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.width_percent.is_finite()
-            || !(IMAGE_WIDTH_MIN_PCT..=IMAGE_WIDTH_MAX_PCT).contains(&self.width_percent)
-        {
-            return Err(format!(
-                "image width_percent must be between 5 and 100 (got {})",
-                format_f64_compact(self.width_percent)
-            ));
-        }
-        if !self.contrast.is_finite()
-            || !(IMAGE_CONTRAST_MIN..=IMAGE_CONTRAST_MAX).contains(&self.contrast)
-        {
-            return Err(format!(
-                "image contrast must be between 0.1 and 5.0 (got {})",
-                format_f64_compact(self.contrast)
-            ));
-        }
-        if !self.brightness.is_finite()
-            || !(IMAGE_BRIGHTNESS_MIN..=IMAGE_BRIGHTNESS_MAX).contains(&self.brightness)
-        {
-            return Err(format!(
-                "image brightness must be between -1.0 and 1.0 (got {})",
-                format_f64_compact(self.brightness)
-            ));
-        }
-        if !self.zoom.is_finite() || !(IMAGE_ZOOM_MIN..=IMAGE_ZOOM_MAX).contains(&self.zoom) {
-            return Err(format!(
-                "image zoom must be between 1.0 and 3.0 (got {})",
-                format_f64_compact(self.zoom)
-            ));
-        }
-        if !self.offset_x.is_finite()
-            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_x)
-        {
-            return Err(format!(
-                "image offset_x must be between -1.0 and 1.0 (got {})",
-                format_f64_compact(self.offset_x)
-            ));
-        }
-        if !self.offset_y.is_finite()
-            || !(IMAGE_OFFSET_MIN..=IMAGE_OFFSET_MAX).contains(&self.offset_y)
-        {
-            return Err(format!(
-                "image offset_y must be between -1.0 and 1.0 (got {})",
-                format_f64_compact(self.offset_y)
-            ));
-        }
+    pub fn validate(&self) -> Result<(), SpecError> {
+        let b = BOUNDS.image;
+        b.width_percent.check(
+            "image width_percent",
+            self.width_percent,
+            Some(RangeUnit::Percent),
+        )?;
+        b.contrast.check("image contrast", self.contrast, None)?;
+        b.brightness
+            .check("image brightness", self.brightness, None)?;
+        b.zoom.check("image zoom", self.zoom, None)?;
+        b.offset_x.check("image offset_x", self.offset_x, None)?;
+        b.offset_y.check("image offset_y", self.offset_y, None)?;
         if let Some(ref cap) = self.caption_override {
             validate_text_field(cap, "caption_override", MAX_IMAGE_CAPTION_CHARS)?;
         }
         if self.occurrence_caption_overrides.len() > MAX_OCCURRENCE_CAPTION_OVERRIDES {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "occurrence_caption_overrides exceeds maximum of {MAX_OCCURRENCE_CAPTION_OVERRIDES} entries (got {})",
                 self.occurrence_caption_overrides.len()
-            ));
+            )));
         }
         for (key, cap) in &self.occurrence_caption_overrides {
             if Self::parse_occurrence_key(key).is_none() {
-                return Err(format!(
+                return Err(SpecError::Settings(format!(
                     "invalid occurrence_caption_overrides key '{key}'; expected '<node_id>:<block_index>'"
-                ));
+                )));
             }
             validate_text_field(cap, "caption_override", MAX_IMAGE_CAPTION_CHARS)?;
         }
@@ -1169,7 +1108,7 @@ impl AddedPage {
         }
     }
 
-    pub fn validate(&self, index: usize) -> Result<(), String> {
+    pub fn validate(&self, index: usize) -> Result<(), SpecError> {
         let prefix = format!("added_pages[{index}]");
         if self.id.is_empty()
             || self.id.len() > 64
@@ -1178,12 +1117,14 @@ impl AddedPage {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "{prefix}.id must be 1..=64 ASCII alphanumeric, '-', or '_' characters"
-            ));
+            )));
         }
         if self.name.trim().is_empty() {
-            return Err(format!("{prefix}.name must not be empty"));
+            return Err(SpecError::Settings(format!(
+                "{prefix}.name must not be empty"
+            )));
         }
         validate_text_field(
             &self.name,
@@ -1191,37 +1132,40 @@ impl AddedPage {
             MAX_ADDED_PAGE_NAME_CHARS,
         )?;
         if self.name.chars().any(|c| c.is_control()) {
-            return Err(format!("{prefix}.name must not contain control characters"));
+            return Err(SpecError::Settings(format!(
+                "{prefix}.name must not contain control characters"
+            )));
         }
         if let Some(ref h) = self.heading {
             validate_text_field(h, &format!("{prefix}.heading"), MAX_PAGE_TITLE_CHARS)?;
             if h.chars().any(|c| c.is_control()) {
-                return Err(format!(
+                return Err(SpecError::Settings(format!(
                     "{prefix}.heading must not contain control characters"
-                ));
+                )));
             }
         }
         if let Some(ref t) = self.text {
             validate_text_field(t, &format!("{prefix}.text"), MAX_ADDED_PAGE_TEXT_CHARS)?;
             if t.chars().any(|c| c.is_control() && c != '\n') {
-                return Err(format!(
+                return Err(SpecError::Settings(format!(
                     "{prefix}.text must not contain control characters other than line feeds"
-                ));
+                )));
             }
         }
         if let Some(ref s) = self.source {
             validate_text_field(s, &format!("{prefix}.source"), MAX_ADDED_PAGE_SOURCE_CHARS)?;
             if s.chars().any(|c| c.is_control()) {
-                return Err(format!(
+                return Err(SpecError::Settings(format!(
                     "{prefix}.source must not contain control characters"
-                ));
+                )));
             }
         }
         if self.kind == AddedPageKind::BlankLeaf && self.starts_on != AddedPageStart::Recto {
-            return Err(format!("{prefix}: blank_leaf must start on recto"));
+            return Err(SpecError::Settings(format!(
+                "{prefix}: blank_leaf must start on recto"
+            )));
         }
-        self.framing.validate(&format!("{prefix}.framing"))?;
-        Ok(())
+        self.framing.validate(&format!("{prefix}.framing"))
     }
 }
 
@@ -1388,7 +1332,7 @@ impl LayoutSpec {
         &self,
         work_assets: Option<&AssetStore>,
         custom_assets: Option<&AssetStore>,
-    ) -> Result<(), String> {
+    ) -> Result<(), SpecError> {
         let check_assets = work_assets.is_some() || custom_assets.is_some();
         self.validate_with_asset_lookup(check_assets, |aid| {
             work_assets.is_some_and(|s| s.get(aid).is_some())
@@ -1402,118 +1346,67 @@ impl LayoutSpec {
         &self,
         check_assets: bool,
         asset_exists: impl Fn(&AssetId) -> bool,
-    ) -> Result<(), String> {
-        if !self.trim_width_mm.is_finite()
-            || !(TRIM_WIDTH_MIN_MM..=TRIM_WIDTH_MAX_MM).contains(&self.trim_width_mm)
-        {
-            return Err(format!(
-                "trim_width_mm must be between {TRIM_WIDTH_MIN_MM} and {TRIM_WIDTH_MAX_MM} mm (got {})",
-                format_f64_compact(self.trim_width_mm)
-            ));
-        }
-        if !self.trim_height_mm.is_finite()
-            || !(TRIM_HEIGHT_MIN_MM..=TRIM_HEIGHT_MAX_MM).contains(&self.trim_height_mm)
-        {
-            return Err(format!(
-                "trim_height_mm must be between {TRIM_HEIGHT_MIN_MM} and {TRIM_HEIGHT_MAX_MM} mm (got {})",
-                format_f64_compact(self.trim_height_mm)
-            ));
-        }
-        for (name, val) in [
-            ("margin_inner_mm", self.margin_inner_mm),
-            ("margin_outer_mm", self.margin_outer_mm),
-            ("margin_top_mm", self.margin_top_mm),
-            ("margin_bottom_mm", self.margin_bottom_mm),
-        ] {
-            if !val.is_finite() || val < MARGIN_MIN_MM {
-                return Err(format!(
-                    "{name} must be finite and >= {MARGIN_MIN_MM} (got {})",
-                    format_f64_compact(val)
-                ));
-            }
-        }
+    ) -> Result<(), SpecError> {
+        let b = BOUNDS.layout;
+        let mm = Some(RangeUnit::Mm);
+        b.trim_width_mm
+            .check("trim_width_mm", self.trim_width_mm, mm)?;
+        b.trim_height_mm
+            .check("trim_height_mm", self.trim_height_mm, mm)?;
+        b.margin_inner_mm
+            .check("margin_inner_mm", self.margin_inner_mm, mm)?;
+        b.margin_outer_mm
+            .check("margin_outer_mm", self.margin_outer_mm, mm)?;
+        b.margin_top_mm
+            .check("margin_top_mm", self.margin_top_mm, mm)?;
+        b.margin_bottom_mm
+            .check("margin_bottom_mm", self.margin_bottom_mm, mm)?;
         if self.margin_inner_mm + self.margin_outer_mm > self.trim_width_mm - 20.0 {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "horizontal margins ({} + {} mm) leave less than 20 mm text width on {} mm trim",
                 format_f64_compact(self.margin_inner_mm),
                 format_f64_compact(self.margin_outer_mm),
                 format_f64_compact(self.trim_width_mm)
-            ));
+            )));
         }
         if self.margin_top_mm + self.margin_bottom_mm > self.trim_height_mm - 20.0 {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "vertical margins ({} + {} mm) leave less than 20 mm text height on {} mm trim",
                 format_f64_compact(self.margin_top_mm),
                 format_f64_compact(self.margin_bottom_mm),
                 format_f64_compact(self.trim_height_mm)
-            ));
+            )));
         }
-        if !self.font_size_pt.is_finite()
-            || !(FONT_SIZE_MIN_PT..=FONT_SIZE_MAX_PT).contains(&self.font_size_pt)
-        {
-            return Err(format!(
-                "font_size_pt must be between {FONT_SIZE_MIN_PT} and {FONT_SIZE_MAX_PT} pt (got {})",
-                format_f64_compact(self.font_size_pt)
-            ));
+        b.font_size_pt
+            .check("font_size_pt", self.font_size_pt, Some(RangeUnit::Pt))?;
+        // Leading scales with the font: solid at minimum, four lines' worth at most.
+        NumericBound {
+            min: self.font_size_pt,
+            max: self.font_size_pt * 4.0,
+            default: self.font_size_pt,
         }
-        if !self.leading_pt.is_finite()
-            || self.leading_pt < self.font_size_pt
-            || self.leading_pt > self.font_size_pt * 4.0
-        {
-            return Err(format!(
-                "leading_pt ({}) must be between font_size_pt ({}) and 4x font_size_pt",
-                format_f64_compact(self.leading_pt),
-                format_f64_compact(self.font_size_pt)
-            ));
-        }
-        if !self.indent_em.is_finite() || !(INDENT_MIN_EM..=INDENT_MAX_EM).contains(&self.indent_em)
-        {
-            return Err(format!(
-                "indent_em must be between {INDENT_MIN_EM} and {INDENT_MAX_EM} em (got {})",
-                format_f64_compact(self.indent_em)
-            ));
-        }
-        if !self.chapter_break_space_mm.is_finite()
-            || !(CHAPTER_BREAK_SPACE_MIN_MM..=CHAPTER_BREAK_SPACE_MAX_MM)
-                .contains(&self.chapter_break_space_mm)
-        {
-            return Err(format!(
-                "chapter_break_space_mm must be between {CHAPTER_BREAK_SPACE_MIN_MM} and {CHAPTER_BREAK_SPACE_MAX_MM} mm (got {})",
-                format_f64_compact(self.chapter_break_space_mm)
-            ));
-        }
-        if !self.chapter_top_space_mm.is_finite()
-            || !(CHAPTER_TOP_SPACE_MIN_MM..=CHAPTER_TOP_SPACE_MAX_MM)
-                .contains(&self.chapter_top_space_mm)
-        {
-            return Err(format!(
-                "chapter_top_space_mm must be between {CHAPTER_TOP_SPACE_MIN_MM} and {CHAPTER_TOP_SPACE_MAX_MM} mm (got {})",
-                format_f64_compact(self.chapter_top_space_mm)
-            ));
-        }
+        .check("leading_pt", self.leading_pt, Some(RangeUnit::Pt))?;
+        b.indent_em
+            .check("indent_em", self.indent_em, Some(RangeUnit::Em))?;
+        b.chapter_break_space_mm.check(
+            "chapter_break_space_mm",
+            self.chapter_break_space_mm,
+            mm,
+        )?;
+        b.chapter_top_space_mm
+            .check("chapter_top_space_mm", self.chapter_top_space_mm, mm)?;
         validate_text_field(&self.font_family, "font_family", 160)?;
         if let Some(ref heading_font) = self.chapter_heading_font {
             validate_text_field(heading_font, "chapter_heading_font", 160)?;
         }
-        if !self.chapter_heading_ornament_height_mm.is_finite()
-            || !(CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM..=CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM)
-                .contains(&self.chapter_heading_ornament_height_mm)
-        {
-            return Err(format!(
-                "chapter_heading_ornament_height_mm must be between {CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM} and {CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM} mm (got {})",
-                format_f64_compact(self.chapter_heading_ornament_height_mm)
-            ));
-        }
+        b.chapter_heading_ornament_height_mm.check(
+            "chapter_heading_ornament_height_mm",
+            self.chapter_heading_ornament_height_mm,
+            mm,
+        )?;
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
-        if !self.scene_break_height_mm.is_finite()
-            || !(SCENE_BREAK_HEIGHT_MIN_MM..=SCENE_BREAK_HEIGHT_MAX_MM)
-                .contains(&self.scene_break_height_mm)
-        {
-            return Err(format!(
-                "scene_break_height_mm must be between {SCENE_BREAK_HEIGHT_MIN_MM} and {SCENE_BREAK_HEIGHT_MAX_MM} mm (got {})",
-                format_f64_compact(self.scene_break_height_mm)
-            ));
-        }
+        b.scene_break_height_mm
+            .check("scene_break_height_mm", self.scene_break_height_mm, mm)?;
         if let Some(ref end_t) = self.end_page_title {
             validate_text_field(end_t, "end_page_title", MAX_PAGE_TITLE_CHARS)?;
         }
@@ -1521,64 +1414,73 @@ impl LayoutSpec {
             validate_text_field(end_sub, "end_page_subtitle", MAX_PAGE_SUBTITLE_CHARS)?;
         }
         if self.added_pages.len() > MAX_ADDED_PAGES {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "added_pages exceeds maximum of {MAX_ADDED_PAGES} pages (got {})",
                 self.added_pages.len()
-            ));
+            )));
         }
         let mut seen_added_ids = std::collections::HashSet::with_capacity(self.added_pages.len());
         for (idx, page) in self.added_pages.iter().enumerate() {
             page.validate(idx)?;
             if !seen_added_ids.insert(page.id.as_str()) {
-                return Err(format!("duplicate added_pages id '{}'", page.id));
+                return Err(SpecError::Settings(format!(
+                    "duplicate added_pages id '{}'",
+                    page.id
+                )));
             }
             if let Some(ref aid) = page.asset_id
                 && check_assets
                 && !asset_exists(aid)
             {
-                return Err(format!(
+                return Err(SpecError::MissingAsset(format!(
                     "added_pages[{idx}].asset_id '{}' not found in project",
                     aid.0
-                ));
+                )));
             }
         }
         if let Some(ref aid) = self.chapter_heading_ornament_asset
             && check_assets
             && !asset_exists(aid)
         {
-            return Err(format!(
+            return Err(SpecError::MissingAsset(format!(
                 "chapter_heading_ornament_asset '{}' not found in project",
                 aid.0
-            ));
+            )));
         }
         if let Some(ref aid) = self.scene_break_asset
             && check_assets
             && !asset_exists(aid)
         {
-            return Err(format!(
+            return Err(SpecError::MissingAsset(format!(
                 "scene_break_asset '{}' not found in project",
                 aid.0
-            ));
+            )));
         }
         if let Some(ref aid) = self.title_page_asset
             && check_assets
             && !asset_exists(aid)
         {
-            return Err(format!("title_page_asset '{}' not found in project", aid.0));
+            return Err(SpecError::MissingAsset(format!(
+                "title_page_asset '{}' not found in project",
+                aid.0
+            )));
         }
         if let Some(ref aid) = self.end_page_asset
             && check_assets
             && !asset_exists(aid)
         {
-            return Err(format!("end_page_asset '{}' not found in project", aid.0));
+            return Err(SpecError::MissingAsset(format!(
+                "end_page_asset '{}' not found in project",
+                aid.0
+            )));
         }
         if check_assets {
             for (nid, aid) in &self.divider_page_assets {
                 if !asset_exists(aid) {
-                    return Err(format!(
+                    return Err(SpecError::MissingAsset(format!(
                         "divider_page_assets[{}] asset '{}' not found in project",
                         nid.0, aid.0
-                    ));
+                    )));
                 }
             }
         }
@@ -1597,79 +1499,56 @@ impl LayoutSpec {
                 if let Some(f) = font_family {
                     validate_text_field(f, "drop_cap.font_family", 160)?;
                 }
-                if !(DROP_CAP_LINES_MIN..=DROP_CAP_LINES_MAX).contains(&(*lines as usize)) {
-                    return Err(format!(
-                        "drop_cap.lines must be between 2 and 5 (got {lines})"
-                    ));
-                }
-                if !gap_mm.is_finite()
-                    || !(DROP_CAP_GAP_MIN_MM..=DROP_CAP_GAP_MAX_MM).contains(gap_mm)
-                {
-                    return Err(format!(
-                        "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
-                        format_f64_compact(*gap_mm)
-                    ));
-                }
+                b.drop_cap_lines.check(
+                    "drop_cap.lines",
+                    *lines as usize,
+                    Some(RangeUnit::Lines),
+                )?;
+                b.drop_cap_gap_mm.check("drop_cap.gap_mm", *gap_mm, mm)?;
             }
             DropCapStyle::WoodcutImages {
                 assets_by_letter,
                 lines,
                 gap_mm,
             } => {
-                if !(DROP_CAP_LINES_MIN..=DROP_CAP_LINES_MAX).contains(&(*lines as usize)) {
-                    return Err(format!(
-                        "drop_cap.lines must be between 2 and 5 (got {lines})"
-                    ));
-                }
-                if !gap_mm.is_finite()
-                    || !(DROP_CAP_GAP_MIN_MM..=DROP_CAP_GAP_MAX_MM).contains(gap_mm)
-                {
-                    return Err(format!(
-                        "drop_cap.gap_mm must be between 0 and 20 mm (got {})",
-                        format_f64_compact(*gap_mm)
-                    ));
-                }
+                b.drop_cap_lines.check(
+                    "drop_cap.lines",
+                    *lines as usize,
+                    Some(RangeUnit::Lines),
+                )?;
+                b.drop_cap_gap_mm.check("drop_cap.gap_mm", *gap_mm, mm)?;
                 if check_assets {
                     for (ch, aid) in assets_by_letter {
                         if !asset_exists(aid) {
-                            return Err(format!(
+                            return Err(SpecError::MissingAsset(format!(
                                 "drop_cap woodcut asset '{}' for letter '{ch}' not found in project",
                                 aid.0
-                            ));
+                            )));
                         }
                     }
                 }
             }
         }
         for (nid, ov) in &self.chapter_overrides {
-            if !ov.leading_delta_pt.is_finite()
-                || !(CHAPTER_OVERRIDE_LEADING_MIN_PT..=CHAPTER_OVERRIDE_LEADING_MAX_PT)
-                    .contains(&ov.leading_delta_pt)
-            {
-                return Err(format!(
-                    "chapter_overrides[{}].leading_delta_pt must be between -4 and 4 pt (got {})",
-                    nid.0,
-                    format_f64_compact(ov.leading_delta_pt)
-                ));
-            }
-            if !ov.tracking_em.is_finite()
-                || !(CHAPTER_OVERRIDE_TRACKING_MIN_EM..=CHAPTER_OVERRIDE_TRACKING_MAX_EM)
-                    .contains(&ov.tracking_em)
-            {
-                return Err(format!(
-                    "chapter_overrides[{}].tracking_em must be between -0.1 and 0.2 em (got {})",
-                    nid.0,
-                    format_f64_compact(ov.tracking_em)
-                ));
-            }
+            let ob = BOUNDS.chapter_override;
+            ob.leading_delta_pt.check(
+                &format!("chapter_overrides[{}].leading_delta_pt", nid.0),
+                ov.leading_delta_pt,
+                Some(RangeUnit::Pt),
+            )?;
+            ob.tracking_em.check(
+                &format!("chapter_overrides[{}].tracking_em", nid.0),
+                ov.tracking_em,
+                Some(RangeUnit::Em),
+            )?;
             if let Some(ref aid) = ov.drop_cap_asset
                 && check_assets
                 && !asset_exists(aid)
             {
-                return Err(format!(
+                return Err(SpecError::MissingAsset(format!(
                     "chapter_overrides[{}].drop_cap_asset '{}' not found in project",
                     nid.0, aid.0
-                ));
+                )));
             }
         }
         Ok(())

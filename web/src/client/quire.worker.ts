@@ -1,7 +1,9 @@
 /// <reference lib="webworker" />
 import initWasm, {
   WasmQuireSession,
+  check_font_conflicts,
   extract_fonts_from_zip,
+  find_colliding_asset_name,
   font_bytes_digest,
   font_quarantine_finish_owner,
   font_quarantine_promote_dead_owners,
@@ -10,17 +12,12 @@ import initWasm, {
   font_quarantine_remove,
   font_quarantine_set_owner_in_flight,
   inspect_font_families,
+  normalized_asset_key,
   quire_version,
+  validate_font_upload,
 } from '../wasm-pkg/quire_wasm.js';
-import {
-  extractOversizeErrorDetails,
-  QuireError,
-  type ActiveFontRef,
-  type OversizeErrorDetails,
-  type ReplaceTextOptions,
-  type SmartTypographyOptions,
-} from './types';
-import { normalizedAssetKey } from './fontQuarantine';
+import { parseErrorDetail, QuireError, type ActiveFontRef, type QuireErrorDetail } from './types';
+import type { CoreCommand } from './generated/core';
 
 interface ExtractedFontEntry {
   filename: string;
@@ -44,7 +41,7 @@ interface WorkerResponse {
   result?: unknown;
   error?: string;
   errorCode?: string;
-  errorOversize?: OversizeErrorDetails;
+  errorDetail?: QuireErrorDetail;
 }
 
 const DEFAULT_BROWSER_FONTS = [
@@ -122,9 +119,8 @@ async function initWasmWithProgress(): Promise<void> {
 
 let session: WasmQuireSession | null = null;
 
-/** Scope ids as the engine's JSON argument; none means the whole book. */
-function scopeJson(ids: number[] | undefined): string | undefined {
-  return ids && ids.length > 0 ? JSON.stringify(ids) : undefined;
+function execute(s: WasmQuireSession, cmd: CoreCommand): unknown {
+  return JSON.parse(s.execute_command(JSON.stringify(cmd)));
 }
 let cachedDefaultFonts: Uint8Array[] = [];
 /**
@@ -178,24 +174,14 @@ function forgetRegisteredFont(name: string): void {
 }
 
 function findRegisteredFontName(filename: string): string | undefined {
-  if (registeredUserFonts.has(filename)) return filename;
-  const key = normalizedAssetKey(filename);
-  for (const existing of registeredUserFonts.keys()) {
-    if (normalizedAssetKey(existing) === key) return existing;
-  }
-  return undefined;
+  return find_colliding_asset_name(Array.from(registeredUserFonts.keys()), filename);
 }
 
 function findRegisteredCraftAsset(
   category: 'initials' | 'ornaments' | 'pages',
   assetId: string,
 ): string | undefined {
-  if (registeredCustomAssets[category].has(assetId)) return assetId;
-  const key = normalizedAssetKey(assetId);
-  for (const existing of registeredCustomAssets[category].keys()) {
-    if (normalizedAssetKey(existing) === key) return existing;
-  }
-  return undefined;
+  return find_colliding_asset_name(Array.from(registeredCustomAssets[category].keys()), assetId);
 }
 
 /** Family names the core parses from font bytes, or null if parsing fails. */
@@ -230,49 +216,6 @@ const registeredCustomAssets: {
 const CRAFT_CATEGORIES = ['initials', 'ornaments', 'pages'] as const;
 /** Craft asset IDs injected from browser storage into the current session (never archive-embedded). */
 const libraryCraftIds = new Set<string>();
-
-// mirrors crates/quire-cli/src/host.rs::is_windows_reserved_name
-const WINDOWS_RESERVED_NAME_RE =
-  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00B9\u00B2\u00B3])$/i;
-const UTF8_ENCODER = new TextEncoder();
-
-// mirrors crates/quire-cli/src/host.rs::validate_safe_path_segment + crates/quire-cli/src/assets/mod.rs
-function validateBrowserAssetId(assetId: string): void {
-  const trimmed = assetId.trim();
-  const baseStem = trimmed.split('.')[0]?.replace(/ +$/, '') ?? '';
-  let hasControl = false;
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const code = trimmed.charCodeAt(i);
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      hasControl = true;
-      break;
-    }
-  }
-  if (
-    trimmed.length === 0 ||
-    trimmed !== assetId ||
-    UTF8_ENCODER.encode(trimmed).byteLength > 80 ||
-    trimmed.startsWith('-') ||
-    trimmed.startsWith('.') ||
-    trimmed.endsWith('.') ||
-    trimmed.includes('..') ||
-    /[<>:"/\\|?*]/.test(trimmed) ||
-    hasControl ||
-    WINDOWS_RESERVED_NAME_RE.test(baseStem)
-  ) {
-    throw new QuireError(
-      "asset_id must be 1..=80 characters without leading '-' or '.', trailing '.', spaces at ends, Windows-illegal or reserved filename characters, path separators, '..', or control characters",
-      'invalid_input',
-    );
-  }
-  if (trimmed.includes('.')) {
-    // mirrors crates/quire-cli/src/assets/mod.rs
-    throw new QuireError(
-      "asset_id for initials/ornaments/pages should be an identifier without a file extension (e.g. 'fleuron', not 'fleuron.png')",
-      'invalid_input',
-    );
-  }
-}
 
 function requireSession(): WasmQuireSession {
   if (!session) {
@@ -398,9 +341,13 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: undefined };
     }
+    case 'command': {
+      const [cmd] = args as [CoreCommand];
+      return { value: execute(s, cmd) };
+    }
     case 'closeProject': {
       libraryCraftIds.clear();
-      s.close_project();
+      execute(s, 'close_project');
       return { value: undefined };
     }
     case 'importManuscript': {
@@ -436,204 +383,6 @@ async function handleCall(
       const report = JSON.parse(s.import_source_named(filename, bytes));
       return { value: report };
     }
-    case 'inspectStructure': {
-      const [offset = 0, limit = 200] = args as [number?, number?];
-      return { value: JSON.parse(s.inspect_structure(offset, limit)) };
-    }
-    case 'getVolumeSettings': {
-      const [volumeId] = args as [number];
-      return { value: JSON.parse(s.get_volume_settings(volumeId)) };
-    }
-    case 'organizeLiteraryGroup': {
-      const [kind, title, memberIds] = args as [string, string, number[]];
-      return {
-        value: s.organize_literary_group(JSON.stringify(kind), title, JSON.stringify(memberIds)),
-      };
-    }
-    case 'ungroupLiterary': {
-      const [containerId] = args as [number];
-      return { value: s.ungroup_literary(containerId) };
-    }
-    case 'mergeLiteraryWithPrevious': {
-      const [nodeId] = args as [number];
-      return { value: JSON.parse(s.merge_literary_with_previous(nodeId)) };
-    }
-    case 'splitLiteraryAtHeading': {
-      const [nodeId, blockIndex] = args as [number, number];
-      return { value: JSON.parse(s.split_literary_at_heading(nodeId, blockIndex)) };
-    }
-    case 'updateNode': {
-      const [nodeId, title, kind] = args as [number, string | undefined, string | undefined];
-      s.update_node(
-        nodeId,
-        title ?? undefined,
-        kind !== undefined ? JSON.stringify(kind) : undefined,
-      );
-      return { value: undefined };
-    }
-    case 'setPhysicalSplits': {
-      const [specs, opts] = args as [
-        unknown,
-        { subtitlePattern?: string; expectedStateVersion?: number } | undefined,
-      ];
-      return {
-        value: JSON.parse(
-          s.set_physical_splits(
-            JSON.stringify(specs),
-            opts?.subtitlePattern || undefined,
-            opts?.expectedStateVersion,
-          ),
-        ),
-      };
-    }
-    case 'previewPhysicalSplits': {
-      const [specs, opts] = args as [unknown, { subtitlePattern?: string } | undefined];
-      return {
-        value: JSON.parse(
-          s.preview_physical_splits(JSON.stringify(specs), opts?.subtitlePattern || undefined),
-        ),
-      };
-    }
-    case 'autoSplitVolumes': {
-      const [opts] = args as [
-        {
-          nodeIds?: number[];
-          targetPages: number;
-          titlePrefix?: string;
-          subtitlePattern?: string;
-          respectContainers: boolean;
-          expectedStateVersion?: number;
-        },
-      ];
-      return {
-        value: JSON.parse(
-          s.auto_split_volumes(
-            opts.nodeIds && opts.nodeIds.length > 0 ? JSON.stringify(opts.nodeIds) : undefined,
-            opts.targetPages,
-            opts.titlePrefix || undefined,
-            opts.subtitlePattern || undefined,
-            opts.respectContainers,
-            opts.expectedStateVersion,
-          ),
-        ),
-      };
-    }
-    case 'previewAutoSplits': {
-      const [opts] = args as [
-        {
-          nodeIds?: number[];
-          targetPages: number;
-          titlePrefix?: string;
-          subtitlePattern?: string;
-          respectContainers: boolean;
-        },
-      ];
-      return {
-        value: JSON.parse(
-          s.preview_auto_splits(
-            opts.nodeIds && opts.nodeIds.length > 0 ? JSON.stringify(opts.nodeIds) : undefined,
-            opts.targetPages,
-            opts.titlePrefix || undefined,
-            opts.subtitlePattern || undefined,
-            opts.respectContainers,
-          ),
-        ),
-      };
-    }
-    case 'readChapter': {
-      const [nodeId, offset = 0, limit = 80, format, includeInlines] = args as [
-        number,
-        number?,
-        number?,
-        string?,
-        boolean?,
-      ];
-      return { value: JSON.parse(s.read_chapter(nodeId, offset, limit, format, includeInlines)) };
-    }
-    case 'editBlock': {
-      const [nodeId, blockIndex, newText, format, align] = args as [
-        number,
-        number,
-        string | undefined,
-        string | undefined,
-        string | undefined,
-      ];
-      return { value: JSON.parse(s.edit_block(nodeId, blockIndex, newText, format, align)) };
-    }
-    case 'deleteBlock': {
-      const [nodeId, blockIndex] = args as [number, number];
-      s.delete_block(nodeId, blockIndex);
-      return { value: undefined };
-    }
-    case 'deleteBlocks': {
-      const [nodeId, indices] = args as [number, number[]];
-      return { value: s.delete_blocks(nodeId, JSON.stringify(indices)) };
-    }
-    case 'replaceText': {
-      const [opts] = args as [ReplaceTextOptions];
-      const extra =
-        opts.wholeWord ||
-        opts.samples ||
-        opts.skip ||
-        opts.only ||
-        opts.expectedStateVersion !== undefined
-          ? JSON.stringify({
-              whole_word: Boolean(opts.wholeWord),
-              samples: opts.samples,
-              skip: opts.skip,
-              only: opts.only,
-              expected_state_version: opts.expectedStateVersion,
-            })
-          : undefined;
-      return {
-        value: JSON.parse(
-          s.replace_text(
-            scopeJson(opts.scopeNodeIds),
-            opts.find,
-            opts.replace,
-            opts.caseSensitive,
-            opts.dryRun,
-            opts.includeTitles,
-            extra,
-          ),
-        ),
-      };
-    }
-    case 'applySmartTypography': {
-      const [opts] = args as [SmartTypographyOptions];
-      const extra =
-        opts.rules ||
-        opts.samples ||
-        opts.skip ||
-        opts.only ||
-        opts.expectedStateVersion !== undefined
-          ? JSON.stringify({
-              rules: opts.rules,
-              samples: opts.samples,
-              skip: opts.skip,
-              only: opts.only,
-              expected_state_version: opts.expectedStateVersion,
-            })
-          : undefined;
-      return {
-        value: JSON.parse(s.apply_smart_typography(scopeJson(opts.scopeNodeIds), opts.dryRun, extra)),
-      };
-    }
-    case 'undo': {
-      return { value: JSON.parse(s.undo()) };
-    }
-    case 'redo': {
-      return { value: JSON.parse(s.redo()) };
-    }
-    case 'inspectImages': {
-      const [volumeId] = args as [number];
-      return { value: JSON.parse(s.inspect_images(volumeId)) };
-    }
-    case 'configureImage': {
-      const [assetId, patch] = args as [string, unknown];
-      s.configure_image(assetId, JSON.stringify(patch));
-      return { value: undefined };
-    }
     case 'replaceBookAsset': {
       const [assetId, mime, bytes, volumeId] = args as [
         string,
@@ -665,42 +414,9 @@ async function handleCall(
         ),
       };
     }
-    case 'applyBookAssetBatch': {
-      const [batchId, opts] = args as [
-        string,
-        { selectedAssetIds?: string[]; expectedStateVersion?: number } | undefined,
-      ];
-      return {
-        value: JSON.parse(
-          s.apply_book_asset_batch(
-            batchId,
-            opts?.selectedAssetIds ? JSON.stringify(opts.selectedAssetIds) : undefined,
-            opts?.expectedStateVersion,
-          ),
-        ),
-      };
-    }
-    case 'discardBookAssetBatch': {
-      const [batchId] = args as [string | undefined];
-      return { value: s.discard_book_asset_batch(batchId ?? undefined) };
-    }
     case 'exportBookAssetsZip': {
       const zipBytes = s.export_book_assets_zip();
       return { value: zipBytes, transfer: [zipBytes.buffer] };
-    }
-    case 'setMemoryProfile': {
-      const [profile] = args as [string];
-      s.set_memory_profile(profile);
-      return { value: undefined };
-    }
-    case 'setMaxCompilePagesOverride': {
-      const [maxPages] = args as [number | null];
-      s.set_max_compile_pages_override(maxPages === null ? undefined : maxPages);
-      return { value: undefined };
-    }
-    case 'toggleNodeExcluded': {
-      const [nodeId] = args as [number];
-      return { value: s.toggle_node_excluded(nodeId) };
     }
     case 'getAssetBytes': {
       const [assetId, category] = args as [string, ('initials' | 'ornaments' | 'pages')?];
@@ -729,87 +445,9 @@ async function handleCall(
       const copy = new Uint8Array(entry.bytes);
       return { value: { mime: entry.mime, bytes: copy }, transfer: [copy.buffer] };
     }
-    case 'setTypography': {
-      const [volumeId, patch, opts] = args as [
-        number,
-        unknown,
-        { expectedStateVersion?: number } | undefined,
-      ];
-      return {
-        value: JSON.parse(
-          s.set_typography(volumeId, JSON.stringify(patch), opts?.expectedStateVersion),
-        ),
-      };
-    }
-    case 'previewTypographyImpact': {
-      const [volumeId, patch, opts] = args as [
-        number,
-        unknown,
-        { expectedStateVersion?: number } | undefined,
-      ];
-      return {
-        value: JSON.parse(
-          s.preview_typography_impact(volumeId, JSON.stringify(patch), opts?.expectedStateVersion),
-        ),
-      };
-    }
-    case 'setImposition': {
-      const [volumeId, patch] = args as [number, unknown];
-      return { value: JSON.parse(s.set_imposition(volumeId, JSON.stringify(patch))) };
-    }
-    case 'previewImposition': {
-      const [spec, query] = args as [unknown, unknown];
-      return { value: JSON.parse(s.preview_imposition(JSON.stringify(spec), JSON.stringify(query))) };
-    }
-    case 'nudgeTrailingPages': {
-      const [opts] = args as [
-        {
-          volumeId: number;
-          maxLeadingDeltaPt: number;
-          maxTrackingEm: number;
-          dryRun: boolean;
-          expectedStateVersion?: number;
-        },
-      ];
-      return {
-        value: JSON.parse(
-          s.nudge_trailing_pages(
-            opts.volumeId,
-            opts.maxLeadingDeltaPt,
-            opts.maxTrackingEm,
-            opts.dryRun,
-            opts.expectedStateVersion,
-          ),
-        ),
-      };
-    }
-    case 'previewChapterSvg': {
-      const [
-        volumeId,
-        nodeId,
-        maxPages = 4,
-        pageOffset = 0,
-        allowUnassigned = false,
-        pageKind,
-        addedPageId,
-      ] = args as [number, number | undefined, number?, number?, boolean?, string?, string?];
-      return {
-        value: JSON.parse(
-          s.preview_chapter_svg_window(
-            volumeId,
-            nodeId,
-            maxPages,
-            pageOffset,
-            allowUnassigned,
-            pageKind,
-            addedPageId,
-          ),
-        ),
-      };
-    }
     case 'compileBook': {
       const [volumeId] = args as [number];
-      const diagnostics = JSON.parse(s.compile_book(volumeId));
+      const diagnostics = execute(s, { compile_book: { volume_id: volumeId } });
       const pdfBytes = s.compiled_pdf(volumeId);
       return { value: { diagnostics, pdfBytes }, transfer: [pdfBytes.buffer] };
     }
@@ -820,18 +458,20 @@ async function handleCall(
     }
     case 'imposePdf': {
       const [volumeId, signatureIndex] = args as [number, number | undefined];
-      const meta = JSON.parse(
-        signatureIndex !== undefined
-          ? s.impose_volume_signature(volumeId, signatureIndex)
-          : s.impose_volume(volumeId),
-      ) as {
+      const meta = execute(s, {
+        impose_pdf: {
+          volume_id: volumeId,
+          signature_index: signatureIndex,
+          all_signatures_zip: false,
+        },
+      }) as {
         output_pdf_pages: number;
         scale_factor: number;
         warnings: string[];
         structured_warnings?: unknown;
         plan: unknown;
       };
-      const pdfBytes = s.last_imposed_pdf(volumeId);
+      const pdfBytes = s.last_imposed_pdf();
       return {
         value: {
           pdfBytes,
@@ -876,14 +516,6 @@ async function handleCall(
       };
       return { value: result, transfer: [result.bytes.buffer] };
     }
-    case 'exportPreset': {
-      const [options] = args as [Record<string, unknown>];
-      return { value: JSON.parse(s.export_preset(JSON.stringify(options ?? {}))) };
-    }
-    case 'applyPreset': {
-      const [presetJson, options] = args as [string, Record<string, unknown>];
-      return { value: JSON.parse(s.apply_preset(presetJson, JSON.stringify(options ?? {}))) };
-    }
     case 'stageReplaceManuscript': {
       const [filename, bytes, options] = args as [string, Uint8Array, Record<string, unknown>];
       return {
@@ -891,14 +523,6 @@ async function handleCall(
           s.stage_replace_manuscript(filename, bytes, JSON.stringify(options ?? {})),
         ),
       };
-    }
-    case 'applyReplaceManuscript': {
-      const [applyArgs] = args as [Record<string, unknown>];
-      return { value: JSON.parse(s.apply_replace_manuscript(JSON.stringify(applyArgs))) };
-    }
-    case 'discardReplaceManuscript': {
-      const [stageId] = args as [string | undefined];
-      return { value: s.discard_replace_manuscript(stageId ?? undefined) };
     }
     case 'loadProjectArchive': {
       const [bytes] = args as [Uint8Array];
@@ -918,28 +542,11 @@ async function handleCall(
         if (rawFonts.length === 0) {
           throw new Error('No valid TTF/OTF/TTC font faces found in ZIP archive');
         }
-        if (!overwrite) {
-          const conflicts: string[] = [];
-          for (const item of rawFonts) {
-            if (findRegisteredFontName(item.filename)) {
-              conflicts.push(item.filename);
-            }
-          }
-          if (conflicts.length === 1) {
-            // mirrors crates/quire-cli/src/assets/mod.rs
-            throw new QuireError(
-              `font '${conflicts[0]}' already exists in local library; pass overwrite: true or remove it first`,
-              'asset_exists',
-            );
-          }
-          if (conflicts.length > 1) {
-            // mirrors crates/quire-cli/src/assets/mod.rs
-            throw new QuireError(
-              `fonts (${conflicts.join(', ')}) already exist in local library; pass overwrite: true or remove them first`,
-              'asset_exists',
-            );
-          }
-        }
+        // The core validated every extracted font, so conflicts are all that is left to check.
+        check_font_conflicts(
+          rawFonts.flatMap((item) => findRegisteredFontName(item.filename) ?? []),
+          overwrite,
+        );
         const added: Array<{ filename: string; bytes: Uint8Array }> = [];
         const replacedNames: string[] = [];
         const supersededDigests: string[] = [];
@@ -984,14 +591,10 @@ async function handleCall(
         };
       }
 
+      // Quarantined bytes crashed a compile once; never parse them again (`DA-11`).
+      if (!quarantinedDigests.has(font_bytes_digest(bytes))) validate_font_upload(bytes);
       const existing = findRegisteredFontName(filename);
-      if (!overwrite && existing) {
-        // mirrors crates/quire-cli/src/assets/mod.rs
-        throw new QuireError(
-          `font '${existing}' already exists in local library; pass overwrite: true or remove it first`,
-          'asset_exists',
-        );
-      }
+      check_font_conflicts(existing ? [existing] : [], overwrite);
       const previousDigest = existing ? registeredUserFontDigests.get(existing) : undefined;
       const faces = registerUserFontFile(s, filename, bytes);
       if (faces === 0) {
@@ -1086,37 +689,12 @@ async function handleCall(
         Uint8Array,
         boolean?,
       ];
-      validateBrowserAssetId(assetId);
-      for (const otherCat of CRAFT_CATEGORIES) {
-        if (otherCat !== category) {
-          const otherExisting = findRegisteredCraftAsset(otherCat, assetId);
-          if (otherExisting) {
-            // mirrors crates/quire-cli/src/assets/mod.rs
-            throw new QuireError(
-              `asset '${otherExisting}' already exists in ${otherCat}; craft asset IDs share one namespace across initials, ornaments, and pages. Remove it from ${otherCat} first`,
-              'invalid_input',
-            );
-          }
-        }
-      }
-      const existingInCat = findRegisteredCraftAsset(category, assetId);
-      if (!overwrite && existingInCat) {
-        // mirrors crates/quire-cli/src/assets/mod.rs
-        throw new QuireError(
-          `asset '${existingInCat}' already exists in ${category}; pass overwrite: true or remove it first`,
-          'asset_exists',
-        );
-      }
-      if (!overwrite && s.has_project() && !s.is_pdf() && s.has_custom_asset(assetId)) {
-        // mirrors crates/quire-cli/src/assets/mod.rs
-        throw new QuireError(
-          `asset '${assetId}' already exists in the open book; pass overwrite: true or remove it first`,
-          'asset_exists',
-        );
-      }
-      // Validate image upfront even before a book is open (matches Native local_assets).
-      s.validate_image_asset(mime, bytes);
-      const replacedId = existingInCat && existingInCat !== assetId ? existingInCat : null;
+      const stored = Object.fromEntries(
+        CRAFT_CATEGORIES.map((c) => [c, Array.from(registeredCustomAssets[c].keys())]),
+      );
+      const replacedId =
+        s.check_craft_upload(category, assetId, mime, bytes, overwrite, JSON.stringify(stored)) ??
+        null;
       if (replacedId) {
         registeredCustomAssets[category].delete(replacedId);
         if (s.has_project() && !s.is_pdf() && libraryCraftIds.delete(replacedId)) {
@@ -1133,16 +711,22 @@ async function handleCall(
     case 'removeLocalAsset': {
       if (args[0] === 'fonts') {
         // Font files live in the client's library; the worker drops its records and any
-        // archive-embedded font with a matching digest. The client rebuilds the library after.
-        const [, fontId, extraDigests] = args as ['fonts', string, string[] | undefined];
-        const key = normalizedAssetKey(fontId);
-        const digests = new Set<string>(
-          (extraDigests ?? []).map((d) => d.toLowerCase()),
-        );
+        // archive-embedded font with a matching digest, and names the client's stored files
+        // (`storedNames`) that collide with a removed name or an `aliasNames` entry. The client
+        // deletes those and rebuilds the library after.
+        const [, fontId, extraDigests, aliasNames, storedNames] = args as [
+          'fonts',
+          string,
+          string[] | undefined,
+          string[] | undefined,
+          string[] | undefined,
+        ];
+        const key = normalized_asset_key(fontId);
+        const digests = new Set<string>((extraDigests ?? []).map((d) => d.toLowerCase()));
         if (SHA256_HEX_RE.test(fontId)) digests.add(fontId.toLowerCase());
         const removedNames: string[] = [];
         for (const [name, digest] of registeredUserFontDigests) {
-          if (name === fontId || normalizedAssetKey(name) === key || digests.has(digest)) {
+          if (name === fontId || normalized_asset_key(name) === key || digests.has(digest)) {
             removedNames.push(name);
           }
         }
@@ -1155,8 +739,19 @@ async function handleCall(
         for (const digest of digests) {
           if (s.remove_archive_font_by_digest(digest)) removedArchive = true;
         }
+        const targets = new Set(
+          [fontId, ...removedNames, ...(aliasNames ?? [])].map(normalized_asset_key),
+        );
+        const matchedStored = (storedNames ?? []).filter(
+          (name) => name === fontId || targets.has(normalized_asset_key(name)),
+        );
         return {
-          value: { removedNames, removedDigests: Array.from(digests), removedArchive },
+          value: {
+            removedNames,
+            removedDigests: Array.from(digests),
+            removedArchive,
+            matchedStored,
+          },
         };
       }
       const [category, assetId] = args as ['initials' | 'ornaments' | 'pages', string];
@@ -1188,12 +783,6 @@ async function handleCall(
           font_digests: Object.fromEntries(registeredUserFontDigests),
         },
       };
-    }
-    case 'getTraces': {
-      const [clear = false] = args as [boolean?];
-      const traces = JSON.parse(s.get_traces());
-      if (clear) s.clear_traces();
-      return { value: traces };
     }
     default:
       throw new Error(`Unknown worker method: ${method}`);
@@ -1237,21 +826,19 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       fatalCode = 'wasm_oom';
     }
     const rawCode =
-      !fatalCode && err && typeof err === 'object'
-        ? (err as { code?: unknown }).code
-        : undefined;
-    const errorCode =
-      fatalCode ?? (typeof rawCode === 'string' && rawCode ? rawCode : undefined);
-    const errorOversize =
-      !fatalCode && err && typeof err === 'object'
-        ? extractOversizeErrorDetails((err as { oversize?: unknown }).oversize)
-        : undefined;
+      !fatalCode && err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+    const errorCode = fatalCode ?? (typeof rawCode === 'string' && rawCode ? rawCode : undefined);
+    const errorDetail = fatalCode
+      ? undefined
+      : err instanceof QuireError
+        ? err.detail
+        : parseErrorDetail((err as { structured?: unknown } | null)?.structured);
     const response: WorkerResponse = {
       id,
       ok: false,
       error: message,
       ...(errorCode ? { errorCode } : {}),
-      ...(errorOversize ? { errorOversize } : {}),
+      ...(errorDetail ? { errorDetail } : {}),
     };
     self.postMessage(response);
   }

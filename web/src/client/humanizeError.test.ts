@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { createTranslator } from '@/i18n';
+import { createTranslator, type MessageKey } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
@@ -10,10 +12,14 @@ import {
   formatStructuredWarning,
   humanizeError,
   humanizeMarkupError,
-  humanizeWarningText,
-  QuireError,
 } from './humanizeError';
-import type { StructuredWarning, WarningDetail } from './types';
+import {
+  QuireError,
+  type ErrorReason,
+  type RangeViolation,
+  type StructuredWarning,
+  type WarningDetail,
+} from './types';
 
 const en = createTranslator('en', null);
 const pt = createTranslator('pt-BR', ptBrMessages);
@@ -52,528 +58,365 @@ function expectCleanTranslated(locale: string, text: string) {
   }
 }
 
-describe('humanizeError', () => {
-  const archiveCases = [
-    {
-      name: 'duplicate node_id (prefixed)',
-      raw: 'project archive failed: invalid project data: duplicate node_id 7 in work tree',
-      enCause: 'duplicate or invalid chapter or book references',
-      ptCause: 'referências duplicadas ou inválidas',
-    },
-    {
-      name: 'unknown node_id (prefixed)',
-      raw: 'project archive failed: invalid project data: unknown node_id 42 in chapter_overrides',
-      enCause: 'duplicate or invalid chapter or book references',
-      ptCause: 'referências duplicadas ou inválidas',
-    },
-    {
-      name: 'trim width out of range (prefixed)',
-      raw: 'project archive failed: invalid project data: trim_width_mm must be between 50 and 500 mm (got 10)',
-      enCause: 'page layout or imposition settings are out of range',
-      ptCause: 'configurações de página ou imposição estão fora dos limites',
-    },
-    {
-      name: 'missing project.json',
-      raw: 'project archive failed: missing project.json in archive',
-      enCause: 'missing its project.json manifest',
-      ptCause: 'Falta o manifesto project.json',
-    },
-    {
-      name: 'corrupt ZIP',
-      raw: 'project archive failed: zip archive error: invalid Zip archive: Could not find central directory end',
-      enCause: 'not a valid ZIP file',
-      ptCause: 'não é um ZIP válido',
-    },
-    {
-      name: 'unsupported version',
-      raw: "project archive failed: invalid project data: unsupported or invalid project archive version '2099.01.01'",
-      enCause: 'format version is not supported',
-      ptCause: 'não é compatível',
-    },
-    {
-      name: 'missing asset',
-      raw: 'project archive failed: missing asset entry in archive',
-      enCause: 'embedded images, fonts, or PDF files are missing',
-      ptCause: 'Faltam uma ou mais imagens, fontes ou arquivos PDF',
-    },
-    {
-      name: 'size limit exceeded',
-      raw: 'project archive failed: archive exceeds decompressed size limit (268435456 bytes)',
-      enCause: 'exceeds the maximum allowed size',
-      ptCause: 'ultrapassa o tamanho máximo permitido',
-    },
-    {
-      name: 'corrupt embedded source.pdf',
-      raw: "project archive failed: invalid project data: invalid embedded PDF: file 'Book' is not a valid PDF document",
-      enCause: 'embedded PDF is damaged or unreadable',
-      ptCause: 'PDF embutido está danificado ou ilegível',
-    },
-  ];
+const ALL = [{ code: 'en', tr: en }, ...NON_ENGLISH] as const;
 
-  for (const tc of archiveCases) {
-    it(`frames .quire archive error cleanly across all locales: ${tc.name}`, () => {
-      const resEn = humanizeError(tc.raw, en.t);
-      expect(resEn.raw).toBe(tc.raw);
-      expect(resEn.localized).toBe(true);
-      expect(resEn.message).toContain("Couldn't open this .quire file.");
-      expect(resEn.message).toContain(tc.enCause);
-
-      for (const { code, tr } of NON_ENGLISH) {
-        const res = humanizeError(tc.raw, tr.t);
-        expect(res.raw).toBe(tc.raw);
-        expect(res.localized).toBe(true);
-        expect(res.message).toContain(tr.t('errors.archiveFailed'));
-        expect(res.message).not.toBe(resEn.message);
-        expectCleanTranslated(code, res.message);
-      }
-
-      const resPt = humanizeError(tc.raw, pt.t);
-      expect(resPt.message).toContain(tc.ptCause);
-    });
-  }
-
-  it('translates standalone live-edit validation errors with full subject, field, and range without .quire framing', () => {
-    const structEn = humanizeError('duplicate node_id 7 in member_ids', en.t);
-    expect(structEn.localized).toBe(true);
-    expect(structEn.message).toBe(
-      'The book structure contains duplicate or invalid chapter or book references.',
-    );
-    expect(structEn.message).not.toContain('.quire');
-
-    const trimEn = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', en.t);
-    expect(trimEn.localized).toBe(true);
-    expect(trimEn.message).toBe('Trim width must be between 50 and 500 mm.');
-
-    const targetEn = humanizeError('target_pages must be between 24 and 1200', en.t);
-    expect(targetEn.message).toBe('Target pages per book must be between 24 and 1200.');
-
-    const marginEn = humanizeError('horizontal margins exceed trim_width_mm', en.t);
-    expect(marginEn.message).toBe('One or more layout or imposition settings are out of range.');
-    expect(marginEn.message).not.toContain('Its ');
-
-    const mcpTrimEn = humanizeError(
-      "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
-      en.t,
-    );
-    expect(mcpTrimEn.localized).toBe(true);
-    expect(mcpTrimEn.message).toBe('Trim width must be between 50 and 500.');
-
-    for (const { code, tr } of NON_ENGLISH) {
-      const struct = humanizeError('duplicate node_id 7 in member_ids', tr.t);
-      expect(struct.localized).toBe(true);
-      expect(struct.message).toBe(tr.t('errors.invalidStructure'));
-      expect(struct.message).not.toContain('.quire');
-      expectCleanTranslated(code, struct.message);
-
-      const trim = humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', tr.t);
-      expect(trim.localized).toBe(true);
-      expect(trim.message).toBe(
-        tr.t('errors.valueBetween', { field: tr.t('errors.field.trimWidth'), min: '50', max: '500 mm' }),
-      );
-      expect(trim.message).not.toContain('.quire');
-      expectCleanTranslated(code, trim.message);
-
-      const mcpTrim = humanizeError(
-        "invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)",
-        tr.t,
-      );
-      expect(mcpTrim.localized).toBe(true);
-      expect(mcpTrim.message).toBe(
-        tr.t('errors.valueBetween', { field: tr.t('errors.field.trimWidth'), min: '50', max: '500' }),
-      );
-      expectCleanTranslated(code, mcpTrim.message);
-
-      const title = humanizeError('volume title must be between 1 and 300 characters', tr.t);
-      expect(title.message).toBe(
-        tr.t('errors.valueBetween', {
-          field: tr.t('errors.field.volumeTitle'),
-          min: '1',
-          max: `300 ${tr.t('errors.field.characters')}`,
-        }),
-      );
-      expectCleanTranslated(code, title.message);
-
-      const imgWidth = humanizeError('image width_percent must be between 5 and 100', tr.t);
-      expect(imgWidth.message).toBe(
-        tr.t('errors.valueBetween', { field: tr.t('images.widthPercent'), min: '5', max: '100' }),
-      );
-      expectCleanTranslated(code, imgWidth.message);
-
-      const margin = humanizeError('horizontal margins exceed trim_width_mm', tr.t);
-      expect(margin.message).toBe(tr.t('errors.invalidSettings'));
-      expectCleanTranslated(code, margin.message);
+/** Asserts `err` reads as `expected(t)` in every locale and differs from English elsewhere. */
+function expectLocalized(err: QuireError, expected: (t: typeof en.t) => string) {
+  const enMessage = humanizeError(err, en.t).message;
+  for (const { code, tr } of ALL) {
+    const res = humanizeError(err, tr.t);
+    expect(res.localized, `${code}:${err.code}`).toBe(true);
+    expect(res.raw, `${code}:${err.code}`).toBe(err.message);
+    expect(res.message, `${code}:${err.code}`).toBe(expected(tr.t));
+    if (code !== 'en') {
+      expect(res.message, `${code}:${err.code}`).not.toBe(enMessage);
+      expectCleanTranslated(code, res.message);
     }
+  }
+}
 
-    expect(humanizeError('trim_width_mm must be between 50 and 500 mm (got 10)', pt.t).message).toBe(
-      'Largura do formato deve ficar entre 50 e 500 mm.',
+const MIB = 1024 * 1024;
+
+describe('humanizeError', () => {
+  it('reads no English error prose: humanizeError.ts has no word-bearing regex literals', () => {
+    // Markup parse errors are not typed by quire-core yet, so their messages are still matched.
+    const allowedFunctions = new Set(['humanizeMarkupError']);
+    const path = new URL('./humanizeError.ts', import.meta.url);
+    const source = ts.createSourceFile('humanizeError.ts', readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+    const offenders: string[] = [];
+    const visit = (node: ts.Node, fn: string | undefined) => {
+      const name = ts.isFunctionDeclaration(node) ? node.name?.text : fn;
+      if (ts.isRegularExpressionLiteral(node) && !allowedFunctions.has(name ?? '')) {
+        if (/[a-z]{3,}/i.test(node.text)) offenders.push(`${name ?? '<module>'}: ${node.text}`);
+      }
+      ts.forEachChild(node, (child) => visit(child, name));
+    };
+    visit(source, undefined);
+    expect(offenders).toEqual([]);
+  });
+
+  it('frames .quire archive failures with their typed cause', () => {
+    const causes: Array<[ErrorReason, MessageKey]> = [
+      ['invalid_structure', 'errors.archiveCauseInvalidStructure'],
+      ['invalid_settings', 'errors.archiveCauseInvalidSettings'],
+      ['missing_manifest', 'errors.archiveCauseMissingManifest'],
+      ['corrupt_zip', 'errors.archiveCauseCorruptZip'],
+      ['bad_manifest', 'errors.archiveCauseBadManifest'],
+      ['unsupported_version', 'errors.archiveCauseUnsupportedVersion'],
+      ['missing_asset', 'errors.archiveCauseMissingAsset'],
+      ['archive_size_limit', 'errors.archiveCauseSizeLimit'],
+      ['unsafe_path', 'errors.archiveCauseUnsafePath'],
+      ['pdf_invalid', 'errors.archiveCauseCorruptPdf'],
+    ];
+    for (const [reason, cause] of causes) {
+      expectLocalized(new QuireError('project archive failed: x', 'archive_failed', { reason }), (t) =>
+        t('errors.archiveFailedWithCause', { cause: t(cause) }),
+      );
+    }
+    expectLocalized(new QuireError('project archive failed: io', 'archive_failed'), (t) =>
+      t('errors.archiveFailed'),
     );
     expect(
-      humanizeError("invalid argument 'patch.trim_width_mm': must be between 50 and 500 (got 1e308)", pt.t).message,
-    ).toBe('Largura do formato deve ficar entre 50 e 500.');
+      humanizeError(
+        new QuireError('x', 'archive_failed', { reason: 'missing_manifest' }),
+        pt.t,
+      ).message,
+    ).toContain('Falta o manifesto project.json');
   });
 
-  it('translates corrupt EPUB tails without leaking raw Rust parser errors across all locales', () => {
-    const cases = [
-      {
-        raw: "file 'corrupt.epub' is named .epub but is not a valid ZIP/EPUB archive",
-        enMust: 'not a valid ZIP/EPUB archive',
-        ptMust: 'não é um ZIP/EPUB válido',
-      },
-      {
-        raw: 'source import failed: corrupt or unreadable container: invalid Zip archive: Could not find central directory end',
-        enMust: 'not a valid ZIP/EPUB archive',
-        ptMust: 'não é um ZIP/EPUB válido',
-      },
-      {
-        raw: 'source import failed: xml/html parse error: OEBPS/ch1.xhtml: roxmltree unexpected token at 4:12',
-        enMust: 'XML or HTML files is malformed',
-        ptMust: 'arquivos XML ou HTML internos está malformado',
-      },
-      {
-        raw: 'source import failed: invalid document structure: EPUB spine contains no readable XHTML chapters',
-        enMust: 'no readable chapters',
-        ptMust: 'não contém capítulos legíveis',
-      },
-      {
-        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 300000 paragraphs/blocks); split the source EPUB into smaller files first',
-        enMust: 'too many paragraphs, words, or chapters to import as one file',
-        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
-      },
-      {
-        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 16 MiB of table of contents data); simplify or split the source EPUB first',
-        enMust: 'too many paragraphs, words, or chapters to import as one file',
-        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
-      },
-      {
-        raw: 'source import failed: invalid document structure: EPUB exceeds import content limit (maximum 32 MiB of internal path resolution); simplify or split the source EPUB first',
-        enMust: 'too many paragraphs, words, or chapters to import as one file',
-        ptMust: 'parágrafos, palavras ou capítulos demais para importar em um único arquivo',
-      },
-      {
-        raw: 'source import failed: invalid archive: OEBPS/ch1.xhtml: entry exceeds decompressed size limit (0 bytes)',
-        enMust: 'exceeds the maximum archive size limit',
-        ptMust: 'ultrapassa o limite máximo de tamanho',
-      },
-      {
-        raw: 'source import failed: invalid document structure: unrecognized rust detail tail',
-        enMust: 'Choose Details to inspect the error.',
-        ptMust: 'Abra Detalhes para inspecionar o erro.',
-      },
-    ];
-
-    for (const tc of cases) {
-      const resEn = humanizeError(tc.raw, en.t);
-      expect(resEn.message).toContain("Couldn't read this manuscript.");
-      expect(resEn.message).toContain(tc.enMust);
-      expect(resEn.raw).toBe(tc.raw);
-
-      for (const { code, tr } of NON_ENGLISH) {
-        const res = humanizeError(tc.raw, tr.t);
-        expect(res.localized).toBe(true);
-        expect(res.raw).toBe(tc.raw);
-        expect(res.message).not.toBe(resEn.message);
-        expectCleanTranslated(code, res.message);
-      }
-
-      const resPt = humanizeError(tc.raw, pt.t);
-      expect(resPt.message).toContain('Não foi possível ler este manuscrito.');
-      expect(resPt.message).toContain(tc.ptMust);
-    }
-  });
-
-  it('translates PDF import structure errors cleanly across all locales', () => {
-    const raw = 'PDF import failed: invalid PDF structure: page missing MediaBox';
-    const resEn = humanizeError(raw, en.t);
-    expect(resEn.message).toContain("Couldn't read this PDF.");
-    expect(resEn.message).not.toContain('MediaBox');
-
-    for (const { code, tr } of NON_ENGLISH) {
-      const res = humanizeError(raw, tr.t);
-      expect(res.message).toBe(tr.t('errors.pdfInvalid'));
-      expectCleanTranslated(code, res.message);
-    }
-  });
-
-  it('translates .quire-sent-to-source-import error cleanly across all locales', () => {
-    const raw =
-      "file 'backup.quire' is named .quire (project archive) and cannot be imported as a source book; open it with load_project_archive";
-    const resEn = humanizeError(raw, en.t);
-    expect(resEn.localized).toBe(true);
-    expect(resEn.message).toContain('Open .quire');
-    expect(resEn.message).not.toContain('load_project_archive');
-
-    for (const { code, tr } of NON_ENGLISH) {
-      const res = humanizeError(raw, tr.t);
-      expect(res.localized).toBe(true);
-      expect(res.message).toContain(tr.t('file.openArchive'));
-      expect(res.message).not.toContain('load_project_archive');
-      expectCleanTranslated(code, res.message);
-    }
-  });
-
-  it('translates Native HTTP 503 session cap without leaking DELETE /mcp', () => {
-    const raw =
-      'HTTP 503: maximum active MCP sessions with loaded projects reached (8); close an unused session with DELETE /mcp or retry later';
-
-    const resEn = humanizeError(raw, en.t);
-    expect(resEn.localized).toBe(true);
-    expect(resEn.message).toBe(
-      'Quire already has the maximum number of open books running. Close an unused window or tab and try again.',
+  it('formats range violations from the field, bounds, and unit the core reports', () => {
+    const range = (r: RangeViolation) =>
+      new QuireError('reworded range prose', 'invalid_input', { reason: 'invalid_settings', range: r });
+    expect(
+      humanizeError(range({ field: 'trim_width_mm', min: 50, max: 500, unit: 'mm', got: 10 }), en.t)
+        .message,
+    ).toBe('Trim width must be between 50 and 500 mm.');
+    expect(
+      humanizeError(range({ field: 'trim_width_mm', min: 50, max: 500, unit: 'mm' }), pt.t).message,
+    ).toBe('Largura do formato deve ficar entre 50 e 500 mm.');
+    expectLocalized(range({ field: 'target_pages', min: 24, max: 1200, unit: 'pages' }), (t) =>
+      t('errors.valueBetween', {
+        field: t('errors.field.targetPages'),
+        min: '24',
+        max: `1200 ${t('errors.field.pages')}`,
+      }),
     );
-    expect(resEn.message).not.toContain('DELETE /mcp');
-    expect(resEn.message).not.toContain('MCP');
-
-    const connEn = humanizeError('HTTP 503: Too many concurrent connections', en.t);
-    expect(connEn.message).toBe(
-      'Quire is handling too many requests right now. Wait a moment and try again.',
+    expectLocalized(
+      range({ field: 'volume title', min: 1, max: 300, unit: 'characters', got: 301 }),
+      (t) =>
+        t('errors.valueBetween', {
+          field: t('errors.field.volumeTitle'),
+          min: '1',
+          max: `300 ${t('errors.field.characters')}`,
+        }),
     );
-    expect(connEn.message).not.toContain('open books');
-
-    for (const { code, tr } of NON_ENGLISH) {
-      const res = humanizeError(raw, tr.t);
-      expect(res.localized).toBe(true);
-      expect(res.message).toBe(tr.t('errors.serverBusy'));
-      expectCleanTranslated(code, res.message);
-
-      const conn = humanizeError('HTTP 503: Too many concurrent connections', tr.t);
-      expect(conn.localized).toBe(true);
-      expect(conn.message).toBe(tr.t('errors.tooManyConnections'));
-      expectCleanTranslated(code, conn.message);
-
-      const noImg = humanizeError('book contains no illustrations to export', tr.t);
-      expect(noImg.localized).toBe(true);
-      expect(noImg.message).toBe(tr.t('errors.noIllustrations'));
-      expectCleanTranslated(code, noImg.message);
-
-      const missingAsset = humanizeError("asset 'OEBPS/fig-1.png' not found", tr.t);
-      expect(missingAsset.localized).toBe(true);
-      expect(missingAsset.message).toBe(tr.t('errors.assetNotFound'));
-      expectCleanTranslated(code, missingAsset.message);
-
-      const badImg = humanizeError('failed to decode raster image: corrupt header', tr.t);
-      expect(badImg.localized).toBe(true);
-      expect(badImg.message).toBe(tr.t('errors.invalidImage'));
-      expectCleanTranslated(code, badImg.message);
-
-      const hugeImg = humanizeError(
-        'image file exceeds maximum size of 67108864 bytes',
-        tr.t,
-      );
-      expect(hugeImg.localized).toBe(true);
-      expect(hugeImg.message).toBe(
-        tr.t('errors.imageTooLarge', { size: formatByteLimit(67108864, tr.t) }),
-      );
-      expectCleanTranslated(code, hugeImg.message);
-
-      const badSvg = humanizeError(
-        'invalid SVG image: failed to parse SVG (width, height, or viewbox is invalid)',
-        tr.t,
-      );
-      expect(badSvg.localized).toBe(true);
-      expect(badSvg.message).toBe(tr.t('errors.invalidImage'));
-      expectCleanTranslated(code, badSvg.message);
-    }
+    expectLocalized(range({ field: 'image width_percent', min: 5, max: 100, unit: 'percent' }), (t) =>
+      t('errors.valueBetween', { field: t('images.widthPercent'), min: '5', max: '100%' }),
+    );
+    expectLocalized(range({ field: 'custom_signatures[2]', min: 1, max: 16 }), (t) =>
+      t('errors.valueBetween', { field: t('impose.customSigs'), min: '1', max: '16' }),
+    );
+    expectLocalized(range({ field: 'max_pages', min: 1, max: 20, got: 21 }), (t) => {
+      const label = t('errors.field.pages');
+      return t('errors.valueBetween', {
+        field: label.charAt(0).toUpperCase() + label.slice(1),
+        min: '1',
+        max: '20',
+      });
+    });
   });
 
-  it('localizes field names in humanizeWarningText across all locales', () => {
-    for (const { code, tr } of NON_ENGLISH) {
-      const out = humanizeWarningText('margin_inner_mm and width_percent', tr.t);
-      expect(out, code).toContain(tr.t('inspector.actInnerMargin'));
-      expect(out, code).toContain(tr.t('images.widthPercent'));
-      expect(out, code).not.toContain('Inner margin');
-      expect(out, code).not.toContain('Width %');
-    }
+  it('labels MCP schema range errors by the core field their argument path ends in', () => {
+    const mcpRange = (r: RangeViolation) =>
+      new QuireError(`${r.field} must be between ${r.min} and ${r.max}`, 'invalid_input', {
+        reason: 'invalid_settings',
+        range: r,
+      });
+    expectLocalized(mcpRange({ field: 'patch.sheet_width_mm', min: 100, max: 1000, got: 50 }), (t) =>
+      t('errors.valueBetween', { field: t('impose.sheetWidth'), min: '100', max: '1000' }),
+    );
+    expectLocalized(mcpRange({ field: 'spec.creep_mm', min: 0, max: 15, got: 20 }), (t) =>
+      t('errors.valueBetween', { field: t('impose.creep'), min: '0', max: '15' }),
+    );
+    expectLocalized(
+      mcpRange({ field: 'patch.sewing_marks.margin_mm', min: 2, max: 60, got: 1 }),
+      (t) => t('errors.valueBetween', { field: t('impose.sewingMargin'), min: '2', max: '60' }),
+    );
+    expectLocalized(mcpRange({ field: 'patch.custom_signatures[0]', min: 1, max: 64, got: 0 }), (t) =>
+      t('errors.valueBetween', { field: t('impose.customSigs'), min: '1', max: '64' }),
+    );
+    // An integer wider than its schema format reports the format's own maximum.
+    expectLocalized(mcpRange({ field: 'volume_id', min: 1, max: 4_294_967_295, got: 5e9 }), (t) =>
+      t('errors.valueBetween', { field: 'Volume_id', min: '1', max: '4294967295' }),
+    );
   });
 
-  it('localizes masked source-caption edit warnings across all 5 locales', () => {
-    const raw =
-      "edited source caption is currently masked by an active caption_override on image 'author's-map.png'; update or clear caption_override to display this change";
-    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
-      const out = humanizeWarningText(raw, tr.t);
-      expect(out, code).toBe(tr.t('warn.editMaskedCaption', { id: "author's-map.png" }));
-      expect(out, code).toContain("author's-map.png");
-      expect(out, code).not.toContain('caption_override');
-      if (code !== 'en') expectCleanTranslated(code, out);
-    }
-  });
-
-  it('localizes the effective creep named by creep_excessive', () => {
-    for (const { code, tr } of NON_ENGLISH) {
-      const out = humanizeWarningText(
-        'creep (4.20 mm) approaches or exceeds margin_inner_mm (6.0 mm)',
-        tr.t,
+  it('reports caption length overruns as a caption limit, not a range', () => {
+    for (const field of ["caption_override on image 'author's-map.png'", 'image caption']) {
+      expectLocalized(
+        new QuireError('reworded', 'invalid_input', {
+          reason: 'invalid_settings',
+          range: { field, min: 0, max: 500, unit: 'characters', got: 600 },
+        }),
+        (t) => t('err.captionTooLong', { max: 500, got: 600 }),
       );
-      expect(out.startsWith(tr.t('impose.creep')), code).toBe(true);
     }
+    expect(
+      humanizeError(
+        new QuireError('x', 'invalid_input', {
+          range: { field: 'caption_override', min: 0, max: 500, unit: 'characters', got: 600 },
+        }),
+        pt.t,
+      ).message,
+    ).toBe('A legenda da imagem não pode exceder 500 caracteres (600 digitados).');
   });
 
-  it('localizes 500-char image caption length errors cleanly across all locales', () => {
-    const samples = [
-      'caption_override exceeds maximum length of 500 characters (got 600)',
-      "caption_override on image 'fig-1.png' exceeds maximum length of 500 characters (got 600)",
-      'Caption_override exceeds maximum length of 500 characters (got 600)',
-      'image caption exceeds maximum length of 500 characters (got 600)',
-      "image caption on image 'fig-1.png' exceeds maximum length of 500 characters (got 600)",
-      'caption exceeds maximum length of 500 characters (got 600)',
-      "invalid argument 'patch.caption_override': exceeds maximum length of 500 characters (got 600)",
+  it('maps structure and settings rejections without a range to their generic sentences', () => {
+    expectLocalized(new QuireError('duplicate node_id 7', 'invalid_input', { reason: 'invalid_structure' }), (t) =>
+      t('errors.invalidStructure'),
+    );
+    expectLocalized(
+      new QuireError('horizontal margins exceed trim width', 'invalid_input', {
+        reason: 'invalid_settings',
+      }),
+      (t) => t('errors.invalidSettings'),
+    );
+  });
+
+  it('completes the manuscript import sentence with the typed cause', () => {
+    const causes: Array<[ErrorReason, MessageKey]> = [
+      ['not_zip', 'errors.importCauseNotZip'],
+      ['corrupt_container', 'errors.importCauseCorruptContainer'],
+      ['malformed_markup', 'errors.importCauseMalformedXml'],
+      ['no_content', 'errors.importCauseNoChapters'],
+      ['content_limit', 'errors.importCauseContentLimit'],
+      ['import_size_limit', 'errors.importCauseSizeLimit'],
+      ['missing_package', 'errors.importCauseMissingPackage'],
+      ['drm', 'errors.importCauseDrm'],
     ];
-    for (const raw of samples) {
-      const resEn = humanizeError(raw, en.t);
-      expect(resEn.localized).toBe(true);
-      expect(resEn.message).toBe('Image caption cannot exceed 500 characters (600 entered).');
-      expect(resEn.message).not.toContain('caption_override');
+    for (const [reason, cause] of causes) {
+      expectLocalized(new QuireError('source import failed: x', 'import_failed', { reason }), (t) =>
+        t('errors.importFailed', { cause: t(cause) }),
+      );
+    }
+    expectLocalized(new QuireError('source import failed: unrecognized rust detail', 'import_failed'), (t) =>
+      t('errors.importFailed', { cause: t('errors.inspectDetails') }),
+    );
+  });
 
-      const resPt = humanizeError(raw, pt.t);
-      expect(resPt.localized).toBe(true);
-      expect(resPt.message).toBe('A legenda da imagem não pode exceder 500 caracteres (600 digitados).');
-
-      for (const { code, tr } of NON_ENGLISH) {
-        const res = humanizeError(raw, tr.t);
-        expect(res.localized, code).toBe(true);
-        expect(res.message, code).toBe(tr.t('err.captionTooLong', { max: '500', got: '600' }));
-        expect(res.message, code).not.toContain('caption_override');
-        expect(res.message, code).not.toContain('exceeds maximum length');
-        expectCleanTranslated(code, res.message);
+  it('names rejected source formats and combine limits from their typed reason', () => {
+    const sentences: Array<[ErrorReason, MessageKey]> = [
+      ['quire_as_source', 'errors.quireAsSource'],
+      ['docm_unsupported', 'errors.importDocmUnsupported'],
+      ['doc_legacy_unsupported', 'errors.importDocLegacyUnsupported'],
+      ['odt_unsupported', 'errors.importOdtUnsupported'],
+      ['docx_not_enabled', 'errors.importDocxNotEnabled'],
+      ['docx_is_epub', 'errors.importDocxIsEpub'],
+      ['invalid_docx', 'errors.importInvalidDocx'],
+      ['invalid_text_encoding', 'errors.importInvalidTextEncoding'],
+      ['html_tag_soup', 'errors.importHtmlTagSoup'],
+      ['unsupported_format', 'errors.unsupportedFormat'],
+      ['empty_file', 'errors.emptyFile'],
+      ['combine_pdf_or_quire', 'errors.combineUnsupportedPdfOrQuire'],
+      ['append_pdf_or_quire', 'errors.appendUnsupportedPdfOrQuire'],
+    ];
+    for (const [reason, key] of sentences) {
+      for (const code of ['invalid_input', 'import_failed'] as const) {
+        expectLocalized(new QuireError('reworded rejection', code, { reason }), (t) => t(key));
       }
     }
+    expect(
+      humanizeError(new QuireError('x', 'invalid_input', { reason: 'quire_as_source' }), en.t).message,
+    ).toContain('Open .quire');
+    expectLocalized(
+      new QuireError('reworded', 'invalid_input', { reason: 'combine_too_many_files', limit: 200 }),
+      (t) => t('errors.combineTooManyFiles', { max: 200 }),
+    );
+    expectLocalized(
+      new QuireError('reworded', 'invalid_input', { reason: 'combine_too_large', limit: 256 * MIB }),
+      (t) => t('errors.combineTooLarge', { size: formatByteLimit(256 * MIB, t) }),
+    );
   });
 
-  it('localizes the request body size limit in KB or MB without leaking the byte count', () => {
-    const cases: Array<[string, string, Record<string, string>]> = [
-      ['Request body exceeds 262144 byte limit', '256', { en: '256 KB', fr: '256 Ko' }],
-      ['HTTP 413: request body exceeds 134217728 byte limit', '128', { en: '128 MB', fr: '128 Mo' }],
-      ['request body exceeds 1572864 byte limit', (1.5).toLocaleString(), {}],
+  it('localizes PDF, typesetting, and imposition stage failures by reason', () => {
+    expectLocalized(new QuireError('x', 'pdf_import_failed', { reason: 'pdf_invalid' }), (t) =>
+      t('errors.pdfInvalid'),
+    );
+    expectLocalized(new QuireError('x', 'pdf_import_failed', { reason: 'pdf_encrypted' }), (t) =>
+      t('errors.pdfEncrypted'),
+    );
+    expectLocalized(new QuireError('x', 'impose_failed', { reason: 'pdf_empty' }), (t) =>
+      t('errors.pdfEmpty'),
+    );
+    expectLocalized(new QuireError('x', 'pdf_import_failed', { reason: 'pdf_too_large' }), (t) =>
+      t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }),
+    );
+    expectLocalized(new QuireError('x', 'typeset_failed', { reason: 'no_fonts' }), (t) =>
+      t('errors.typesetFailed', { cause: t('errors.typesetCauseNoFonts') }),
+    );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'invalid_impose_option' }), (t) =>
+      t('errors.imposeFailed', { cause: t('errors.imposeCauseInvalidOption') }),
+    );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'signature_index_min' }), (t) =>
+      t('errors.signatureIndexMin'),
+    );
+  });
+
+  it('localizes image and illustration rejections with the typed size limit', () => {
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'invalid_image' }), (t) =>
+      t('errors.invalidImage'),
+    );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'no_illustrations' }), (t) =>
+      t('errors.noIllustrations'),
+    );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'missing_asset' }), (t) =>
+      t('errors.assetNotFound'),
+    );
+    expectLocalized(
+      new QuireError('x', 'invalid_input', { reason: 'image_too_large', limit: 64 * MIB }),
+      (t) => t('errors.imageTooLarge', { size: formatByteLimit(64 * MIB, t) }),
+    );
+  });
+
+  it('localizes transport size limits in KB or MB without leaking the byte count', () => {
+    const cases: Array<[number, string, Record<string, string>]> = [
+      [262_144, '256', { en: '256 KB', fr: '256 Ko' }],
+      [134_217_728, '128', { en: '128 MB', fr: '128 Mo' }],
+      [1_572_864, (1.5).toLocaleString(), {}],
     ];
-    for (const [raw, amount, units] of cases) {
-      for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
-        const res = humanizeError(raw, tr.t);
+    for (const [limit, amount, units] of cases) {
+      const err = new QuireError(`request body exceeds ${limit} byte limit`, 'payload_too_large', {
+        limit,
+      });
+      for (const { code, tr } of ALL) {
+        const res = humanizeError(err, tr.t);
         expect(res.localized, code).toBe(true);
-        expect(res.raw, code).toBe(raw);
         expect(res.message, code).toContain(amount);
         if (units[code]) {
           expect(res.message, code).toBe(tr.t('errors.requestTooLarge', { size: units[code] }));
         }
-        expect(res.message, code).not.toMatch(/byte limit|request body|\d{6,}/i);
-        expectCleanTranslated(code, res.message);
+        expect(res.message, code).not.toContain(String(limit));
       }
     }
-    expect(humanizeError('request body exceeds 262144 byte limit', en.t).message).toBe(
-      'This file is too large to send. The limit is 256 KB.',
+    expectLocalized(new QuireError('x', 'payload_too_large'), (t) => t('errors.payloadTooLarge'));
+    expectLocalized(new QuireError('x', 'project_archive_full', { limit: 256 * MIB }), (t) =>
+      t('errors.projectArchiveFull', { size: formatByteLimit(256 * MIB, t) }),
     );
   });
-  it('classifies structured QuireError codes across all locales even when core prose changes completely', () => {
-    const oversizeErr = new QuireError(
-      'completely reworded engine message without numbers',
-      'volume_too_large',
-      {
-        volume_id: 2,
-        words: 610_000,
-        estimated_pages: 2_100,
-        max_words: 450_000,
-        max_pages: 1_500,
-      },
-    );
-    const oversizeEn = humanizeError(oversizeErr, en.t);
-    expect(oversizeEn.localized).toBe(true);
-    expect(oversizeEn.oversize).toEqual({
-      volumeId: 2,
+
+  it('offers the split actions for an oversize volume from its typed details', () => {
+    const oversize = {
+      volume_id: 2,
       words: 610_000,
-      estimatedPages: 2_100,
-      maxWords: 450_000,
-      maxPages: 1_500,
-    });
-    expect(oversizeEn.message).toContain('Book 2');
-    expect(oversizeEn.message).toContain('2,100');
-    expect(oversizeEn.message).toContain('1,500');
+      estimated_pages: 2_100,
+      max_words: 450_000,
+      max_pages: 1_500,
+    };
+    const err = new QuireError('completely reworded engine message', 'volume_too_large', { oversize });
+    const resEn = humanizeError(err, en.t);
+    expect(resEn.kind).toBe('oversize');
+    expect(resEn.oversize).toEqual(oversize);
+    expect(resEn.message).toContain('Book 2');
+    expect(resEn.message).toContain('2,100');
+    expect(resEn.message).toContain('1,500');
     for (const { code, tr } of NON_ENGLISH) {
-      const res = humanizeError(oversizeErr, tr.t);
-      expect(res.localized).toBe(true);
-      expect(res.oversize).toEqual(oversizeEn.oversize);
-      expect(res.message, `${code} must translate volume_too_large`).not.toBe(oversizeEn.message);
+      const res = humanizeError(err, tr.t);
+      expect(res.kind).toBe('oversize');
+      expect(res.message, code).not.toBe(resEn.message);
       expectCleanTranslated(code, res.message);
     }
+  });
 
-    const codeCases: Array<{
-      code: string;
-      expected: (tr: typeof en.t) => string;
-    }> = [
-      { code: 'archive_failed', expected: (tr) => tr('errors.archiveFailed') },
-      {
-        code: 'import_failed',
-        expected: (tr) => tr('errors.importFailed', { cause: tr('errors.inspectDetails') }),
-      },
-      {
-        code: 'pdf_import_failed',
-        expected: (tr) => tr('errors.pdfImportFailed', { cause: tr('errors.inspectDetails') }),
-      },
-      { code: 'no_project', expected: (tr) => tr('errors.noProject') },
-      { code: 'unsupported_for_pdf', expected: (tr) => tr('errors.epubOnly') },
-      { code: 'nothing_to_undo', expected: (tr) => tr('errors.nothingToUndo') },
-      { code: 'nothing_to_redo', expected: (tr) => tr('errors.nothingToRedo') },
-      { code: 'empty_volume', expected: (tr) => tr('errors.emptyVolume', { id: '?' }) },
-      { code: 'volume_not_found', expected: (tr) => tr('errors.volumeNotFound', { id: '?' }) },
-      { code: 'node_not_found', expected: (tr) => tr('errors.nodeNotFound') },
-      { code: 'asset_not_found', expected: (tr) => tr('errors.assetNotFound') },
-      {
-        code: 'typeset_failed',
-        expected: (tr) => tr('errors.typesetFailed', { cause: tr('errors.inspectDetails') }),
-      },
-      {
-        code: 'impose_failed',
-        expected: (tr) => tr('errors.imposeFailed', { cause: tr('errors.inspectDetails') }),
-      },
+  it('names the volume a lookup failed on from the typed volume id', () => {
+    expectLocalized(new QuireError('x', 'volume_not_found', { volume_id: 4 }), (t) =>
+      t('errors.volumeNotFound', { id: 4 }),
+    );
+    expectLocalized(new QuireError('x', 'empty_volume', { volume_id: 2 }), (t) =>
+      t('errors.emptyVolume', { id: 2 }),
+    );
+  });
+
+  it('maps codes that need no detail even when the core prose changes completely', () => {
+    const cases: Array<[string, MessageKey]> = [
+      ['no_project', 'errors.noProject'],
+      ['unsupported_for_pdf', 'errors.epubOnly'],
+      ['nothing_to_undo', 'errors.nothingToUndo'],
+      ['nothing_to_redo', 'errors.nothingToRedo'],
+      ['node_not_found', 'errors.nodeNotFound'],
+      ['asset_not_found', 'errors.assetNotFound'],
+      ['stale_preview', 'errors.stalePreview'],
+      ['plain_newline_unsupported', 'errors.plainNewlineUnsupported'],
+      ['forbidden', 'errors.requestBlocked'],
+      ['session_expired', 'errors.sessionExpired'],
+      ['session_limit', 'errors.serverBusy'],
+      ['server_busy', 'errors.tooManyConnections'],
+      ['request_timeout', 'errors.requestTimeout'],
+      ['wasm_panic', 'errors.engineCrashed'],
+      ['wasm_oom', 'errors.outOfMemory'],
+      ['network_error', 'errors.serverUnreachable'],
     ];
-
-    for (const tc of codeCases) {
-      const err = new QuireError('reworded core error prose that matches no regex', tc.code);
-      const resEn = humanizeError(err, en.t);
-      expect(resEn.localized, tc.code).toBe(true);
-      expect(resEn.raw, tc.code).toBe(err.message);
-      expect(resEn.message, tc.code).toBe(tc.expected(en.t));
-
-      for (const { code, tr } of NON_ENGLISH) {
-        const res = humanizeError(err, tr.t);
-        expect(res.localized, `${code}:${tc.code}`).toBe(true);
-        expect(res.message, `${code}:${tc.code}`).toBe(tc.expected(tr.t));
-        expect(res.message, `${code}:${tc.code}`).not.toBe(resEn.message);
-        expectCleanTranslated(code, res.message);
-      }
+    for (const [code, key] of cases) {
+      expectLocalized(new QuireError('reworded core prose', code), (t) => t(key));
+    }
+    for (const code of ['pdf_import_failed', 'typeset_failed', 'impose_failed'] as const) {
+      const key = ({
+        pdf_import_failed: 'errors.pdfImportFailed',
+        typeset_failed: 'errors.typesetFailed',
+        impose_failed: 'errors.imposeFailed',
+      } as const)[code];
+      expectLocalized(new QuireError('reworded', code), (t) =>
+        t(key, { cause: t('errors.inspectDetails') }),
+      );
     }
   });
 
-  it('humanizes HTTP lifecycle and validation error codes across all 5 locales', () => {
-    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
-      expect(humanizeError(new QuireError('body too large', 'payload_too_large'), tr.t).message, code).toBe(
-        tr.t('errors.payloadTooLarge'),
-      );
-      expect(humanizeError(new QuireError('Host header rejected', 'forbidden'), tr.t).message, code).toBe(
-        tr.t('errors.requestBlocked'),
-      );
-      expect(humanizeError(new QuireError('session gone', 'session_expired'), tr.t).message, code).toBe(
-        tr.t('errors.sessionExpired'),
-      );
-      expect(humanizeError(new QuireError('too busy', 'server_busy'), tr.t).message, code).toBe(
-        tr.t('errors.serverBusy'),
-      );
-      expect(humanizeError(new QuireError('timed out', 'request_timeout'), tr.t).message, code).toBe(
-        tr.t('errors.requestTimeout'),
-      );
-      expect(humanizeError(new QuireError('panic details', 'wasm_panic'), tr.t).message, code).toBe(
-        tr.t('errors.engineCrashed'),
-      );
-      expect(humanizeError(new QuireError('oom details', 'wasm_oom'), tr.t).message, code).toBe(
-        tr.t('errors.outOfMemory'),
-      );
-      expect(
-        humanizeError(new QuireError('unreachable host', 'network_error'), tr.t).message,
-        code,
-      ).toBe(tr.t('errors.serverUnreachable'));
-      expect(
-        humanizeError(new QuireError('signature_index must be >= 1', 'invalid_input'), tr.t).message,
-        code,
-      ).toBe(tr.t('errors.signatureIndexMin'));
-    }
+  it('keeps an untyped message as a sentence and never pattern-matches its prose', () => {
+    const res = humanizeError(new Error('volume 3 has no chapters to preview'), pt.t);
+    expect(res.localized).toBe(false);
+    expect(res.message).toBe('Volume 3 has no chapters to preview.');
+    expect(humanizeError('', en.t).message).toBe(en.t('errors.unknown'));
   });
+
 
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
@@ -744,6 +587,12 @@ describe('humanizeError', () => {
         max_pages: 1500,
         max_words: 450000,
       },
+      { kind: 'edit_fallback_plain' },
+      { kind: 'edit_lost_ruby', count: 2 },
+      { kind: 'edit_lost_footnotes', count: 1 },
+      { kind: 'edit_lost_formatting', count: 3 },
+      { kind: 'edit_caption_masked', asset_id: "author's-map.png" },
+      { kind: 'edit_caption_hidden', asset_id: "author's-map.png" },
     ];
 
     for (const detail of details) {
@@ -947,25 +796,18 @@ describe('formatSmartTypographyToast', () => {
     );
   });
 
-  it('localizes apostrophe-bearing caption_override length errors and hidden-image caption warnings', () => {
-    const rawErr =
-      "caption_override on image 'author's-map.png' exceeds maximum length of 500 characters (got 520)";
-    const rawWarn =
-      "edited source caption belongs to hidden image 'author's-map.png'; change image placement to display this change";
-    const enErr = humanizeError(rawErr, en.t);
-    expect(enErr.localized).toBe(true);
-    expect(enErr.message).toBe(en.t('err.captionTooLong', { max: '500', got: '520' }));
-    const enWarn = humanizeWarningText(rawWarn, en.t);
-    expect(enWarn).toBe(en.t('warn.editHiddenImageCaption', { id: "author's-map.png" }));
-    for (const { code, tr } of NON_ENGLISH) {
-      const locErr = humanizeError(rawErr, tr.t);
-      expect(locErr.localized, `${code} caption_override error`).toBe(true);
-      expect(locErr.message).toBe(tr.t('err.captionTooLong', { max: '500', got: '520' }));
-      const locWarn = humanizeWarningText(rawWarn, tr.t);
-      expect(locWarn, `${code} hidden image warning`).toBe(
-        tr.t('warn.editHiddenImageCaption', { id: "author's-map.png" }),
-      );
-      expect(locWarn).not.toBe(enWarn);
+  it('names the image of a masked or hidden caption edit warning', () => {
+    for (const kind of ['edit_caption_masked', 'edit_caption_hidden'] as const) {
+      const warn: StructuredWarning = {
+        code: 'general',
+        message: 'edited source caption is masked',
+        detail: { kind, asset_id: "author's-map.png" },
+      };
+      for (const { code, tr } of ALL) {
+        const out = formatStructuredWarning(warn, tr);
+        expect(out, code).toContain("author's-map.png");
+        expect(out, code).not.toContain('caption_override');
+      }
     }
   });
 
@@ -1023,6 +865,7 @@ describe('formatSmartTypographyToast', () => {
     const fullErr = new QuireError(
       'adding or replacing artwork would exceed the 256 MiB maximum project size; resize or compress the image first',
       'project_archive_full',
+      { limit: 256 * MIB },
     );
     const fullEn = humanizeError(fullErr, en.t);
     expect(fullEn.localized).toBe(true);
@@ -1065,115 +908,8 @@ describe('formatSmartTypographyToast', () => {
     }
   });
 
-  it('localizes Wave 4C self-service format rejections and manuscript-only PDF errors across all 5 locales', () => {
-    const cases: Array<{ err: QuireError | string; key: string }> = [
-      {
-        err: new QuireError(
-          "unsupported source format for 'macros.docm': macro-enabled .docm files are not supported for security; export as .epub, .html, or .md first",
-          'invalid_input',
-        ),
-        key: 'errors.importDocmUnsupported',
-      },
-      {
-        err: new QuireError(
-          "unsupported source format for 'old.doc': legacy binary .doc format is not supported; save as .epub, .html, or .md first",
-          'invalid_input',
-        ),
-        key: 'errors.importDocLegacyUnsupported',
-      },
-      {
-        err: new QuireError(
-          "unsupported source format for 'draft.odt': OpenDocument (.odt) files are not supported directly; export as .epub, .html, or .md first",
-          'invalid_input',
-        ),
-        key: 'errors.importOdtUnsupported',
-      },
-      {
-        err: new QuireError(
-          "unsupported source format for 'novel.docx': Word (.docx) import is not enabled in this build (supports .epub, .html, .md, .txt, or .pdf); export as .epub, .html, or .md first",
-          'invalid_input',
-        ),
-        key: 'errors.importDocxNotEnabled',
-      },
-      {
-        err: new QuireError(
-          "file 'book.docx' is named .docx but is an EPUB archive; rename it to .epub",
-          'invalid_input',
-        ),
-        key: 'errors.importDocxIsEpub',
-      },
-      {
-        err: new QuireError(
-          "file 'broken.docx' is named .docx but is not a valid Word (.docx) archive",
-          'invalid_input',
-        ),
-        key: 'errors.importInvalidDocx',
-      },
-      {
-        err: new QuireError(
-          "file 'binary.txt' is named .txt but is not valid UTF-8 or UTF-16 text (binary or legacy-encoded files are not supported)",
-          'invalid_input',
-        ),
-        key: 'errors.importInvalidTextEncoding',
-      },
-      {
-        err: new QuireError(
-          'source import failed: invalid document structure: plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)',
-          'import_failed',
-        ),
-        key: 'errors.importInvalidTextEncoding',
-      },
-      {
-        err: new QuireError(
-          "source import failed: xml/html parse error: messy.html: HTML file has unclosed '<div>' tag (HTML5 tag soup); convert it to .epub or clean XHTML and import that file instead",
-          'import_failed',
-        ),
-        key: 'errors.importHtmlTagSoup',
-      },
-      {
-        err: new QuireError(
-          "file 'empty.md' is named .md and is empty (0 bytes)",
-          'import_failed',
-        ),
-        key: 'errors.emptyFile',
-      },
-      {
-        err: "operation 'set_typography' is only available for manuscript projects, not pre-typeset PDFs",
-        key: 'errors.epubOnly',
-      },
-    ];
-
-    for (const tc of cases) {
-      const enRes = humanizeError(tc.err, en.t);
-      expect(enRes.localized, tc.key).toBe(true);
-      expect(enRes.message, tc.key).toBe(en.t(tc.key as Parameters<typeof en.t>[0]));
-      expect(enRes.message, tc.key).not.toContain('—');
-      for (const { code, tr } of NON_ENGLISH) {
-        const loc = humanizeError(tc.err, tr.t);
-        expect(loc.localized, `${code}:${tc.key}`).toBe(true);
-        expect(loc.message, `${code}:${tc.key}`).toBe(tr.t(tc.key as Parameters<typeof tr.t>[0]));
-        expect(loc.message, `${code}:${tc.key}`).not.toBe(enRes.message);
-        expect(loc.message, `${code}:${tc.key}`).not.toContain('—');
-        expectCleanTranslated(code, loc.message);
-      }
-    }
-
-    // W4C-13: Markdown empty/no-readable-content error maps to importCauseNoChapters across all 5 locales.
-    const emptyMdErr = new QuireError(
-      'source import failed: invalid document structure: Markdown file contains no readable content',
-      'import_failed',
-    );
-    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
-      const res = humanizeError(emptyMdErr, tr.t);
-      expect(res.localized, code).toBe(true);
-      expect(res.message, code).toBe(
-        tr.t('errors.importFailed', { cause: tr.t('errors.importCauseNoChapters') }),
-      );
-      if (code !== 'en') expectCleanTranslated(code, res.message);
-    }
-
-    // W4C-11 & W4C-02: Per-format single-chapter heading guidance and complex table truncation
-    // localize cleanly across all 5 locales without telling HTML users to add `# `.
+  it('gives per-format single-chapter heading guidance and table truncation notes across all 5 locales', () => {
+    // HTML users are never told to add `# `.
     const htmlNoHeadings = {
       code: 'general' as const,
       message: 'raw',
@@ -1215,7 +951,7 @@ describe('formatSmartTypographyToast', () => {
     }
   });
 
-  it('localizes Wave 4D DOCX warnings, combine source_file attribution, and undo budget notice across all 5 locales without em-dashes', () => {
+  it('localizes DOCX warnings, combine source_file attribution, and undo budget notice across all 5 locales without em-dashes', () => {
     const sampleWarnings = [
       {
         code: 'dropped_content' as const,
@@ -1282,13 +1018,6 @@ describe('formatSmartTypographyToast', () => {
         }
       }
 
-      const tooManyErr = humanizeError(
-        new QuireError('cannot combine more than 200 manuscript files at once', 'invalid_input'),
-        tr.t,
-      );
-      expect(tooManyErr.localized, `${code}:tooMany`).toBe(true);
-      expect(tooManyErr.message, `${code}:tooMany`).toContain('200');
-      expect(tooManyErr.message, `${code}:tooMany`).not.toContain('—');
     }
   });
 });

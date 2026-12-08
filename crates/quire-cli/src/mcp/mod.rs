@@ -16,7 +16,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use quire_core::command::{CoreCommand, CoreOutput};
-use quire_core::error::{ErrorCode, OversizeErrorDetails, SessionError};
+use quire_core::error::{
+    ErrorCode, ErrorReason, OversizeErrorDetails, RangeViolation, SessionError, StructuredError,
+};
 use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
 
@@ -80,9 +82,8 @@ pub fn env_verbose_enabled() -> bool {
 }
 
 /// Structured MCP error payload serialized into `_meta.quire_error`.
-/// Mirrors `quire_core::error::StructuredError` (including optional `oversize` details) while
-/// adding CLI-layer error codes (`"asset_exists"`, `"io_error"`, and `"internal"`)
-/// that do not belong in the core.
+/// Carries every `quire_core::error::StructuredError` field while widening `code` to the CLI-layer
+/// codes (`"io_error"` and `"internal"`) that do not belong in the core.
 #[derive(Debug, Serialize)]
 pub(crate) struct McpStructuredError {
     pub code: &'static str,
@@ -91,81 +92,72 @@ pub(crate) struct McpStructuredError {
     pub causes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oversize: Option<OversizeErrorDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ErrorReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<RangeViolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<u32>,
 }
 
 /// Tool failure reported to the MCP client. The structured error is not optional, so every
 /// `tools/call` error result carries `_meta.quire_error`.
 #[derive(Debug)]
 struct McpToolError {
-    structured: McpStructuredError,
+    structured: Box<McpStructuredError>,
 }
 
 impl McpToolError {
     fn from_session(err: SessionError) -> Self {
-        let se = err.to_structured();
+        Self::from_structured(err.to_structured())
+    }
+
+    fn from_structured(se: StructuredError) -> Self {
         Self {
-            structured: McpStructuredError {
+            structured: Box::new(McpStructuredError {
                 code: se.code.as_str(),
                 message: se.message,
                 causes: se.causes,
                 oversize: se.oversize,
-            },
+                reason: se.reason,
+                range: se.range,
+                limit: se.limit,
+                volume_id: se.volume_id,
+            }),
+        }
+    }
+
+    fn plain(code: &'static str, message: String) -> Self {
+        Self {
+            structured: Box::new(McpStructuredError {
+                code,
+                message,
+                causes: Vec::new(),
+                oversize: None,
+                reason: None,
+                range: None,
+                limit: None,
+                volume_id: None,
+            }),
         }
     }
 
     fn invalid_input(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: ErrorCode::InvalidInput.as_str(),
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
-    }
-
-    fn project_archive_full(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: ErrorCode::ProjectArchiveFull.as_str(),
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
+        Self::plain(ErrorCode::InvalidInput.as_str(), msg.into())
     }
 
     fn conflict(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: "asset_exists",
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
+        Self::plain(ErrorCode::AssetExists.as_str(), msg.into())
     }
 
     fn io_error(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: "io_error",
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
+        Self::plain("io_error", msg.into())
     }
 
     fn internal(msg: impl Into<String>) -> Self {
-        Self {
-            structured: McpStructuredError {
-                code: "internal",
-                message: msg.into(),
-                causes: Vec::new(),
-                oversize: None,
-            },
-        }
+        Self::plain("internal", msg.into())
     }
 
     #[cfg(test)]
@@ -184,7 +176,7 @@ impl From<HostOpError> for McpToolError {
     fn from(err: HostOpError) -> Self {
         match err {
             HostOpError::InvalidInput(message) => Self::invalid_input(message),
-            HostOpError::ProjectArchiveFull(message) => Self::project_archive_full(message),
+            HostOpError::Session(se) => Self::from_structured(*se),
             HostOpError::Conflict(message) => Self::conflict(message),
             HostOpError::Io(message) => Self::io_error(message),
         }

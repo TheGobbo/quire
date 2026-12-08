@@ -6,8 +6,7 @@ use crate::batch_zip::{
     looks_like_zip_signature, sanitize_display_filename,
 };
 use crate::diagnostics::{
-    StructuredWarning, WarningDetail, analyze_pdf_document, classify_warnings,
-    pdf_oversize_structured_warning,
+    StructuredWarning, WarningDetail, analyze_pdf_document, pdf_oversize_structured_warning,
 };
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
@@ -15,7 +14,7 @@ use crate::edit::{
     TypographyCleanReport, apply_smart_typography, delete_block, delete_blocks, detect_boilerplate,
     edit_block_text_with_detail, read_chapter_with, replace_text,
 };
-use crate::error::SessionError;
+use crate::error::{RangeUnit, SessionError};
 use crate::images::{
     AssetBatchApplyReport, AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus,
     AssetBatchStageReport, ImageDiagnostic, MAX_IMAGE_ASSET_BYTES,
@@ -32,7 +31,7 @@ use crate::impose::{
 use crate::model::{
     AddedPagePosition, Asset, AssetId, ContractBounds, ImageSpec, ImageSpecPatch, LayoutSpec,
     MAX_OCCURRENCE_CAPTION_OVERRIDES, NodeId, NodeKind, PageDirection, ProjectSource,
-    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work,
+    QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work, bounds::BOUNDS,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 use crate::structure::{
@@ -49,7 +48,7 @@ use crate::typeset::{
 };
 
 use super::{
-    LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
+    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
     StructureReport, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
     remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
     summarize_siblings,
@@ -79,7 +78,6 @@ impl QuireSession {
 
         match &project.source {
             ProjectSource::PreTypesetPdf(pdf) => {
-                let structured_import_warnings = classify_warnings(&pdf.import_warnings);
                 let warnings = structured_warnings
                     .iter()
                     .map(|w| w.message.clone())
@@ -104,10 +102,16 @@ impl QuireSession {
                     loaded_font_families: self.fonts.families(),
                     undo_depth: self.undo_stack.len(),
                     redo_depth: self.redo_stack.len(),
+                    undo_scope: self.undo_stack.back().map(|s| s.scope.clone()),
+                    redo_scope: self.redo_stack.back().map(|s| s.scope.clone()),
                     volumes: summarize_volumes(project),
                     boilerplate_candidates: Vec::new(),
-                    import_warnings: pdf.import_warnings.clone(),
-                    structured_import_warnings,
+                    import_warnings: pdf
+                        .import_warnings
+                        .iter()
+                        .map(|w| w.message.clone())
+                        .collect(),
+                    structured_import_warnings: pdf.import_warnings.clone(),
                     warnings,
                     structured_warnings,
                     tree_truncated: false,
@@ -161,28 +165,15 @@ impl QuireSession {
                     ));
                 }
 
-                let structured_import_warnings: Vec<StructuredWarning> =
-                    if !work.structured_import_warnings.is_empty() {
-                        work.structured_import_warnings
-                            .iter()
-                            .filter(|w| {
-                                !(matches!(w.detail, Some(WarningDetail::BookCjkDefaultLtr { .. }))
-                                    && !any_vol_is_ltr_cjk)
-                            })
-                            .cloned()
-                            .collect()
-                    } else {
-                        let filtered: Vec<String> = work
-                            .import_warnings
-                            .iter()
-                            .filter(|w| {
-                                !(w.contains("has no OPF page-progression-direction")
-                                    && !any_vol_is_ltr_cjk)
-                            })
-                            .cloned()
-                            .collect();
-                        classify_warnings(&filtered)
-                    };
+                let structured_import_warnings: Vec<StructuredWarning> = work
+                    .structured_import_warnings
+                    .iter()
+                    .filter(|w| {
+                        !(matches!(w.detail, Some(WarningDetail::BookCjkDefaultLtr { .. }))
+                            && !any_vol_is_ltr_cjk)
+                    })
+                    .cloned()
+                    .collect();
                 let import_warnings: Vec<String> = structured_import_warnings
                     .iter()
                     .map(|w| w.message.clone())
@@ -227,6 +218,8 @@ impl QuireSession {
                     loaded_font_families: self.fonts.families(),
                     undo_depth: self.undo_stack.len(),
                     redo_depth: self.redo_stack.len(),
+                    undo_scope: self.undo_stack.back().map(|s| s.scope.clone()),
+                    redo_scope: self.redo_stack.back().map(|s| s.scope.clone()),
                     volumes: summarize_volumes(project),
                     boilerplate_candidates: detect_boilerplate(work),
                     import_warnings,
@@ -477,9 +470,10 @@ impl QuireSession {
             self.invalidate_compiled_all();
             Ok(id)
         })();
-        if res.is_ok()
-            && let Some(s) = snap
+        if let Ok(id) = &res
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(vec![*id]);
             self.push_snapshot(s);
         }
         self.record_result("group_literary", &sw, res, |id| {
@@ -545,8 +539,9 @@ impl QuireSession {
             Ok(restored)
         })();
         if res.is_ok()
-            && let Some(s) = snap
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(vec![container_id]);
             self.push_snapshot(s);
         }
         self.record_result("ungroup_literary", &sw, res, |n| {
@@ -593,8 +588,9 @@ impl QuireSession {
         })();
         if res.is_ok()
             && changed
-            && let Some(s) = snap
+            && let Some(mut s) = snap
         {
+            s.scope = s.scope.in_place(Vec::new());
             self.push_snapshot(s);
         }
         self.record_result("update_node", &sw, res, |_| {
@@ -716,9 +712,10 @@ impl QuireSession {
                 removed_volume_id,
             })
         })();
-        if res.is_ok()
-            && let Some(s) = snap
+        if let Ok(rep) = &res
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(vec![rep.target_node_id, rep.merged_node_id]);
             self.push_snapshot(s);
         }
         self.record_result("merge_literary_with_previous", &sw, res, |rep| {
@@ -848,9 +845,10 @@ impl QuireSession {
                 title: delta.title,
             })
         })();
-        if res.is_ok()
-            && let Some(s) = snap
+        if let Ok(rep) = &res
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(vec![rep.original_node_id, rep.created_node_id]);
             self.push_snapshot(s);
         }
         self.record_result("split_literary_at_heading", &sw, res, |rep| {
@@ -889,6 +887,7 @@ impl QuireSession {
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "set_physical_splits".into(),
+                    scope: HistoryScope::default(),
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
@@ -993,6 +992,11 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("set_physical_splits")?;
             self.check_expected_state_version(expected_state_version)?;
+            BOUNDS.split_target_pages.check(
+                "target_pages",
+                target_pages,
+                Some(RangeUnit::Pages),
+            )?;
             let state_version = self.state_version;
             let (max_words, max_pages) = self.effective_compile_limits_info();
             let compile_limits = (max_words != usize::MAX && max_pages != usize::MAX)
@@ -1194,6 +1198,11 @@ impl QuireSession {
         let res = (|| {
             self.require_editable_work("auto_split_volumes")?;
             self.check_expected_state_version(expected_state_version)?;
+            BOUNDS.split_target_pages.check(
+                "target_pages",
+                target_pages,
+                Some(RangeUnit::Pages),
+            )?;
             let project = self.project_mut()?;
             let before_vols = project.volumes.clone();
             let before_images = project.image_overrides.clone();
@@ -1227,6 +1236,7 @@ impl QuireSession {
             if changed {
                 snap = Some(super::ProjectSnapshot {
                     action: "auto_split_volumes".into(),
+                    scope: HistoryScope::default(),
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: before_vols,
                     image_overrides: before_images,
@@ -1334,6 +1344,7 @@ impl QuireSession {
             .map_err(|err| match err {
                 EditBlockError::PlainNewlineUnsupported => SessionError::PlainNewlineUnsupported,
                 EditBlockError::InvalidInput(msg) => SessionError::InvalidInput(msg),
+                EditBlockError::Spec(err) => err.into(),
             })?;
             text_changed = did_text_change;
             if edit_res.changed {
@@ -1345,9 +1356,13 @@ impl QuireSession {
             && edit_res.changed
             && let Some(mut s) = snap
         {
-            if !text_changed {
+            let blocks = if text_changed {
+                vec![block_index]
+            } else {
                 s.action = "edit_block_align".into();
-            }
+                Vec::new()
+            };
+            s.scope = s.scope.in_place(blocks);
             self.push_snapshot(s);
         }
         self.record_result("edit_block", &sw, res, |r| {
@@ -1528,8 +1543,9 @@ impl QuireSession {
         if let Ok(ref r) = res
             && !dry_run
             && r.replacements > 0
-            && let Some(s) = snap
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(r.affected_nodes.clone());
             self.push_snapshot(s);
         }
         self.record_result("replace_text", &sw, res, |r| {
@@ -1598,8 +1614,9 @@ impl QuireSession {
         if let Ok(ref r) = res
             && !dry_run
             && (r.blocks_modified > 0 || r.titles_modified > 0)
-            && let Some(s) = snap
+            && let Some(mut s) = snap
         {
+            s.scope = HistoryScope::nodes(r.by_node.iter().map(|n| n.node_id).collect());
             self.push_snapshot(s);
         }
         self.record_result("apply_smart_typography", &sw, res, |r| {
@@ -1805,8 +1822,7 @@ impl QuireSession {
                 let delta = bytes.len() as i64 - existing.bytes.len() as i64;
                 self.check_project_archive_headroom(delta)?;
             }
-            let (canonical_mime, decoded_dims) = validate_and_decode_image_asset(mime, &bytes)
-                .map_err(SessionError::InvalidInput)?;
+            let (canonical_mime, decoded_dims) = validate_and_decode_image_asset(mime, &bytes)?;
             let project = self.project_mut()?;
             let prev_asset = {
                 let work = project
@@ -1841,6 +1857,7 @@ impl QuireSession {
             if let Some((prev, was_replaced, prev_source_hash)) = prev_asset {
                 snap = Some(super::ProjectSnapshot {
                     action: "replace_book_asset".into(),
+                    scope: HistoryScope::default(),
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),
@@ -2526,6 +2543,7 @@ impl QuireSession {
                 if !replaced_prevs.is_empty() {
                     snap = Some(super::ProjectSnapshot {
                         action: "replace_book_asset_batch".into(),
+                        scope: HistoryScope::default(),
                         tree: super::TreeSnapshot::Unchanged,
                         volumes: volumes_snap,
                         image_overrides: overrides_snap,
@@ -2623,7 +2641,7 @@ impl QuireSession {
                 .unwrap_or(ImageSpec::default_ref());
             let mut merged = current.clone();
             merged.apply_patch(patch);
-            merged.validate().map_err(SessionError::InvalidInput)?;
+            merged.validate().map_err(SessionError::from)?;
             if !patch_occ_keys.is_empty() || !merged.occurrence_caption_overrides.is_empty() {
                 let work = project
                     .work()
@@ -2651,6 +2669,7 @@ impl QuireSession {
             if merged != *current {
                 snap = Some(super::ProjectSnapshot {
                     action: "configure_image".into(),
+                    scope: HistoryScope::default(),
                     tree: super::TreeSnapshot::Unchanged,
                     volumes: project.volumes.clone(),
                     image_overrides: project.image_overrides.clone(),

@@ -1,3 +1,4 @@
+use crate::diagnostics::StructuredWarning;
 use crate::model::Inline;
 
 use super::markup::normalize_inlines;
@@ -323,7 +324,7 @@ pub(super) fn splice_inlines_preserving_structure(
     inlines: &mut Vec<Inline>,
     old_plain: &str,
     new_text: &str,
-) -> Vec<String> {
+) -> Vec<StructuredWarning> {
     let old_chars: Vec<char> = old_plain.chars().collect();
     let new_chars: Vec<char> = new_text.chars().collect();
     let hunks = compute_diff_hunks(&old_chars, &new_chars);
@@ -588,28 +589,18 @@ pub(super) fn splice_inlines_preserving_structure(
     let mut warnings = Vec::new();
     if plain_text_of_inlines(&current) != new_text {
         *inlines = vec![Inline::Text(new_text.to_string())];
-        warnings.push(
-            "block structure could not be partially spliced; replaced block with plain text (use format='markup' for lossless inline edits)"
-                .into(),
-        );
+        warnings.push(StructuredWarning::edit_fallback_plain());
     } else {
         *inlines = current;
         if loss.lost_ruby > 0 {
-            warnings.push(format!(
-                "edited span overlapped {} ruby/furigana annotation(s) which were replaced by plain text; untouched ruby annotations in this block were preserved",
-                loss.lost_ruby
-            ));
+            warnings.push(StructuredWarning::edit_lost_ruby(loss.lost_ruby));
         }
         if loss.lost_footnotes > 0 {
-            warnings.push(format!(
-                "edited span overlapped {} inline footnote(s) which were flattened to plain text",
-                loss.lost_footnotes
-            ));
+            warnings.push(StructuredWarning::edit_lost_footnotes(loss.lost_footnotes));
         }
         if loss.lost_formatting > 0 {
-            warnings.push(format!(
-                "edited span crossed {} inline formatting span(s) (emphasis, strong, super/subscript, or line break); use format='markup' for lossless inline edits",
-                loss.lost_formatting
+            warnings.push(StructuredWarning::edit_lost_formatting(
+                loss.lost_formatting,
             ));
         }
     }

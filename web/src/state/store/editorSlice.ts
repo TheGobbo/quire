@@ -1,14 +1,11 @@
-import {
-  MEMORY_PROFILE_LIMITS,
-  formatStructuredWarning,
-  humanizeWarningText,
-} from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import {
   QuireError,
   type AssetBatchApplyReport,
   type ChangeOccurrence,
   type ChapterPreview,
   type EditBlockOptions,
+  type HistoryScope,
   type ImageSpecPatch,
   type NodeSummary,
   type QuireClient,
@@ -51,7 +48,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
-  ENGINE_MAX_UNDO_DEPTH,
+  MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
   readChapterBlocks,
   slugFile,
@@ -98,20 +95,14 @@ const HISTORY_ACTION_MAP = {
 
 export const HISTORY_ACTION_KEYS: Readonly<Record<string, MessageKey>> = HISTORY_ACTION_MAP;
 
-type HistoryActionName = keyof typeof HISTORY_ACTION_MAP;
-
-const TEXT_MUTATING_HISTORY_ACTIONS: ReadonlySet<string> = new Set<HistoryActionName>([
-  'edit_block',
-  'delete_block',
-  'delete_blocks',
-  'replace_text',
-  'apply_smart_typography',
-  'group_literary',
-  'ungroup_literary',
-  'merge_literary_with_previous',
-  'split_literary_at_heading',
-  'replace_manuscript_source',
-]);
+/** Whether the history step reported by the engine rewrites the block an open draft edits. */
+function scopeCoversDraft(scope: HistoryScope, key: string): boolean {
+  if (!scope.affects_text) return false;
+  const parsed = parseDraftKey(key);
+  if (!parsed) return false;
+  if (scope.node_ids && !scope.node_ids.includes(parsed.nodeId)) return false;
+  return !scope.blocks || scope.blocks.includes(parsed.blockIndex);
+}
 
 export function formatHistoryAction(actionName: string, t: Translate): string {
   const key = HISTORY_ACTION_KEYS[actionName];
@@ -200,31 +191,11 @@ export function createEditorSlice(
     }
   };
 
-  const matchesHistoryAction = (recorded: string, actual: string): boolean =>
-    recorded === actual || (recorded === 'edit_block' && actual === 'edit_block_align');
-
   const hasConflictingTextDrafts = (direction: 'undo' | 'redo'): boolean => {
-    const draftKeys = Object.keys(get().textDrafts);
-    if (draftKeys.length === 0) return false;
     const struct = get().structure;
-    const expectedDepth =
-      direction === 'undo' ? (struct?.undo_depth ?? 0) : (struct?.redo_depth ?? 0);
-    if (expectedDepth <= 0) return false;
-    const stack = direction === 'undo' ? rt.undoScopes : rt.redoScopes;
-    const top = stack[stack.length - 1];
-    // If local scope tracking is behind the engine (e.g. an external MCP edit), refuse
-    // conservatively rather than risking silent loss of unsaved drafts.
-    if (!top || stack.length < expectedDepth) return true;
-    if (!TEXT_MUTATING_HISTORY_ACTIONS.has(top.action)) return false;
-    if (top.blockKeys !== undefined) {
-      return top.blockKeys.some((key) => key in get().textDrafts);
-    }
-    if (top.nodeIds === null) return true;
-    const affected = new Set(top.nodeIds);
-    return draftKeys.some((key) => {
-      const parsed = parseDraftKey(key);
-      return parsed !== null && affected.has(parsed.nodeId);
-    });
+    const scope = direction === 'undo' ? struct?.undo_scope : struct?.redo_scope;
+    if (!scope) return false;
+    return Object.keys(get().textDrafts).some((key) => scopeCoversDraft(scope, key));
   };
 
   const collectSubtreeNodeIds = (
@@ -311,8 +282,7 @@ export function createEditorSlice(
       const pdfImpose = { seq: null as number | null, volId: 0 };
       const done = await h.runAction(async (client) => {
         let actionName: string;
-        let affectedNodeIds: readonly number[] | null = null;
-        let affectedBlockKeys: readonly string[] | undefined;
+        let scope: HistoryScope;
         let historyWarnings: readonly StructuredWarning[];
         let fallbackWarningStrings: readonly string[];
         let historyEvicted = false;
@@ -320,67 +290,38 @@ export function createEditorSlice(
           const report = await client.undo();
           if (gen !== get().projectGen) return;
           actionName = report.reverted_action;
+          scope = report.scope;
           historyWarnings = report.structured_warnings ?? [];
           fallbackWarningStrings = report.warnings ?? [];
           if (prevUndoDepth !== null && report.remaining_undo_depth !== prevUndoDepth - 1) {
             historyEvicted = true;
           }
-          const top = rt.undoScopes[rt.undoScopes.length - 1];
-          if (
-            top &&
-            rt.undoScopes.length >= report.remaining_undo_depth + 1 &&
-            matchesHistoryAction(top.action, actionName)
-          ) {
-            rt.undoScopes.pop();
-            const synced = top.blockKeys
-              ? { action: actionName, nodeIds: top.nodeIds, blockKeys: top.blockKeys }
-              : { action: actionName, nodeIds: top.nodeIds };
-            rt.redoScopes.push(synced);
-            if (rt.redoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.redoScopes.shift();
-            affectedNodeIds = synced.nodeIds;
-            affectedBlockKeys = synced.blockKeys;
-          } else {
-            // Engine history diverged from local scope tracking (e.g. external MCP edit).
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
-          }
         } else {
           const report = await client.redo();
           if (gen !== get().projectGen) return;
           actionName = report.reapplied_action;
+          scope = report.scope;
           historyWarnings = report.structured_warnings ?? [];
           fallbackWarningStrings = report.warnings ?? [];
           if (prevUndoDepth !== null && report.undo_depth !== prevUndoDepth + 1) {
             historyEvicted = true;
           }
-          const top = rt.redoScopes[rt.redoScopes.length - 1];
-          if (
-            top &&
-            rt.redoScopes.length >= report.remaining_redo_depth + 1 &&
-            matchesHistoryAction(top.action, actionName)
-          ) {
-            rt.redoScopes.pop();
-            const synced = top.blockKeys
-              ? { action: actionName, nodeIds: top.nodeIds, blockKeys: top.blockKeys }
-              : { action: actionName, nodeIds: top.nodeIds };
-            rt.undoScopes.push(synced);
-            if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) rt.undoScopes.shift();
-            affectedNodeIds = synced.nodeIds;
-            affectedBlockKeys = synced.blockKeys;
-          } else {
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
-          }
         }
-        // Only drop open text drafts when block indices or unknown-scope text changed; single-block
-        // `edit_block` history preserves drafts on every sibling block in the same chapter.
-        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName) && affectedBlockKeys === undefined) {
-          if (affectedNodeIds !== null) {
-            h.clearTextDrafts(affectedNodeIds);
-          } else {
-            h.clearTextDrafts();
+        const affectedNodeIds = scope.node_ids ?? null;
+        // Drop every draft the reported step rewrote, even if the cached scope checked above was
+        // stale: a draft left on reverted text would overwrite the step when saved. A step that
+        // rewrites blocks in place keeps drafts on every other block of its chapters. The check
+        // above refused every draft it saw covered, so any draft dropped here gets a notice.
+        const draftCount = () => Object.keys(get().textDrafts).length;
+        const draftsBefore = draftCount();
+        if (scope.blocks) {
+          for (const key of Object.keys(get().textDrafts)) {
+            if (scopeCoversDraft(scope, key)) get().setTextDraft(key, null);
           }
+        } else if (scope.affects_text) {
+          h.clearTextDrafts(affectedNodeIds ?? undefined);
         }
+        const discardedDrafts = draftsBefore - draftCount();
         const refreshed = await internals.refreshStructureAndSettings(
           get().activeVolumeId,
           get().treeLimit,
@@ -428,7 +369,7 @@ export function createEditorSlice(
         ) {
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
         }
-        if (TEXT_MUTATING_HISTORY_ACTIONS.has(actionName)) {
+        if (scope.affects_text) {
           const cur = get();
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
             const singleNode =
@@ -442,17 +383,11 @@ export function createEditorSlice(
                 firstPrunedNodeId = Number.isFinite(parsed) ? parsed : null;
                 prunedCount = nextSkipped.length;
                 nextSkipped = [];
-              } else if (affectedBlockKeys && affectedBlockKeys.length > 0) {
-                for (const key of affectedBlockKeys) {
-                  const parsed = parseDraftKey(key);
-                  if (!parsed) continue;
-                  const res = pruneSkippedKeysForBlock(
-                    nextSkipped,
-                    parsed.nodeId,
-                    parsed.blockIndex,
-                  );
+              } else if (scope.blocks && singleNode !== null) {
+                for (const blockIndex of scope.blocks) {
+                  const res = pruneSkippedKeysForBlock(nextSkipped, singleNode, blockIndex);
                   if (res.prunedCount > 0 && firstPrunedNodeId === null) {
-                    firstPrunedNodeId = parsed.nodeId;
+                    firstPrunedNodeId = singleNode;
                   }
                   nextSkipped = res.nextSkipped;
                   prunedCount += res.prunedCount;
@@ -539,7 +474,10 @@ export function createEditorSlice(
         const warningNotes =
           historyWarnings.length > 0
             ? historyWarnings.map((w) => formatStructuredWarning(w, deps.i18n))
-            : fallbackWarningStrings;
+            : [...fallbackWarningStrings];
+        if (discardedDrafts > 0) {
+          warningNotes.push(deps.i18n.tp('toast.historyDiscardedDrafts', discardedDrafts));
+        }
         if (warningNotes.length > 0) {
           h.pushToast('warn', warningNotes.join(' '));
         } else {
@@ -751,7 +689,7 @@ export function createEditorSlice(
       const volId = s.activeVolumeId;
       rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
       rt.lastSyncedTextSeq = rt.textNavSeq;
-      const previewPages = MEMORY_PROFILE_LIMITS[s.memoryProfile].previewPages;
+      const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       void client
         .previewChapterSvg(volId, nodeId, previewPages, 0, true)
         .then((prev) => {
@@ -1054,7 +992,7 @@ export function createEditorSlice(
           const windowEnd = (p: ChapterPreview) =>
             (p.page_offset ?? 0) + Math.max(1, p.svgs?.length ?? p.rendered_pages ?? 1);
           try {
-            const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+            const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
             let prev = await client.previewChapterSvg(
               volId,
               previewTargetId,
@@ -1217,6 +1155,7 @@ export function createEditorSlice(
                 err.code === 'wasm_oom' ||
                 err.code === 'session_expired' ||
                 err.code === 'server_busy' ||
+                err.code === 'session_limit' ||
                 err.code === 'request_timeout' ||
                 err.code === 'network_error' ||
                 err.code === 'internal')) ||
@@ -1251,11 +1190,6 @@ export function createEditorSlice(
           });
         }
         if (!res.changed) return res;
-        h.recordUndoScope(
-          opts.newText !== undefined ? 'edit_block' : 'edit_block_align',
-          opts.newText !== undefined ? [nodeId] : [],
-          opts.newText !== undefined ? [draftKey] : undefined,
-        );
         if (isStillViewingNode()) {
           const loadedCount =
             get().activeChapter?.node_id === nodeId ? get().activeChapter!.blocks.length : 80;
@@ -1319,7 +1253,7 @@ export function createEditorSlice(
         }
         if (res.warnings && res.warnings.length > 0) {
           for (const w of res.warnings) {
-            h.pushToast('warn', humanizeWarningText(w, deps.i18n.t));
+            h.pushToast('warn', formatStructuredWarning(w, deps.i18n));
           }
         }
         return res;
@@ -1336,7 +1270,6 @@ export function createEditorSlice(
             get().selectedNodeId === initialSelectedNodeId);
         await client.deleteBlock(nodeId, blockIndex);
         if (gen !== get().projectGen) return;
-        h.recordUndoScope('delete_block', [nodeId]);
         if (isStillViewingNode()) {
           let ch;
           try {
@@ -1388,7 +1321,6 @@ export function createEditorSlice(
             get().selectedNodeId === initialSelectedNodeId);
         const n = await client.deleteBlocks(nodeId, indices);
         if (gen !== get().projectGen) return;
-        h.recordUndoScope('delete_blocks', [nodeId]);
         if (isStillViewingNode()) {
           let ch;
           try {
@@ -1450,7 +1382,6 @@ export function createEditorSlice(
               dryRunSummary: `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`,
             });
           } else if (report.replacements > 0) {
-            h.recordUndoScope('replace_text', report.affected_nodes);
             set({ dryRunSummary: null });
             await internals.refreshStructureAndSettings();
             if (gen !== get().projectGen) return report;
@@ -1485,10 +1416,6 @@ export function createEditorSlice(
               dryRunSummary: `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`,
             });
           } else if (report.blocks_modified > 0 || report.titles_modified > 0) {
-            h.recordUndoScope(
-              'apply_smart_typography',
-              report.by_node.map((n) => n.node_id),
-            );
             set((s) => ({
               dryRunSummary: null,
               // Any real pass counts for the tour, whether it covered the book or one chapter.
@@ -1546,7 +1473,6 @@ export function createEditorSlice(
       const ok = await h.runAction(async (client) => {
         const gen = get().projectGen;
         const volId = get().activeVolumeId;
-        const prevUndoDepth = get().structure?.undo_depth ?? 0;
         await client.configureImage(assetId, patch);
         if (gen !== get().projectGen) return false;
         const [imgs, struct] = await Promise.all([
@@ -1554,9 +1480,6 @@ export function createEditorSlice(
           client.inspectStructure(0, get().treeLimit),
         ]);
         if (gen !== get().projectGen) return false;
-        if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
-          h.recordUndoScope('configure_image', []);
-        }
         const sameVol = get().activeVolumeId === volId;
         set({
           ...(sameVol ? { images: imgs } : {}),
@@ -1608,12 +1531,6 @@ export function createEditorSlice(
           if (gen !== get().projectGen) return updated;
           if (struct.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
-          }
-          if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
-            h.recordUndoScope('replace_book_asset', []);
-          } else if (struct.undo_depth === 0) {
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
           }
           const sameVol = get().activeVolumeId === volId;
           set((s) => ({
@@ -1713,12 +1630,6 @@ export function createEditorSlice(
           if (gen !== get().projectGen) return applied;
           if (struct.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
-          }
-          if (struct.undo_depth > prevUndoDepth || prevUndoDepth >= ENGINE_MAX_UNDO_DEPTH) {
-            h.recordUndoScope('replace_book_asset_batch', []);
-          } else if (struct.undo_depth === 0) {
-            rt.undoScopes.length = 0;
-            rt.redoScopes.length = 0;
           }
           const sameVol = get().activeVolumeId === volId;
           set((s) => ({

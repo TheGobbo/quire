@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use quire_core::error::{ErrorCode, StructuredError};
+use quire_core::library_rules::LibraryRuleError;
 #[cfg(test)]
 use quire_core::typeset::FontRegistry;
 
@@ -117,10 +119,11 @@ impl HostServices {
 /// Failure from a host-side store (`BookshelfStore`, `AssetLibrary`, `FileStore`) or filesystem
 /// write. Distinguishes caller input/validation mistakes from genuine host I/O errors (disk full,
 /// permissions, broken temp directories) so MCP maps them to `invalid_input` vs `io_error`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HostOpError {
     InvalidInput(String),
-    ProjectArchiveFull(String),
+    /// A core session failure, kept structured so adapters forward its typed details.
+    Session(Box<StructuredError>),
     Conflict(String),
     Io(String),
 }
@@ -131,15 +134,7 @@ impl HostOpError {
     }
 
     pub fn from_session(err: quire_core::error::SessionError) -> Self {
-        let msg = quire_core::error::format_error_chain(&err);
-        match err.code() {
-            quire_core::error::ErrorCode::ProjectArchiveFull => Self::ProjectArchiveFull(msg),
-            _ => Self::InvalidInput(msg),
-        }
-    }
-
-    pub fn conflict(msg: impl Into<String>) -> Self {
-        Self::Conflict(msg.into())
+        Self::Session(Box::new(err.to_structured()))
     }
 
     pub fn io(msg: impl Into<String>) -> Self {
@@ -148,10 +143,8 @@ impl HostOpError {
 
     pub fn message(&self) -> &str {
         match self {
-            Self::InvalidInput(m)
-            | Self::ProjectArchiveFull(m)
-            | Self::Conflict(m)
-            | Self::Io(m) => m,
+            Self::InvalidInput(m) | Self::Conflict(m) | Self::Io(m) => m,
+            Self::Session(se) => &se.message,
         }
     }
 
@@ -161,93 +154,19 @@ impl HostOpError {
     }
 }
 
+impl From<LibraryRuleError> for HostOpError {
+    fn from(err: LibraryRuleError) -> Self {
+        match err.code {
+            ErrorCode::AssetExists => Self::Conflict(err.message),
+            _ => Self::InvalidInput(err.message),
+        }
+    }
+}
+
 impl std::fmt::Display for HostOpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.message())
     }
-}
-
-/// Returns `true` when `segment`'s base stem (before the first `.`) is a Windows DOS reserved
-/// device name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`..`COM9`, `LPT0`..`LPT9`, `COM¹`..`COM³`,
-/// `LPT¹`..`LPT³`, `CONIN$`, `CONOUT$`). Windows treats these as device handles regardless of
-/// case, trailing spaces, or extensions.
-pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
-    let base = segment
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches(' ');
-    if base.is_empty() {
-        return false;
-    }
-    if base.eq_ignore_ascii_case("CON")
-        || base.eq_ignore_ascii_case("PRN")
-        || base.eq_ignore_ascii_case("AUX")
-        || base.eq_ignore_ascii_case("NUL")
-        || base.eq_ignore_ascii_case("CONIN$")
-        || base.eq_ignore_ascii_case("CONOUT$")
-    {
-        return true;
-    }
-    // Iterate by `char` (never byte slicing) so 4-byte UTF-8 stems like "Noé" or "🎉" never panic.
-    let mut chars = base.chars();
-    if let (Some(c0), Some(c1), Some(c2), Some(c3), None) = (
-        chars.next(),
-        chars.next(),
-        chars.next(),
-        chars.next(),
-        chars.next(),
-    ) {
-        let is_com = c0.eq_ignore_ascii_case(&'c')
-            && c1.eq_ignore_ascii_case(&'o')
-            && c2.eq_ignore_ascii_case(&'m');
-        let is_lpt = c0.eq_ignore_ascii_case(&'l')
-            && c1.eq_ignore_ascii_case(&'p')
-            && c2.eq_ignore_ascii_case(&'t');
-        if (is_com || is_lpt)
-            && (c3.is_ascii_digit() || matches!(c3, '\u{00B9}' | '\u{00B2}' | '\u{00B3}'))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Returns `true` when `segment` contains a character forbidden in POSIX or Windows filenames,
-/// including `<`, `>`, `"`, `/`, `\`, `|`, `?`, `*`, `:`, or any Unicode control character.
-pub(crate) fn has_windows_illegal_filename_char(segment: &str) -> bool {
-    segment.chars().any(|c| {
-        matches!(c, '<' | '>' | '"' | '/' | '\\' | '|' | '?' | '*' | ':') || c.is_control()
-    })
-}
-
-/// Shared cross-OS path-segment validator for single directory/file components on POSIX and Windows.
-/// Rejects empty names, leading/trailing whitespace, leading/trailing dots, leading `-` (unless
-/// `allow_leading_dash`), `..`, path separators, Windows-illegal characters, control characters,
-/// multi-component paths, and Windows DOS reserved device names.
-pub(crate) fn validate_safe_path_segment(
-    segment: &str,
-    max_len: usize,
-    allow_leading_dash: bool,
-) -> bool {
-    let trimmed = segment.trim();
-    if trimmed.is_empty()
-        || trimmed != segment
-        || trimmed.len() > max_len
-        || (!allow_leading_dash && trimmed.starts_with('-'))
-        || trimmed.starts_with('.')
-        || trimmed.ends_with('.')
-        || trimmed.contains("..")
-        || has_windows_illegal_filename_char(trimmed)
-        || is_windows_reserved_name(trimmed)
-    {
-        return false;
-    }
-    let mut comps = Path::new(trimmed).components();
-    matches!(
-        (comps.next(), comps.next()),
-        (Some(std::path::Component::Normal(_)), None)
-    )
 }
 
 /// Returns `true` only for regular files (explicitly rejecting symlinks so Quire never follows

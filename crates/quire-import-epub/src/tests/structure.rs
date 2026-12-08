@@ -566,14 +566,11 @@ fn fragment_anchor_inside_an_unclosed_paragraph_releases_its_frames_once() {
 }
 
 #[test]
-fn emitted_import_warnings_classify_into_their_typed_details() {
-    use quire_core::diagnostics::{WarningDetail, classify_warnings};
+fn emitted_import_warnings_carry_their_typed_details() {
+    use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 
-    let details = |warnings: &[String]| -> Vec<WarningDetail> {
-        classify_warnings(warnings)
-            .into_iter()
-            .filter_map(|w| w.detail)
-            .collect()
+    let details = |warnings: &[StructuredWarning]| -> Vec<WarningDetail> {
+        warnings.iter().filter_map(|w| w.detail.clone()).collect()
     };
     let chapter = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Body</p></body></html>"#;
 
@@ -590,7 +587,7 @@ fn emitted_import_warnings_classify_into_their_typed_details() {
         ]))
         .expect("remote spine items are skipped");
     assert_eq!(
-        details(&remote.import_warnings),
+        details(&remote.structured_import_warnings),
         vec![
             WarningDetail::EpubRemoteSpineItemOmitted {
                 idref: "remote1".into(),
@@ -625,7 +622,7 @@ fn emitted_import_warnings_classify_into_their_typed_details() {
             ("OEBPS/ch1.xhtml", chapter),
         ]))
         .expect("warning flood imports");
-    let many_details = details(&many.import_warnings);
+    let many_details = details(&many.structured_import_warnings);
     assert_eq!(many_details.len(), budget::MAX_IMPORT_WARNINGS + 1);
     assert_eq!(
         many_details.last(),

@@ -275,7 +275,7 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
         "expected explicit vertical-rl + rtl notice, got {:?}",
         ja_work.import_warnings
     );
-    let ja_structured = quire_core::diagnostics::classify_warnings(&ja_work.import_warnings);
+    let ja_structured = &ja_work.structured_import_warnings;
     assert!(
         ja_structured.iter().any(|w| {
             w.code == quire_core::diagnostics::WarningCode::VerticalWritingFallback

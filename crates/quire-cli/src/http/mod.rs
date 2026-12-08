@@ -18,7 +18,7 @@ use quire_core::model::QUIRE_VERSION;
 use crate::embedded_ui;
 use crate::host::HostServices;
 
-use self::responses::{ResponseOptions, write_plain};
+use self::responses::write_json;
 use self::router::handle_connection;
 use self::session_table::HttpAppState;
 
@@ -74,11 +74,12 @@ pub(super) fn format_loopback_base_url(addr: SocketAddr) -> String {
 fn dispatch_accepted_connection(mut stream: TcpStream, state: &Arc<HttpAppState>) {
     let Some(guard) = state.try_acquire_conn() else {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let _ = write_plain(
+        let _ = write_json(
             &mut stream,
             "503 Service Unavailable",
-            b"Too many concurrent connections",
-            ResponseOptions::default(),
+            &serde_json::json!({ "error": "too many concurrent connections", "code": "server_busy" }),
+            None,
+            None,
         );
         let _ = stream.shutdown(Shutdown::Write);
         let _ = stream.set_nonblocking(true);

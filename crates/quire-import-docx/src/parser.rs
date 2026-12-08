@@ -214,10 +214,10 @@ fn flush_unterminated_fields(
         if !incremented_omitted && stats.fields_omitted == 0 {
             stats.fields_omitted = stats.fields_omitted.saturating_add(1);
         }
-        warnings.push_summary(format!(
+        warnings.push_structured_summary(StructuredWarning::general(format!(
             "{}: unterminated Word field reached end of document; trailing suppressed content was omitted",
             short_path(part_path)
-        ));
+        )));
     }
 }
 
@@ -459,10 +459,10 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
                 if emit_warnings {
                     let path_s = short_path(self.part_path).into_owned();
                     let img_s = short_path(&target_path).into_owned();
-                    self.warnings.push_with(|| {
-                        format!(
+                    self.warnings.push_structured_with(|| {
+                        StructuredWarning::general(format!(
                             "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
-                        )
+                        ))
                     });
                     self.stats.corrupt_media_count =
                         self.stats.corrupt_media_count.saturating_add(1);
@@ -506,10 +506,10 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
                     if emit_warnings {
                         let path_s = short_path(self.part_path).into_owned();
                         let img_s = short_path(&target_path).into_owned();
-                        self.warnings.push_with(|| {
-                            format!(
+                        self.warnings.push_structured_with(|| {
+                            StructuredWarning::general(format!(
                                 "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
-                            )
+                            ))
                         });
                         self.stats.corrupt_media_count =
                             self.stats.corrupt_media_count.saturating_add(1);
@@ -524,8 +524,10 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             if emit_warnings {
                 let path_s = short_path(self.part_path).into_owned();
                 let img_s = short_path(&target_path).into_owned();
-                self.warnings.push_with(|| {
-                    format!("{path_s}: corrupt or unreadable image '{img_s}' was omitted")
+                self.warnings.push_structured_with(|| {
+                    StructuredWarning::general(format!(
+                        "{path_s}: corrupt or unreadable image '{img_s}' was omitted"
+                    ))
                 });
                 self.stats.corrupt_media_count = self.stats.corrupt_media_count.saturating_add(1);
             }
@@ -566,8 +568,10 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             let path_s = short_path(self.part_path).into_owned();
             let id_s = short_path(id).into_owned();
             let kind = if is_endnote { "endnote" } else { "footnote" };
-            self.warnings.push_with(|| {
-                format!("{path_s}: unresolved {kind} reference '{id_s}' was omitted")
+            self.warnings.push_structured_with(|| {
+                StructuredWarning::general(format!(
+                    "{path_s}: unresolved {kind} reference '{id_s}' was omitted"
+                ))
             });
             Ok(None)
         }

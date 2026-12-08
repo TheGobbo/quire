@@ -6,6 +6,7 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::images::sanitize_mime_essence;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -209,9 +210,7 @@ pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
         }
     }
     if has_non_font_encryption {
-        warnings.push_summary(
-            "EPUB contains META-INF/encryption.xml declaring encrypted/DRM content; protected chapters may fail to parse or render as unreadable text",
-        );
+        warnings.push_structured_summary(StructuredWarning::epub_drm_detected());
     }
     Ok(has_non_font_encryption)
 }
@@ -241,13 +240,13 @@ pub(crate) fn parse_container_opf_path<R: Read + std::io::Seek>(
                     && let Some(path) = attr_value(&e, "full-path")
                 {
                     if path.len() > MAX_EPUB_PATH_BYTES * 4 {
-                        return Err(ImportError::InvalidStructure(format!(
+                        return Err(ImportError::ContentLimit(format!(
                             "EPUB exceeds import content limit (maximum {MAX_EPUB_PATH_BYTES} bytes per archive path); simplify or repack the source EPUB first"
                         )));
                     }
                     let norm = normalize_path(&percent_decode(&path));
                     if norm.len() > MAX_EPUB_PATH_BYTES {
-                        return Err(ImportError::InvalidStructure(format!(
+                        return Err(ImportError::ContentLimit(format!(
                             "EPUB exceeds import content limit (maximum {MAX_EPUB_PATH_BYTES} bytes per archive path); simplify or repack the source EPUB first"
                         )));
                     }
@@ -267,7 +266,7 @@ pub(crate) fn parse_container_opf_path<R: Read + std::io::Seek>(
     if let Some(p) = fallback_path {
         return Ok(p);
     }
-    Err(ImportError::InvalidStructure(
+    Err(ImportError::MissingPackage(
         "META-INF/container.xml missing rootfile full-path".into(),
     ))
 }
@@ -313,10 +312,9 @@ pub(crate) fn parse_opf(
                                 "ltr" => Some(PageDirection::Ltr),
                                 "" | "default" => None,
                                 _ => {
-                                    warnings.push_with(|| {
-                                        format!(
-                                            "OPF spine declares unrecognized page-progression-direction='{}'; ignoring",
-                                            short_path(&ppd)
+                                    warnings.push_structured_with(|| {
+                                        StructuredWarning::epub_unrecognized_direction(
+                                            short_path(&ppd).into_owned(),
                                         )
                                     });
                                     None
@@ -337,7 +335,7 @@ pub(crate) fn parse_opf(
                     "itemref" => {
                         if let Some(idref) = attr_value(&e, "idref") {
                             if spine.len() >= MAX_EPUB_SPINE_ITEMS {
-                                return Err(ImportError::InvalidStructure(format!(
+                                return Err(ImportError::ContentLimit(format!(
                                     "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
                                 )));
                             }
@@ -377,7 +375,7 @@ pub(crate) fn parse_opf(
                     "itemref" => {
                         if let Some(idref) = attr_value(&e, "idref") {
                             if spine.len() >= MAX_EPUB_SPINE_ITEMS {
-                                return Err(ImportError::InvalidStructure(format!(
+                                return Err(ImportError::ContentLimit(format!(
                                     "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
                                 )));
                             }
@@ -477,11 +475,10 @@ pub(crate) fn inspect_writing_mode_meta(
         "horizontal-lr" | "horizontal-tb" => *out_mode = Some(SourceWritingMode::HorizontalLtr),
         "" => {}
         _ => {
-            warnings.push_with(|| {
-                format!(
-                    "{} declares unrecognized primary-writing-mode='{}'; ignoring",
-                    short_path(origin),
-                    short_path(&content)
+            warnings.push_structured_with(|| {
+                StructuredWarning::epub_unrecognized_writing_mode(
+                    &short_path(origin),
+                    short_path(&content).into_owned(),
                 )
             });
         }
@@ -508,7 +505,7 @@ fn register_manifest_item(
     // Count every `<item>` (including duplicate ids) so repeated ids cannot bypass the cap.
     *manifest_item_count = manifest_item_count.saturating_add(1);
     if *manifest_item_count > MAX_EPUB_MANIFEST_ITEMS {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::ContentLimit(format!(
             "EPUB exceeds import content limit (maximum {MAX_EPUB_MANIFEST_ITEMS} manifest items); split or simplify the source EPUB first"
         )));
     }
@@ -528,7 +525,7 @@ fn register_manifest_item(
             .saturating_add(display_href.len())
             .saturating_add(id.len());
         if *manifest_path_bytes > MAX_EPUB_MANIFEST_BYTES {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "EPUB exceeds import content limit (maximum {} MiB of manifest paths); split or simplify the source EPUB first",
                 MAX_EPUB_MANIFEST_BYTES / (1024 * 1024)
             )));
@@ -538,7 +535,7 @@ fn register_manifest_item(
         return Ok(());
     }
     if trimmed_href.len() > MAX_EPUB_PATH_BYTES * 4 {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::ContentLimit(format!(
             "EPUB exceeds import content limit (maximum {MAX_EPUB_PATH_BYTES} bytes per archive path); simplify or repack the source EPUB first"
         )));
     }
@@ -547,7 +544,7 @@ fn register_manifest_item(
     let properties = attr_value(e, "properties").unwrap_or_default();
     let path = resolve_href(opf_dir, trimmed_href);
     if path.len() > MAX_EPUB_PATH_BYTES {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::ContentLimit(format!(
             "EPUB exceeds import content limit (maximum {MAX_EPUB_PATH_BYTES} bytes per archive path); simplify or repack the source EPUB first"
         )));
     }
@@ -555,7 +552,7 @@ fn register_manifest_item(
         .saturating_add(path.len())
         .saturating_add(id.len());
     if *manifest_path_bytes > MAX_EPUB_MANIFEST_BYTES {
-        return Err(ImportError::InvalidStructure(format!(
+        return Err(ImportError::ContentLimit(format!(
             "EPUB exceeds import content limit (maximum {} MiB of manifest paths); split or simplify the source EPUB first",
             MAX_EPUB_MANIFEST_BYTES / (1024 * 1024)
         )));

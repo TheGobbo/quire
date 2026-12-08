@@ -64,12 +64,14 @@ pub struct RuleSamplePair {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct SmartTypographyOptions {
     /// Rules to run; `None` runs every rule.
     #[serde(default)]
     pub rules: Option<Vec<SmartRule>>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
     /// Specific change occurrences to exclude from this run (`ED-1`).
     #[serde(default)]

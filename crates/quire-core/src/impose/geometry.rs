@@ -428,17 +428,6 @@ pub(crate) fn creep_excessive_structured_warning(
         .then(|| StructuredWarning::creep_excessive(creep, margin_inner_mm))
 }
 
-/// `creep_excessive` text when the creep applied to `plan` leaves less than 2 mm of the typeset
-/// inner margin. Imported PDFs carry no known margin, so callers skip it for them.
-pub fn creep_excessive_warning(
-    spec: &ImpositionSpec,
-    caliper_mm: f64,
-    plan: &SignaturePlan,
-    margin_inner_mm: f64,
-) -> Option<String> {
-    creep_excessive_structured_warning(spec, caliper_mm, plan, margin_inner_mm).map(|w| w.message)
-}
-
 /// Returns structured sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
 /// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
 /// to portrait yields a meaningfully larger placed page scale.
@@ -487,18 +476,6 @@ pub(crate) fn sheet_orientation_mismatch_structured_warning(
         page_w,
         page_h,
     ))
-}
-
-/// Returns sheet-orientation guidance when Quarto (2×2) or Sextodecimo (4×4) runs on a
-/// landscape sheet with portrait placed pages that must shrink to fit, where switching the sheet
-/// to portrait yields a meaningfully larger placed page scale.
-pub fn sheet_orientation_mismatch_warning(
-    spec: &ImpositionSpec,
-    source_page_mm: Option<(f64, f64)>,
-    upright_source: bool,
-) -> Option<String> {
-    sheet_orientation_mismatch_structured_warning(spec, source_page_mm, upright_source)
-        .map(|w| w.message)
 }
 
 /// Computes `ImpositionSummary` for a volume or preview without generating a full PDF.

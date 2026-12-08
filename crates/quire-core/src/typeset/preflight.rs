@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::diagnostics::{StructuredWarning, classify_warning};
+use crate::diagnostics::StructuredWarning;
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, DropCapStyle, ImagePlacement, ImageSpec, Inline,
@@ -218,24 +218,17 @@ pub(super) fn collect_content_warnings(
     // once the user has switched the volume to right-bound or RTL layout.
     let is_rtl =
         layout.page_direction == PageDirection::Rtl || layout.text_direction == TextDirection::Rtl;
-    let mut out: Vec<StructuredWarning> = if !work.structured_import_warnings.is_empty() {
-        work.structured_import_warnings
-            .iter()
-            .filter(|w| {
-                !(matches!(
-                    w.detail,
-                    Some(crate::diagnostics::WarningDetail::BookCjkDefaultLtr { .. })
-                ) && is_rtl)
-            })
-            .cloned()
-            .collect()
-    } else {
-        work.import_warnings
-            .iter()
-            .filter(|w| !(w.contains("has no OPF page-progression-direction") && is_rtl))
-            .map(|w| classify_warning(w))
-            .collect()
-    };
+    let mut out: Vec<StructuredWarning> = work
+        .structured_import_warnings
+        .iter()
+        .filter(|w| {
+            !(matches!(
+                w.detail,
+                Some(crate::diagnostics::WarningDetail::BookCjkDefaultLtr { .. })
+            ) && is_rtl)
+        })
+        .cloned()
+        .collect();
 
     if let Some(ref orn_id) = layout.chapter_heading_ornament_asset
         && let Some(reason) = bad_assets.get(orn_id)

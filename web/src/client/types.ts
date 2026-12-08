@@ -9,6 +9,7 @@ import type {
   ChangeOccurrence,
   CombineOptions,
   ErrorCode,
+  ErrorReason,
   ExportManuscriptArgs,
   ExportManuscriptFormat,
   ExportPresetArgs,
@@ -25,7 +26,8 @@ import type {
   NodeId,
   NodeKind,
   NudgeReport,
-  OversizeErrorDetails,
+  RangeUnit,
+  StructuredError,
   PhysicalSplitSpec,
   PresetApplied,
   PresetExported,
@@ -102,11 +104,13 @@ export type {
   EditBounds,
   EndPageLines,
   ErrorCode,
+  ErrorReason,
   ExportManuscriptArgs,
   ExportManuscriptFormat,
   ExportPresetArgs,
   ExportScope,
   FlipEdge,
+  HistoryScope,
   PageArtworkBounds,
   PageArtworkFit,
   PageArtworkFraming,
@@ -219,6 +223,10 @@ export type {
   StructurePolicy,
   StructureReport,
   StructuredError,
+  RangeUnit,
+  RangeViolation,
+  CompileBounds,
+  CompileLimits,
   StructuredWarning,
   SystemFontSkipReason,
   TextAlign,
@@ -390,12 +398,12 @@ export interface RuntimeCapabilities {
 }
 
 export type AdapterErrorCode =
-  | 'asset_exists'
   | 'io_error'
   | 'internal'
   | 'payload_too_large'
   | 'forbidden'
   | 'session_expired'
+  | 'session_limit'
   | 'server_busy'
   | 'request_timeout'
   | 'wasm_panic'
@@ -404,43 +412,56 @@ export type AdapterErrorCode =
 
 export type QuireErrorCode = ErrorCode | AdapterErrorCode | (string & {});
 
+/** The typed fields of a core `StructuredError` beyond its code and English message. */
+export type QuireErrorDetail = Omit<StructuredError, 'code' | 'message'>;
+
 export class QuireError extends Error {
   readonly code?: QuireErrorCode;
-  readonly oversize?: OversizeErrorDetails;
+  readonly detail: QuireErrorDetail;
 
-  constructor(message: string, code?: QuireErrorCode, oversize?: OversizeErrorDetails) {
+  constructor(message: string, code?: QuireErrorCode, detail: QuireErrorDetail = {}) {
     super(message);
     this.name = 'QuireError';
     this.code = code;
-    this.oversize = oversize;
+    this.detail = detail;
   }
 }
 
-/** Validates an untrusted wire object against `OversizeErrorDetails`. */
-export function extractOversizeErrorDetails(value: unknown): OversizeErrorDetails | undefined {
-  if (!value || typeof value !== 'object') return undefined;
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Keeps the well-formed `StructuredError` detail fields of an untrusted wire object. */
+export function parseErrorDetail(value: unknown): QuireErrorDetail {
+  if (!value || typeof value !== 'object') return {};
   const v = value as Record<string, unknown>;
+  const out: QuireErrorDetail = {};
+  if (typeof v.reason === 'string') out.reason = v.reason as ErrorReason;
+  if (isNum(v.limit)) out.limit = v.limit;
+  if (isNum(v.volume_id)) out.volume_id = v.volume_id;
+  if (Array.isArray(v.causes)) out.causes = v.causes.filter((c) => typeof c === 'string');
+  const r = v.range as Record<string, unknown> | undefined;
+  if (r && typeof r.field === 'string' && isNum(r.min) && isNum(r.max)) {
+    out.range = { field: r.field, min: r.min, max: r.max };
+    if (typeof r.unit === 'string') out.range.unit = r.unit as RangeUnit;
+    if (isNum(r.got)) out.range.got = r.got;
+  }
+  const o = v.oversize as Record<string, unknown> | undefined;
   if (
-    typeof v.volume_id === 'number' &&
-    Number.isFinite(v.volume_id) &&
-    typeof v.words === 'number' &&
-    Number.isFinite(v.words) &&
-    typeof v.estimated_pages === 'number' &&
-    Number.isFinite(v.estimated_pages) &&
-    typeof v.max_words === 'number' &&
-    Number.isFinite(v.max_words) &&
-    typeof v.max_pages === 'number' &&
-    Number.isFinite(v.max_pages)
+    o &&
+    isNum(o.volume_id) &&
+    isNum(o.words) &&
+    isNum(o.estimated_pages) &&
+    isNum(o.max_words) &&
+    isNum(o.max_pages)
   ) {
-    return {
-      volume_id: v.volume_id,
-      words: v.words,
-      estimated_pages: v.estimated_pages,
-      max_words: v.max_words,
-      max_pages: v.max_pages,
+    out.oversize = {
+      volume_id: o.volume_id,
+      words: o.words,
+      estimated_pages: o.estimated_pages,
+      max_words: o.max_words,
+      max_pages: o.max_pages,
     };
   }
-  return undefined;
+  return out;
 }
 
 export interface RuntimeInfo {

@@ -939,14 +939,13 @@ fn append_skipped_span_warnings(
                 && let Some(est) = estimates.get_mut(v_idx)
             {
                 let sample: Vec<String> = skipped.iter().take(5).map(u32::to_string).collect();
-                let msg = format!(
+                let sw = crate::diagnostics::StructuredWarning::general(format!(
                     "volume {} skips {} non-boilerplate node(s) within its span (node_id: {})",
                     vol.id,
                     skipped.len(),
                     sample.join(", ")
-                );
-                let sw = crate::diagnostics::classify_warning(&msg);
-                est.warnings.push(msg);
+                ));
+                est.warnings.push(sw.message.clone());
                 est.structured_warnings.push(sw);
             }
         }

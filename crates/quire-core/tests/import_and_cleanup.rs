@@ -905,7 +905,7 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         img_edit
             .warnings
             .iter()
-            .any(|w| w.contains("caption_override") && w.contains("fig-a.png")),
+            .any(|w| w.message.contains("caption_override") && w.message.contains("fig-a.png")),
         "expected masking warning for Block::Image edit, got {:?}",
         img_edit.warnings
     );
@@ -932,7 +932,7 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         repair_edit
             .warnings
             .iter()
-            .any(|w| w.contains("caption_override") && w.contains("fig-paired.png")),
+            .any(|w| w.message.contains("caption_override") && w.message.contains("fig-paired.png")),
         "editing a paragraph into a masked Fig. N caption must warn, got {:?}",
         repair_edit.warnings
     );
@@ -1147,7 +1147,7 @@ fn caption_override_parity_in_replace_smart_typography_and_masked_edit_warning()
         hidden_own_edit
             .warnings
             .iter()
-            .any(|w| w.contains("hidden image") && w.contains("fig-a.png")),
+            .any(|w| w.message.contains("hidden image") && w.message.contains("fig-a.png")),
         "editing a hidden image's own Block::Image caption must warn: {:?}",
         hidden_own_edit.warnings
     );

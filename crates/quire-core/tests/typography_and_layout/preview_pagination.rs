@@ -81,6 +81,30 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         "second window must render later pages"
     );
 
+    // Both preview entry points reject a page count outside the shared bound with a typed range.
+    let bound = quire_core::model::bounds::BOUNDS.preview_pages;
+    for kind in [None, Some(quire_core::typeset::PreviewPageKind::TitlePage)] {
+        for max_pages in [bound.min - 1, bound.max + 1] {
+            let err = session
+                .preview_chapter_with_page_kind(
+                    1,
+                    Some(NodeId(1)),
+                    max_pages,
+                    0,
+                    false,
+                    PreviewFormat::Svg,
+                    kind,
+                )
+                .expect_err("page count outside the preview bound");
+            let quire_core::error::SessionError::OutOfRange(range) = err else {
+                panic!("expected a typed range, got {err:?}");
+            };
+            assert_eq!(range.field, "max_pages");
+            assert_eq!((range.min, range.max), (bound.min as f64, bound.max as f64));
+            assert_eq!(range.got, max_pages as f64);
+        }
+    }
+
     // 2. Excluded chapter can be previewed when allow_unassigned = true (rejected when false).
     assert!(
         session
@@ -492,12 +516,7 @@ fn creep_excessive_is_reported_live_and_matches_the_impose_time_warning() {
     let compiled = session.compile_and_inspect(1).unwrap();
     assert_eq!(creep_messages(&compiled.structured_warnings), live);
     let imposed = session.impose_volume(1).unwrap();
-    assert_eq!(
-        creep_messages(&quire_core::diagnostics::classify_warnings(
-            &imposed.warnings
-        )),
-        live
-    );
+    assert_eq!(creep_messages(&imposed.structured_warnings), live);
 
     // Auto creep on thin paper is far below the margin: the warning leaves every surface
     // without a recompile.
@@ -522,12 +541,7 @@ fn creep_excessive_is_reported_live_and_matches_the_impose_time_warning() {
         .is_empty()
     );
     let imposed = session.impose_volume(1).unwrap();
-    assert!(
-        creep_messages(&quire_core::diagnostics::classify_warnings(
-            &imposed.warnings
-        ))
-        .is_empty()
-    );
+    assert!(creep_messages(&imposed.structured_warnings).is_empty());
 }
 
 /// Each chapter fits on one page, so every start page is fixed by the break rules alone and the

@@ -15,6 +15,7 @@ use std::io::Read;
 
 use zip::ZipArchive;
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
 use quire_core::model::TextDirection;
@@ -461,7 +462,7 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
             if summary.align_rules.take_rule_cap_reached()
                 && content_budget.note_css_rule_cap_reached()
             {
-                warnings.push_summary(css_rule_limit_warning(path));
+                warnings.push_structured_summary(css_rule_limit_warning(path));
             }
         }
     }
@@ -469,11 +470,8 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
 }
 
 /// Warning for a stylesheet or chapter `<style>` that lost rules to the rule caps.
-pub(crate) fn css_rule_limit_warning(source_path: &str) -> String {
-    format!(
-        "{}: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped",
-        short_path(source_path)
-    )
+pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
+    StructuredWarning::epub_css_rule_limit_reached(short_path(source_path).into_owned())
 }
 
 pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {

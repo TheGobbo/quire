@@ -8,6 +8,7 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::postprocess::{
     classify_node, is_toc_title, split_single_file_heading_chapters,
@@ -83,33 +84,18 @@ impl Importer for EpubImporter {
             import_warnings,
         )?;
         let opf_dir = parent_dir(&opf_path);
-        let opf_xml = match read_zip_string(
-            &mut archive,
-            &zip_index,
-            &opf_path,
-            budget,
-            import_warnings,
-        ) {
-            Ok(xml) => xml,
-            Err(err)
-                if has_drm_encryption
-                    && !matches!(
-                        &err,
-                        ImportError::InvalidArchive(msg) if msg.contains("decompressed size limit")
-                    ) =>
-            {
-                return Err(ImportError::InvalidStructure(
-                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                ));
-            }
-            Err(err) => return Err(err),
-        };
+        let opf_xml =
+            match read_zip_string(&mut archive, &zip_index, &opf_path, budget, import_warnings) {
+                Ok(xml) => xml,
+                Err(err) if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) => {
+                    return Err(ImportError::Drm);
+                }
+                Err(err) => return Err(err),
+            };
         let opf = match parse_opf(&opf_xml, &opf_dir, content_budget, import_warnings) {
             Ok(o) => o,
             Err(ImportError::Parse(_)) if has_drm_encryption => {
-                return Err(ImportError::InvalidStructure(
-                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                ));
+                return Err(ImportError::Drm);
             }
             Err(err) => return Err(err),
         };
@@ -253,11 +239,10 @@ impl Importer for EpubImporter {
             let Some(item) = opf.manifest.get(idref) else {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
                     content_budget.add_spine_work(remote_href.len().max(1))?;
-                    import_warnings.push_with(|| {
-                        format!(
-                            "spine item '{}' references external resource '{}' which is not fetched offline and was skipped",
-                            short_path(idref),
-                            short_path(remote_href)
+                    import_warnings.push_structured_with(|| {
+                        StructuredWarning::epub_remote_spine_item_omitted(
+                            short_path(idref).into_owned(),
+                            short_path(remote_href).into_owned(),
                         )
                     });
                     continue;
@@ -268,11 +253,8 @@ impl Importer for EpubImporter {
                 )));
             };
             if !seen_spine_idrefs.insert(idref.as_str()) {
-                import_warnings.push_with(|| {
-                    format!(
-                        "OPF spine repeats itemref '{}'; duplicate chapter content imported",
-                        short_path(idref)
-                    )
+                import_warnings.push_structured_with(|| {
+                    StructuredWarning::epub_duplicate_spine_item(short_path(idref).into_owned())
                 });
             }
             content_budget.add_spine_work(item.path.len().max(1))?;
@@ -291,10 +273,9 @@ impl Importer for EpubImporter {
                 }
                 if zip_index.resolve(&item.path).is_none() {
                     missing_spine_paths.insert(item.path.as_str());
-                    import_warnings.push_with(|| {
-                        format!(
-                            "spine file '{}' is missing from the EPUB archive and was skipped",
-                            short_path(&item.path)
+                    import_warnings.push_structured_with(|| {
+                        StructuredWarning::epub_missing_spine_file(
+                            short_path(&item.path).into_owned(),
                         )
                     });
                     continue;
@@ -302,15 +283,8 @@ impl Importer for EpubImporter {
                 if let Err(err) =
                     read_zip_into(&mut archive, &zip_index, &item.path, &mut raw_buf, budget)
                 {
-                    if has_drm_encryption
-                        && !matches!(
-                            &err,
-                            ImportError::InvalidArchive(msg) if msg.contains("decompressed size limit")
-                        )
-                    {
-                        return Err(ImportError::InvalidStructure(
-                                "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                            ));
+                    if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) {
+                        return Err(ImportError::Drm);
                     }
                     return Err(err);
                 }
@@ -368,9 +342,7 @@ impl Importer for EpubImporter {
                 // Only XML parse failures are plausible DRM corruption; never mask content-budget
                 // or decompressed-size rejections as DRM errors.
                 Err(ImportError::Parse(_)) if has_drm_encryption => {
-                    return Err(ImportError::InvalidStructure(
-                        "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                    ));
+                    return Err(ImportError::Drm);
                 }
                 Err(err) => return Err(err),
             };
@@ -568,10 +540,10 @@ impl Importer for EpubImporter {
         {
             work.detected_language = Some(top_raw.clone());
             if !opf_primary.is_empty() && opf_primary != *top_primary {
-                let rtl_note = if rtl_files > 0 { " (dir=\"rtl\")" } else { "" };
-                import_warnings.push_summary(format!(
-                    "OPF metadata declares language '{}', but chapter XHTML declares '{top_raw}'{rtl_note}; using '{top_raw}' for typesetting",
-                    work.metadata.language.as_deref().unwrap_or("")
+                import_warnings.push_structured_summary(StructuredWarning::epub_language_mismatch(
+                    work.metadata.language.clone().unwrap_or_default(),
+                    top_raw.clone(),
+                    rtl_files > 0,
                 ));
             }
         }
@@ -634,24 +606,20 @@ impl Importer for EpubImporter {
 
         if any_vertical_css {
             work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
-            if opf.page_progression_direction == Some(PageDirection::Rtl) {
-                import_warnings.push_summary(
-                    "EPUB declares vertical-rl (tategaki) writing mode with right-bound page progression; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally with right-bound pages (page_direction: 'rtl')",
-                );
-            } else {
-                import_warnings.push_summary(
-                    "EPUB declares vertical-rl (tategaki) writing mode; Typst 0.15 does not yet support native vertical text layout, so Quire will typeset horizontally (set page_direction: 'rtl' if you want right-bound pages)",
-                );
-            }
+            import_warnings.push_structured_summary(
+                StructuredWarning::import_vertical_writing_fallback(
+                    opf.page_progression_direction == Some(PageDirection::Rtl),
+                    "EPUB",
+                ),
+            );
         } else if rtl_majority
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
             || is_rtl_language(&eff_lang)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
             if opf.page_progression_direction == Some(PageDirection::Ltr) {
-                import_warnings.push_summary(
-                    "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content; Quire defaults to RTL text and right-bound pages",
-                );
+                import_warnings
+                    .push_structured_summary(StructuredWarning::epub_rtl_direction_conflict());
             }
         } else if ltr_files > 0
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalLtr)
@@ -668,16 +636,14 @@ impl Importer for EpubImporter {
                     "{untitled_chapter_count} chapters had empty headings and were assigned numbered Chapter titles."
                 )
             };
-            import_warnings.push_summary(msg);
+            import_warnings.push_structured_summary(StructuredWarning::general(msg));
         }
 
         if work.tree.is_empty() {
             if has_drm_encryption {
-                return Err(ImportError::InvalidStructure(
-                    "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB".into(),
-                ));
+                return Err(ImportError::Drm);
             }
-            return Err(ImportError::InvalidStructure(
+            return Err(ImportError::NoContent(
                 "EPUB spine contains no readable XHTML chapters".into(),
             ));
         }
@@ -685,8 +651,9 @@ impl Importer for EpubImporter {
             work.metadata.title = "Untitled".to_string();
         } else if let Some((truncated, orig_len)) = truncate_title(&work.metadata.title) {
             work.metadata.title = truncated;
-            import_warnings.push_summary(format!(
-                "EPUB metadata title was overly long ({orig_len} chars) and was truncated to {MAX_TITLE_CHARS} characters for safe typesetting"
+            import_warnings.push_structured_summary(StructuredWarning::import_title_truncated(
+                orig_len,
+                MAX_TITLE_CHARS,
             ));
         }
 

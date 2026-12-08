@@ -28,7 +28,7 @@ use super::parser::{
 };
 use super::responses::{
     ResponseOptions, format_content_disposition, write_embedded_asset, write_head_response,
-    write_json, write_plain, write_response, write_session_error,
+    write_json, write_plain, write_response, write_session_error, write_structured_error,
 };
 use super::security::{
     HostCheck, MAX_MCP_BODY_BYTES, SANDBOXED_ASSET_CSP, body_policy_for_route, is_allowed_origin,
@@ -281,7 +281,7 @@ pub(super) fn handle_connection(
             return write_json(
                 &mut stream,
                 "413 Payload Too Large",
-                &json!({ "error": msg, "code": "payload_too_large" }),
+                &json!({ "error": msg, "code": "payload_too_large", "limit": max_body_bytes }),
                 None,
                 cors_origin,
             );
@@ -1315,13 +1315,9 @@ fn handle_upload(
             Some(sid),
             params.cors_origin,
         ),
-        Err(StreamStoreError::Host(HostOpError::ProjectArchiveFull(msg))) => write_json(
-            stream,
-            "400 Bad Request",
-            &json!({ "error": msg, "code": ErrorCode::ProjectArchiveFull.as_str() }),
-            Some(sid),
-            params.cors_origin,
-        ),
+        Err(StreamStoreError::Host(HostOpError::Session(se))) => {
+            write_structured_error(stream, *se, Some(sid), params.cors_origin)
+        }
         Err(StreamStoreError::Busy(msg)) => write_json(
             stream,
             "503 Service Unavailable",
@@ -1475,7 +1471,7 @@ fn handle_mcp_post(
                         "503 Service Unavailable",
                         &json!({
                             "error": format!("maximum active MCP sessions with loaded projects reached ({MAX_SESSIONS}); close an unused session with DELETE /mcp or retry later"),
-                            "code": "server_busy"
+                            "code": "session_limit"
                         }),
                         None,
                         cors_origin,

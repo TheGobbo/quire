@@ -9,13 +9,16 @@ pub mod zip_io;
 pub use crate::model::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES};
 pub use combine::{
     AppendDelta, AppendOptions, CombineBundleStream, CombineMode, CombineOptions, append_into,
-    merge_works, merge_works_fallible, open_combine_bundle_zip,
+    combine_too_large, combine_too_many_files, merge_works, merge_works_fallible,
+    open_combine_bundle_zip,
 };
 pub use markdown::MarkdownImporter;
 pub use outline::{PreambleDecision, StructureDecision, StructurePolicy};
 pub use plaintext::PlainTextImporter;
 
 use thiserror::Error;
+
+use crate::error::{ErrorReason, SessionError};
 
 use crate::model::Work;
 use crate::pdf::is_pdf_bytes;
@@ -40,6 +43,40 @@ pub enum ImportError {
     InvalidStructure(String),
     #[error("xml/html parse error: {0}")]
     Parse(String),
+    #[error(
+        "EPUB is DRM-protected (encrypted via META-INF/encryption.xml); remove DRM first or use a DRM-free EPUB"
+    )]
+    Drm,
+    #[error("{0}")]
+    ContentLimit(String),
+    #[error("corrupt or unreadable container: {0}")]
+    SizeLimit(String),
+    #[error("{0}")]
+    NoContent(String),
+    #[error("{0}")]
+    MissingPackage(String),
+    #[error("{0}")]
+    TextEncoding(String),
+    #[error("xml/html parse error: {0}")]
+    TagSoup(String),
+}
+
+impl ImportError {
+    pub const fn reason(&self) -> Option<ErrorReason> {
+        Some(match self {
+            Self::UnsupportedFormat(_) => ErrorReason::UnsupportedFormat,
+            Self::InvalidArchive(_) => ErrorReason::CorruptContainer,
+            Self::InvalidStructure(_) => return None,
+            Self::Parse(_) => ErrorReason::MalformedMarkup,
+            Self::Drm => ErrorReason::Drm,
+            Self::ContentLimit(_) => ErrorReason::ContentLimit,
+            Self::SizeLimit(_) => ErrorReason::ImportSizeLimit,
+            Self::NoContent(_) => ErrorReason::NoContent,
+            Self::MissingPackage(_) => ErrorReason::MissingPackage,
+            Self::TextEncoding(_) => ErrorReason::InvalidTextEncoding,
+            Self::TagSoup(_) => ErrorReason::HtmlTagSoup,
+        })
+    }
 }
 
 /// Shared budgets, optional filename hint, and typed warning log threaded through every importer
@@ -109,23 +146,31 @@ pub enum SniffedSource<'a> {
     Literary(&'a dyn Importer),
 }
 
-/// Typed classification of why source sniffing rejected an input (`W4D-22`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SniffRejectionKind {
-    QuireArchive,
-    UnsupportedFormat,
-    InvalidContainer,
-    ContentLimitExceeded,
-}
-
 /// Privacy-safe rejection returned when source bytes do not match any supported format.
 pub struct SniffRejection {
     pub op: &'static str,
-    pub kind: SniffRejectionKind,
+    /// `None` when no adapter phrases this case on its own.
+    pub reason: Option<ErrorReason>,
     /// Filename-free message suitable for the privacy-safe trace buffer.
     pub trace_message: String,
     /// User-facing error message (may mention the provided filename).
     pub user_message: String,
+}
+
+impl SniffRejection {
+    pub fn is_quire_archive(&self) -> bool {
+        self.reason == Some(ErrorReason::QuireAsSource)
+    }
+
+    pub fn into_session_error(self) -> SessionError {
+        match self.reason {
+            Some(reason) => SessionError::Rejected {
+                reason,
+                message: self.user_message,
+            },
+            None => SessionError::InvalidInput(self.user_message),
+        }
+    }
 }
 
 /// Registry of pluggable literary [`Importer`]s paired with built-in pre-typeset PDF support.
@@ -249,7 +294,7 @@ impl ImporterRegistry {
                 } else {
                     "import_source"
                 },
-                kind: SniffRejectionKind::InvalidContainer,
+                reason: Some(ErrorReason::EmptyFile),
                 trace_message,
                 user_message,
             });
@@ -259,7 +304,7 @@ impl ImporterRegistry {
         if ext.as_deref() == Some("quire") {
             return Err(SniffRejection {
                 op: "import_source",
-                kind: SniffRejectionKind::QuireArchive,
+                reason: Some(ErrorReason::QuireAsSource),
                 trace_message: "source file named .quire is a project archive, not a source book"
                     .to_string(),
                 user_message: format!(
@@ -273,7 +318,7 @@ impl ImporterRegistry {
             let hint = self.manuscript_convert_hint();
             return Err(SniffRejection {
                 op: "import_source",
-                kind: SniffRejectionKind::UnsupportedFormat,
+                reason: Some(ErrorReason::DocmUnsupported),
                 trace_message: "macro-enabled .docm files are not supported for security"
                     .to_string(),
                 user_message: format!(
@@ -288,7 +333,7 @@ impl ImporterRegistry {
             let hint = self.manuscript_convert_hint();
             return Err(SniffRejection {
                 op: "import_source",
-                kind: SniffRejectionKind::UnsupportedFormat,
+                reason: Some(ErrorReason::DocLegacyUnsupported),
                 trace_message: "legacy binary .doc format is not supported".to_string(),
                 user_message: format!(
                     "unsupported source format for '{filename_display}': legacy binary .doc format is not supported; save as {hint} first"
@@ -301,7 +346,7 @@ impl ImporterRegistry {
             let hint = self.manuscript_convert_hint();
             return Err(SniffRejection {
                 op: "import_source",
-                kind: SniffRejectionKind::UnsupportedFormat,
+                reason: Some(ErrorReason::OdtUnsupported),
                 trace_message: "OpenDocument (.odt) format is not supported directly".to_string(),
                 user_message: format!(
                     "unsupported source format for '{filename_display}': OpenDocument (.odt) files are not supported directly; export as {hint} first"
@@ -316,7 +361,7 @@ impl ImporterRegistry {
             }
             return Err(SniffRejection {
                 op: "import_pdf",
-                kind: SniffRejectionKind::InvalidContainer,
+                reason: Some(ErrorReason::PdfInvalid),
                 trace_message: "source file named .pdf is not a valid PDF document".to_string(),
                 user_message: format!(
                     "file '{filename_display}' is named .pdf but is not a valid PDF document"
@@ -334,7 +379,7 @@ impl ImporterRegistry {
                 Ok(ZipContainerKind::QuireArchive) => {
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::QuireArchive,
+                        reason: Some(ErrorReason::QuireAsSource),
                         trace_message: "source ZIP is a .quire project archive, not a source book"
                             .to_string(),
                         user_message: format!(
@@ -346,7 +391,7 @@ impl ImporterRegistry {
                     let hint = self.manuscript_convert_hint();
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::UnsupportedFormat,
+                        reason: Some(ErrorReason::OdtUnsupported),
                         trace_message: "OpenDocument (.odt) archive is not supported directly"
                             .to_string(),
                         user_message: format!(
@@ -363,7 +408,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("docx") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::DocxIsEpub),
                             trace_message:
                                 "source file named .docx is an EPUB archive, not a Word document"
                                     .to_string(),
@@ -381,7 +426,7 @@ impl ImporterRegistry {
                         let list = self.format_list();
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::UnsupportedFormat,
+                            reason: Some(ErrorReason::DocxNotEnabled),
                             trace_message: "Word (.docx) importer is not registered in this build"
                                 .to_string(),
                             user_message: format!(
@@ -392,7 +437,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("epub") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: None,
                             trace_message:
                                 "source file named .epub is a Word (.docx) archive, not an EPUB"
                                     .to_string(),
@@ -406,7 +451,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("epub") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::NotZip),
                             trace_message:
                                 "source file named .epub is not a valid ZIP/EPUB archive"
                                     .to_string(),
@@ -418,7 +463,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("docx") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::InvalidDocx),
                             trace_message:
                                 "source file named .docx is not a valid Word (.docx) archive"
                                     .to_string(),
@@ -435,7 +480,7 @@ impl ImporterRegistry {
                     let list = self.format_list();
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::UnsupportedFormat,
+                        reason: Some(ErrorReason::UnsupportedFormat),
                         trace_message: format!("unsupported source format (supports {list})"),
                         user_message: format!(
                             "unsupported source format for '{filename_display}' (supports {list})"
@@ -446,7 +491,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("epub") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::NotZip),
                             trace_message:
                                 "source file named .epub is not a valid ZIP/EPUB archive"
                                     .to_string(),
@@ -458,7 +503,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("docx") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::InvalidDocx),
                             trace_message:
                                 "source file named .docx is not a valid Word (.docx) archive"
                                     .to_string(),
@@ -470,7 +515,7 @@ impl ImporterRegistry {
                     let list = self.format_list();
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::UnsupportedFormat,
+                        reason: Some(ErrorReason::UnsupportedFormat),
                         trace_message: format!("unsupported source format (supports {list})"),
                         user_message: format!(
                             "unsupported source format for '{filename_display}' (supports {list})"
@@ -480,7 +525,7 @@ impl ImporterRegistry {
                 Err(ZipSniffError::TooManyEntries(count)) => {
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::ContentLimitExceeded,
+                        reason: Some(ErrorReason::ContentLimit),
                         trace_message: format!(
                             "ZIP archive exceeds import content limit ({count} ZIP entries; maximum {MAX_IMPORT_ZIP_ENTRIES})"
                         ),
@@ -492,7 +537,7 @@ impl ImporterRegistry {
                 Err(ZipSniffError::PathTooLong) => {
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::ContentLimitExceeded,
+                        reason: Some(ErrorReason::ContentLimit),
                         trace_message:
                             "ZIP archive exceeds import content limit (archive entry path too long)"
                                 .to_string(),
@@ -505,7 +550,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("epub") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::NotZip),
                             trace_message:
                                 "source file named .epub is not a valid ZIP/EPUB archive"
                                     .to_string(),
@@ -517,7 +562,7 @@ impl ImporterRegistry {
                     if ext.as_deref() == Some("docx") {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::InvalidDocx),
                             trace_message:
                                 "source file named .docx is not a valid Word (.docx) archive"
                                     .to_string(),
@@ -529,7 +574,7 @@ impl ImporterRegistry {
                     let list = self.format_list();
                     return Err(SniffRejection {
                         op: "import_source",
-                        kind: SniffRejectionKind::UnsupportedFormat,
+                        reason: Some(ErrorReason::UnsupportedFormat),
                         trace_message: format!("unsupported source format (supports {list})"),
                         user_message: format!(
                             "unsupported source format for '{filename_display}' (supports {list})"
@@ -550,7 +595,7 @@ impl ImporterRegistry {
                     if !is_decodable_text_bytes(bytes) || is_pdf_bytes(bytes) {
                         return Err(SniffRejection {
                             op: "import_source",
-                            kind: SniffRejectionKind::InvalidContainer,
+                            reason: Some(ErrorReason::InvalidTextEncoding),
                             trace_message: format!(
                                 "source file named .{declared} is not valid UTF-8 or UTF-16 text"
                             ),
@@ -581,7 +626,7 @@ impl ImporterRegistry {
         let list = self.format_list();
         Err(SniffRejection {
             op: "import_source",
-            kind: SniffRejectionKind::UnsupportedFormat,
+            reason: Some(ErrorReason::UnsupportedFormat),
             trace_message: format!("unsupported source format (supports {list})"),
             user_message: format!(
                 "unsupported source format for '{filename_display}' (supports {list})"

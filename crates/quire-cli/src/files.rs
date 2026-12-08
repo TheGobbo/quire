@@ -602,7 +602,7 @@ pub fn sanitize_filename(raw: &str) -> String {
     if trimmed.is_empty() {
         return "file.bin".to_string();
     }
-    let mut safe = if crate::host::is_windows_reserved_name(trimmed) {
+    let mut safe = if quire_core::library_rules::is_windows_reserved_name(trimmed) {
         format!("file_{trimmed}")
     } else {
         trimmed.to_string()
@@ -657,7 +657,7 @@ pub fn sanitize_download_filename(raw: &str) -> String {
     if trimmed.is_empty() {
         return "file.bin".to_string();
     }
-    let safe = if crate::host::is_windows_reserved_name(trimmed) {
+    let safe = if quire_core::library_rules::is_windows_reserved_name(trimmed) {
         format!("file_{trimmed}")
     } else {
         trimmed.to_string()

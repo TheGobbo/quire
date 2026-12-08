@@ -5,6 +5,14 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS};
 
+use quire_core::command::{
+    ApplyBookAssetBatchCommand, CompileBookArgs, ConfigureImageArgs, CoreCommand,
+    DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
+    GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
+    NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
+    PreviewImpositionArgs, ReadChapterArgs, SetCompileLimitArgs, SetImpositionArgs,
+    SetMemoryProfileArgs, SetTypographyArgs, ToggleNodeExcludedArgs,
+};
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
     PageRangeErrorKind, ShortTrailingPage, SpecialPageKind, SpecialPageMarker, StructuredWarning,
@@ -12,11 +20,13 @@ use quire_core::diagnostics::{
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
-    EditBlockResult, NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceReport,
-    RuleSamplePair, SampleLocationKind, SampleWindow, SmartRule, TextFormat, TypographyCleanReport,
-    TypographyDiffSample,
+    EditBlockResult, NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceOptions,
+    ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow, SmartRule,
+    SmartTypographyOptions, TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
-use quire_core::error::{ErrorCode, OversizeErrorDetails, StructuredError};
+use quire_core::error::{
+    ErrorCode, ErrorReason, OversizeErrorDetails, RangeUnit, RangeViolation, StructuredError,
+};
 use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
     ExportScope, ManuscriptExportReport, PresetApplied, PresetAssetRef, PresetDirectionSpec,
@@ -41,22 +51,22 @@ use quire_core::impose::{
 use quire_core::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId,
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterOverride, ChapterOverrideBounds,
-    ChapterStart, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
-    Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound,
-    PageArtworkBounds, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
-    PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo, PlainInlineSpan,
-    PlainSpanKind, ProjectCapabilities, SourceFormat, SourceKind, SourceWritingMode, TextAlign,
-    TextDirection, TocConfig, TocStyle,
+    ChapterStart, CompileBounds, CompileLimits, ContractBounds, DropCapStyle, EditBounds,
+    ImageAlignment, ImageBounds, ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch,
+    ImportBounds, ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind,
+    NudgeBounds, NumericBound, PageArtworkBounds, PageArtworkFit, PageArtworkFraming,
+    PageArtworkFramingPatch, PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo,
+    PlainInlineSpan, PlainSpanKind, ProjectCapabilities, SourceFormat, SourceKind,
+    SourceWritingMode, TextAlign, TextDirection, TocConfig, TocStyle,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
-    ChromeAssetPolicy, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NodeSummary,
-    NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict, ReplaceImageConflictPolicy,
-    ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, ReplaceMatchDecision,
-    ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow, SewingMarksPatch,
-    SplitsMigrationStatus, StructureReport, TocPatch, TypographyPatch, TypographyPreviewReport,
-    UndoReport, VolumeSettingsView,
+    ChromeAssetPolicy, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
+    NodeSummary, NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict,
+    ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport,
+    ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow,
+    SewingMarksPatch, SplitsMigrationStatus, StructureReport, TocPatch, TypographyPatch,
+    TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, LeafSplitEstimate,
@@ -112,6 +122,8 @@ fn render_core_ts() -> String {
     export_decl::<EditBounds>(&cfg, &mut out);
     export_decl::<ImportBounds>(&cfg, &mut out);
     export_decl::<ImpositionBounds>(&cfg, &mut out);
+    export_decl::<CompileLimits>(&cfg, &mut out);
+    export_decl::<CompileBounds>(&cfg, &mut out);
     export_decl::<ContractBounds>(&cfg, &mut out);
     export_decl::<TitlePageLines>(&cfg, &mut out);
     export_decl::<EndPageLines>(&cfg, &mut out);
@@ -208,6 +220,7 @@ fn render_core_ts() -> String {
     export_decl::<RuleSamplePair>(&cfg, &mut out);
     export_decl::<NodeTypographyCount>(&cfg, &mut out);
     export_decl::<TypographyCleanReport>(&cfg, &mut out);
+    export_decl::<HistoryScope>(&cfg, &mut out);
     export_decl::<UndoReport>(&cfg, &mut out);
     export_decl::<RedoReport>(&cfg, &mut out);
     export_decl::<DpiSeverity>(&cfg, &mut out);
@@ -279,6 +292,9 @@ fn render_core_ts() -> String {
     export_decl::<ReplaceManuscriptStageReport>(&cfg, &mut out);
     export_decl::<ErrorCode>(&cfg, &mut out);
     export_decl::<OversizeErrorDetails>(&cfg, &mut out);
+    export_decl::<ErrorReason>(&cfg, &mut out);
+    export_decl::<RangeUnit>(&cfg, &mut out);
+    export_decl::<RangeViolation>(&cfg, &mut out);
     export_decl::<StructuredError>(&cfg, &mut out);
     export_decl::<BookDiagnostics>(&cfg, &mut out);
     export_decl::<MemoryProfile>(&cfg, &mut out);
@@ -288,6 +304,33 @@ fn render_core_ts() -> String {
     export_decl::<ActiveFontRef>(&cfg, &mut out);
     export_decl::<QuarantinedFontEntry>(&cfg, &mut out);
     export_decl::<FontQuarantineState>(&cfg, &mut out);
+
+    // Command wire form
+    export_decl::<InspectStructureArgs>(&cfg, &mut out);
+    export_decl::<GetVolumeSettingsArgs>(&cfg, &mut out);
+    export_decl::<OrganizeLiteraryCommand>(&cfg, &mut out);
+    export_decl::<PhysicalSplitsCommand>(&cfg, &mut out);
+    export_decl::<ToggleNodeExcludedArgs>(&cfg, &mut out);
+    export_decl::<ReadChapterArgs>(&cfg, &mut out);
+    export_decl::<ReplaceOptions>(&cfg, &mut out);
+    export_decl::<SmartTypographyOptions>(&cfg, &mut out);
+    export_decl::<EditTextCommand>(&cfg, &mut out);
+    export_decl::<InspectImagesArgs>(&cfg, &mut out);
+    export_decl::<ConfigureImageArgs>(&cfg, &mut out);
+    export_decl::<ApplyBookAssetBatchCommand>(&cfg, &mut out);
+    export_decl::<DiscardBookAssetBatchCommand>(&cfg, &mut out);
+    export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);
+    export_decl::<SetTypographyArgs>(&cfg, &mut out);
+    export_decl::<SetImpositionArgs>(&cfg, &mut out);
+    export_decl::<PreviewImpositionArgs>(&cfg, &mut out);
+    export_decl::<NudgeTrailingPagesArgs>(&cfg, &mut out);
+    export_decl::<PreviewChapterArgs>(&cfg, &mut out);
+    export_decl::<CompileBookArgs>(&cfg, &mut out);
+    export_decl::<ImposePdfArgs>(&cfg, &mut out);
+    export_decl::<SetMemoryProfileArgs>(&cfg, &mut out);
+    export_decl::<SetCompileLimitArgs>(&cfg, &mut out);
+    export_decl::<GetTracesArgs>(&cfg, &mut out);
+    export_decl::<CoreCommand>(&cfg, &mut out);
 
     out
 }

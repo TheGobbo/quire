@@ -379,10 +379,7 @@ impl McpServer {
                     "signature_count": signature_count
                 }))
             }
-            CoreOutput::ImposedPdf {
-                imposed,
-                structured_warnings,
-            } => {
+            CoreOutput::ImposedPdf(imposed) => {
                 if let Some(path) = output_path {
                     write_output_file(path, &imposed.pdf_bytes)?;
                 }
@@ -414,7 +411,7 @@ impl McpServer {
                     "output_pdf_pages": imposed.output_pdf_pages,
                     "scale_factor": imposed.scale_factor,
                     "warnings": imposed.warnings,
-                    "structured_warnings": structured_warnings,
+                    "structured_warnings": imposed.structured_warnings,
                     "plan": imposed.plan
                 }))
             }

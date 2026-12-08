@@ -217,12 +217,14 @@ describe('WasmWorkerQuireClient', () => {
               ok: false,
               error: 'reworded wasm oversize message',
               errorCode: 'volume_too_large',
-              errorOversize: {
-                volume_id: 3,
-                words: 510_000,
-                estimated_pages: 1_750,
-                max_words: 450_000,
-                max_pages: 1_500,
+              errorDetail: {
+                oversize: {
+                  volume_id: 3,
+                  words: 510_000,
+                  estimated_pages: 1_750,
+                  max_words: 450_000,
+                  max_pages: 1_500,
+                },
               },
             },
           } as MessageEvent);
@@ -256,7 +258,7 @@ describe('WasmWorkerQuireClient', () => {
       }
       expect(caught).toBeInstanceOf(QuireError);
       expect((caught as QuireError).code).toBe('volume_too_large');
-      expect((caught as QuireError).oversize).toEqual({
+      expect((caught as QuireError).detail.oversize).toEqual({
         volume_id: 3,
         words: 510_000,
         estimated_pages: 1_750,
@@ -355,15 +357,23 @@ describe('WasmWorkerQuireClient', () => {
     }
   });
 
-  it('forwards Wave 1A split previews, page_kind, and expected_state_version to the worker', async () => {
+  it('sends each JSON client method to the worker as one typed CoreCommand', async () => {
     const sent: PostedMessage[] = [];
+    const replies: Record<string, unknown> = {
+      organize_literary: { created_node_id: 9 },
+      discard_book_asset_batch: { discarded: true },
+      toggle_node_excluded: { node_id: 4, excluded: true },
+      edit_text: { deleted: 2 },
+    };
     class FakeWorker {
       onmessage: ((event: MessageEvent) => void) | null = null;
       onerror: ((event: ErrorEvent) => void) | null = null;
       constructor(_url: string | URL, _opts?: WorkerOptions) {}
       postMessage(data: PostedMessage) {
         sent.push(data);
-        const result = data.method === 'init' ? { version: '2026.12.01' } : {};
+        const cmd = data.args[0];
+        const key = typeof cmd === 'object' && cmd ? Object.keys(cmd)[0] : String(cmd);
+        const result = data.method === 'init' ? { version: '2026.12.08' } : (replies[key] ?? {});
         this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
       }
       terminate() {}
@@ -384,7 +394,7 @@ describe('WasmWorkerQuireClient', () => {
       await client.setPhysicalSplits([{ title: 'Book I', node_ids: [1] }], {
         expectedStateVersion: 7,
       });
-      await client.previewChapterSvg(1, undefined, 2, 0, false, 'end_page');
+      await client.previewChapterSvg(1, undefined, 1, 0, false, 'added_page', 'dedication-1');
       await client.nudgeTrailingPages({
         volumeId: 1,
         maxLeadingDeltaPt: 0.5,
@@ -392,39 +402,170 @@ describe('WasmWorkerQuireClient', () => {
         dryRun: false,
         expectedStateVersion: 10,
       });
+      await client.applyBookAssetBatch('batch-1', {
+        selectedAssetIds: ['img-1'],
+        expectedStateVersion: 12,
+      });
+      expect(await client.discardBookAssetBatch('batch-1')).toBe(true);
+      await client.previewTypographyImpact(
+        1,
+        { include_end_page: true },
+        { expectedStateVersion: 13 },
+      );
+      await client.setTypography(1, { font_size_pt: 11 });
+      await client.replaceText({
+        find: 'foo',
+        replace: 'bar',
+        caseSensitive: true,
+        dryRun: false,
+        includeTitles: false,
+        only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+      });
+      await client.applySmartTypography({
+        scopeNodeIds: [],
+        dryRun: false,
+        skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+      });
+      expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
+      expect(await client.toggleNodeExcluded(4)).toBe(true);
+      expect(await client.deleteBlocks(4, [0, 1])).toBe(2);
+      await client.undo();
 
-      const forwarded = sent.slice(1).map((m) => ({ method: m.method, args: m.args }));
-      expect(forwarded).toEqual([
+      expect(sent.slice(1).every((m) => m.method === 'command')).toBe(true);
+      // JSON drops undefined fields, as the worker's `JSON.stringify` does.
+      const commands = sent.slice(1).map((m) => JSON.parse(JSON.stringify(m.args[0])));
+      expect(commands).toEqual([
         {
-          method: 'previewPhysicalSplits',
-          args: [[{ title: 'Book I', node_ids: [1] }], { subtitlePattern: 'Vol {n}' }],
-        },
-        {
-          method: 'previewAutoSplits',
-          args: [{ targetPages: 280, respectContainers: true, subtitlePattern: 'Vol {n}' }],
-        },
-        {
-          method: 'setPhysicalSplits',
-          args: [[{ title: 'Book I', node_ids: [1] }], { expectedStateVersion: 7 }],
-        },
-        {
-          method: 'previewChapterSvg',
-          args: [1, undefined, 2, 0, false, 'end_page'],
-        },
-        {
-          method: 'nudgeTrailingPages',
-          args: [
-            {
-              volumeId: 1,
-              maxLeadingDeltaPt: 0.5,
-              maxTrackingEm: 0.015,
-              dryRun: false,
-              expectedStateVersion: 10,
+          set_physical_splits: {
+            explicit: {
+              splits: [{ title: 'Book I', node_ids: [1] }],
+              subtitle_pattern: 'Vol {n}',
+              dry_run: true,
             },
-          ],
+          },
         },
+        {
+          set_physical_splits: {
+            auto: {
+              target_pages: 280,
+              subtitle_pattern: 'Vol {n}',
+              respect_containers: true,
+              dry_run: true,
+            },
+          },
+        },
+        {
+          set_physical_splits: {
+            explicit: {
+              splits: [{ title: 'Book I', node_ids: [1] }],
+              dry_run: false,
+              expected_state_version: 7,
+            },
+          },
+        },
+        {
+          preview_chapter: {
+            volume_id: 1,
+            max_pages: 1,
+            page_offset: 0,
+            allow_unassigned: false,
+            format: 'svg',
+            page_kind: 'added_page',
+            added_page_id: 'dedication-1',
+          },
+        },
+        {
+          nudge_trailing_pages: {
+            volume_id: 1,
+            max_leading_delta_pt: 0.5,
+            max_tracking_em: 0.015,
+            dry_run: false,
+            expected_state_version: 10,
+          },
+        },
+        {
+          apply_book_asset_batch: {
+            batch_id: 'batch-1',
+            selected_asset_ids: ['img-1'],
+            expected_state_version: 12,
+          },
+        },
+        { discard_book_asset_batch: { batch_id: 'batch-1' } },
+        {
+          set_typography: {
+            volume_id: 1,
+            patch: { include_end_page: true },
+            dry_run: true,
+            expected_state_version: 13,
+          },
+        },
+        { set_typography: { volume_id: 1, patch: { font_size_pt: 11 }, dry_run: false } },
+        {
+          edit_text: {
+            replace: {
+              find: 'foo',
+              replace: 'bar',
+              options: {
+                case_sensitive: true,
+                include_titles: false,
+                only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+              },
+              dry_run: false,
+            },
+          },
+        },
+        {
+          edit_text: {
+            smart_typography: {
+              options: { skip: [{ node_id: 2, block_index: 3, ordinal: 0 }] },
+              dry_run: false,
+            },
+          },
+        },
+        { organize_literary: { group: { kind: 'part', title: 'Part I', member_ids: [1, 2] } } },
+        { toggle_node_excluded: { node_id: 4 } },
+        { edit_text: { delete_blocks: { node_id: 4, block_indices: [0, 1] } } },
+        'undo',
       ]);
 
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects a malformed command with a structured invalid_input error and keeps the worker', async () => {
+    let terminated = 0;
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        const payload =
+          data.method === 'init'
+            ? { id: data.id, ok: true, result: { version: '2026.12.08' } }
+            : {
+                id: data.id,
+                ok: false,
+                error: 'invalid type: string "x", expected u32 at line 1 column 40',
+                errorCode: 'invalid_input',
+              };
+        this.onmessage?.({ data: payload } as MessageEvent);
+      }
+      terminate() {
+        terminated += 1;
+      }
+    }
+
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.init();
+      await expect(client.getVolumeSettings(1)).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'invalid_input',
+      });
+      expect(terminated).toBe(0);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();
@@ -434,9 +575,8 @@ describe('WasmWorkerQuireClient', () => {
   it('forwards chapter boundary edits and an optional structure policy to the worker', async () => {
     const sent: PostedMessage[] = [];
     const replies: Record<string, unknown> = {
-      init: { version: '2026.12.08' },
-      mergeLiteraryWithPrevious: { merged_node_id: 5, target_node_id: 4 },
-      splitLiteraryAtHeading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+      merge_with_previous: { merged_node_id: 5, target_node_id: 4 },
+      split_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
     };
     class FakeWorker {
       onmessage: ((event: MessageEvent) => void) | null = null;
@@ -444,7 +584,14 @@ describe('WasmWorkerQuireClient', () => {
       constructor(_url: string | URL, _opts?: WorkerOptions) {}
       postMessage(data: PostedMessage) {
         sent.push(data);
-        const result = replies[data.method] ?? {};
+        const organize = (data.args[0] as { organize_literary?: object } | undefined)
+          ?.organize_literary;
+        const result =
+          data.method === 'init'
+            ? { version: '2026.12.08' }
+            : organize
+              ? replies[Object.keys(organize)[0]]
+              : {};
         this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
       }
       terminate() {}
@@ -472,8 +619,14 @@ describe('WasmWorkerQuireClient', () => {
 
       const forwarded = sent.slice(1).map((m) => ({ method: m.method, args: m.args }));
       expect(forwarded).toEqual([
-        { method: 'mergeLiteraryWithPrevious', args: [5] },
-        { method: 'splitLiteraryAtHeading', args: [5, 3] },
+        {
+          method: 'command',
+          args: [{ organize_literary: { merge_with_previous: { node_id: 5 } } }],
+        },
+        {
+          method: 'command',
+          args: [{ organize_literary: { split_at_heading: { node_id: 5, block_index: 3 } } }],
+        },
         { method: 'importManuscript', args: ['a.md', new Uint8Array([1]), undefined] },
         { method: 'importManuscript', args: ['b.md', new Uint8Array([1]), 'h2_chapters'] },
         {
@@ -488,7 +641,7 @@ describe('WasmWorkerQuireClient', () => {
     }
   });
 
-  it('forwards Wave 2A batch replace, book-pages dry-run/added_page preview, and edit skip/only calls to the worker', async () => {
+  it('packs batch asset files into one buffer with a byte-range manifest', async () => {
     const sent: PostedMessage[] = [];
     class FakeWorker {
       onmessage: ((event: MessageEvent) => void) | null = null;
@@ -496,13 +649,8 @@ describe('WasmWorkerQuireClient', () => {
       constructor(_url: string | URL, _opts?: WorkerOptions) {}
       postMessage(data: PostedMessage) {
         sent.push(data);
-        if (data.method === 'init') {
-          this.onmessage?.({ data: { id: data.id, ok: true, result: { version: '2026.11.29' } } } as MessageEvent);
-        } else if (data.method === 'discardBookAssetBatch') {
-          this.onmessage?.({ data: { id: data.id, ok: true, result: true } } as MessageEvent);
-        } else {
-          this.onmessage?.({ data: { id: data.id, ok: true, result: {} } } as MessageEvent);
-        }
+        const result = data.method === 'init' ? { version: '2026.11.29' } : {};
+        this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
       }
       terminate() {}
     }
@@ -520,42 +668,11 @@ describe('WasmWorkerQuireClient', () => {
         ],
         1,
       );
-      await client.applyBookAssetBatch('batch-1', {
-        selectedAssetIds: ['img-1'],
-        expectedStateVersion: 12,
-      });
-      expect(await client.discardBookAssetBatch('batch-1')).toBe(true);
-      await client.previewTypographyImpact(
-        1,
-        { include_end_page: true },
-        { expectedStateVersion: 13 },
-      );
-      await client.setTypography(1, { font_size_pt: 11 }, { expectedStateVersion: 13 });
-      await client.previewChapterSvg(1, undefined, 1, 0, false, 'added_page', 'dedication-1');
-      await client.replaceText({
-        find: 'foo',
-        replace: 'bar',
-        caseSensitive: true,
-        dryRun: false,
-        includeTitles: false,
-        only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
-      });
-      await client.applySmartTypography({
-        dryRun: false,
-        skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
-      });
 
       const calls = sent.slice(1);
       expect(calls.map((c) => c.method)).toEqual([
         'stageBookAssetBatchZip',
         'stageBookAssetBatchFiles',
-        'applyBookAssetBatch',
-        'discardBookAssetBatch',
-        'previewTypographyImpact',
-        'setTypography',
-        'previewChapterSvg',
-        'replaceText',
-        'applySmartTypography',
       ]);
       expect(calls[0].args[0]).toBe('plates.zip');
       expect(Array.from(calls[0].args[1] as Uint8Array)).toEqual([0x50, 0x4b, 0x03, 0x04]);
@@ -572,30 +689,6 @@ describe('WasmWorkerQuireClient', () => {
       ]);
       expect(Array.from(calls[1].args[1] as Uint8Array)).toEqual([1, 2, 3]);
       expect(calls[1].args[2]).toBe(1);
-      expect(calls[2].args).toEqual([
-        'batch-1',
-        { selectedAssetIds: ['img-1'], expectedStateVersion: 12 },
-      ]);
-      expect(calls[3].args).toEqual(['batch-1']);
-      expect(calls[4].args).toEqual([1, { include_end_page: true }, { expectedStateVersion: 13 }]);
-      expect(calls[5].args).toEqual([1, { font_size_pt: 11 }, { expectedStateVersion: 13 }]);
-      expect(calls[6].args).toEqual([1, undefined, 1, 0, false, 'added_page', 'dedication-1']);
-      expect(calls[7].args).toEqual([
-        {
-          find: 'foo',
-          replace: 'bar',
-          caseSensitive: true,
-          dryRun: false,
-          includeTitles: false,
-          only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
-        },
-      ]);
-      expect(calls[8].args).toEqual([
-        {
-          dryRun: false,
-          skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
-        },
-      ]);
 
       await client.dispose();
     } finally {
@@ -983,7 +1076,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
         listLocalAssets: () => ({
           result: { fonts: ['Crashy.ttf'], initials: [], ornaments: [], pages: [], loaded_font_families: [] },
         }),
-        previewChapterSvg: () => {
+        command: () => {
           previewCalls += 1;
           if (previewCalls === 1) return null; // stays in flight while second call starts
           triggerOom?.();
@@ -1078,7 +1171,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       expect(await client.removeLocalAsset('fonts', D2)).toBe(true);
       expect(sent.some((m) => m.method === 'removeQuarantinedFontRecord' && m.args[1] === D2)).toBe(true);
       const remove = sent.find((m) => m.method === 'removeLocalAsset');
-      expect(remove?.args).toEqual(['fonts', D2, [D2]]);
+      expect(remove?.args).toEqual(['fonts', D2, [D2], ['fonts/Embedded.otf'], ['Crashy.ttf']]);
       expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
       expect((await client.listLocalAssets()).quarantined_fonts).toEqual([]);
 

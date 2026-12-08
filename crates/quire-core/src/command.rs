@@ -25,9 +25,9 @@ use crate::impose::{
 };
 use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
 use crate::session::{
-    ImpositionPatch, LiteraryMergeReport, LiterarySplitReport, NudgeReport, QuireSession,
-    RedoReport, StructureReport, TypographyPatch, TypographyPreviewReport, UndoReport,
-    VolumeSettingsView,
+    ApplyReplaceManuscriptArgs, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
+    NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
+    TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use crate::structure::{PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate};
 use crate::trace::DiagnosticBundle;
@@ -54,7 +54,7 @@ fn default_max_tracking_em() -> f64 {
 }
 
 pub fn default_preview_max_pages() -> usize {
-    4
+    crate::model::bounds::PREVIEW_PAGES_DEFAULT
 }
 
 pub fn default_one_usize() -> usize {
@@ -90,6 +90,7 @@ fn require_positive_volume_id(volume_id: u32) -> Result<u32, SessionError> {
 pub struct EmptyArgs {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InspectStructureArgs {
@@ -109,6 +110,7 @@ impl Default for InspectStructureArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GetVolumeSettingsArgs {
@@ -134,7 +136,9 @@ pub enum OrganizeLiteraryAction {
     SplitAtHeading,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum OrganizeLiteraryCommand {
     Group {
         kind: NodeKind,
@@ -166,7 +170,9 @@ pub enum SplitMode {
     Auto,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum PhysicalSplitsCommand {
     Explicit {
         splits: Vec<PhysicalSplitSpec>,
@@ -186,6 +192,7 @@ pub enum PhysicalSplitsCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ToggleNodeExcludedArgs {
@@ -198,6 +205,7 @@ pub struct ToggleNodeExcludedArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReadChapterArgs {
@@ -210,6 +218,7 @@ pub struct ReadChapterArgs {
     /// Block text format: `plain` (default) or `markup` (populates lossless canonical `markup` alongside plain `text`).
     #[serde(default)]
     #[cfg_attr(feature = "schemars", schemars(description = "plain or markup."))]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub format: TextFormat,
     /// Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
     #[serde(default)]
@@ -217,6 +226,7 @@ pub struct ReadChapterArgs {
         feature = "schemars",
         schemars(description = "Include structured inline AST.")
     )]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_inlines: bool,
 }
 
@@ -231,12 +241,16 @@ pub enum EditTextAction {
     SmartTypography,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditTextCommand {
     EditBlock {
         node_id: NodeId,
         block_index: usize,
         new_text: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
         format: TextFormat,
         align: Option<BlockAlignPatch>,
     },
@@ -265,6 +279,7 @@ pub enum EditTextCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct InspectImagesArgs {
@@ -280,6 +295,7 @@ impl Default for InspectImagesArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ConfigureImageArgs {
@@ -301,19 +317,24 @@ pub struct StageBookAssetBatchCommand {
     pub volume_id: Option<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
 pub struct ApplyBookAssetBatchCommand {
     pub batch_id: String,
     pub selected_asset_ids: Option<Vec<AssetId>>,
     pub expected_state_version: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
 pub struct DiscardBookAssetBatchCommand {
     pub batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetTypographyArgs {
@@ -339,6 +360,7 @@ pub struct SetTypographyArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetImpositionArgs {
@@ -350,6 +372,7 @@ pub struct SetImpositionArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PreviewImpositionArgs {
@@ -359,6 +382,7 @@ pub struct PreviewImpositionArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct NudgeTrailingPagesArgs {
@@ -390,6 +414,7 @@ impl Default for NudgeTrailingPagesArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PreviewChapterArgs {
@@ -423,6 +448,7 @@ pub struct PreviewChapterArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CompileBookArgs {
@@ -432,6 +458,7 @@ pub struct CompileBookArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ImposePdfArgs {
@@ -476,6 +503,7 @@ pub struct GenerateCalibrationSheetArgs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetMemoryProfileArgs {
@@ -485,6 +513,7 @@ pub struct SetMemoryProfileArgs {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetCompileLimitArgs {
@@ -498,6 +527,7 @@ pub struct SetCompileLimitArgs {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GetTracesArgs {
@@ -1053,8 +1083,23 @@ pub struct CompileLimitReport {
     pub effective_max_words: Option<usize>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct DiscardReplaceManuscriptArgs {
+    /// Discards only when the staged plan has this ID, so a late cancel keeps a newer stage.
+    pub stage_id: Option<String>,
+}
+
 /// Complete typed Layer 2 command enum executed by `QuireSession::execute`.
-#[derive(Debug, Clone)]
+///
+/// The JSON wire form is externally tagged: `{"<snake_case variant>": {...}}`, or the bare
+/// variant name for a unit variant. Adjacent or internal tagging buffers through serde's
+/// `Content` and costs WASM size. Variants that carry file bytes in or out are skipped on the
+/// wire: adapters reach them through binary channels.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
 pub enum CoreCommand {
     InspectStructure(InspectStructureArgs),
     GetVolumeSettings(GetVolumeSettingsArgs),
@@ -1067,21 +1112,30 @@ pub enum CoreCommand {
     Redo,
     InspectImages(InspectImagesArgs),
     ConfigureImage(ConfigureImageArgs),
+    #[serde(skip)]
     ReplaceBookAsset(ReplaceBookAssetCommand),
+    #[serde(skip)]
     StageBookAssetBatch(StageBookAssetBatchCommand),
     ApplyBookAssetBatch(ApplyBookAssetBatchCommand),
     DiscardBookAssetBatch(DiscardBookAssetBatchCommand),
+    #[serde(skip)]
     ExportBookAssetsZip,
+    #[serde(skip)]
     ExportManuscript(ExportManuscriptArgs),
     ExportPreset(ExportPresetArgs),
     ApplyPreset(ApplyPresetArgs),
+    ApplyReplaceManuscript(ApplyReplaceManuscriptArgs),
+    DiscardReplaceManuscript(DiscardReplaceManuscriptArgs),
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
+    PreviewImposition(Box<PreviewImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
     PreviewChapter(PreviewChapterArgs),
     CompileBook(CompileBookArgs),
     ImposePdf(ImposePdfArgs),
+    #[serde(skip)]
     ExportTestPrint(ExportTestPrintArgs),
+    #[serde(skip)]
     GenerateCalibrationSheet(GenerateCalibrationSheetArgs),
     SetMemoryProfile(SetMemoryProfileArgs),
     SetCompileLimit(SetCompileLimitArgs),
@@ -1089,7 +1143,27 @@ pub enum CoreCommand {
     CloseProject,
 }
 
+impl CoreCommand {
+    /// Whether the output carries file bytes that a JSON transport cannot send. `impose_pdf` with
+    /// `all_signatures_zip` is the one such command that also parses from JSON, so a JSON adapter
+    /// rejects it before running it.
+    pub fn returns_bytes(&self) -> bool {
+        match self {
+            Self::ImposePdf(args) => args.all_signatures_zip,
+            Self::ExportBookAssetsZip
+            | Self::ExportManuscript(_)
+            | Self::ExportTestPrint(_)
+            | Self::GenerateCalibrationSheet(_) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Typed result payload returned by `QuireSession::execute`.
+///
+/// Serializes as the bare payload; byte-carrying variants refuse to serialize.
+#[derive(Serialize)]
+#[serde(untagged)]
 pub enum CoreOutput {
     Structure(Box<StructureReport>),
     VolumeSettings(Box<VolumeSettingsView>),
@@ -1130,10 +1204,16 @@ pub enum CoreOutput {
         discarded: bool,
     },
     TypographyPreview(Box<TypographyPreviewReport>),
+    ImpositionPreview(Box<ImpositionPreviewResult>),
+    ReplaceManuscriptDiscarded {
+        discarded: bool,
+    },
+    #[serde(skip_serializing)]
     BookAssetsZip {
         zip_bytes: Vec<u8>,
         asset_count: usize,
     },
+    #[serde(skip_serializing)]
     ManuscriptExported {
         format: ExportManuscriptFormat,
         bytes: Vec<u8>,
@@ -1148,17 +1228,18 @@ pub enum CoreOutput {
     Nudged(NudgeReport),
     ChapterPreview(ChapterPreview),
     BookCompiled(BookDiagnostics),
-    ImposedPdf {
-        imposed: ImposedResult,
-        structured_warnings: Vec<StructuredWarning>,
-    },
+    /// Serializes without `pdf_bytes`.
+    ImposedPdf(Box<ImposedResult>),
+    #[serde(skip_serializing)]
     ImposedSignaturesZip {
         zip_bytes: Vec<u8>,
         signature_count: usize,
     },
+    #[serde(skip_serializing)]
     TestPrintPdf {
         pdf_bytes: Vec<u8>,
     },
+    #[serde(skip_serializing)]
     CalibrationSheetPdf {
         pdf_bytes: Vec<u8>,
     },
@@ -1419,6 +1500,14 @@ impl QuireSession {
             CoreCommand::ApplyPreset(args) => {
                 Ok(CoreOutput::PresetApplied(self.apply_preset(&args)?))
             }
+            CoreCommand::ApplyReplaceManuscript(args) => Ok(CoreOutput::Structure(Box::new(
+                self.apply_replace_manuscript(args)?,
+            ))),
+            CoreCommand::DiscardReplaceManuscript(args) => {
+                Ok(CoreOutput::ReplaceManuscriptDiscarded {
+                    discarded: self.discard_replace_manuscript_matching(args.stage_id.as_deref()),
+                })
+            }
             CoreCommand::SetTypography(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 if args.dry_run {
@@ -1445,6 +1534,9 @@ impl QuireSession {
                     self.set_imposition(vid, args.patch)?,
                 )))
             }
+            CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(
+                execute_preview_imposition(&args)?,
+            ))),
             CoreCommand::NudgeTrailingPages(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::Nudged(self.nudge_trailing_pages_with_version(
@@ -1488,12 +1580,9 @@ impl QuireSession {
                         signature_count,
                     })
                 } else {
-                    let imposed = self.impose_volume_signature(vid, args.signature_index)?;
-                    let structured_warnings = imposed.structured_warnings.clone();
-                    Ok(CoreOutput::ImposedPdf {
-                        imposed,
-                        structured_warnings,
-                    })
+                    Ok(CoreOutput::ImposedPdf(Box::new(
+                        self.impose_volume_signature(vid, args.signature_index)?,
+                    )))
                 }
             }
             CoreCommand::ExportTestPrint(args) => {

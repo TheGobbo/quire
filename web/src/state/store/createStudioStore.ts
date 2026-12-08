@@ -135,8 +135,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     lastProblem: null,
     togglingExclude: new Set(),
     loadingMoreBlocks: new Set(),
-    undoScopes: [],
-    redoScopes: [],
     pendingPreviewRefresh: false,
     pendingReimpose: false,
     editRevision: 0,

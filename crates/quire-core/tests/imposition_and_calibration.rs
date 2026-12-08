@@ -2237,7 +2237,7 @@ fn creep_mode_defaults_to_manual_for_specs_saved_before_it_existed() {
 
 #[test]
 fn preview_reports_creep_excessive_against_the_inner_margin() {
-    use quire_core::diagnostics::{WarningCode, classify_warning};
+    use quire_core::diagnostics::WarningCode;
 
     let spec = ImpositionSpec {
         format: ImpositionFormat::Octavo,
@@ -2260,10 +2260,7 @@ fn preview_reports_creep_excessive_against_the_inner_margin() {
         .expect("preview")
         .structured_warnings
         .iter()
-        .map(|w| {
-            assert_eq!(classify_warning(&w.message).code, w.code);
-            w.code
-        })
+        .map(|w| w.code)
         .collect()
     };
     // 16 bifolia: 0.4 mm caliper gives 6 mm of creep, 0.1 mm gives 1.5 mm.
@@ -2343,7 +2340,7 @@ fn single_bifolium_manual_creep_reports_zero_effective_creep_and_no_warning() {
 
 #[test]
 fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
-    use quire_core::diagnostics::{WarningCode, WarningDetail, classify_warnings};
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
     use quire_core::impose::plan_signatures_for_document;
 
     // 1a. Split / MoreInBack / MoreInFront round leading_blank_pages to whole leaves (even)
@@ -2530,12 +2527,13 @@ fn odd_leading_blanks_and_landscape_quarto_emit_structured_core_diagnostics() {
         "{:?}",
         imp.structured_warnings
     );
-    let structured = classify_warnings(&imp.warnings);
-    assert!(
-        structured
+    assert_eq!(
+        imp.warnings,
+        imp.structured_warnings
             .iter()
-            .any(|w| w.code == WarningCode::LeadingBlanksVersoStart),
-        "{structured:?}"
+            .map(|w| w.message.clone())
+            .collect::<Vec<_>>(),
+        "string warnings must be the structured messages"
     );
 
     let mut session = quire_core::session::QuireSession::new();

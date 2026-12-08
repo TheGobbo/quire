@@ -68,6 +68,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     max_combine_input_bytes: 256 * 1024 * 1024,
   },
   split_target_pages: { min: 24, max: 1200, default: 300 },
+  preview_pages: { min: 1, max: 20, default: 4 },
   imposition: {
     sheet_width_mm: { min: 100, max: 1000, default: 297 },
     sheet_height_mm: { min: 100, max: 1000, default: 210 },
@@ -82,6 +83,12 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     sewing_stations: { min: 2, max: 12, default: 5 },
     sewing_margin_mm: { min: 2, max: 60, default: 15 },
     sewing_tape_width_mm: { min: 0, max: 25, default: 0 },
+  },
+  compile: {
+    low_memory: { max_words: 150_000, max_pages: 500 },
+    balanced: { max_words: 450_000, max_pages: 1_500 },
+    fast: { max_words: 450_000, max_pages: 1_500 },
+    words_per_override_page: 350,
   },
 };
 

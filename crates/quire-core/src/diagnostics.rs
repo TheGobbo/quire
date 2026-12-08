@@ -23,7 +23,7 @@ use crate::structure::estimate_spine_thickness_mm;
 
 pub use crate::warning_classify::{
     ImportSplitRule, OverflowSide, PageRangeErrorKind, StructuredWarning, SystemFontSkipReason,
-    TypstFontSkipReason, WarningCode, WarningDetail, classify_warning, classify_warnings,
+    TypstFontSkipReason, WarningCode, WarningDetail,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -626,7 +626,7 @@ pub fn analyze_pdf_document(
     pdf_info: &PdfSourceInfo,
     book: &PhysicalBook,
     imposition: &ImpositionSpec,
-    import_warnings: &[String],
+    import_warnings: &[StructuredWarning],
 ) -> BookDiagnostics {
     let total_pages = pdf_info.page_count;
     let signature_plan = plan_signatures_for_document(total_pages, imposition);
@@ -643,7 +643,7 @@ pub fn analyze_pdf_document(
     let estimated_spine_mm =
         estimate_spine_thickness_mm(signature_plan.padded_pages, book.paper_caliper_mm);
 
-    let mut structured_warnings = classify_warnings(import_warnings);
+    let mut structured_warnings = import_warnings.to_vec();
     if let Some(ref raw_range) = imposition.page_range
         && !raw_range.trim().is_empty()
         && let Err(warn) = parse_page_range_structured(raw_range, total_pages)
@@ -712,28 +712,13 @@ pub fn refresh_imposition_diagnostics(
     diag.estimated_spine_mm = estimate_spine_thickness_mm(plan.padded_pages, paper_caliper_mm);
     diag.signature_plan = plan;
 
-    // Retain non-imposition warnings by their stored structured codes when available, so
-    // arbitrary text in General/Typst warnings is never misclassified and dropped on refresh.
-    if diag.structured_warnings.len() == diag.warnings.len() {
-        let mut kept_w = Vec::with_capacity(diag.warnings.len());
-        let mut kept_sw = Vec::with_capacity(diag.structured_warnings.len());
-        for (w, sw) in diag
-            .warnings
-            .drain(..)
-            .zip(diag.structured_warnings.drain(..))
-        {
-            if !is_imposition_dependent_warning(sw.code) {
-                kept_w.push(w);
-                kept_sw.push(sw);
-            }
-        }
-        diag.warnings = kept_w;
-        diag.structured_warnings = kept_sw;
-    } else {
-        diag.warnings
-            .retain(|w| !is_imposition_dependent_warning(classify_warning(w).code));
-        diag.structured_warnings = classify_warnings(&diag.warnings);
-    }
+    diag.structured_warnings
+        .retain(|w| !is_imposition_dependent_warning(w.code));
+    diag.warnings = diag
+        .structured_warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .collect();
 
     if let Some(ref raw_range) = imposition.page_range
         && !raw_range.trim().is_empty()
@@ -1257,52 +1242,6 @@ fn collect_text_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn classify_warning_respects_fixed_prefixes_over_embedded_book_text() {
-        let overflow = classify_warning(
-            "page 12: line overflows right margin by 3.2 mm: \"creep_mm scaled down trim_marks is enabled\"",
-        );
-        assert_eq!(overflow.code, WarningCode::LineOverflow);
-
-        let index = classify_warning(
-            "node 7 ('Creep_mm & Scaled Down Index') appears to contain static page numbers from the source edition that will not match newly typeset pages",
-        );
-        assert_eq!(index.code, WarningCode::StaticIndexPages);
-
-        let range_too_big = classify_warning("page_range selects more than 10000 pages");
-        assert_eq!(range_too_big.code, WarningCode::PageRangeInvalid);
-
-        let range_dups = classify_warning(
-            "page_range selects 2 duplicate page(s) (e.g. p. 3, p. 4) which will print more than once",
-        );
-        assert_eq!(range_dups.code, WarningCode::PageRangeApplied);
-
-        let overflow_summary =
-            classify_warning("… and 4 more page(s) with line overflows (showing first 10)");
-        assert_eq!(overflow_summary.code, WarningCode::LineOverflow);
-        assert_eq!(
-            overflow_summary.detail,
-            Some(WarningDetail::LineOverflowSummary {
-                additional_pages: 4
-            })
-        );
-
-        let creep = classify_warning(
-            "creep (6.00 mm) approaches or exceeds margin_inner_mm (8.0 mm); innermost sheets are clipped at the spine fold and text near the gutter may clip",
-        );
-        assert_eq!(creep.code, WarningCode::CreepExcessive);
-
-        let font_scaled = classify_warning(
-            "requested font 'Scaled Down Sans' is not loaded (loaded: Liberation Serif); Typst fell back to another font",
-        );
-        assert_eq!(font_scaled.code, WarningCode::General);
-
-        let font_trim = classify_warning(
-            "requested font 'trim_marks is enabled' is not loaded (loaded: Liberation Serif); Typst fell back to another font",
-        );
-        assert_eq!(font_trim.code, WarningCode::General);
-    }
 
     #[test]
     fn attach_widow_orphan_locations_resolves_node_and_block_index() {

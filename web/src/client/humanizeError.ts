@@ -1,25 +1,17 @@
 import {
   QuireError,
+  type ErrorReason,
   type ImageRole,
   type ImportSplitRule,
   type ImpositionFormat,
-  type MemoryProfile,
+  type OversizeErrorDetails,
+  type QuireErrorCode,
+  type RangeViolation,
   type SourceFormat,
   type StructuredWarning,
   type WarningDetail,
 } from '@/client/types';
-import { defaultTranslator, type I18nContextValue, type Translate } from '@/i18n';
-
-export { QuireError };
-
-/** Parsed numbers from the engine's single-volume size guard (`SessionError::VolumeTooLarge`). */
-export interface OversizeDetails {
-  volumeId: number;
-  words: number;
-  estimatedPages: number;
-  maxWords: number;
-  maxPages: number;
-}
+import { defaultTranslator, type I18nContextValue, type MessageKey, type Translate } from '@/i18n';
 
 export interface HumanError {
   /** `oversize` lets the UI offer the split actions instead of only a message. */
@@ -30,41 +22,7 @@ export interface HumanError {
   raw: string;
   /** True when `message` is already a complete, localized user-facing sentence. */
   localized?: boolean;
-  oversize?: OversizeDetails;
-}
-
-// mirrors crates/quire-core/src/typeset/mod.rs (MAX_COMPILE_WORDS, MAX_COMPILE_EST_PAGES, MemoryProfile)
-export const MEMORY_PROFILE_LIMITS: Record<
-  MemoryProfile,
-  { maxWords: number; maxPages: number; previewPages: number; maxCanvasDpr: number }
-> = {
-  low_memory: { maxWords: 150_000, maxPages: 500, previewPages: 2, maxCanvasDpr: 1 },
-  balanced: { maxWords: 450_000, maxPages: 1_500, previewPages: 6, maxCanvasDpr: 2 },
-  fast: { maxWords: 450_000, maxPages: 1_500, previewPages: 6, maxCanvasDpr: 2 },
-};
-
-const OVERSIZE_RE =
-  /volume (\d+) is too large for a single compile \((\d+) words, ~(\d+) est\. pages; limit (\d+) words \/ (\d+) pages\)/;
-
-const ARCHIVE_ERROR_RE =
-  /project archive failed|unsupported or invalid project archive version|missing project\.json/i;
-
-const STRUCTURE_VALIDATION_RE =
-  /duplicate node_id|unknown node_id|duplicate physical volume|at least one physical volume|empty node_ids|zero content nodes|chapter_overrides|divider_page_assets|keep_with_next_blocks|must not reference literary|already assigned/i;
-
-const SETTINGS_VALIDATION_RE =
-  /trim[_ ]width|trim[_ ]height|margin_|horizontal margins|vertical margins|font_size|leading_pt|indent_em|chapter_break|chapter_top|chapter_heading_font|chapter_heading_ornament|scene_break|paper_caliper|sheet_width|sheet_height|sheet_margin|creep|page_range|custom_signatures|sheets_per_signature|sewing_marks|toc\.depth|page dimensions|page_count|must be between|must be finite/i;
-
-export function parseOversizeError(raw: string): OversizeDetails | null {
-  const m = OVERSIZE_RE.exec(raw);
-  if (!m) return null;
-  return {
-    volumeId: Number(m[1]),
-    words: Number(m[2]),
-    estimatedPages: Number(m[3]),
-    maxWords: Number(m[4]),
-    maxPages: Number(m[5]),
-  };
+  oversize?: OversizeErrorDetails;
 }
 
 /** A byte limit in whole KB below 1 MiB, else in MB with at most one decimal. */
@@ -80,82 +38,159 @@ export function formatByteLimit(bytes: number, t: Translate): string {
   });
 }
 
-/** Drops engine hints such as `; run set_physical_splits (...) first` and localizes snake_case field names. */
-function stripToolHints(raw: string, t: Translate): string {
-  return raw
-    .replace(/;\s*(?:run|call)\s+[a-z]+_[a-z_]+[^;]*$/i, '')
-    .replace(/\bimage\s+width_percent\b/gi, t('images.widthPercent'))
-    .replace(/\bwidth_percent\b/g, t('images.widthPercent'))
-    .replace(/\bvolume title\b/gi, t('errors.field.volumeTitle'))
-    .replace(/\btarget_pages\b/g, t('errors.field.targetPages'))
-    .replace(/\bleading_pt\b/g, t('errors.field.leading'))
-    .replace(/\bmax_leading_delta_pt\b/g, t('inspector.maxLeading'))
-    .replace(/\bmax_tracking_em\b/g, t('inspector.maxTracking'))
-    .replace(/\bfont_size_pt\b/g, t('errors.field.fontSize'))
-    .replace(/\bindent_em\b/g, t('errors.field.indent'))
-    .replace(/\bchapter_top_space_mm\b/g, t('typeset.chapterTopSpace'))
-    .replace(/\bchapter_heading_font\b/g, t('bookOpt.headingFont'))
-    .replace(/\bchapter_heading_ornament_height_mm\b/g, t('bookOpt.headingOrnamentHeight'))
-    .replace(/\bpaper_caliper_mm\b/g, t('impose.caliper'))
-    .replace(/\bcreep_mm\b/g, t('impose.creep'))
-    // `creep_excessive` names the effective creep, which is not always `creep_mm`.
-    .replace(/^creep(?= \(\d)/, t('impose.creep'))
-    .replace(/\bsheets_per_signature\b/g, t('impose.sheetsPerSig'))
-    .replace(/\bmargin_inner_mm\b/g, t('inspector.actInnerMargin'))
-    .replace(/\bmargin_outer_mm\b/g, t('errors.field.marginOuter'))
-    .replace(/\bmargin_top_mm\b/g, t('errors.field.marginTop'))
-    .replace(/\bmargin_bottom_mm\b/g, t('errors.field.marginBottom'))
-    .replace(/\btrim_width_mm\b/g, t('errors.field.trimWidth'))
-    .replace(/\btrim_height_mm\b/g, t('errors.field.trimHeight'))
-    .replace(/\bsheet_width_mm\b/g, t('impose.sheetWidth'))
-    .replace(/\bsheet_height_mm\b/g, t('impose.sheetHeight'))
-    .replace(/\bback_offset_x_mm\b/g, t('impose.offsetX'))
-    .replace(/\bback_offset_y_mm\b/g, t('impose.offsetY'))
-    .replace(/\bpage_range\b/g, t('impose.pageRange'))
-    .replace(/\bcustom_signatures\b/g, t('impose.customSigs'))
-    .replace(/\bsheet_margin_mm\b/g, t('impose.sheetMargin'))
-    .replace(/\bsewing_marks\.stations\b/g, t('impose.sewingStations'))
-    .replace(/\bsewing_marks\.margin_mm\b/g, t('impose.sewingMargin'))
-    .replace(/\bsewing_marks\.tape_width_mm\b/g, t('impose.sewingTape'))
-    .replace(/\bsignature_index\b/g, t('errors.field.signatureIndex'))
-    .trim();
-}
+/** Messages that need no detail beyond the error code. */
+const CODE_MESSAGES: Partial<Record<QuireErrorCode, MessageKey>> = {
+  payload_too_large: 'errors.payloadTooLarge',
+  forbidden: 'errors.requestBlocked',
+  session_expired: 'errors.sessionExpired',
+  session_limit: 'errors.serverBusy',
+  server_busy: 'errors.tooManyConnections',
+  request_timeout: 'errors.requestTimeout',
+  wasm_panic: 'errors.engineCrashed',
+  wasm_oom: 'errors.outOfMemory',
+  network_error: 'errors.serverUnreachable',
+  no_project: 'errors.noProject',
+  node_not_found: 'errors.nodeNotFound',
+  asset_not_found: 'errors.assetNotFound',
+  nothing_to_undo: 'errors.nothingToUndo',
+  nothing_to_redo: 'errors.nothingToRedo',
+  unsupported_for_pdf: 'errors.epubOnly',
+  plain_newline_unsupported: 'errors.plainNewlineUnsupported',
+  stale_preview: 'errors.stalePreview',
+};
 
-const VALUE_BETWEEN_RE =
-  /^(.+?)\s+must be between\s+([^\s]+)\s+and\s+([^\s(]+)(?:\s+(mm|pt|em|%|characters|pages|sheets|lines|px|stations))?(?:\s*\(got [^)]+\))?\.?$/i;
+/** Reasons that read as a complete sentence whatever the error code. */
+const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
+  empty_file: 'errors.emptyFile',
+  quire_as_source: 'errors.quireAsSource',
+  docm_unsupported: 'errors.importDocmUnsupported',
+  doc_legacy_unsupported: 'errors.importDocLegacyUnsupported',
+  odt_unsupported: 'errors.importOdtUnsupported',
+  docx_not_enabled: 'errors.importDocxNotEnabled',
+  docx_is_epub: 'errors.importDocxIsEpub',
+  invalid_docx: 'errors.importInvalidDocx',
+  invalid_text_encoding: 'errors.importInvalidTextEncoding',
+  html_tag_soup: 'errors.importHtmlTagSoup',
+  unsupported_format: 'errors.unsupportedFormat',
+  combine_pdf_or_quire: 'errors.combineUnsupportedPdfOrQuire',
+  append_pdf_or_quire: 'errors.appendUnsupportedPdfOrQuire',
+  pdf_invalid: 'errors.pdfInvalid',
+  pdf_encrypted: 'errors.pdfEncrypted',
+  pdf_empty: 'errors.pdfEmpty',
+  invalid_image: 'errors.invalidImage',
+  no_illustrations: 'errors.noIllustrations',
+  signature_index_min: 'errors.signatureIndexMin',
+  missing_asset: 'errors.assetNotFound',
+  invalid_structure: 'errors.invalidStructure',
+  invalid_settings: 'errors.invalidSettings',
+};
 
-function localizeRangeUnit(unit: string, t: Translate): string {
-  switch (unit.toLowerCase()) {
-    case 'characters':
-      return t('errors.field.characters');
-    case 'pages':
-      return t('errors.field.pages');
-    case 'sheets':
-      return t('errors.field.sheets');
-    case 'lines':
-      return t('errors.field.lines');
-    case 'stations':
-      return t('errors.field.stations');
-    default:
-      return unit;
+/** Why a source manuscript could not be read, completing `errors.importFailed`. */
+const IMPORT_CAUSES: Partial<Record<ErrorReason, MessageKey>> = {
+  not_zip: 'errors.importCauseNotZip',
+  corrupt_container: 'errors.importCauseCorruptContainer',
+  drm: 'errors.importCauseDrm',
+  import_size_limit: 'errors.importCauseSizeLimit',
+  content_limit: 'errors.importCauseContentLimit',
+  missing_package: 'errors.importCauseMissingPackage',
+  no_content: 'errors.importCauseNoChapters',
+  malformed_markup: 'errors.importCauseMalformedXml',
+};
+
+/** Why a `.quire` archive could not be opened, completing `errors.archiveFailedWithCause`. */
+const ARCHIVE_CAUSES: Partial<Record<ErrorReason, MessageKey>> = {
+  corrupt_zip: 'errors.archiveCauseCorruptZip',
+  missing_manifest: 'errors.archiveCauseMissingManifest',
+  bad_manifest: 'errors.archiveCauseBadManifest',
+  unsupported_version: 'errors.archiveCauseUnsupportedVersion',
+  missing_asset: 'errors.archiveCauseMissingAsset',
+  archive_size_limit: 'errors.archiveCauseSizeLimit',
+  unsafe_path: 'errors.archiveCauseUnsafePath',
+  pdf_invalid: 'errors.archiveCauseCorruptPdf',
+  invalid_structure: 'errors.archiveCauseInvalidStructure',
+  invalid_settings: 'errors.archiveCauseInvalidSettings',
+};
+
+/** Stage failures whose reason completes a `{cause}` sentence. */
+const STAGE_CAUSES: Partial<Record<ErrorReason, [message: MessageKey, cause: MessageKey]>> = {
+  pdf_too_large: ['errors.pdfImportFailed', 'errors.pdfCauseTooLarge'],
+  no_fonts: ['errors.typesetFailed', 'errors.typesetCauseNoFonts'],
+  invalid_impose_option: ['errors.imposeFailed', 'errors.imposeCauseInvalidOption'],
+};
+
+/** The generic message of a stage that failed for a reason the UI does not single out. */
+const STAGE_FALLBACKS: Partial<Record<QuireErrorCode, MessageKey>> = {
+  pdf_import_failed: 'errors.pdfImportFailed',
+  typeset_failed: 'errors.typesetFailed',
+  impose_failed: 'errors.imposeFailed',
+};
+
+/** UI labels of the core field names a `RangeViolation` reports. */
+const FIELD_LABELS: Record<string, MessageKey> = {
+  'image width_percent': 'images.widthPercent',
+  'volume title': 'errors.field.volumeTitle',
+  target_pages: 'errors.field.targetPages',
+  max_pages: 'errors.field.pages',
+  leading_pt: 'errors.field.leading',
+  max_leading_delta_pt: 'inspector.maxLeading',
+  max_tracking_em: 'inspector.maxTracking',
+  font_size_pt: 'errors.field.fontSize',
+  indent_em: 'errors.field.indent',
+  chapter_top_space_mm: 'typeset.chapterTopSpace',
+  chapter_heading_font: 'bookOpt.headingFont',
+  chapter_heading_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
+  paper_caliper_mm: 'impose.caliper',
+  creep_mm: 'impose.creep',
+  sheets_per_signature: 'impose.sheetsPerSig',
+  margin_inner_mm: 'inspector.actInnerMargin',
+  margin_outer_mm: 'errors.field.marginOuter',
+  margin_top_mm: 'errors.field.marginTop',
+  margin_bottom_mm: 'errors.field.marginBottom',
+  trim_width_mm: 'errors.field.trimWidth',
+  trim_height_mm: 'errors.field.trimHeight',
+  sheet_width_mm: 'impose.sheetWidth',
+  sheet_height_mm: 'impose.sheetHeight',
+  back_offset_x_mm: 'impose.offsetX',
+  back_offset_y_mm: 'impose.offsetY',
+  custom_signatures: 'impose.customSigs',
+  sheet_margin_mm: 'impose.sheetMargin',
+  'sewing_marks.stations': 'impose.sewingStations',
+  'sewing_marks.margin_mm': 'impose.sewingMargin',
+  'sewing_marks.tape_width_mm': 'impose.sewingTape',
+};
+
+const COUNTED_UNITS: Partial<Record<NonNullable<RangeViolation['unit']>, MessageKey>> = {
+  characters: 'errors.field.characters',
+  pages: 'errors.field.pages',
+  lines: 'errors.field.lines',
+  stations: 'errors.field.stations',
+};
+
+/** The label of a core field name, or of an MCP argument path that ends in one (`patch.creep_mm`). */
+function fieldLabel(field: string): MessageKey | undefined {
+  const segments = field.split('[')[0].split('.');
+  for (let i = 0; i < segments.length; i++) {
+    const key = FIELD_LABELS[segments.slice(i).join('.')];
+    if (key) return key;
   }
+  return undefined;
 }
 
-const MCP_INVALID_ARG_RE =
-  /^invalid argument '(?:(?:patch|spec)\.)?(?:(?:toc|drop_cap|sewing_marks|chapter_overrides\.\d+)\.)?([^']+)':\s*(.+)$/i;
-
-function formatRangeValidation(raw: string, t: Translate): string | null {
-  const trimmed = raw.trim();
-  const unwrapped = MCP_INVALID_ARG_RE.exec(trimmed);
-  const candidate = unwrapped ? `${unwrapped[1]} ${unwrapped[2]}` : trimmed;
-  const m = VALUE_BETWEEN_RE.exec(candidate);
-  if (!m) return null;
-  const field = stripToolHints(m[1], t);
-  if (!field) return null;
-  const min = m[2];
-  const max = m[4] ? `${m[3]} ${localizeRangeUnit(m[4], t)}` : m[3];
-  const cappedField = field.charAt(0).toUpperCase() + field.slice(1);
-  return t('errors.valueBetween', { field: cappedField, min, max });
+function formatRange(range: RangeViolation, t: Translate): string {
+  const { field, min, max, unit, got } = range;
+  if (field.includes('caption') && unit === 'characters' && got !== undefined) {
+    return t('err.captionTooLong', { max, got });
+  }
+  const key = fieldLabel(field);
+  const label = key ? t(key) : field;
+  const unitKey = unit && COUNTED_UNITS[unit];
+  let maxText = unit ? `${max} ${unitKey ? t(unitKey) : unit}` : String(max);
+  if (unit === 'percent') maxText = `${max}%`;
+  return t('errors.valueBetween', {
+    field: label.charAt(0).toUpperCase() + label.slice(1),
+    min: String(min),
+    max: maxText,
+  });
 }
 
 function sentence(text: string): string {
@@ -165,473 +200,70 @@ function sentence(text: string): string {
   return /[.!?…]$/.test(capped) ? capped : `${capped}.`;
 }
 
-function archiveCause(raw: string, t: Translate): string | null {
-  if (/missing project\.json/i.test(raw)) return t('errors.archiveCauseMissingManifest');
-  if (/unsupported or invalid project archive version/i.test(raw)) {
-    return t('errors.archiveCauseUnsupportedVersion');
-  }
-  if (
-    /missing asset|missing source\.pdf|missing pdf_source|missing source PDF|unknown asset|not found in project/i.test(
-      raw,
-    )
-  ) {
-    return t('errors.archiveCauseMissingAsset');
-  }
-  if (/size limit/i.test(raw)) return t('errors.archiveCauseSizeLimit');
-  if (/unsafe or disallowed archive entry path/i.test(raw)) {
-    return t('errors.archiveCauseUnsafePath');
-  }
-  if (/invalid embedded PDF|not a valid PDF|encrypted or password-protected/i.test(raw)) {
-    return t('errors.archiveCauseCorruptPdf');
-  }
-  if (STRUCTURE_VALIDATION_RE.test(raw)) {
-    return t('errors.archiveCauseInvalidStructure');
-  }
-  if (SETTINGS_VALIDATION_RE.test(raw)) {
-    return t('errors.archiveCauseInvalidSettings');
-  }
-  if (/manifest serialization error|serde|json/i.test(raw)) {
-    return t('errors.archiveCauseBadManifest');
-  }
-  if (/zip archive error|invalid zip|central directory|eocd|corrupt/i.test(raw)) {
-    return t('errors.archiveCauseCorruptZip');
-  }
-  return null;
-}
-
-function classifyUnsupportedImportFormat(raw: string, t: Translate): string | null {
-  if (/named \.quire|is a \.quire project archive|cannot be imported as a source book/i.test(raw)) {
-    return t('errors.quireAsSource');
-  }
-  if (/macro-enabled \.docm/i.test(raw)) {
-    return t('errors.importDocmUnsupported');
-  }
-  if (/legacy binary \.doc/i.test(raw)) {
-    return t('errors.importDocLegacyUnsupported');
-  }
-  if (/OpenDocument \(\.odt\)/i.test(raw)) {
-    return t('errors.importOdtUnsupported');
-  }
-  if (/Word \(\.docx\) import is not enabled/i.test(raw)) {
-    return t('errors.importDocxNotEnabled');
-  }
-  if (/named \.docx but is an EPUB/i.test(raw)) {
-    return t('errors.importDocxIsEpub');
-  }
-  if (/named \.docx but is not a valid Word/i.test(raw)) {
-    return t('errors.importInvalidDocx');
-  }
-  if (/not valid UTF-8 or UTF-16 text|must be valid UTF-8 or UTF-16/i.test(raw)) {
-    return t('errors.importInvalidTextEncoding');
-  }
-  if (
-    /HTML5 tag soup|misnested or unclosed HTML5|no valid XHTML\/HTML markup|HTML nesting exceeds maximum depth/i.test(
-      raw,
-    )
-  ) {
-    return t('errors.importHtmlTagSoup');
-  }
-  if (/cannot combine more than (\d+) manuscript files/i.test(raw)) {
-    const m = /cannot combine more than (\d+) manuscript files/i.exec(raw);
-    return t('errors.combineTooManyFiles', { max: m ? m[1] : '200' });
-  }
-  if (/combined input exceeds maximum (\d+)\s*MiB/i.test(raw)) {
-    const m = /combined input exceeds maximum (\d+)\s*MiB/i.exec(raw);
-    const maxMib = m ? Number(m[1]) : 256;
-    return t('errors.combineTooLarge', { size: formatByteLimit(maxMib * 1024 * 1024, t) });
-  }
-  if (/PDF and \.quire files cannot be combined/i.test(raw)) {
-    return t('errors.combineUnsupportedPdfOrQuire');
-  }
-  if (/PDF and \.quire files cannot be appended/i.test(raw)) {
-    return t('errors.appendUnsupportedPdfOrQuire');
-  }
-  if (/unsupported source format/i.test(raw)) {
-    return t('errors.unsupportedFormat');
-  }
-  return null;
-}
-
-function importCause(raw: string, t: Translate): string {
-  if (/DRM-protected|encryption\.xml/i.test(raw)) return t('errors.importCauseDrm');
-  if (/exceeds import content limit/i.test(raw)) return t('errors.importCauseContentLimit');
-  if (/decompressed size limit|size limit/i.test(raw)) return t('errors.importCauseSizeLimit');
-  if (/not a valid ZIP\/EPUB|invalid Zip archive|central directory/i.test(raw)) {
-    return t('errors.importCauseNotZip');
-  }
-  if (/container\.xml|OPF|rootfile/i.test(raw)) return t('errors.importCauseMissingPackage');
-  if (/no readable (?:XHTML )?(?:chapters|text|content)|empty spine/i.test(raw)) {
-    return t('errors.importCauseNoChapters');
-  }
-  if (/xml\/html parse error|malformed|roxmltree|quick-xml/i.test(raw)) {
-    return t('errors.importCauseMalformedXml');
-  }
-  if (/corrupt or unreadable container/i.test(raw)) {
-    return t('errors.importCauseCorruptContainer');
-  }
-  return t('errors.inspectDetails');
-}
-
-function extractVolumeIdFromText(raw: string): string {
-  const m = /(?:physical\s+)?volume\s+(\d+)/i.exec(raw) ?? /\b(\d+)\b/.exec(raw);
-  return m ? m[1] : '?';
-}
-
-function classifyByQuireCode(
-  err: QuireError,
-  raw: string,
-  t: Translate,
-  generic: (message: string, localized?: boolean) => HumanError,
-): HumanError | null {
-  switch (err.code) {
-    case 'payload_too_large': {
-      const m = /request body exceeds (\d+) byte limit/i.exec(raw);
-      if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
-      return generic(t('errors.payloadTooLarge'));
-    }
-    case 'forbidden':
-      return generic(t('errors.requestBlocked'));
-    case 'session_expired':
-      return generic(t('errors.sessionExpired'));
-    case 'server_busy':
-      if (/concurrent|memory limit|storage budget|too many concurrent/i.test(raw)) {
-        return generic(t('errors.tooManyConnections'));
-      }
-      return generic(t('errors.serverBusy'));
-    case 'request_timeout':
-      return generic(t('errors.requestTimeout'));
-    case 'wasm_panic':
-      return generic(t('errors.engineCrashed'));
-    case 'wasm_oom':
-      return generic(t('errors.outOfMemory'));
-    case 'network_error':
-      return generic(t('errors.serverUnreachable'));
-    case 'volume_too_large': {
-      const oversize: OversizeDetails | null = err.oversize
-        ? {
-            volumeId: err.oversize.volume_id,
-            words: err.oversize.words,
-            estimatedPages: err.oversize.estimated_pages,
-            maxWords: err.oversize.max_words,
-            maxPages: err.oversize.max_pages,
-          }
-        : parseOversizeError(raw);
-      if (oversize) {
-        return {
-          kind: 'oversize',
-          raw,
-          localized: true,
-          oversize,
-          message: t('errors.oversize', {
-            id: oversize.volumeId,
-            pages: oversize.estimatedPages.toLocaleString(),
-            maxPages: oversize.maxPages.toLocaleString(),
-          }),
-        };
-      }
-      return null;
-    }
-    case 'no_project':
-      return generic(t('errors.noProject'));
-    case 'volume_not_found':
-      return generic(t('errors.volumeNotFound', { id: extractVolumeIdFromText(raw) }));
-    case 'node_not_found':
-      return generic(t('errors.nodeNotFound'));
-    case 'asset_not_found':
-      return generic(t('errors.assetNotFound'));
-    case 'empty_volume':
-      return generic(t('errors.emptyVolume', { id: extractVolumeIdFromText(raw) }));
-    case 'nothing_to_undo':
-      return generic(t('errors.nothingToUndo'));
-    case 'nothing_to_redo':
-      return generic(t('errors.nothingToRedo'));
-    case 'unsupported_for_pdf':
-      return generic(t('errors.epubOnly'));
-    case 'plain_newline_unsupported':
-      return generic(t('errors.plainNewlineUnsupported'));
-    case 'project_archive_full': {
-      const capMatch = /(\d+)\s*MiB/i.exec(raw);
-      const capMib = capMatch ? Number(capMatch[1]) : 256;
-      return generic(
-        t('errors.projectArchiveFull', { size: formatByteLimit(capMib * 1024 * 1024, t) }),
-      );
-    }
-    case 'stale_preview':
-      return generic(t('errors.stalePreview'));
-    case 'archive_failed': {
-      const cause = archiveCause(raw, t);
-      return generic(
-        cause ? t('errors.archiveFailedWithCause', { cause }) : t('errors.archiveFailed'),
-      );
-    }
-    case 'pdf_import_failed': {
-      if (/encrypted or password-protected/i.test(raw)) return generic(t('errors.pdfEncrypted'));
-      if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
-      if (/exceeds|size limit|too large|maximum.*pages/i.test(raw)) {
-        return generic(t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }));
-      }
-      if (
-        /not a valid PDF document|failed to parse source PDF|invalid PDF structure|missing PDF catalog|MediaBox|corrupt|parse/i.test(
-          raw,
-        )
-      ) {
-        return generic(t('errors.pdfInvalid'));
-      }
-      return generic(t('errors.pdfImportFailed', { cause: t('errors.inspectDetails') }));
-    }
-    case 'import_failed': {
-      const formatErr = classifyUnsupportedImportFormat(raw, t);
-      if (formatErr) return generic(formatErr);
-      if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
-        return generic(t('errors.emptyFile'));
-      }
-      return generic(t('errors.importFailed', { cause: importCause(raw, t) }));
-    }
-    case 'typeset_failed': {
-      const cause = /no fonts loaded/i.test(raw)
-        ? t('errors.typesetCauseNoFonts')
-        : t('errors.inspectDetails');
-      return generic(t('errors.typesetFailed', { cause }));
-    }
-    case 'impose_failed': {
-      if (/empty|no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
-      if (/encrypted/i.test(raw)) return generic(t('errors.pdfEncrypted'));
-      return generic(t('errors.imposeFailed', { cause: t('errors.inspectDetails') }));
-    }
-    case 'invalid_input': {
-      if (/signature_index\s+must\s+be\s*>=\s*1/i.test(raw)) {
-        return generic(t('errors.signatureIndexMin'));
-      }
-      const formatErr = classifyUnsupportedImportFormat(raw, t);
-      if (formatErr) return generic(formatErr);
-      return null;
-    }
-    default:
-      return null;
-  }
-}
-
-/**
- * Turns a raw engine or transport error into bindery-language guidance for the Studio UI.
- * Prefers structured `QuireError` codes/details over prose matching; the raw text stays available
- * in `raw` for Settings -> Diagnostics.
- */
-export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
-  const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
-
-  const generic = (message: string, localized = true): HumanError => ({
-    kind: 'generic',
-    raw,
-    localized,
-    message,
-  });
-
-  if (errOrRaw instanceof QuireError && errOrRaw.code) {
-    const structured = classifyByQuireCode(errOrRaw, raw, t, generic);
-    if (structured) return structured;
-  }
-
-  const oversize = parseOversizeError(raw);
-  if (oversize) {
+function localize(err: QuireError, t: Translate): string | HumanError | null {
+  const { code, detail } = err;
+  const { reason, limit, volume_id: id } = detail;
+  if (detail.oversize) {
+    const o = detail.oversize;
     return {
       kind: 'oversize',
-      raw,
+      raw: err.message,
       localized: true,
-      oversize,
+      oversize: o,
       message: t('errors.oversize', {
-        id: oversize.volumeId,
-        pages: oversize.estimatedPages.toLocaleString(),
-        maxPages: oversize.maxPages.toLocaleString(),
+        id: o.volume_id,
+        pages: o.estimated_pages.toLocaleString(),
+        maxPages: o.max_pages.toLocaleString(),
       }),
     };
   }
-
-  if (/too many concurrent connections/i.test(raw)) {
-    return generic(t('errors.tooManyConnections'));
+  if (detail.range) return formatRange(detail.range, t);
+  const archiveCause = reason && ARCHIVE_CAUSES[reason];
+  if (code === 'archive_failed') {
+    return archiveCause
+      ? t('errors.archiveFailedWithCause', { cause: t(archiveCause) })
+      : t('errors.archiveFailed');
   }
-  if (/maximum active MCP sessions|too many active|server busy/i.test(raw)) {
-    return generic(t('errors.serverBusy'));
+  const importCause = reason && IMPORT_CAUSES[reason];
+  if (code === 'import_failed' && importCause) {
+    return t('errors.importFailed', { cause: t(importCause) });
   }
-  if (/HTTP 503/i.test(raw)) {
-    return generic(t('errors.tooManyConnections'));
+  const sentenceKey = reason && REASON_MESSAGES[reason];
+  if (sentenceKey) return t(sentenceKey);
+  const stageCause = reason && STAGE_CAUSES[reason];
+  if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
+  if (limit !== undefined) {
+    if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });
+    const size = formatByteLimit(limit, t);
+    if (reason === 'combine_too_large') return t('errors.combineTooLarge', { size });
+    if (reason === 'image_too_large') return t('errors.imageTooLarge', { size });
+    if (code === 'project_archive_full') return t('errors.projectArchiveFull', { size });
+    if (code === 'payload_too_large') return t('errors.requestTooLarge', { size });
   }
-  if (/request timed out/i.test(raw)) {
-    return generic(t('errors.requestTimeout'));
+  if (id !== undefined && code === 'volume_not_found') return t('errors.volumeNotFound', { id });
+  if (id !== undefined && code === 'empty_volume') return t('errors.emptyVolume', { id });
+  if (code === 'import_failed') {
+    return t('errors.importFailed', { cause: t('errors.inspectDetails') });
   }
-  if (/no project loaded/i.test(raw)) return generic(t('errors.noProject'));
-  let m = /physical volume (\d+) not found/i.exec(raw);
-  if (m) return generic(t('errors.volumeNotFound', { id: m[1] }));
-  if (/literary node \d+ not found/i.test(raw)) return generic(t('errors.nodeNotFound'));
-  m = /volume (\d+) has no chapters to preview/i.exec(raw);
-  if (m) return generic(t('errors.emptyVolume', { id: m[1] }));
-  if (/nothing to undo/i.test(raw)) return generic(t('errors.nothingToUndo'));
-  if (/nothing to redo/i.test(raw)) return generic(t('errors.nothingToRedo'));
-  if (/only available for (?:EPUB|manuscript) projects/i.test(raw)) {
-    return generic(t('errors.epubOnly'));
-  }
-  if (ARCHIVE_ERROR_RE.test(raw)) {
-    const cause = archiveCause(raw, t);
-    return generic(
-      cause ? t('errors.archiveFailedWithCause', { cause }) : t('errors.archiveFailed'),
-    );
-  }
-  if (/encrypted or password-protected/i.test(raw)) return generic(t('errors.pdfEncrypted'));
-  if (/not a valid PDF document|failed to parse source PDF/i.test(raw)) {
-    return generic(t('errors.pdfInvalid'));
-  }
-  m = /request body exceeds (\d+) byte limit/i.exec(raw);
-  if (m) return generic(t('errors.requestTooLarge', { size: formatByteLimit(Number(m[1]), t) }));
-  if (/empty upload body|0 bytes/i.test(raw) && !/decompressed size limit/i.test(raw)) {
-    return generic(t('errors.emptyFile'));
-  }
-  const formatErr = classifyUnsupportedImportFormat(raw, t);
-  if (formatErr) return generic(formatErr);
-  if (/source PDF contains no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
-  if (/book contains no illustrations to export/i.test(raw)) {
-    return generic(t('errors.noIllustrations'));
-  }
-  if (/asset ['"][^'"]+['"] not found/i.test(raw)) {
-    return generic(t('errors.assetNotFound'));
-  }
-  if (/image file exceeds maximum size/i.test(raw)) {
-    const capMatch = /(\d+)\s*(?:MiB|MB|bytes)/i.exec(raw);
-    const size =
-      capMatch && /bytes/i.test(capMatch[0])
-        ? formatByteLimit(Number(capMatch[1]), t)
-        : formatByteLimit((capMatch ? Number(capMatch[1]) : 64) * 1024 * 1024, t);
-    return generic(t('errors.imageTooLarge', { size }));
-  }
-  m =
-    /(?:caption_override(?:\s+on image '.+?')?|(?:\bimage\s+)?caption(?:\s+on image '.+?')?)(?:['"]:)?\s+exceeds maximum length of (\d+) characters \(got (\d+)\)/i.exec(
-      raw,
-    );
-  if (m) {
-    return generic(t('err.captionTooLong', { max: m[1], got: m[2] }));
-  }
-  if (
-    /failed to decode raster image|raster image has zero width or height|invalid SVG image|SVG asset is not valid|SVG asset is missing|unsupported (?:raster )?image (?:format|MIME type)/i.test(
-      raw,
-    )
-  ) {
-    return generic(t('errors.invalidImage'));
-  }
-  if (/PDF import failed/i.test(raw)) {
-    if (/exceeds|size limit|too large|maximum.*pages/i.test(raw)) {
-      return generic(t('errors.pdfImportFailed', { cause: t('errors.pdfCauseTooLarge') }));
-    }
-    if (/invalid PDF structure|missing PDF catalog|MediaBox|corrupt|parse/i.test(raw)) {
-      return generic(t('errors.pdfInvalid'));
-    }
-    return generic(t('errors.pdfImportFailed', { cause: t('errors.inspectDetails') }));
-  }
-  if (/source import failed|not a valid ZIP\/EPUB archive/i.test(raw)) {
-    return generic(t('errors.importFailed', { cause: importCause(raw, t) }));
-  }
-  if (/session expired|unknown or expired Mcp-Session-Id/i.test(raw)) {
-    return generic(t('errors.sessionExpired'));
-  }
-  if (/typesetting failed/i.test(raw)) {
-    const cause = /no fonts loaded/i.test(raw)
-      ? t('errors.typesetCauseNoFonts')
-      : t('errors.inspectDetails');
-    return generic(t('errors.typesetFailed', { cause }));
-  }
-  if (/imposition failed/i.test(raw)) {
-    if (/empty|no pages/i.test(raw)) return generic(t('errors.pdfEmpty'));
-    if (/encrypted/i.test(raw)) return generic(t('errors.pdfEncrypted'));
-    const cause =
-      /invalid imposition option|page_range|custom_signatures|sheet_width|sheet_height|sheets_per_signature|creep|signature_index/i.test(
-        raw,
-      )
-        ? t('errors.imposeCauseInvalidOption')
-        : t('errors.inspectDetails');
-    return generic(t('errors.imposeFailed', { cause }));
-  }
-  if (/WASM panic:/i.test(raw)) {
-    return generic(t('errors.engineCrashed'));
-  }
-  if (
-    /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
-      raw,
-    )
-  ) {
-    return generic(t('errors.outOfMemory'));
-  }
-  if (
-    /WASM worker crashed|RuntimeError:\s*unreachable|^unreachable$|recursive use of an object/i.test(
-      raw,
-    )
-  ) {
-    return generic(t('errors.engineCrashed'));
-  }
-  if (/Failed to reach Local Native server|Failed to fetch|NetworkError/i.test(raw)) {
-    return generic(t('errors.serverUnreachable'));
-  }
-  const rangeMessage = formatRangeValidation(raw, t);
-  if (rangeMessage) {
-    return generic(rangeMessage);
-  }
-  if (STRUCTURE_VALIDATION_RE.test(raw)) {
-    return generic(t('errors.invalidStructure'));
-  }
-  if (SETTINGS_VALIDATION_RE.test(raw)) {
-    return generic(t('errors.invalidSettings'));
-  }
-  const fallback = sentence(stripToolHints(raw, t));
-  return fallback ? generic(fallback, false) : generic(t('errors.unknown'), true);
+  const stage = code && STAGE_FALLBACKS[code];
+  if (stage) return t(stage, { cause: t('errors.inspectDetails') });
+  const plain = code && CODE_MESSAGES[code];
+  return plain ? t(plain) : null;
 }
 
 /**
- * Turns raw engine warnings (e.g. `page_range selects ...`, `custom_signatures sums to ...`,
- * `trim_marks is enabled ...`) into consistent plain-language bindery notes. Without `t` the
- * notes are English.
+ * Turns an engine or transport error into bindery-language guidance for the Studio UI from its
+ * `QuireError` code and typed detail. The raw text stays in `raw` for Settings -> Diagnostics.
  */
-export function humanizeWarningText(raw: string, t: Translate = defaultTranslator.t): string {
-  if (/trim_marks is enabled/i.test(raw)) {
-    return t('warn.trimMarksOmitted');
-  }
-  const fmtLoss = /edited span crossed (\d+) inline formatting span/i.exec(raw);
-  if (fmtLoss) {
-    return t('warn.editLostFormatting', { count: fmtLoss[1] });
-  }
-  const rubyLoss = /edited span overlapped (\d+) ruby\/furigana annotation/i.exec(raw);
-  if (rubyLoss) {
-    return t('warn.editLostRuby', { count: rubyLoss[1] });
-  }
-  const fnLoss = /edited span overlapped (\d+) inline footnote/i.exec(raw);
-  if (fnLoss) {
-    return t('warn.editLostFootnotes', { count: fnLoss[1] });
-  }
-  if (/block structure could not be partially spliced/i.test(raw)) {
-    return t('warn.editFallbackPlain');
-  }
-  const maskedCaption = /masked by an active caption_override on image '(.+?)';/i.exec(raw);
-  if (maskedCaption) {
-    return t('warn.editMaskedCaption', { id: maskedCaption[1] });
-  }
-  const hiddenCaption = /belongs to hidden image '(.+?)';/i.exec(raw);
-  if (hiddenCaption) {
-    return t('warn.editHiddenImageCaption', { id: hiddenCaption[1] });
-  }
-  const scaleMatch =
-    /(?:source pages|trim size|PDF page size) \(([^)]+mm)\)\s+exceeds?\s+(.+?)\s*\(([^)]+mm)\)(?:.*?scaled down to ([\d.]+%))?/i.exec(
-      raw,
-    );
-  if (scaleMatch) {
-    const [, pageDim, cellName, cellDim, pct] = scaleMatch;
-    const cleanCell = cellName.replace(/\bthe configured\s+/i, '').trim();
-    // Collapse double parentheticals like "the sheet cell (Quarto 2×2) (148.5×105.0 mm)"
-    const cellLabel = /\([^)]+\)$/.test(cleanCell)
-      ? `${cleanCell.slice(0, -1)}, ${cellDim})`
-      : `${cleanCell} (${cellDim})`;
-    return pct
-      ? t('warn.pagesScaledTo', { page: pageDim, cell: cellLabel, pct: pct.replace(/%$/, '') })
-      : t('warn.pagesWillScale', { page: pageDim, cell: cellLabel });
-  }
-  const cleaned = stripToolHints(raw, t)
-    .replace(/\bcollation_marks\b/g, t('impose.collationMarks'))
-    .trim();
-  return sentence(cleaned);
+export function humanizeError(errOrRaw: unknown, t: Translate): HumanError {
+  const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
+  const out = errOrRaw instanceof QuireError ? localize(errOrRaw, t) : null;
+  if (out && typeof out === 'object') return out;
+  if (out) return { kind: 'generic', raw, localized: true, message: out };
+  const fallback = sentence(raw);
+  return fallback
+    ? { kind: 'generic', raw, localized: false, message: fallback }
+    : { kind: 'generic', raw, localized: true, message: t('errors.unknown') };
 }
 
 /** I18n capabilities needed to format structured core warnings with locale numbers and plurals. */
@@ -1161,6 +793,18 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         pages: fi(detail.estimated_pages),
         target: fi(detail.target_pages),
       });
+    case 'edit_fallback_plain':
+      return t('warn.editFallbackPlain');
+    case 'edit_lost_ruby':
+      return tp('warn.editLostRuby', detail.count, { count: fi(detail.count) });
+    case 'edit_lost_footnotes':
+      return tp('warn.editLostFootnotes', detail.count, { count: fi(detail.count) });
+    case 'edit_lost_formatting':
+      return tp('warn.editLostFormatting', detail.count, { count: fi(detail.count) });
+    case 'edit_caption_masked':
+      return t('warn.editMaskedCaption', { id: detail.asset_id });
+    case 'edit_caption_hidden':
+      return t('warn.editHiddenImageCaption', { id: detail.asset_id });
     case 'split_compile_limit_exceeded':
       return t('warn.splitCompileLimitExceeded', {
         id: fi(detail.volume_id),
@@ -1176,16 +820,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
 
 /**
  * Formats a `StructuredWarning` in the active UI locale using its core-typed `detail` payload,
- * locale number formatting, and plural rules; falls back to `humanizeWarningText` when a warning
- * has no structured detail (e.g. an older host or an unclassified message).
+ * locale number formatting, and plural rules; falls back to the English `message` when a warning
+ * has no structured detail.
  */
 export function formatStructuredWarning(
   warn: Pick<StructuredWarning, 'code' | 'message' | 'detail' | 'source_file'>,
   i18n: WarningI18n = defaultTranslator,
 ): string {
-  const body = warn.detail
-    ? formatWarningDetail(warn.detail, i18n)
-    : humanizeWarningText(warn.message, i18n.t);
+  const body = warn.detail ? formatWarningDetail(warn.detail, i18n) : sentence(warn.message);
   if (warn.source_file) {
     return i18n.t('warn.withSourceFile', { file: warn.source_file, message: body });
   }

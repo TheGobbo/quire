@@ -279,6 +279,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       currentReport = { ...currentReport, undo_depth: Math.max(0, currentReport.undo_depth - 1) };
       return {
         reverted_action: 'set_typography',
+        scope: { affects_text: false },
         remaining_undo_depth: currentReport.undo_depth,
         redo_depth: 1,
       };
@@ -287,6 +288,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       currentReport = { ...currentReport, undo_depth: currentReport.undo_depth + 1 };
       return {
         reapplied_action: 'set_typography',
+        scope: { affects_text: false },
         undo_depth: currentReport.undo_depth,
         remaining_redo_depth: 0,
       };

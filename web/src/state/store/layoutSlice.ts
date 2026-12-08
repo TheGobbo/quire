@@ -163,7 +163,6 @@ export function createLayoutSlice(
                 return true;
               }
               typographyCommitted = true;
-              h.recordUndoScope('set_typography', []);
 
               const curStruct = get().structure;
               const needsInspect =
@@ -181,6 +180,9 @@ export function createLayoutSlice(
                     ...curStruct,
                     undo_depth: Math.min(ENGINE_MAX_UNDO_DEPTH, curStruct.undo_depth + 1),
                     redo_depth: 0,
+                    // A typography step changes no literary text.
+                    undo_scope: { affects_text: false },
+                    redo_scope: null,
                   },
                 });
                 h.scheduleDraftSnapshot(curStruct.title, curStruct.asset_bytes);
@@ -349,7 +351,6 @@ export function createLayoutSlice(
                 set({ volumeSettings: h.withQueuedOptimistic(volId, updated) });
               }
               if (prior && !impositionStateDiffers(prior, updated)) return true;
-              h.recordUndoScope('set_imposition', []);
 
               const report = await client.inspectStructure(0, get().treeLimit);
               if (get().projectGen !== entryGen) return false;
@@ -462,9 +463,6 @@ export function createLayoutSlice(
             const settings = await client.getVolumeSettings(volId);
             const struct = await client.inspectStructure(0, get().treeLimit);
             if (gen !== get().projectGen) return report;
-            if (report.actions.some((a) => a.resolved)) {
-              h.recordUndoScope('nudge_trailing_pages', []);
-            }
             set(structureSlicePatch(struct));
             h.markUnsaved();
             h.scheduleDraftSnapshot(struct.title, struct.asset_bytes);

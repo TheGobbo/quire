@@ -650,11 +650,13 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     const mockClient = createMockClient({
       compileBook: vi.fn(async () => {
         throw new QuireError('reworded oversize failure with no numbers', 'volume_too_large', {
-          volume_id: 1,
-          words: 600_000,
-          estimated_pages: 2_000,
-          max_words: 450_000,
-          max_pages: 1_500,
+          oversize: {
+            volume_id: 1,
+            words: 600_000,
+            estimated_pages: 2_000,
+            max_words: 450_000,
+            max_pages: 1_500,
+          },
         });
       }),
     });
@@ -671,11 +673,11 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await store.getState().compileActiveVolume();
     expect(store.getState().compileState).toBe('error');
     expect(store.getState().lastOversizeError).toEqual({
-      volumeId: 1,
+      volume_id: 1,
       words: 600_000,
-      estimatedPages: 2_000,
-      maxWords: 450_000,
-      maxPages: 1_500,
+      estimated_pages: 2_000,
+      max_words: 450_000,
+      max_pages: 1_500,
     });
 
     const genBeforeClose = store.getState().projectGen;
@@ -918,7 +920,8 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
       undo: vi.fn(async () => {
         undoDepth = Math.max(0, undoDepth - 1);
         return {
-          reverted_action: 'edit',
+          reverted_action: 'apply_preset',
+          scope: { affects_text: false },
           remaining_undo_depth: undoDepth,
           redo_depth: 1,
           warnings: [],

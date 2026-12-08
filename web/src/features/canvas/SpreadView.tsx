@@ -19,7 +19,7 @@ import {
   useState,
 } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-import { MEMORY_PROFILE_LIMITS } from '@/client/humanizeError';
+import { MEMORY_PROFILE_VIEW } from '@/state/store/helpers';
 import type { BookDiagnostics, PageDirection } from '@/client/types';
 import { useI18n } from '@/i18n';
 import {
@@ -818,7 +818,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
   const shownEnd = pageOffset + numPages;
   const totalChapterPages = Math.max(shownEnd, chapterPreview?.total_chapter_pages ?? numPages);
   const totalPagesEstimated = Boolean(chapterPreview?.total_pages_estimated);
-  const windowSize = MEMORY_PROFILE_LIMITS[memoryProfile].previewPages;
+  const windowSize = MEMORY_PROFILE_VIEW[memoryProfile].previewPages;
   const layout = volumeSettings?.layout;
   const pageSize = svgPageSize(svgs[0]) ??
     (layout

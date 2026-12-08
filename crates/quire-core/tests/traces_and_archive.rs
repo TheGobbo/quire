@@ -1854,6 +1854,124 @@ fn portable_native_system_fonts_embed_with_license_and_precedence_guards() {
 }
 
 #[test]
+fn lenient_work_fields_accept_every_json_type_without_failing_the_load() {
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
+    use serde_json::{Value, json};
+
+    let json_types = [
+        json!(null),
+        json!(true),
+        json!(7),
+        json!(-7),
+        json!(1.5),
+        json!("x"),
+        json!([1, "a", {}]),
+        json!({ "k": [null] }),
+    ];
+    let base = serde_json::to_value(Work {
+        metadata: WorkMetadata {
+            title: "Lenient".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    // Parses through the same `serde_json` text reader the `.quire` manifest uses.
+    let load = |patch: &dyn Fn(&mut Value)| -> Work {
+        let mut work = base.clone();
+        patch(&mut work);
+        serde_json::from_str(&work.to_string()).expect("a lenient field never fails the load")
+    };
+    let decision = json!({
+        "policy": "auto", "split_rule": "html_headings", "part_level": 1, "chapter_level": 2,
+        "heading_counts": [0, 1, 2, 0, 0, 0], "part_count": 1, "chapter_count": 2,
+        "untitled_chapters": 0, "untitled_parts": 0, "dropped_empty_subheadings": 0,
+        "dropped_empty_sections": 0, "preamble": "front_matter"
+    });
+    assert!(
+        load(&|w| w["structure_decision"] = decision.clone())
+            .structure_decision
+            .is_some()
+    );
+    type Accepts<'a> = &'a dyn Fn(&Value) -> bool;
+    let uint = |v: &Value| v.as_u64().is_some();
+    let never = |_: &Value| false;
+    let decision_fields: [(&str, Accepts, bool); 12] = [
+        ("policy", &never, true),
+        ("split_rule", &never, true),
+        ("part_level", &uint, false),
+        ("chapter_level", &uint, false),
+        ("heading_counts", &never, true),
+        ("part_count", &uint, true),
+        ("chapter_count", &uint, true),
+        ("untitled_chapters", &uint, true),
+        ("untitled_parts", &uint, true),
+        ("dropped_empty_subheadings", &uint, true),
+        ("dropped_empty_sections", &uint, false),
+        ("preamble", &never, true),
+    ];
+
+    for v in &json_types {
+        let top = load(&|w| {
+            w["source_format"] = v.clone();
+            w["structured_import_warnings"] = v.clone();
+            w["structure_decision"] = v.clone();
+        });
+        assert_eq!(top.source_format, None, "source_format {v}");
+        assert!(top.structured_import_warnings.is_empty(), "warnings {v}");
+        assert!(top.structure_decision.is_none(), "structure_decision {v}");
+
+        let warned = load(&|w| {
+            w["structured_import_warnings"] = json!([
+                { "code": v, "message": "kept", "detail": v, "source_file": v, "future": v },
+                { "code": "general", "message": v },
+            ]);
+        });
+        let kept = &warned.structured_import_warnings;
+        assert_eq!(kept.len(), 1 + usize::from(v.is_string()), "{v}: {kept:?}");
+        assert_eq!(kept[0].code, WarningCode::General, "{v}");
+        assert_eq!(kept[0].message, "kept");
+        assert_eq!(kept[0].detail, None, "{v}");
+        assert_eq!(kept[0].source_file.as_deref(), v.as_str(), "{v}");
+
+        let detail_cases: [(Value, bool); 4] = [
+            (
+                json!({ "kind": "epub_legacy_encoding", "path": v }),
+                v.is_string(),
+            ),
+            (
+                json!({ "kind": "markdown_links_stripped", "count": v }),
+                uint(v),
+            ),
+            (
+                json!({ "kind": "vertical_writing_fallback", "right_bound": v }),
+                v.is_boolean(),
+            ),
+            (json!({ "kind": v }), false),
+        ];
+        for (detail, expect_some) in detail_cases {
+            let loaded = load(&|w| {
+                w["structured_import_warnings"] =
+                    json!([{ "code": "general", "message": "m", "detail": detail.clone() }]);
+            });
+            let got: Option<&WarningDetail> = loaded.structured_import_warnings[0].detail.as_ref();
+            assert_eq!(got.is_some(), expect_some, "{detail}: {got:?}");
+        }
+
+        for (field, accepts, required) in &decision_fields {
+            let mut patched = decision.clone();
+            patched[*field] = v.clone();
+            let got = load(&|w| w["structure_decision"] = patched.clone()).structure_decision;
+            assert_eq!(
+                got.is_some(),
+                accepts(v) || !required,
+                "structure_decision.{field} = {v}: {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lenient_quire_archive_tolerates_future_source_format_and_warning_variants() {
     use quire_core::diagnostics::{WarningCode, WarningDetail};
     use quire_core::model::SourceFormat;

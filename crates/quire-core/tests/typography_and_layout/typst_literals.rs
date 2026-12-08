@@ -248,7 +248,6 @@ fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_n
 
 #[test]
 fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_align_undo() {
-    use quire_core::diagnostics::{WarningCode, classify_warning};
     use quire_core::edit::{BlockAlignPatch, ReadChapterOptions, TextFormat, parse_inlines_markup};
     use quire_core::model::TextAlign;
     use typst::layout::{Frame, FrameItem};
@@ -265,12 +264,6 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
             }
         }
     }
-
-    // Verify DroppedContent diagnostic classification covers Typst ignored-content warnings.
-    assert_eq!(
-        classify_warning("block may not occur inside of a paragraph and was ignored").code,
-        WarningCode::DroppedContent
-    );
 
     let work = Work {
         metadata: WorkMetadata {

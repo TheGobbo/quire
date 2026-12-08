@@ -322,7 +322,7 @@ pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
     };
     if slug.is_empty() {
         format!("quire-{clean_suffix}")
-    } else if crate::host::is_windows_reserved_name(&slug) {
+    } else if quire_core::library_rules::is_windows_reserved_name(&slug) {
         format!("file-{slug}-{clean_suffix}")
     } else {
         format!("{slug}-{clean_suffix}")

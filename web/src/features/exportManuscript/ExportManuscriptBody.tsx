@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { formatStructuredWarning, humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import type {
   ExportManuscriptFormat,
   ExportManuscriptInput,
@@ -98,13 +98,10 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
 }
 
 export function localizeExportReportLines(
-  report: Pick<ManuscriptExportReport, 'warnings' | 'structured_warnings'>,
+  report: Pick<ManuscriptExportReport, 'structured_warnings'>,
   i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,
 ): string[] {
-  if (report.structured_warnings.length > 0) {
-    return report.structured_warnings.map((w) => formatStructuredWarning(w, i18n));
-  }
-  return report.warnings.map((w) => humanizeWarningText(w, i18n.t));
+  return report.structured_warnings.map((w) => formatStructuredWarning(w, i18n));
 }
 
 export function formatExportReportText(

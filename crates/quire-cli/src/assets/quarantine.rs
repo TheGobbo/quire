@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use quire_core::library_rules::is_safe_path_segment;
 use quire_core::typeset::{ActiveFontRef, FontQuarantineState, QuarantinedFontEntry};
 
-use crate::host::{HostOpError, atomic_write, validate_safe_path_segment};
+use crate::host::{HostOpError, atomic_write};
 
 /// Upper bound on persisted `font-quarantine.json` bytes read at startup.
 const MAX_QUARANTINE_FILE_BYTES: usize = 1024 * 1024;
@@ -282,7 +283,7 @@ fn union_active_refs(active: &BTreeMap<u64, Vec<ActiveFontRef>>) -> Vec<ActiveFo
 }
 
 fn owner_lock_path_for(parent: &Path, owner_id: &str) -> Option<PathBuf> {
-    if !validate_safe_path_segment(owner_id, 64, false) {
+    if !is_safe_path_segment(owner_id, 64, false) {
         return None;
     }
     Some(parent.join(format!(".font-quarantine-owner-{owner_id}.lock")))

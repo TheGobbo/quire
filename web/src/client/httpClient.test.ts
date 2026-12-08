@@ -22,12 +22,20 @@ function makeClient() {
   });
 }
 
+/** The body the server sends for an unknown or expired `Mcp-Session-Id`. */
+function sessionExpiredResponse(): Response {
+  return new Response(
+    JSON.stringify({ error: 'unknown or expired Mcp-Session-Id', code: 'session_expired' }),
+    { status: 404 },
+  );
+}
+
 describe('LocalHttpQuireClient', () => {
   it('detects 404 session-expired errors via isSessionExpiredError', () => {
     expect(isSessionExpiredError(404, '{"error":"gone","code":"session_expired"}')).toBe(true);
     expect(isSessionExpiredError(404, '{"error":"session asset missing","code":"asset_not_found"}')).toBe(false);
-    expect(isSessionExpiredError(404, 'Unknown or expired Mcp-Session-Id')).toBe(true);
-    expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(true);
+    expect(isSessionExpiredError(404, 'Unknown or expired Mcp-Session-Id')).toBe(false);
+    expect(isSessionExpiredError(404, '{"error":"session expired"}')).toBe(false);
     expect(isSessionExpiredError(404, 'Asset not found')).toBe(false);
     expect(isSessionExpiredError(500, 'session expired')).toBe(false);
   });
@@ -158,7 +166,7 @@ describe('LocalHttpQuireClient', () => {
         callOrder.push(`asset:${assetCalls}`);
         // First library-category asset call simulates expired session -> should re-init and retry.
         if (assetCalls === 1) {
-          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+          return sessionExpiredResponse();
         }
         if (assetCalls === 2) {
           return new Response(new Uint8Array([7, 8]), {
@@ -167,7 +175,7 @@ describe('LocalHttpQuireClient', () => {
           });
         }
         // Third call (book illustration, no category) hits expired session -> unrecoverable.
-        return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+        return sessionExpiredResponse();
       }
       throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
     });
@@ -192,7 +200,10 @@ describe('LocalHttpQuireClient', () => {
       expect(onSessionLost).not.toHaveBeenCalled();
 
       // Book illustration asset (no library category) cannot be recovered on a fresh empty session.
-      await expect(client.getAssetBytes('fig-1')).rejects.toThrow(/session expired/i);
+      await expect(client.getAssetBytes('fig-1')).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'session_expired',
+      });
       expect(onSessionLost).toHaveBeenCalledTimes(1);
 
       await client.dispose();
@@ -225,7 +236,7 @@ describe('LocalHttpQuireClient', () => {
       if (req.params?.name === 'local_assets') {
         listCalls += 1;
         if (listCalls === 1) {
-          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+          return sessionExpiredResponse();
         }
         return jsonResponse({
           jsonrpc: '2.0',
@@ -257,7 +268,7 @@ describe('LocalHttpQuireClient', () => {
         });
       }
       // Project-scoped tool hits expired session.
-      return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+      return sessionExpiredResponse();
     });
     vi.stubGlobal('fetch', fetchMock);
     try {
@@ -279,7 +290,10 @@ describe('LocalHttpQuireClient', () => {
       expect(listed.font_families).toEqual({ 'times.ttf': ['Times New Roman'] });
 
       // Project-scoped tool fires onSessionLost and rejects.
-      await expect(client.inspectStructure()).rejects.toThrow(/session expired/i);
+      await expect(client.inspectStructure()).rejects.toMatchObject({
+        name: 'QuireError',
+        code: 'session_expired',
+      });
       expect(onSessionLost).toHaveBeenCalledTimes(1);
 
       await client.dispose();
@@ -426,7 +440,7 @@ describe('LocalHttpQuireClient', () => {
       }
       expect(caughtCompile).toBeInstanceOf(QuireError);
       expect((caughtCompile as QuireError).code).toBe('volume_too_large');
-      expect((caughtCompile as QuireError).oversize).toEqual({
+      expect((caughtCompile as QuireError).detail.oversize).toEqual({
         volume_id: 1,
         words: 520_000,
         estimated_pages: 1_800,
@@ -521,7 +535,7 @@ describe('LocalHttpQuireClient', () => {
         seenSessions.push(headers.get('Mcp-Session-Id') ?? '');
         return closeCalls === 1
           ? jsonResponse({ closed: true })
-          : new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+          : sessionExpiredResponse();
       }
       if (url.endsWith('/api/shutdown')) {
         return jsonResponse({ error: 'Shutdown is only allowed from localhost' }, 403);
@@ -588,7 +602,7 @@ describe('LocalHttpQuireClient', () => {
         }
         if (req.params?.name === 'import_source') {
           importToolCalls += 1;
-          return new Response('Unknown or expired Mcp-Session-Id', { status: 404 });
+          return sessionExpiredResponse();
         }
       }
       if (url.includes('/api/upload')) {

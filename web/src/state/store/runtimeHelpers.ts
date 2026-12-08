@@ -55,11 +55,6 @@ export interface RuntimeHelpers {
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number, historyEvicted?: boolean) => void;
-  recordUndoScope: (
-    action: string,
-    nodeIds: readonly number[] | null,
-    blockKeys?: readonly string[],
-  ) => void;
   clearTextDrafts: (nodeIds?: readonly number[]) => void;
   remapChapterTextDrafts: (
     nodeId: number,
@@ -308,18 +303,6 @@ export function createRuntimeHelpers(
       rt.editRevision += 1;
       syncDirtyFlag(true);
     }
-  };
-
-  const recordUndoScope = (
-    action: string,
-    nodeIds: readonly number[] | null,
-    blockKeys?: readonly string[],
-  ) => {
-    rt.undoScopes.push(blockKeys ? { action, nodeIds, blockKeys } : { action, nodeIds });
-    if (rt.undoScopes.length > ENGINE_MAX_UNDO_DEPTH) {
-      rt.undoScopes.shift();
-    }
-    rt.redoScopes.length = 0;
   };
 
   // Drop drafts and selection globally, or scoped to specific chapter node IDs.
@@ -646,7 +629,6 @@ export function createRuntimeHelpers(
     markUnsaved,
     markSaved,
     syncHistoryDirty,
-    recordUndoScope,
     clearTextDrafts,
     remapChapterTextDrafts,
     scheduleDraftSnapshot,

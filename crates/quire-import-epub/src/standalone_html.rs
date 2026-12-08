@@ -191,7 +191,7 @@ impl Importer for HtmlImporter {
         ImportContentBudget::check_node_total(work.tree.len())?;
 
         if work.tree.is_empty() {
-            return Err(ImportError::InvalidStructure(
+            return Err(ImportError::NoContent(
                 "HTML file contains no readable chapters or body content".into(),
             ));
         }
@@ -339,7 +339,7 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
                     }
                 }
                 if stack.len() >= MAX_NESTING_DEPTH {
-                    return Err(ImportError::Parse(format!(
+                    return Err(ImportError::TagSoup(format!(
                         "{}: HTML nesting exceeds maximum depth ({MAX_NESTING_DEPTH}); simplify or convert via .epub first",
                         short_path(source_label)
                     )));
@@ -376,7 +376,7 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
                     stack.pop();
                 } else {
                     let short_tag = truncate_tag_name(&tag);
-                    return Err(ImportError::Parse(format!(
+                    return Err(ImportError::TagSoup(format!(
                         "{}: HTML file contains misnested or unclosed HTML5 tag soup (unexpected '</{short_tag}>'); convert it to .epub or clean XHTML and import that file instead",
                         short_path(source_label)
                     )));
@@ -394,7 +394,7 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
     }
 
     if !saw_html_element {
-        return Err(ImportError::Parse(format!(
+        return Err(ImportError::TagSoup(format!(
             "{}: file contains no valid XHTML/HTML markup; import as .txt or .md, or convert via .epub",
             short_path(source_label)
         )));
@@ -407,7 +407,7 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
     if !stack.is_empty() {
         let unclosed = stack.last().map(String::as_str).unwrap_or("element");
         let short_tag = truncate_tag_name(unclosed);
-        return Err(ImportError::Parse(format!(
+        return Err(ImportError::TagSoup(format!(
             "{}: HTML file has unclosed '<{short_tag}>' tag (HTML5 tag soup); convert it to .epub or clean XHTML and import that file instead",
             short_path(source_label)
         )));
@@ -551,14 +551,14 @@ mod tests {
         let err = import_html(Some("soup.html"), soup)
             .expect_err("misnested HTML5 tag soup must fail loud");
         assert!(
-            matches!(err, ImportError::Parse(ref msg) if msg.contains("tag soup") && msg.contains(".epub") && !msg.contains(".docx")),
-            "expected clear tag-soup Parse error without .docx recommendation, got: {err}"
+            matches!(err, ImportError::TagSoup(ref msg) if msg.contains("tag soup") && msg.contains(".epub") && !msg.contains(".docx")),
+            "expected clear tag-soup error without .docx recommendation, got: {err}"
         );
 
         let plain = "Not HTML at all, just plain text.";
         let plain_err = import_html(Some("fake.html"), plain)
             .expect_err("plain text named .html must fail loud");
-        assert!(matches!(plain_err, ImportError::Parse(ref msg) if !msg.contains(".docx")));
+        assert!(matches!(plain_err, ImportError::TagSoup(ref msg) if !msg.contains(".docx")));
 
         // W4C-14: Crafted 200 KB unclosed / mismatched HTML tag name must truncate cleanly.
         let giant_tag = "x".repeat(200 * 1024);

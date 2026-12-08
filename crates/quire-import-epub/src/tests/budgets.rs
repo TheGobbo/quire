@@ -13,8 +13,8 @@ fn epub_importer_rejects_excessive_blocks_immediately() {
         .import(&epub)
         .expect_err("550,000 paragraphs must exceed block budget");
     assert!(
-        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("500000")),
-        "expected InvalidStructure block limit error (never masked as DRM), got: {err}"
+        matches!(err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("500000")),
+        "expected ContentLimit block limit error (never masked as DRM), got: {err}"
     );
 }
 
@@ -27,8 +27,8 @@ fn epub_importer_rejects_excessive_words_immediately() {
         .import(&epub)
         .expect_err("5.5M words must exceed word budget");
     assert!(
-        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
-        "expected InvalidStructure word limit error, got: {err}"
+        matches!(err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+        "expected ContentLimit word limit error, got: {err}"
     );
 }
 
@@ -40,8 +40,8 @@ fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
         .import(&epub)
         .expect_err("2.1M inline elements in body must exceed inline budget");
     assert!(
-        matches!(err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
-        "expected InvalidStructure inline limit error, got: {err}"
+        matches!(err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
+        "expected ContentLimit inline limit error, got: {err}"
     );
 
     let fn_body = format!(
@@ -53,8 +53,8 @@ fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
         .import(&fn_epub)
         .expect_err("2.1M inline elements in footnote def must exceed inline budget");
     assert!(
-        matches!(fn_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
-        "expected InvalidStructure inline limit error from footnote pre-scan, got: {fn_err}"
+        matches!(fn_err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("2000000")),
+        "expected ContentLimit inline limit error from footnote pre-scan, got: {fn_err}"
     );
 
     // Footnote amplification: a single 600-word footnote referenced 10,000 times (~6M words)
@@ -69,8 +69,8 @@ fn epub_importer_rejects_excessive_inlines_in_body_and_footnotes() {
         .import(&amp_epub)
         .expect_err("repeated footnote references exceeding word budget must be rejected");
     assert!(
-        matches!(amp_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
-        "expected InvalidStructure word limit error for footnote amplification, got: {amp_err}"
+        matches!(amp_err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("5000000")),
+        "expected ContentLimit word limit error for footnote amplification, got: {amp_err}"
     );
 }
 
@@ -107,8 +107,8 @@ fn epub_importer_rejects_excessive_nodes_from_spine_or_heading_splits() {
         .import(&buf.into_inner())
         .expect_err("20,005 spine nodes must exceed node budget");
     assert!(
-        matches!(spine_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
-        "expected InvalidStructure node limit error for spine, got: {spine_err}"
+        matches!(spine_err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+        "expected ContentLimit node limit error for spine, got: {spine_err}"
     );
 
     // 2. Single-file heading-split node explosion (> 20,000 h2 chapters in one XHTML file).
@@ -118,8 +118,8 @@ fn epub_importer_rejects_excessive_nodes_from_spine_or_heading_splits() {
         .import(&split_epub)
         .expect_err("20,005 h2 heading splits must exceed node budget");
     assert!(
-        matches!(split_err, ImportError::InvalidStructure(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
-        "expected InvalidStructure node limit error for heading split, got: {split_err}"
+        matches!(split_err, ImportError::ContentLimit(ref msg) if msg.contains("exceeds import content limit") && msg.contains("20000")),
+        "expected ContentLimit node limit error for heading split, got: {split_err}"
     );
 }
 
@@ -353,16 +353,16 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         "expected exactly one complex CSS budget warning across multi-file spine, got {:?}",
         work_budget.import_warnings
     );
-    let budget_details: Vec<_> =
-        quire_core::diagnostics::classify_warnings(&work_budget.import_warnings)
-            .into_iter()
-            .filter_map(|w| match w.detail {
-                Some(quire_core::diagnostics::WarningDetail::EpubComplexCssBudgetReached {
-                    path,
-                }) => Some(path),
-                _ => None,
-            })
-            .collect();
+    let budget_details: Vec<_> = work_budget
+        .structured_import_warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(quire_core::diagnostics::WarningDetail::EpubComplexCssBudgetReached { path }) => {
+                Some(path)
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(budget_details.len(), 1, "{:?}", work_budget.import_warnings);
     assert!(
         budget_details[0].ends_with(".xhtml"),

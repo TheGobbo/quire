@@ -48,7 +48,6 @@ export function createStructureSlice(
   const changeChapterBoundary = async <R>(
     run: (client: QuireClient) => Promise<R>,
     describe: (res: R) => {
-      action: string;
       nodeIds: number[];
       selectId: number;
       toast: string;
@@ -67,7 +66,6 @@ export function createStructureSlice(
         if (gen !== get().projectGen) return false;
         const outcome = describe(await run(client));
         if (gen !== get().projectGen) return false;
-        h.recordUndoScope(outcome.action, outcome.nodeIds);
         const refreshed = await internals.refreshStructureAndSettings();
         if (!refreshed || gen !== get().projectGen) return false;
         const selectId = outcome.selectId;
@@ -118,7 +116,6 @@ export function createStructureSlice(
           const gen = get().projectGen;
           const vols = await client.setPhysicalSplits(specs, opts);
           if (gen !== get().projectGen) return false;
-          h.recordUndoScope('set_physical_splits', []);
           const refreshed = await internals.refreshStructureAndSettings(vols[0]?.volume_id ?? 1);
           if (!refreshed) return false;
           await internals.invalidateCompiled(true, refreshed.volumeId, refreshed.selectedNodeId);
@@ -181,7 +178,6 @@ export function createStructureSlice(
           );
           await client.setPhysicalSplits(specs);
           if (gen !== get().projectGen) return false;
-          h.recordUndoScope('set_physical_splits', []);
           // Keep the reader on the same book: volumes after the split shift up by one.
           const activeIdx = cur.volumes.findIndex((v) => v.volume_id === get().activeVolumeId);
           const nextVol = activeIdx > volIdx ? activeIdx + 2 : Math.max(activeIdx, 0) + 1;
@@ -225,7 +221,6 @@ export function createStructureSlice(
           const gen = get().projectGen;
           await client.setPhysicalSplits(kept.map((k) => k.spec));
           if (gen !== get().projectGen) return;
-          h.recordUndoScope('set_physical_splits', []);
           const keptActive = kept.findIndex((k) => k.fromIdx >= activeIdx);
           const nextVol = (keptActive >= 0 ? keptActive : kept.length - 1) + 1;
           const refreshed = await internals.refreshStructureAndSettings(nextVol);
@@ -254,7 +249,6 @@ export function createStructureSlice(
             const gen = get().projectGen;
             const excluded = await client.toggleNodeExcluded(nodeId);
             if (gen !== get().projectGen) return false;
-            h.recordUndoScope('toggle_node_excluded', []);
             const refreshed = await internals.refreshStructureAndSettings(get().activeVolumeId);
             if (!refreshed) return false;
             await internals.invalidateCompiled(
@@ -289,7 +283,6 @@ export function createStructureSlice(
           const gen = get().projectGen;
           const createdId = await client.organizeLiteraryGroup(kind, title, memberIds);
           if (gen !== get().projectGen) return false;
-          h.recordUndoScope('group_literary', [createdId]);
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed || gen !== get().projectGen) return false;
           set({
@@ -316,7 +309,6 @@ export function createStructureSlice(
             (before ? firstLeafIdOf(before.tree, containerId) : null);
           await client.ungroupLiterary(containerId);
           if (gen !== get().projectGen) return;
-          h.recordUndoScope('ungroup_literary', [containerId]);
           if (get().selectedNodeId === containerId) {
             set({ selectedNodeId: fallbackId });
           }
@@ -334,7 +326,6 @@ export function createStructureSlice(
           const gen = get().projectGen;
           await client.updateNode(nodeId, title, kind);
           if (gen !== get().projectGen) return false;
-          h.recordUndoScope('update_node', []);
           set((s) => ({ renamedNodeCount: s.renamedNodeCount + 1 }));
           const refreshed = await internals.refreshStructureAndSettings();
           if (!refreshed || gen !== get().projectGen) return false;
@@ -363,7 +354,6 @@ export function createStructureSlice(
       changeChapterBoundary(
         (client) => client.mergeLiteraryWithPrevious(nodeId),
         (res) => ({
-          action: 'merge_literary_with_previous',
           nodeIds: [res.target_node_id, res.merged_node_id],
           selectId: res.target_node_id,
           toast:
@@ -379,7 +369,6 @@ export function createStructureSlice(
       changeChapterBoundary(
         (client) => client.splitLiteraryAtHeading(nodeId, blockIndex),
         (res) => ({
-          action: 'split_literary_at_heading',
           nodeIds: [res.original_node_id, res.created_node_id],
           selectId: res.created_node_id,
           toast: res.title.trim()

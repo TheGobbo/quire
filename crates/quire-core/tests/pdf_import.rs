@@ -604,7 +604,7 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
         inspected_dangling
             .warnings
             .iter()
-            .any(|w| w.contains("missing content objects"))
+            .any(|w| w.message.contains("missing content objects"))
     );
     let mut s = QuireSession::new();
     s.import_pdf(Some("dangling.pdf"), dangling_bytes).unwrap();
@@ -931,10 +931,9 @@ fn pdf_import_qa_regressions_cover_utf8_dangling_refs_trimbox_annots_pdfdoc_deep
     assert!(
         matches!(
             tamper_err,
-            SessionError::Archive(quire_core::archive::ArchiveError::InvalidProject(ref msg))
-                if msg.contains("invalid embedded PDF")
+            SessionError::Archive(quire_core::archive::ArchiveError::InvalidPdf(_))
         ),
-        "expected Archive(InvalidProject) for corrupt embedded source.pdf, got: {tamper_err:?}"
+        "expected Archive(InvalidPdf) for corrupt embedded source.pdf, got: {tamper_err:?}"
     );
 }
 
@@ -1156,6 +1155,24 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
         "reopening a saved damaged-source .quire archive must preserve its warning, got {:?}",
         reopened_report.import_warnings
     );
+    let damage_notice = |warnings: &[quire_core::diagnostics::StructuredWarning]| {
+        warnings
+            .iter()
+            .find(|w| w.code == quire_core::diagnostics::WarningCode::SourcePdfDamaged)
+            .map(|w| w.detail.clone())
+    };
+    let saved_notice = damage_notice(&report.structured_import_warnings);
+    assert!(matches!(
+        saved_notice,
+        Some(Some(
+            quire_core::diagnostics::WarningDetail::SourcePdfDamaged { .. }
+        ))
+    ));
+    assert_eq!(
+        damage_notice(&reopened_report.structured_import_warnings),
+        saved_notice,
+        "the reopened damage notice keeps its typed detail"
+    );
     let reopened_imposed = reopened_repaired
         .impose_volume(1)
         .expect("impose reopened repaired archive");
@@ -1288,7 +1305,7 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
         inspected_no_sx
             .warnings
             .iter()
-            .any(|w| w.contains("missing startxref marker")),
+            .any(|w| w.message.contains("missing startxref marker")),
         "expected specific missing startxref marker warning, got {:?}",
         inspected_no_sx.warnings
     );
@@ -1333,4 +1350,70 @@ fn damaged_or_truncated_pdf_repairs_reading_pdf_while_keeping_intact_pdfs_verbat
             .repaired_bytes
             .is_none()
     );
+}
+
+/// Archives written before typed warnings stored PDF warnings as plain text. Reopening one keeps
+/// its damaged-source notice exactly once, whether or not re-inspection regenerates it.
+#[test]
+fn text_only_pdf_warnings_from_older_archives_survive_reopen_once() {
+    let intact = build_synthetic_pdf(&SyntheticPdfOpts {
+        pages: a5_pages(4),
+        title: Some("Old Archive"),
+        title_utf16be: false,
+        author: None,
+        rtl_viewer: false,
+        indirect_contents_array: false,
+    });
+    let xref_pos = intact
+        .windows(4)
+        .rposition(|w| w == b"xref")
+        .expect("synthetic pdf has xref");
+    let truncated = intact[..xref_pos].to_vec();
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("old.pdf"), truncated.clone())
+        .expect("truncated PDF imports with recovery");
+    let archive = session.export_project_archive().expect("export archive");
+
+    let rewrite = |source_pdf: Option<&[u8]>| {
+        let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&archive)).unwrap();
+        let mut manifest = Vec::new();
+        std::io::Read::read_to_end(&mut zr.by_name("project.json").unwrap(), &mut manifest)
+            .unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        let work = manifest["work"].as_object_mut().unwrap();
+        assert!(work.remove("structured_import_warnings").is_some());
+        assert!(work["import_warnings"].is_array());
+        let mut pdf = Vec::new();
+        std::io::Read::read_to_end(&mut zr.by_name("source.pdf").unwrap(), &mut pdf).unwrap();
+        let mut out = Vec::new();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("project.json", opts).unwrap();
+        std::io::Write::write_all(&mut zw, &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        zw.start_file("source.pdf", opts).unwrap();
+        std::io::Write::write_all(&mut zw, source_pdf.unwrap_or(&pdf)).unwrap();
+        zw.finish().unwrap();
+        out
+    };
+
+    // The saved PDF is already repaired, so re-inspection finds nothing; the text-only notice is
+    // the only record of the damage. With the damaged bytes, re-inspection regenerates the same
+    // text and the two collapse into one.
+    for source_pdf in [None, Some(truncated.as_slice())] {
+        let mut reopened = QuireSession::new();
+        let report = reopened
+            .load_project_archive(&rewrite(source_pdf))
+            .expect("reopen text-only archive");
+        let notices = report
+            .import_warnings
+            .iter()
+            .filter(|w| w.contains("source PDF appears damaged or truncated"))
+            .count();
+        assert_eq!(
+            notices, 1,
+            "damage notice must survive exactly once, got {:?}",
+            report.import_warnings
+        );
+    }
 }

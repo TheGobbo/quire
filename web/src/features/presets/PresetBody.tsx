@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { formatStructuredWarning, humanizeWarningText } from '@/client/humanizeError';
+import { formatStructuredWarning } from '@/client/humanizeError';
 import type {
   ExportPresetArgs,
   ImpositionFormat,
@@ -162,13 +162,10 @@ export function buildApplyPresetOptions(
 }
 
 export function localizePresetReportLines(
-  report: Pick<PresetApplied, 'warnings' | 'structured_warnings'>,
+  report: Pick<PresetApplied, 'structured_warnings'>,
   i18n: Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>,
 ): string[] {
-  if (report.structured_warnings.length > 0) {
-    return report.structured_warnings.map((w) => formatStructuredWarning(w, i18n));
-  }
-  return report.warnings.map((w) => humanizeWarningText(w, i18n.t));
+  return report.structured_warnings.map((w) => formatStructuredWarning(w, i18n));
 }
 
 export function formatPresetReportText(

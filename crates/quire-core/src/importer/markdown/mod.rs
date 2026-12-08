@@ -165,7 +165,7 @@ fn import_markdown_bytes(
     let md_blocks = state.parse_blocks(body_lines, Some(&consumed_lines), 0, ctx)?;
 
     if md_blocks.is_empty() {
-        return Err(ImportError::InvalidStructure(
+        return Err(ImportError::NoContent(
             "Markdown file contains no readable content".into(),
         ));
     }

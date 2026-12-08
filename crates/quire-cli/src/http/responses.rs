@@ -4,7 +4,7 @@ use std::net::TcpStream;
 
 use serde_json::json;
 
-use quire_core::error::SessionError;
+use quire_core::error::{SessionError, StructuredError};
 
 use crate::embedded_ui;
 
@@ -27,18 +27,23 @@ pub(super) fn write_session_error(
     session_id: Option<&str>,
     cors_origin: Option<&str>,
 ) -> Result<(), String> {
-    let se = err.to_structured();
-    let mut payload = json!({ "error": se.message, "code": se.code, "causes": se.causes });
-    if let Some(oversize) = se.oversize
-        && let Some(obj) = payload.as_object_mut()
+    write_structured_error(stream, err.to_structured(), session_id, cors_origin)
+}
+
+/// Writes a 400 with the same fields as MCP `_meta.quire_error`, the message under `error`.
+pub(super) fn write_structured_error(
+    stream: &mut TcpStream,
+    se: StructuredError,
+    session_id: Option<&str>,
+    cors_origin: Option<&str>,
+) -> Result<(), String> {
+    let mut payload = json!(se);
+    if let Some(obj) = payload.as_object_mut()
+        && let Some(message) = obj.remove("message")
     {
-        obj.insert("oversize".into(), json!(oversize));
+        obj.insert("error".into(), message);
     }
-    let status = match se.code {
-        quire_core::error::ErrorCode::StalePreview => "409 Conflict",
-        _ => "400 Bad Request",
-    };
-    write_json(stream, status, &payload, session_id, cors_origin)
+    write_json(stream, "400 Bad Request", &payload, session_id, cors_origin)
 }
 
 pub(super) fn write_json(

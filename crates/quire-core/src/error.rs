@@ -16,6 +16,7 @@ pub enum ErrorCode {
     VolumeNotFound,
     NodeNotFound,
     AssetNotFound,
+    AssetExists,
     EmptyVolume,
     VolumeTooLarge,
     NothingToUndo,
@@ -40,6 +41,7 @@ impl ErrorCode {
             Self::VolumeNotFound => "volume_not_found",
             Self::NodeNotFound => "node_not_found",
             Self::AssetNotFound => "asset_not_found",
+            Self::AssetExists => "asset_exists",
             Self::EmptyVolume => "empty_volume",
             Self::VolumeTooLarge => "volume_too_large",
             Self::NothingToUndo => "nothing_to_undo",
@@ -70,8 +72,204 @@ pub struct OversizeErrorDetails {
     pub max_pages: usize,
 }
 
+/// Specific cause behind an [`ErrorCode`], for adapters that phrase each cause of one code
+/// differently. `code` stays the stable family; `reason` is absent when the code says it all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorReason {
+    EmptyFile,
+    QuireAsSource,
+    DocmUnsupported,
+    DocLegacyUnsupported,
+    OdtUnsupported,
+    DocxNotEnabled,
+    DocxIsEpub,
+    InvalidDocx,
+    InvalidTextEncoding,
+    HtmlTagSoup,
+    UnsupportedFormat,
+    NotZip,
+    Drm,
+    ContentLimit,
+    ImportSizeLimit,
+    MissingPackage,
+    NoContent,
+    MalformedMarkup,
+    CorruptContainer,
+    CombineTooManyFiles,
+    CombineTooLarge,
+    CombinePdfOrQuire,
+    AppendPdfOrQuire,
+    PdfInvalid,
+    PdfEncrypted,
+    PdfEmpty,
+    PdfTooLarge,
+    MissingManifest,
+    UnsupportedVersion,
+    MissingAsset,
+    ArchiveSizeLimit,
+    UnsafePath,
+    BadManifest,
+    CorruptZip,
+    InvalidStructure,
+    InvalidSettings,
+    NoFonts,
+    InvalidImposeOption,
+    ImageTooLarge,
+    InvalidImage,
+    NoIllustrations,
+    SignatureIndexMin,
+}
+
+impl ErrorReason {
+    /// The cap a reason refers to, in files for `CombineTooManyFiles` and bytes otherwise.
+    const fn limit(self) -> Option<u64> {
+        match self {
+            Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
+            Self::CombineTooLarge => Some(crate::model::bounds::MAX_COMBINE_INPUT_BYTES as u64),
+            Self::ImageTooLarge => Some(crate::images::MAX_IMAGE_ASSET_BYTES as u64),
+            _ => None,
+        }
+    }
+}
+
+/// Unit printed after a [`RangeViolation`] bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RangeUnit {
+    Mm,
+    Pt,
+    Em,
+    Percent,
+    Characters,
+    Pages,
+    Lines,
+    Stations,
+}
+
+impl RangeUnit {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mm => "mm",
+            Self::Pt => "pt",
+            Self::Em => "em",
+            Self::Percent => "%",
+            Self::Characters => "characters",
+            Self::Pages => "pages",
+            Self::Lines => "lines",
+            Self::Stations => "stations",
+        }
+    }
+}
+
+/// A numeric setting outside its [`crate::model::ContractBounds`] range. `field` is the setting
+/// name the English message uses; `got` is left off the wire when it is not finite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct RangeViolation {
+    pub field: String,
+    pub min: f64,
+    pub max: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub unit: Option<RangeUnit>,
+    #[serde(default = "not_a_number", skip_serializing_if = "is_not_finite")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<f64>", optional))]
+    pub got: f64,
+}
+
+fn not_a_number() -> f64 {
+    f64::NAN
+}
+
+fn is_not_finite(v: &f64) -> bool {
+    !v.is_finite()
+}
+
+impl std::fmt::Display for RangeViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::model::format_f64_compact as num;
+        let got = num(self.got);
+        if self.unit == Some(RangeUnit::Characters) && self.min == 0.0 {
+            return write!(
+                f,
+                "{} exceeds maximum length of {} characters (got {got})",
+                self.field,
+                num(self.max)
+            );
+        }
+        let unit = self
+            .unit
+            .map_or(String::new(), |u| format!(" {}", u.as_str()));
+        write!(
+            f,
+            "{} must be between {} and {}{unit} (got {got})",
+            self.field,
+            num(self.min),
+            num(self.max)
+        )
+    }
+}
+
+/// A rejected setting or project invariant, kept typed so adapters can tell a value out of range
+/// from a broken reference without reading the English text.
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum SpecError {
+    #[error("{0}")]
+    Range(RangeViolation),
+    #[error("{0}")]
+    Settings(String),
+    #[error("{0}")]
+    Structure(String),
+    #[error("{0}")]
+    MissingAsset(String),
+    #[error("{0}")]
+    UnsupportedVersion(String),
+}
+
+impl SpecError {
+    pub const fn reason(&self) -> ErrorReason {
+        match self {
+            Self::Range(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
+            Self::Structure(_) => ErrorReason::InvalidStructure,
+            Self::MissingAsset(_) => ErrorReason::MissingAsset,
+            Self::UnsupportedVersion(_) => ErrorReason::UnsupportedVersion,
+        }
+    }
+}
+
+impl From<SpecError> for String {
+    fn from(err: SpecError) -> Self {
+        err.to_string()
+    }
+}
+
+/// Untyped validator text (for example from `Work::validate`) names a structural invariant.
+impl From<String> for SpecError {
+    fn from(message: String) -> Self {
+        Self::Structure(message)
+    }
+}
+
+impl From<SpecError> for SessionError {
+    fn from(err: SpecError) -> Self {
+        match err {
+            SpecError::Range(range) => Self::OutOfRange(range),
+            other => Self::Rejected {
+                reason: other.reason(),
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
 /// Structured error payload accompanying user-readable error messages on transport boundaries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct StructuredError {
@@ -82,6 +280,35 @@ pub struct StructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub oversize: Option<OversizeErrorDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub reason: Option<ErrorReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub range: Option<RangeViolation>,
+    /// The cap `reason` (or `project_archive_full`) refers to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub volume_id: Option<u32>,
+}
+
+impl StructuredError {
+    /// A structured error for a failure an adapter raises itself, with no typed details.
+    pub fn plain(code: ErrorCode, message: String) -> Self {
+        Self {
+            code,
+            message,
+            causes: Vec::new(),
+            oversize: None,
+            reason: None,
+            range: None,
+            limit: None,
+            volume_id: None,
+        }
+    }
 }
 
 /// Typed library error returned by `QuireSession` operations.
@@ -129,6 +356,14 @@ pub enum SessionError {
     UnsupportedForPdf(&'static str),
     #[error("{0}")]
     InvalidInput(String),
+    #[error("{0}")]
+    OutOfRange(RangeViolation),
+    /// Invalid input whose cause adapters phrase on their own.
+    #[error("{message}")]
+    Rejected {
+        reason: ErrorReason,
+        message: String,
+    },
     #[error(
         "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
     )]
@@ -168,7 +403,9 @@ impl SessionError {
             Self::NothingToUndo => ErrorCode::NothingToUndo,
             Self::NothingToRedo => ErrorCode::NothingToRedo,
             Self::UnsupportedForPdf(_) => ErrorCode::UnsupportedForPdf,
-            Self::InvalidInput(_) => ErrorCode::InvalidInput,
+            Self::InvalidInput(_) | Self::OutOfRange(_) | Self::Rejected { .. } => {
+                ErrorCode::InvalidInput
+            }
             Self::PlainNewlineUnsupported => ErrorCode::PlainNewlineUnsupported,
             Self::ProjectArchiveFull { .. } => ErrorCode::ProjectArchiveFull,
             Self::StalePreview { .. } => ErrorCode::StalePreview,
@@ -181,30 +418,53 @@ impl SessionError {
         }
     }
 
+    /// The specific cause, when the code alone does not name it.
+    pub fn reason(&self) -> Option<ErrorReason> {
+        match self {
+            Self::Rejected { reason, .. } => Some(*reason),
+            Self::OutOfRange(_) => Some(ErrorReason::InvalidSettings),
+            Self::Import(err) => err.reason(),
+            Self::PdfImport(err) | Self::Impose(err) => err.reason(),
+            Self::Typeset(TypesetError::NoFonts) => Some(ErrorReason::NoFonts),
+            Self::Archive(err) => err.reason(),
+            _ => None,
+        }
+    }
+
     /// Converts this error into a transport-ready structured error with full cause chain.
     pub fn to_structured(&self) -> StructuredError {
-        let oversize = match *self {
+        let reason = self.reason();
+        let mut out = StructuredError {
+            reason,
+            limit: reason.and_then(ErrorReason::limit),
+            causes: collect_error_causes(self),
+            ..StructuredError::plain(self.code(), format_error_chain(self))
+        };
+        match *self {
             Self::VolumeTooLarge {
                 volume_id,
                 words,
                 estimated_pages,
                 max_words,
                 max_pages,
-            } => Some(OversizeErrorDetails {
-                volume_id,
-                words,
-                estimated_pages,
-                max_words,
-                max_pages,
-            }),
-            _ => None,
-        };
-        StructuredError {
-            code: self.code(),
-            message: format_error_chain(self),
-            causes: collect_error_causes(self),
-            oversize,
+            } => {
+                out.volume_id = Some(volume_id);
+                out.oversize = Some(OversizeErrorDetails {
+                    volume_id,
+                    words,
+                    estimated_pages,
+                    max_words,
+                    max_pages,
+                });
+            }
+            Self::VolumeTablesTooLarge { volume_id, .. }
+            | Self::VolumeNotFound(volume_id)
+            | Self::EmptyVolume(volume_id) => out.volume_id = Some(volume_id),
+            Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),
+            Self::OutOfRange(ref range) => out.range = Some(range.clone()),
+            _ => {}
         }
+        out
     }
 }
 
@@ -257,6 +517,7 @@ mod tests {
             ErrorCode::TypesetFailed,
             ErrorCode::ImposeFailed,
             ErrorCode::ArchiveFailed,
+            ErrorCode::AssetExists,
         ];
         for (idx, code) in all.into_iter().enumerate() {
             // Exhaustive match guarantees every ErrorCode variant is listed once in `all`.
@@ -279,6 +540,7 @@ mod tests {
                 ErrorCode::TypesetFailed => 15,
                 ErrorCode::ImposeFailed => 16,
                 ErrorCode::ArchiveFailed => 17,
+                ErrorCode::AssetExists => 18,
             };
             assert_eq!(idx, expected_idx);
             let json_str = serde_json::to_string(&code).unwrap();

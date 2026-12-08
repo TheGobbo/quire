@@ -264,11 +264,13 @@ describe('createStudioStore (assets, fonts & images)', () => {
       exportBookAssetsZip: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1])),
       undo: vi.fn(async () => ({
         reverted_action: 'replace_book_asset',
+        scope: { affects_text: false },
         remaining_undo_depth: 0,
         redo_depth: 1,
       })),
       redo: vi.fn(async () => ({
         reapplied_action: 'replace_book_asset',
+        scope: { affects_text: false },
         undo_depth: 1,
         remaining_redo_depth: 0,
       })),
@@ -348,6 +350,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     // Non-image undo does not unnecessarily bump assetVersion and refetch every thumbnail.
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
       reverted_action: 'edit_block',
+      scope: { affects_text: true, node_ids: [1], blocks: [0] },
       remaining_undo_depth: 0,
       redo_depth: 1,
     });

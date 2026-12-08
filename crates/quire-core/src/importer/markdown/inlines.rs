@@ -824,7 +824,7 @@ impl InlineScanMemo {
     ) -> Result<(), ImportError> {
         let next = self.line_steps.saturating_add(steps);
         if next > self.line_step_limit {
-            return Err(ImportError::InvalidStructure(format!(
+            return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {} inline parser steps on a single line); simplify or split the source first",
                 self.line_step_limit
             )));

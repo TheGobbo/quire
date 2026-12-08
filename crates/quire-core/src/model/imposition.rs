@@ -1,12 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::bounds::{
-    BACK_OFFSET_MAX_MM, BACK_OFFSET_MIN_MM, SEWING_MARGIN_MAX_MM, SEWING_MARGIN_MIN_MM,
-    SEWING_STATIONS_MIN, SEWING_TAPE_MAX_MM, SEWING_TAPE_MIN_MM, SHEET_DIM_MAX_MM,
-    SHEET_DIM_MIN_MM, SHEET_HEIGHT_DEFAULT_MM, SHEET_MARGIN_MAX_MM, SHEET_MARGIN_MIN_MM,
-    SHEET_WIDTH_DEFAULT_MM, SHEETS_PER_SIG_MIN,
-};
-use super::layout::{PageDirection, format_f64_compact};
+use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
+use super::layout::PageDirection;
+use crate::error::{RangeUnit, SpecError};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 pub const MAX_CUSTOM_SIGNATURES: usize = 512;
@@ -267,30 +263,18 @@ impl Default for SewingMarksSpec {
 }
 
 impl SewingMarksSpec {
-    pub fn validate(&self) -> Result<(), String> {
-        if !(SEWING_STATIONS_MIN..=MAX_SEWING_STATIONS).contains(&self.stations) {
-            return Err(format!(
-                "sewing_marks.stations must be between 2 and {MAX_SEWING_STATIONS} (got {})",
-                self.stations
-            ));
-        }
-        if !self.margin_mm.is_finite()
-            || !(SEWING_MARGIN_MIN_MM..=SEWING_MARGIN_MAX_MM).contains(&self.margin_mm)
-        {
-            return Err(format!(
-                "sewing_marks.margin_mm must be between 2 and 60 mm (got {})",
-                format_f64_compact(self.margin_mm)
-            ));
-        }
-        if !self.tape_width_mm.is_finite()
-            || !(SEWING_TAPE_MIN_MM..=SEWING_TAPE_MAX_MM).contains(&self.tape_width_mm)
-        {
-            return Err(format!(
-                "sewing_marks.tape_width_mm must be between 0 and 25 mm (got {})",
-                format_f64_compact(self.tape_width_mm)
-            ));
-        }
-        Ok(())
+    pub fn validate(&self) -> Result<(), SpecError> {
+        let b = BOUNDS.imposition;
+        let mm = Some(RangeUnit::Mm);
+        b.sewing_stations.check(
+            "sewing_marks.stations",
+            self.stations,
+            Some(RangeUnit::Stations),
+        )?;
+        b.sewing_margin_mm
+            .check("sewing_marks.margin_mm", self.margin_mm, mm)?;
+        b.sewing_tape_width_mm
+            .check("sewing_marks.tape_width_mm", self.tape_width_mm, mm)
     }
 }
 
@@ -504,75 +488,34 @@ impl ImpositionSpec {
         }
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.sheet_width_mm.is_finite()
-            || !(SHEET_DIM_MIN_MM..=SHEET_DIM_MAX_MM).contains(&self.sheet_width_mm)
-        {
-            return Err(format!(
-                "sheet_width_mm must be between {SHEET_DIM_MIN_MM} and {SHEET_DIM_MAX_MM} mm (got {})",
-                format_f64_compact(self.sheet_width_mm)
-            ));
-        }
-        if !self.sheet_height_mm.is_finite()
-            || !(SHEET_DIM_MIN_MM..=SHEET_DIM_MAX_MM).contains(&self.sheet_height_mm)
-        {
-            return Err(format!(
-                "sheet_height_mm must be between {SHEET_DIM_MIN_MM} and {SHEET_DIM_MAX_MM} mm (got {})",
-                format_f64_compact(self.sheet_height_mm)
-            ));
-        }
-        if !(SHEETS_PER_SIG_MIN..=MAX_SHEETS_PER_SIGNATURE).contains(&self.sheets_per_signature) {
-            return Err(format!(
-                "sheets_per_signature must be between 1 and {MAX_SHEETS_PER_SIGNATURE} (got {})",
-                self.sheets_per_signature
-            ));
-        }
+    pub fn validate(&self) -> Result<(), SpecError> {
+        let b = BOUNDS.imposition;
+        let mm = Some(RangeUnit::Mm);
+        b.sheet_width_mm
+            .check("sheet_width_mm", self.sheet_width_mm, mm)?;
+        b.sheet_height_mm
+            .check("sheet_height_mm", self.sheet_height_mm, mm)?;
+        b.sheets_per_signature
+            .check("sheets_per_signature", self.sheets_per_signature, None)?;
         if let Some(ref custom) = self.custom_signatures {
             if custom.is_empty() || custom.len() > MAX_CUSTOM_SIGNATURES {
-                return Err(format!(
+                return Err(SpecError::Settings(format!(
                     "custom_signatures must contain between 1 and {MAX_CUSTOM_SIGNATURES} signature entries (got {}); pass null to return to automatic signatures",
                     custom.len()
-                ));
+                )));
             }
             for (idx, &sheets) in custom.iter().enumerate() {
-                if !(SHEETS_PER_SIG_MIN..=MAX_SHEETS_PER_SIGNATURE).contains(&sheets) {
-                    return Err(format!(
-                        "custom_signatures[{idx}] must be between 1 and {MAX_SHEETS_PER_SIGNATURE} (got {sheets})"
-                    ));
-                }
+                b.sheets_per_signature
+                    .check(&format!("custom_signatures[{idx}]"), sheets, None)?;
             }
         }
-        if !self.creep_mm.is_finite() || !(0.0..=MAX_CREEP_MM).contains(&self.creep_mm) {
-            return Err(format!(
-                "creep_mm must be between 0 and {} mm (got {})",
-                format_f64_compact(MAX_CREEP_MM),
-                format_f64_compact(self.creep_mm)
-            ));
-        }
-        if !self.back_offset_x_mm.is_finite()
-            || !(BACK_OFFSET_MIN_MM..=BACK_OFFSET_MAX_MM).contains(&self.back_offset_x_mm)
-        {
-            return Err(format!(
-                "back_offset_x_mm must be between {BACK_OFFSET_MIN_MM} and {BACK_OFFSET_MAX_MM} mm (got {})",
-                format_f64_compact(self.back_offset_x_mm)
-            ));
-        }
-        if !self.back_offset_y_mm.is_finite()
-            || !(BACK_OFFSET_MIN_MM..=BACK_OFFSET_MAX_MM).contains(&self.back_offset_y_mm)
-        {
-            return Err(format!(
-                "back_offset_y_mm must be between {BACK_OFFSET_MIN_MM} and {BACK_OFFSET_MAX_MM} mm (got {})",
-                format_f64_compact(self.back_offset_y_mm)
-            ));
-        }
-        if !self.sheet_margin_mm.is_finite()
-            || !(SHEET_MARGIN_MIN_MM..=SHEET_MARGIN_MAX_MM).contains(&self.sheet_margin_mm)
-        {
-            return Err(format!(
-                "sheet_margin_mm must be between {SHEET_MARGIN_MIN_MM} and {SHEET_MARGIN_MAX_MM} mm (got {})",
-                format_f64_compact(self.sheet_margin_mm)
-            ));
-        }
+        b.creep_mm.check("creep_mm", self.creep_mm, mm)?;
+        b.back_offset_x_mm
+            .check("back_offset_x_mm", self.back_offset_x_mm, mm)?;
+        b.back_offset_y_mm
+            .check("back_offset_y_mm", self.back_offset_y_mm, mm)?;
+        b.sheet_margin_mm
+            .check("sheet_margin_mm", self.sheet_margin_mm, mm)?;
         let (cols, rows) = self.format.grid_dims();
         let min_cell_w = self.sheet_width_mm / cols as f64;
         let min_cell_h = if rows == 1 {
@@ -581,28 +524,20 @@ impl ImpositionSpec {
             self.sheet_height_mm / rows as f64
         };
         if self.sheet_margin_mm >= min_cell_w.min(min_cell_h) - 5.0 {
-            return Err(format!(
+            return Err(SpecError::Settings(format!(
                 "sheet_margin_mm ({:.1} mm) leaves too little printable cell space on a {:.1}×{:.1} mm sheet",
                 self.sheet_margin_mm, self.sheet_width_mm, self.sheet_height_mm
-            ));
+            )));
         }
         self.sewing_marks.validate()?;
-        if self.front_flyleaves > MAX_FLYLEAVES {
-            return Err(format!(
-                "front_flyleaves must be between 0 and {MAX_FLYLEAVES} (got {})",
-                self.front_flyleaves
-            ));
-        }
-        if self.back_flyleaves > MAX_FLYLEAVES {
-            return Err(format!(
-                "back_flyleaves must be between 0 and {MAX_FLYLEAVES} (got {})",
-                self.back_flyleaves
-            ));
-        }
+        b.front_flyleaves
+            .check("front_flyleaves", self.front_flyleaves, None)?;
+        b.back_flyleaves
+            .check("back_flyleaves", self.back_flyleaves, None)?;
         if let Some(ref raw) = self.page_range {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                validate_page_range_syntax(trimmed)?;
+                validate_page_range_syntax(trimmed).map_err(SpecError::Settings)?;
             }
         }
         Ok(())

@@ -596,3 +596,66 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn schema_range_rejections_carry_the_same_typed_range_as_core_validation() {
+    let (tmp, host) = temp_mcp_host("schema-range");
+    let mut srv = McpServer::with_host(host, false);
+
+    let resp = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_imposition","arguments":{"patch":{"sheet_width_mm":50}}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(resp["result"]["isError"], true);
+    let wire = &resp["result"]["_meta"]["quire_error"];
+    assert_eq!(wire["code"], "invalid_input");
+    assert_eq!(wire["reason"], "invalid_settings");
+
+    let core = quire_core::model::ImpositionSpec {
+        sheet_width_mm: 50.0,
+        sheet_margin_mm: 0.0,
+        ..Default::default()
+    }
+    .validate()
+    .expect_err("core rejects the same value");
+    let quire_core::error::SpecError::Range(core_range) = core else {
+        panic!("core must report a typed range, got {core:?}");
+    };
+    assert_eq!(wire["range"]["field"], "patch.sheet_width_mm");
+    assert!(
+        wire["range"]["field"]
+            .as_str()
+            .unwrap()
+            .ends_with(&core_range.field)
+    );
+    assert_eq!(wire["range"]["min"], core_range.min);
+    assert_eq!(wire["range"]["max"], core_range.max);
+    assert_eq!(wire["range"]["got"], 50.0);
+
+    // An integer above its format's width is a range from the schema minimum to the format max.
+    let wide = srv
+        .dispatch_tool(
+            "get_volume_settings",
+            &json!({ "volume_id": 5_000_000_000_u64 }),
+            None,
+        )
+        .unwrap_err();
+    let range = wide
+        .structured
+        .range
+        .expect("format overflow carries a typed range");
+    assert_eq!(range.field, "volume_id");
+    assert_eq!(range.min, 1.0);
+    assert_eq!(range.max, f64::from(u32::MAX));
+    assert_eq!(range.got, 5e9);
+
+    // One-sided bounds have no typed range and keep the plain message.
+    let vol0 = srv
+        .dispatch_tool("get_volume_settings", &json!({ "volume_id": 0 }), None)
+        .unwrap_err();
+    assert!(vol0.structured.range.is_none());
+
+    let _ = fs::remove_dir_all(&tmp);
+}

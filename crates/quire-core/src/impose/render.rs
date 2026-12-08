@@ -26,7 +26,9 @@ use super::plan::{
 
 const MAX_PAGE_CONTENT_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(serde::Serialize)]
 pub struct ImposedResult {
+    #[serde(skip_serializing)]
     pub pdf_bytes: Vec<u8>,
     pub plan: SignaturePlan,
     pub output_pdf_pages: usize,
@@ -73,7 +75,8 @@ pub fn impose_pdf_with_options(
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    spec.validate().map_err(ImposeError::InvalidOption)?;
+    spec.validate()
+        .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
     let loaded = load_pdf_for_imposition(source_pdf)?;
     impose_loaded_pdf_with_options(&loaded, spec, paper_caliper_mm, signature_index)
 }
@@ -86,7 +89,8 @@ pub fn impose_loaded_pdf_with_options(
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    spec.validate().map_err(ImposeError::InvalidOption)?;
+    spec.validate()
+        .map_err(|e| ImposeError::InvalidOption(e.to_string()))?;
 
     let all_source_page_ids = &loaded.all_source_page_ids;
     let selected_indices: Vec<usize> = match spec.page_range.as_deref().map(str::trim) {
@@ -988,7 +992,7 @@ fn page_to_form_xobject(
                         Err(lopdf::Error::Decompress(
                             lopdf::DecompressError::MemoryLimitExceeded { .. },
                         )) => {
-                            return Err(ImposeError::InvalidStructure(format!(
+                            return Err(ImposeError::TooLarge(format!(
                                 "source PDF page {page_num_1based} content exceeds per-page decompressed size limit ({} MiB)",
                                 MAX_PAGE_CONTENT_DECOMPRESS_BYTES / (1024 * 1024)
                             )));

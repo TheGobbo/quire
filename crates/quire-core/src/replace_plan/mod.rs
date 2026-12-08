@@ -331,7 +331,7 @@ pub(crate) fn build_replace_plan(
         &planned_image_overrides,
         |aid| asset_mig.taken_work_ids.contains(aid) || asset_mig.planned_custom_ids.contains(aid),
     )
-    .map_err(SessionError::InvalidInput)?;
+    .map_err(SessionError::from)?;
 
     Ok((
         StagedReplacePlan {
