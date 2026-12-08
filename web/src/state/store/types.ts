@@ -1,18 +1,13 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
-import type {
-  LoadBrowserDraftResult,
-  LoadBrowserDraftsMetaResult,
-  SaveBrowserDraftResult,
-  StoredDraftMeta,
-} from '@/client/draftStore';
+import type { BrowserDraftStore } from '@/client/draftStore';
 import type { OversizeDetails } from '@/client/humanizeError';
+import type { Shelf, ShelfEntry, ShelfUsage } from '@/client/shelf';
 import type {
   AppendInput,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
   AssetBatchStageReport,
   BookDiagnostics,
-  BookshelfEntry,
   BootProgress,
   ChapterPreview,
   ChapterView,
@@ -324,7 +319,9 @@ export interface StudioState {
   activeChapter: ChapterView | null;
   images: ImageDiagnostic[];
   localAssets: LocalAssetListing | null;
-  bookshelf: BookshelfEntry[];
+  bookshelf: ShelfEntry[];
+  shelfUsage: ShelfUsage | null;
+  activeShelfDocId: string | null;
 
   compileState: CompileState;
   lastError: string | null;
@@ -338,8 +335,7 @@ export interface StudioState {
   activeSpreadPage: number;
   activeSheetIndex: number;
 
-  recoveredDraft: StoredDraftMeta | null;
-  recoveredDrafts: StoredDraftMeta[];
+  recoveredDraft: ShelfEntry | null;
   toasts: ToastNotice[];
 
   /** Plain-language label of a structural/heavy operation in flight. */
@@ -683,8 +679,12 @@ export interface StudioActions {
 
   refreshBookshelf: () => Promise<void>;
   saveToBookshelf: (projectId?: string, label?: string) => Promise<boolean>;
-  openFromBookshelf: (projectId: string, checkpoint?: string) => Promise<void>;
-  deleteFromBookshelf: (projectId: string) => Promise<boolean>;
+  openFromBookshelf: (
+    id: string,
+    opts?: { checkpoint?: string; asCopy?: boolean },
+  ) => Promise<boolean>;
+  downloadFromBookshelf: (id: string) => Promise<boolean>;
+  deleteFromBookshelf: (id: string) => Promise<boolean>;
 
   getTraces: (clear?: boolean) => Promise<unknown>;
   shutdownLocalServer: () => Promise<void>;
@@ -703,25 +703,6 @@ export interface ThemeBridge {
   reloadNativeThemeCss: () => void;
 }
 
-export interface DraftStoreBridge {
-  loadDraftMeta: (oomDetected?: boolean) => Promise<StoredDraftMeta | null>;
-  loadDraftsMeta?: (oomDetected?: boolean) => Promise<StoredDraftMeta[]>;
-  loadDraftsMetaResult?: (oomDetected?: boolean) => Promise<LoadBrowserDraftsMetaResult>;
-  loadDraft: (id?: string) => Promise<LoadBrowserDraftResult>;
-  saveDraft: (title: string, bytes: Uint8Array, retireSlotId?: string) => Promise<void | boolean>;
-  saveDraftWithStatus?: (
-    title: string,
-    bytes: Uint8Array,
-    retireSlotId?: string,
-  ) => Promise<SaveBrowserDraftResult>;
-  clearDraft: (id?: string) => Promise<void>;
-  allocateFreshSlot?: () => void;
-  adoptActiveSlot?: (slotId?: string) => void;
-  getActiveSlot?: () => string;
-  ensureTabLock?: () => Promise<void>;
-  isSlotLockedByAnotherTab?: (slotKey: string, metaTabId?: string) => Promise<boolean>;
-}
-
 export interface StorageLike {
   getItem: (key: string) => string | null;
   setItem: (key: string, value: string) => void;
@@ -733,7 +714,7 @@ export interface StudioDeps {
     onBootProgress?: (progress: BootProgress) => void,
     onModeDetected?: (mode: RuntimeInfo['mode']) => void,
   ) => Promise<QuireClient>;
-  draftStore: DraftStoreBridge;
+  browserDraftStore: BrowserDraftStore;
   localStorage: StorageLike | null;
   sessionStorage: StorageLike | null;
   triggerDownload: (bytes: Uint8Array, filename: string, mime: string) => void;
@@ -759,13 +740,24 @@ export interface StudioRuntime {
   toastDeadlines: Map<number, { remainingMs: number; startedAt: number }>;
   toastPaused: boolean;
   problemSeq: number;
+  shelf: Shelf | null;
   draftTimer: ReturnType<typeof setTimeout> | null;
   draftInFlight: boolean;
   draftPendingReschedule: { gen: number; title: string; assetBytes?: number } | null;
-  /** True when the latest draft discovery hit a transient storage error, forcing slot rotation on next open (`R4-04`). */
-  draftDiscoveryUncertain: boolean;
-  /** Project generation for which the draft-storage-full warning toast has already been shown (`R4-05`). */
+  /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
+  draftBlockedByFull: boolean;
+  /** True after a peer Browser Storage entry was deleted while full, prompting autosave on dialog close. */
+  shelfCapacityFreed: boolean;
+  /** Project generation for which the storage-full warning toast has already been shown. */
   draftFullWarnedGen: number | null;
+  /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
+  draftWriteSeq: number;
+  /** Monotonic sequence guarding concurrent shelf listings from overwriting newer state. */
+  shelfRefreshSeq: number;
+  /** Monotonic sequence guarding concurrent Native recovery-draft refreshes. */
+  nativeRecoveryRefreshSeq: number;
+  /** Confirmed Browser Storage document waiting to revert/delete when the incoming replacement switches the active book. */
+  pendingDiscard: { docId: string } | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
   previewReqSeq: number;
@@ -809,11 +801,10 @@ export interface StudioRuntime {
   savedUndoDepth: number | null;
   lastUndoDepth: number | null;
   /**
-   * Bookshelf entry that holds the open book's latest save, or null when the book was never
-   * saved to the shelf or a later `.quire` export holds it. Deleting this entry makes the open
-   * book unsaved again.
+   * Shelf entry that holds the open book's latest explicit save, or null when never saved
+   * or superseded by a `.quire` export. Deleting this entry makes the open book unsaved again.
    */
-  savedBookshelfProjectId: string | null;
+  savedShelfId: string | null;
   structuralBusyStack: string[];
   previewBusyStack: string[];
   unlabeledStructuralCount: number;
@@ -825,7 +816,16 @@ export interface StudioRuntime {
 /** Internal cross-slice methods wired during store construction (never exported to UI). */
 export interface StoreInternals {
   resetWorkspaceState: (nextCompileState: CompileState) => void;
-  syncAfterProjectLoad: (report: StructureReport, preferredVolId?: number) => Promise<boolean>;
+  syncAfterProjectLoad: (
+    report: StructureReport,
+    preferredVolId?: number,
+    opts?: {
+      preserveDocId?: string;
+      savedShelfId?: string | null;
+      skipInitialDraft?: boolean;
+      markUnsaved?: boolean;
+    },
+  ) => Promise<boolean>;
   refreshStructureAndSettings: (
     volId?: number,
     limit?: number,

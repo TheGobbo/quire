@@ -43,6 +43,7 @@ export function CommandPalette() {
     noteCommandPaletteSearch,
     structure,
     capabilities,
+    isLocalBookshelf,
     sewingEnabled,
     setRibbonTab,
     setCanvasView,
@@ -73,6 +74,7 @@ export function CommandPalette() {
     noteCommandPaletteSearch: s.noteCommandPaletteSearch,
     structure: s.structure,
     capabilities: s.capabilities,
+    isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     sewingEnabled: Boolean(
       s.volumeSettings?.imposition.sewing_marks?.mode &&
         s.volumeSettings.imposition.sewing_marks.mode !== 'none',
@@ -694,10 +696,10 @@ export function CommandPalette() {
       },
       {
         id: 'bookshelf',
-        label: t('palette.cmd.bookshelf.label'),
+        label: t(isLocalBookshelf ? 'palette.cmd.bookshelf.label' : 'palette.cmd.browserShelf.label'),
         group: gFile,
-        hint: t('palette.cmd.bookshelf.hint'),
-        keywords: 'bookshelf save checkpoints restore project',
+        hint: t(isLocalBookshelf ? 'palette.cmd.bookshelf.hint' : 'palette.cmd.browserShelf.hint'),
+        keywords: 'bookshelf browser storage drafts save checkpoints restore project',
         run: () => setBookshelfOpen(true),
       },
       {
@@ -737,6 +739,7 @@ export function CommandPalette() {
   }, [
     t,
     canTypeset,
+    isLocalBookshelf,
     sewingEnabled,
     setRibbonTab,
     setBookOptionsOpen,

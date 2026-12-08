@@ -186,7 +186,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     const archiveBytes = await readFile((await archiveDownload.path())!);
     expect(archiveBytes.byteLength).toBeGreaterThan(200);
 
-    // 9. Runtime-specific persistence (Local Bookshelf w/ visible checkpoint tag vs IndexedDB draft)
+    // 9. Unified Shelf persistence (Local Bookshelf w/ checkpoint tag vs Browser Storage)
     if (expectedMode === 'local_native') {
       await page.getByTestId('ribbon-open-bookshelf').click();
       await expect(page.getByTestId('bookshelf-dialog')).toBeVisible();
@@ -208,8 +208,16 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     } else {
       await waitForDraftSaved(page, 'The Bindery Chronicles');
       await page.reload();
-      await expect(page.getByTestId('draft-recovery-banner')).toBeVisible();
-      await page.getByTestId('btn-restore-draft').click();
+      await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+      await expect(page.getByTestId('welcome-shelf-card')).toBeVisible();
+      await page.getByTestId('welcome-shelf-manage').click();
+      await expect(page.getByTestId('bookshelf-dialog')).toBeVisible();
+      await expect(page.locator('[data-testid^="bookshelf-entry-"]').first()).toContainText(
+        'The Bindery Chronicles',
+      );
+      await page.getByTestId('bookshelf-dialog').getByRole('button', { name: 'Close' }).click();
+      await expect(page.getByTestId('bookshelf-dialog')).toBeHidden();
+      await page.locator('[data-testid^="welcome-shelf-open-"]').first().click();
       await expect(page.getByTestId('project-title')).toHaveText('The Bindery Chronicles');
     }
   });

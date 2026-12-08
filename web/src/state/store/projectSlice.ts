@@ -1,4 +1,4 @@
-import type { StoredDraftMeta } from '@/client/draftStore';
+import { createBrowserShelf } from '@/client/draftStore';
 import { summarizeRegisteredFamilies } from '@/client/fontSummary';
 import {
   formatByteLimit,
@@ -6,6 +6,7 @@ import {
   humanizeWarningText,
   MEMORY_PROFILE_LIMITS,
 } from '@/client/humanizeError';
+import { createNativeShelf } from '@/client/shelf';
 import {
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
@@ -86,6 +87,7 @@ export type ProjectSliceActions = Pick<
   | 'refreshBookshelf'
   | 'saveToBookshelf'
   | 'openFromBookshelf'
+  | 'downloadFromBookshelf'
   | 'deleteFromBookshelf'
   | 'startTutorial'
   | 'requestTutorial'
@@ -115,7 +117,11 @@ export function createProjectSlice(
       rt.draftTimer = null;
     }
     rt.draftPendingReschedule = null;
+    rt.draftBlockedByFull = false;
+    rt.shelfCapacityFreed = false;
     rt.draftFullWarnedGen = null;
+    rt.draftWriteSeq += 1;
+    rt.pendingDiscard = null;
     if (rt.previewDebounceTimer !== null) {
       globalThis.clearTimeout(rt.previewDebounceTimer);
       rt.previewDebounceTimer = null;
@@ -152,7 +158,7 @@ export function createProjectSlice(
     rt.savedRevision = rt.editRevision;
     rt.savedUndoDepth = opts.savedUndoDepth;
     rt.lastUndoDepth = opts.savedUndoDepth;
-    rt.savedBookshelfProjectId = null;
+    rt.savedShelfId = null;
   };
 
   const closeProjectDialogsPatch = (): Partial<StudioStore> => ({
@@ -232,9 +238,11 @@ export function createProjectSlice(
 
   const resetWorkspaceState = (nextCompileState: CompileState) => {
     resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
+    deps.browserDraftStore.releaseActiveDoc();
     set((s) => ({
       ...projectResetBasePatch(s, null),
       projectGen: s.projectGen + 1,
+      activeShelfDocId: null,
       treeLimit: 200,
       activeVolumeId: 1,
       volumeSettings: null,
@@ -246,16 +254,38 @@ export function createProjectSlice(
     }));
   };
 
+  const discardUnsavedWithNotice = async (docId: string) => {
+    const res = await deps.browserDraftStore.discardUnsaved(docId);
+    if (res.kind === 'locked_by_other_tab') {
+      h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+    } else if (res.kind === 'error') {
+      h.pushToast('warn', deps.i18n.t('toast.draftStorageUnavailable'));
+    }
+  };
+
   const syncAfterProjectLoad = async (
     report: StructureReport,
     preferredVolId = 1,
+    opts?: {
+      preserveDocId?: string;
+      savedShelfId?: string | null;
+      skipInitialDraft?: boolean;
+      markUnsaved?: boolean;
+    },
   ): Promise<boolean> => {
     const client = get().client;
     if (!client) return false;
     const isPdf = report.source_kind === 'pdf';
     const nextGen = get().projectGen + 1;
+    const prevNativeDraftId =
+      rt.shelf?.kind === 'local_bookshelf'
+        ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
+        : null;
+    const discardBrowserDocId =
+      rt.shelf?.kind === 'browser_storage' ? (rt.pendingDiscard?.docId ?? null) : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
+    rt.savedShelfId = opts?.savedShelfId ?? null;
 
     const volId =
       report.volumes.find((v) => v.volume_id === preferredVolId)?.volume_id ??
@@ -266,15 +296,41 @@ export function createProjectSlice(
       ? null
       : (report.volumes[0]?.first_node ?? findFirstLeafNodeId(report.tree));
 
+    const preservedDocId = opts?.preserveDocId ?? null;
     set((s) => ({
       ...projectResetBasePatch(s, report),
       projectGen: nextGen,
+      activeShelfDocId: preservedDocId,
       activeVolumeId: volId,
       compileState: isPdf ? 'imposing' : 'idle',
       selectedNodeId: firstNode,
       ribbonTab: isPdf ? 'impose' : 'typeset',
       canvasView: isPdf ? 'imposed' : 'spread',
     }));
+    if (opts?.markUnsaved) {
+      h.markUnsaved();
+    }
+
+    // Revert/remove a confirmed discarded Browser Storage book as soon as the engine switches away,
+    // before post-load sync steps (compileBook/settings) that may fail or be superseded.
+    if (discardBrowserDocId && discardBrowserDocId !== preservedDocId) {
+      await discardUnsavedWithNotice(discardBrowserDocId);
+      void h.refreshShelfState();
+      if (get().projectGen !== nextGen) return false;
+    }
+
+    if (prevNativeDraftId && prevNativeDraftId !== preservedDocId) {
+      await deps.browserDraftStore.delete(prevNativeDraftId);
+      if (get().projectGen !== nextGen) return false;
+    }
+
+    if (!preservedDocId && client.info.capabilities.draftRecovery) {
+      const candidate = await deps.browserDraftStore.startNewDoc(
+        () => get().projectGen === nextGen && !rt.disposed,
+      );
+      if (!candidate) return false;
+      set({ activeShelfDocId: candidate });
+    }
 
     if (isPdf) {
       try {
@@ -303,45 +359,41 @@ export function createProjectSlice(
         h.reportProblem(err, null);
         return false;
       }
-      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-      return get().projectGen === nextGen;
-    }
-
-    try {
-      const [settings, imgs, assets] = await Promise.all([
-        client.getVolumeSettings(volId),
-        client.inspectImages(volId),
-        client.listLocalAssets(),
-      ]);
-      if (get().projectGen !== nextGen) return false;
-      set({
-        volumeSettings: settings,
-        images: imgs,
-        localAssets: assets,
-      });
-      if (firstNode !== null) {
-        const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-        if (get().projectGen !== nextGen) return false;
-        set({ activeChapter: ch });
-      } else {
-        set({ activeChapter: null });
-      }
-      // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
+    } else {
       try {
-        const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
-        const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
+        const [settings, imgs, assets] = await Promise.all([
+          client.getVolumeSettings(volId),
+          client.inspectImages(volId),
+          client.listLocalAssets(),
+        ]);
         if (get().projectGen !== nextGen) return false;
-        set({ chapterPreview: prev, previewSpreadPage: 1 });
-      } catch {
+        set({ volumeSettings: settings, images: imgs, localAssets: assets });
+        if (firstNode !== null) {
+          const ch = await client.readChapter(firstNode, 0, 80, STUDIO_READ_CHAPTER_OPTS);
+          if (get().projectGen !== nextGen) return false;
+          set({ activeChapter: ch });
+        } else {
+          set({ activeChapter: null });
+        }
+        // Fast initial single-chapter SVG preview so canvas shows real typography immediately.
+        try {
+          const previewPages = MEMORY_PROFILE_LIMITS[get().memoryProfile].previewPages;
+          const prev = await client.previewChapterSvg(volId, firstNode ?? undefined, previewPages);
+          if (get().projectGen !== nextGen) return false;
+          set({ chapterPreview: prev, previewSpreadPage: 1 });
+        } catch {
+          if (get().projectGen !== nextGen) return false;
+          // Non-fatal if preview cannot render yet (e.g. empty chapter or missing font).
+        }
+      } catch (err) {
         if (get().projectGen !== nextGen) return false;
-        // Non-fatal if preview cannot render yet (e.g. empty chapter or missing font).
+        h.reportProblem(err, null);
+        return false;
       }
-    } catch (err) {
-      if (get().projectGen !== nextGen) return false;
-      h.reportProblem(err, null);
-      return false;
     }
-    h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    if (!opts?.skipInitialDraft) {
+      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    }
     return get().projectGen === nextGen;
   };
 
@@ -439,39 +491,6 @@ export function createProjectSlice(
     }
   };
 
-  const discoverRecoverableDrafts = async (oomDetected = false): Promise<StoredDraftMeta[]> => {
-    if (deps.draftStore.loadDraftsMetaResult) {
-      const res = await deps.draftStore.loadDraftsMetaResult(oomDetected);
-      if (res.kind === 'ok') {
-        rt.draftDiscoveryUncertain = false;
-        return res.drafts;
-      }
-      rt.draftDiscoveryUncertain = true;
-      return [];
-    }
-    try {
-      const drafts = deps.draftStore.loadDraftsMeta
-        ? await deps.draftStore.loadDraftsMeta(oomDetected)
-        : await deps.draftStore.loadDraftMeta(oomDetected).then((d) => (d ? [d] : []));
-      rt.draftDiscoveryUncertain = false;
-      return drafts;
-    } catch {
-      rt.draftDiscoveryUncertain = true;
-      return [];
-    }
-  };
-
-  const rotateDraftSlotIfNeeded = () => {
-    if (
-      rt.draftDiscoveryUncertain ||
-      get().recoveredDrafts.length > 0 ||
-      get().recoveredDraft !== null
-    ) {
-      deps.draftStore.allocateFreshSlot?.();
-      rt.draftDiscoveryUncertain = false;
-    }
-  };
-
   /**
    * Re-reads the asset listing after the engine was lost, so a font the host just quarantined
    * shows its notice at once. One refresh at a time: if the refresh itself crashes the engine,
@@ -512,6 +531,7 @@ export function createProjectSlice(
   };
 
   const handleFatalWorkerReset = (rawError: string, code?: string) => {
+    const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
     resetWorkspaceState('error');
     h.reportProblem(rawError, 'WASM engine');
     // Reloading the library respawns the engine, which settles the fonts in flight: a panic
@@ -525,29 +545,19 @@ export function createProjectSlice(
           rawError,
         ));
 
-    void discoverRecoverableDrafts(isOom).then((drafts) => {
-      if (drafts.length > 0 && !rt.disposed) {
-        set({
-          recoveredDrafts: drafts,
-          recoveredDraft: drafts[0] ?? null,
-        });
-      }
-    });
+    void h.refreshShelfState({ afterOom: isOom, preferredOomDocId: crashedDocId });
   };
 
   const handleSessionLost = (rawError: string) => {
     const hadProject = get().structure !== null;
+    const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
     if (hadProject) {
       resetWorkspaceState('error');
     }
     h.reportProblem(rawError, 'Local Native server');
     refreshAssetsAfterReset();
     if (hadProject && get().client?.info.capabilities.draftRecovery) {
-      void discoverRecoverableDrafts(false).then((drafts) => {
-        if (drafts.length > 0 && !rt.disposed) {
-          set({ recoveredDrafts: drafts, recoveredDraft: drafts[0] ?? null });
-        }
-      });
+      void h.refreshNativeRecoveryDraft(undefined, crashedDocId);
     }
   };
 
@@ -575,7 +585,14 @@ export function createProjectSlice(
     const s = get();
     if (!bypassConfirm && s.structure && hasUnsavedWork()) {
       rt.pendingReplace = async () => {
-        await action();
+        const previousDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+        const token = previousDocId ? { docId: previousDocId } : null;
+        if (token) rt.pendingDiscard = token;
+        try {
+          await action();
+        } finally {
+          if (token && rt.pendingDiscard === token) rt.pendingDiscard = null;
+        }
       };
       set({
         pendingReplace: {
@@ -600,26 +617,37 @@ export function createProjectSlice(
     }
   };
 
-  const importManuscriptDirect = (file: File) =>
+  const importSingleFile = (
+    file: File,
+    busyLabel: string,
+    load: (client: QuireClient, bytes: Uint8Array) => Promise<StructureReport>,
+    onLoaded: (report: StructureReport) => void,
+  ) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
           const bytes = new Uint8Array(await file.arrayBuffer());
           if (!isLatest()) return false;
-          const report = await client.importManuscript(file.name, bytes);
+          const report = await load(client, bytes);
           if (!isLatest()) return false;
-          rotateDraftSlotIfNeeded();
-          set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
-          const synced = await syncAfterProjectLoad(report, 1);
-          if (!synced || !isLatest()) return false;
-          announceImportedReport(report);
+          set({ recoveredDraft: null, treeLimit: 200, tourStep: null });
+          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
+          onLoaded(report);
           return true;
         },
-        deps.i18n.t('busy.importEpub', { name: file.name }),
+        busyLabel,
         'structural',
       );
       return ok === true;
     });
+
+  const importManuscriptDirect = (file: File) =>
+    importSingleFile(
+      file,
+      deps.i18n.t('busy.importEpub', { name: file.name }),
+      (client, bytes) => client.importManuscript(file.name, bytes),
+      announceImportedReport,
+    );
 
   const importManuscriptsDirect = (files: File[], options?: CombineInput) =>
     enqueueImport(async (isLatest) => {
@@ -633,16 +661,8 @@ export function createProjectSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          rotateDraftSlotIfNeeded();
-          set({
-            recoveredDraft: null,
-            recoveredDrafts: [],
-            treeLimit: 200,
-            tourStep: null,
-            pendingCombineFiles: null,
-          });
-          const synced = await syncAfterProjectLoad(report, 1);
-          if (!synced || !isLatest()) return false;
+          set({ recoveredDraft: null, treeLimit: 200, tourStep: null, pendingCombineFiles: null });
+          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           announceImportedReport(report);
           return true;
         },
@@ -653,42 +673,87 @@ export function createProjectSlice(
     });
 
   const importPdfDirect = (file: File) =>
-    enqueueImport(async (isLatest) => {
-      const ok = await h.runAction(
-        async (client) => {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (!isLatest()) return false;
-          const report = await client.importPdf(file.name, bytes);
-          if (!isLatest()) return false;
-          rotateDraftSlotIfNeeded();
-          set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
-          const synced = await syncAfterProjectLoad(report, 1);
-          if (!synced || !isLatest()) return false;
-          announceImportedReport(report);
-          return true;
-        },
-        deps.i18n.t('busy.importPdf', { name: file.name }),
-        'structural',
-      );
-      return ok === true;
-    });
+    importSingleFile(
+      file,
+      deps.i18n.t('busy.importPdf', { name: file.name }),
+      (client, bytes) => client.importPdf(file.name, bytes),
+      announceImportedReport,
+    );
 
   const loadArchiveDirect = (file: File) =>
+    importSingleFile(
+      file,
+      deps.i18n.t('busy.openArchive', { name: file.name }),
+      (client, bytes) => client.loadProjectArchive(file.name, bytes),
+      (report) => h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title })),
+    );
+
+  const openViaShelf = (
+    id: string,
+    label: string,
+    opts: {
+      shelf: NonNullable<StudioRuntime['shelf']>;
+      busyLabel: string;
+      toastKey: 'toast.restoredDraft' | 'toast.shelfOpened' | 'toast.browserShelfOpenedCopy';
+      checkpoint?: string;
+      asCopy?: boolean;
+      markUnsavedAfter?: boolean;
+      refreshMainShelf?: boolean;
+    },
+  ) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
-        async (client) => {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (!isLatest()) return false;
-          const report = await client.loadProjectArchive(file.name, bytes);
-          if (!isLatest()) return false;
-          rotateDraftSlotIfNeeded();
-          set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200, tourStep: null });
-          const synced = await syncAfterProjectLoad(report, 1);
+        async () => {
+          const res = await opts.shelf.load(id, {
+            checkpoint: opts.checkpoint,
+            asCopy: opts.asCopy,
+            isLatest,
+          });
+          if (res.kind === 'cancelled') return false;
+          if (res.kind === 'locked_by_other_tab') {
+            if (opts.refreshMainShelf) await h.refreshShelfState();
+            h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+            return false;
+          }
+          if (res.kind === 'unavailable') {
+            if (opts.refreshMainShelf) await h.refreshShelfState();
+            set((cur) => ({
+              recoveredDraft: cur.recoveredDraft?.id === id ? null : cur.recoveredDraft,
+            }));
+            h.pushToast('warn', deps.i18n.t('toast.draftUnavailable', { title: label }));
+            return false;
+          }
+          if (res.kind === 'corrupt') {
+            h.pushToast('warn', deps.i18n.t('toast.draftCorrupt', { title: label }));
+            return false;
+          }
+          if (res.kind === 'error') {
+            throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+          }
+          set({ recoveredDraft: null, treeLimit: 200 });
+          const isBrowserShelf = opts.shelf.kind === 'browser_storage';
+          const isPrimaryBrowserShelf = rt.shelf?.kind === 'browser_storage';
+          const hasUncommittedSnapshot = Boolean(
+            isPrimaryBrowserShelf && !opts.asCopy && res.hasUnsavedSnapshot,
+          );
+          const isUnsavedOpen = Boolean(
+            opts.asCopy || opts.markUnsavedAfter || hasUncommittedSnapshot,
+          );
+          const synced = await syncAfterProjectLoad(res.report, 1, {
+            preserveDocId: isBrowserShelf ? res.id : undefined,
+            savedShelfId: isUnsavedOpen ? null : res.id,
+            skipInitialDraft: !opts.asCopy,
+            markUnsaved: isUnsavedOpen,
+          });
           if (!synced || !isLatest()) return false;
-          h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title }));
+          if (opts.refreshMainShelf) {
+            await h.refreshShelfState();
+            set({ bookshelfOpen: false });
+          }
+          h.pushToast('ok', deps.i18n.t(opts.toastKey, { title: res.report.title }));
           return true;
         },
-        deps.i18n.t('busy.openArchive', { name: file.name }),
+        opts.busyLabel,
         'structural',
       );
       return ok === true;
@@ -752,20 +817,12 @@ export function createProjectSlice(
         } catch {
           // Ignore if no fonts loaded yet.
         }
-        if (client.listBookshelf) {
-          try {
-            const shelf = await client.listBookshelf();
-            if (!isCancelled?.() && !rt.disposed) set({ bookshelf: shelf });
-          } catch {
-            // Ignore empty shelf.
-          }
-        }
-        if (client.info.capabilities.draftRecovery) {
-          await deps.draftStore.ensureTabLock?.();
-          const drafts = await discoverRecoverableDrafts(false);
-          if (!isCancelled?.() && !rt.disposed && drafts.length > 0) {
-            set({ recoveredDrafts: drafts, recoveredDraft: drafts[0] ?? null });
-          }
+        rt.shelf = client.info.capabilities.bookshelf
+          ? createNativeShelf(client)
+          : createBrowserShelf(client, deps.browserDraftStore);
+        await h.refreshShelfState({ isCancelled });
+        if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
+          await h.refreshNativeRecoveryDraft(isCancelled);
         }
         if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
       } catch (err) {
@@ -781,22 +838,34 @@ export function createProjectSlice(
 
     closeProject: async () => {
       const client = get().client;
+      const prevNativeDraftId =
+        rt.shelf?.kind === 'local_bookshelf'
+          ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
+          : null;
       resetWorkspaceState('idle');
-      if (!client) return;
-      // Advance `importSeq` so any earlier queued import is skipped, and serialize backend close
-      // through `rt.importQueue` so a subsequent import/open always starts after `POST /api/close`
-      // completes instead of racing with `FileStore::revoke_session`.
-      ++rt.importSeq;
-      const run = async (): Promise<void> => {
-        try {
-          await client.closeProject();
-        } catch {
-          // Best-effort engine cleanup after UI workspace reset.
-        }
-      };
-      const next = rt.importQueue.then(run, run);
-      rt.importQueue = next;
-      await next;
+      if (client) {
+        // Advance `importSeq` so any earlier queued import is skipped, and serialize backend close
+        // through `rt.importQueue` so a subsequent import/open always starts after `POST /api/close`
+        // completes instead of racing with `FileStore::revoke_session`.
+        ++rt.importSeq;
+        const run = async (): Promise<void> => {
+          try {
+            await client.closeProject();
+          } catch {
+            // Best-effort engine cleanup after UI workspace reset.
+          }
+        };
+        const next = rt.importQueue.then(run, run);
+        rt.importQueue = next;
+        await next;
+      }
+      if (rt.disposed) return;
+      if (rt.shelf?.kind === 'browser_storage') {
+        await h.refreshShelfState();
+      } else if (prevNativeDraftId) {
+        await deps.browserDraftStore.delete(prevNativeDraftId);
+        await h.refreshNativeRecoveryDraft();
+      }
     },
 
     requestCloseProject: () => {
@@ -804,19 +873,22 @@ export function createProjectSlice(
       if (!s.structure) return;
       if (hasUnsavedWork()) {
         rt.pendingReplace = async () => {
+          const discardDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+          // Cancel any pending autosave and revert/remove the draft while this tab still holds its lock,
+          // so no peer tab can observe discarded edits before closeProject releases the lock.
+          if (rt.draftTimer !== null) {
+            globalThis.clearTimeout(rt.draftTimer);
+            rt.draftTimer = null;
+          }
+          rt.draftPendingReschedule = null;
+          rt.draftWriteSeq += 1;
+          if (discardDocId && rt.shelf?.kind === 'browser_storage') {
+            await discardUnsavedWithNotice(discardDocId);
+            set((cur) => ({
+              recoveredDraft: cur.recoveredDraft?.id === discardDocId ? null : cur.recoveredDraft,
+            }));
+          }
           await get().closeProject();
-          // Discard & Close: clear this tab's active browser draft slot and keep any unrelated slots consistent.
-          const activeSlot = deps.draftStore.getActiveSlot?.();
-          await deps.draftStore.clearDraft();
-          set((cur) => {
-            const remaining = activeSlot
-              ? cur.recoveredDrafts.filter((d) => d.id !== activeSlot)
-              : [];
-            return {
-              recoveredDrafts: remaining,
-              recoveredDraft: remaining[0] ?? null,
-            };
-          });
         };
         set({
           pendingReplace: {
@@ -965,7 +1037,7 @@ export function createProjectSlice(
           deps.triggerDownload(exported.bytes, fname, 'application/octet-stream');
           set((s) => ({ exportedArchiveCount: s.exportedArchiveCount + 1 }));
           // The downloaded file is at least as new as any shelf copy, so that copy can go.
-          rt.savedBookshelfProjectId = null;
+          rt.savedShelfId = null;
           h.markSaved(revAtStart, depthAtStart);
           const notes =
             exported.structured_warnings.length > 0
@@ -1241,170 +1313,38 @@ export function createProjectSlice(
 
     restoreDraft: async (draftId?: string) => {
       const state = get();
-      const target = draftId
-        ? (state.recoveredDrafts.find((d) => d.id === draftId) ??
-          (state.recoveredDraft?.id === draftId ? state.recoveredDraft : null))
-        : (state.recoveredDraft ?? state.recoveredDrafts[0] ?? null);
+      const target =
+        (draftId && state.recoveredDraft?.id === draftId ? state.recoveredDraft : null) ??
+        (draftId ? state.bookshelf.find((d) => d.id === draftId) : null) ??
+        state.recoveredDraft;
       if (!target) return;
-      const removeDraftFromState = () => {
-        set((s) => {
-          const remaining = s.recoveredDrafts.filter((d) => d.id !== target.id);
-          return {
-            recoveredDrafts: remaining,
-            recoveredDraft: remaining[0] ?? null,
-          };
-        });
-      };
-      // Only treat genuine `.quire` archive corruption (`archive_failed` from `ArchiveError`) as
-      // positive draft corruption (`R3B-06`). Never delete on `invalid_input` (used for expired
-      // upload tokens / transient validation mismatches), `wasm_oom`, `wasm_panic`, or transport errors.
-      const isPositiveDraftCorruptionError = (err: unknown): boolean =>
-        err instanceof QuireError && err.code === 'archive_failed';
-      await enqueueImport(async (isLatest) => {
-        const ok = await h.runAction(
-          async (client) => {
-            const loaded = await deps.draftStore.loadDraft(target.id);
-            if (!isLatest()) return false;
-            if (loaded.kind === 'missing' || loaded.kind === 'corrupt') {
-              const lockedByOther =
-                (await deps.draftStore.isSlotLockedByAnotherTab?.(target.id, target.tabId)) ??
-                false;
-              if (!isLatest()) return false;
-              if (lockedByOther) {
-                throw new Error(deps.i18n.t('toast.draftOpenInAnotherTab'));
-              }
-              await deps.draftStore.clearDraft(target.id);
-              removeDraftFromState();
-              h.pushToast('warn', deps.i18n.t('toast.draftUnavailable', { title: target.title }));
-              return false;
-            }
-            if (loaded.kind === 'transient_error') {
-              // Keep the draft intact on transient IndexedDB errors and surface the error honestly (R3A-01).
-              throw loaded.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
-            }
-            let report: StructureReport;
-            try {
-              report = await client.loadProjectArchive('draft.quire', loaded.record.bytes);
-            } catch (err) {
-              if (!isLatest()) return false;
-              if (isPositiveDraftCorruptionError(err)) {
-                // Never delete a slot locked by another live tab (e.g. app-version skew) (R3B-07).
-                const lockedByOther =
-                  (await deps.draftStore.isSlotLockedByAnotherTab?.(target.id, target.tabId)) ??
-                  false;
-                if (!isLatest()) return false;
-                if (!lockedByOther) {
-                  await deps.draftStore.clearDraft(target.id);
-                  removeDraftFromState();
-                  h.pushToast(
-                    'warn',
-                    deps.i18n.t('toast.draftUnavailable', { title: target.title }),
-                  );
-                  return false;
-                }
-              }
-              // Keep the draft slot intact on non-corruption errors or when another tab owns the lock.
-              throw err;
-            }
-            if (!isLatest()) return false;
-            // Never adopt another tab's slot or the legacy `'active-project'` slot (R3A-08).
-            const activeSlot = deps.draftStore.getActiveSlot?.();
-            const isForeignOrLegacy = !activeSlot || activeSlot !== target.id;
-            if (isForeignOrLegacy) {
-              deps.draftStore.allocateFreshSlot?.();
-            }
-            set({ treeLimit: 200 });
-            if (await syncAfterProjectLoad(report, 1)) {
-              if (!isLatest()) return false;
-              let retiredSource = !isForeignOrLegacy;
-              if (!isForeignOrLegacy) {
-                deps.draftStore.adoptActiveSlot?.(target.id);
-              } else {
-                // Hand off into this tab's fresh slot and retire the unlocked source slot atomically
-                // in the same IndexedDB transaction so capacity limits never drop an unrelated draft (`R3B-04`, `R3C-03`, `R4-05`).
-                const lockedByOther =
-                  (await deps.draftStore.isSlotLockedByAnotherTab?.(target.id, target.tabId)) ??
-                  false;
-                const retireSlotId = !lockedByOther ? target.id : undefined;
-                let saved: boolean;
-                if (deps.draftStore.saveDraftWithStatus) {
-                  const saveRes = await deps.draftStore.saveDraftWithStatus(
-                    report.title,
-                    loaded.record.bytes,
-                    retireSlotId,
-                  );
-                  saved = saveRes.kind === 'saved';
-                  if (saveRes.kind === 'full' && !rt.disposed) {
-                    const curGen = get().projectGen;
-                    if (rt.draftFullWarnedGen !== curGen) {
-                      rt.draftFullWarnedGen = curGen;
-                      h.pushToast(
-                        'warn',
-                        deps.i18n.t('toast.draftStorageFull', { count: saveRes.maxDrafts }),
-                      );
-                    }
-                  }
-                } else {
-                  saved =
-                    (await deps.draftStore.saveDraft(
-                      report.title,
-                      loaded.record.bytes,
-                      retireSlotId,
-                    )) !== false;
-                }
-                if (!isLatest()) return false;
-                if (saved && !lockedByOther) {
-                  // Idempotent on real IDB (already removed in the save transaction) and keeps
-                  // 2-argument test doubles aligned.
-                  await deps.draftStore.clearDraft(target.id);
-                  retiredSource = true;
-                }
-              }
-              set((s) => {
-                const remaining = retiredSource
-                  ? s.recoveredDrafts.filter((d) => d.id !== target.id)
-                  : s.recoveredDrafts;
-                return {
-                  recoveredDrafts: remaining,
-                  recoveredDraft: remaining[0] ?? null,
-                };
-              });
-              h.markUnsaved();
-              h.pushToast('ok', deps.i18n.t('toast.restoredDraft', { title: report.title }));
-              return true;
-            }
-            return false;
-          },
-          deps.i18n.t('busy.restoreDraft'),
-          'structural',
-        );
-        return ok === true;
+      if (rt.shelf?.kind === 'browser_storage') {
+        await get().openFromBookshelf(target.id, { asCopy: target.lockState === 'other_tab' });
+        return;
+      }
+      const client = get().client;
+      if (!client) return;
+      await openViaShelf(target.id, target.title, {
+        shelf: createBrowserShelf(client, deps.browserDraftStore),
+        busyLabel: deps.i18n.t('busy.restoreDraft'),
+        toastKey: 'toast.restoredDraft',
+        markUnsavedAfter: true,
       });
     },
 
     discardDraft: async (draftId?: string) => {
-      const state = get();
-      const target =
-        (draftId ? state.recoveredDrafts.find((d) => d.id === draftId) : undefined) ??
-        state.recoveredDraft ??
-        state.recoveredDrafts[0];
-      const targetId = draftId ?? target?.id;
-      if (targetId) {
-        const lockedByOther =
-          (await deps.draftStore.isSlotLockedByAnotherTab?.(targetId, target?.tabId)) ?? false;
-        if (lockedByOther) {
-          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
-          return;
-        }
+      const targetId = draftId ?? get().recoveredDraft?.id;
+      if (!targetId) return;
+      if (rt.shelf?.kind === 'browser_storage') {
+        await get().deleteFromBookshelf(targetId);
+        return;
       }
-      await deps.draftStore.clearDraft(targetId);
-      set((s) => {
-        const remaining = targetId ? s.recoveredDrafts.filter((d) => d.id !== targetId) : [];
-        return {
-          recoveredDrafts: remaining,
-          recoveredDraft: remaining[0] ?? null,
-        };
-      });
+      const res = await deps.browserDraftStore.delete(targetId);
+      if (res.kind === 'locked_by_other_tab') {
+        h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+        return;
+      }
+      await h.refreshNativeRecoveryDraft();
     },
 
     loadMoreTreeNodes: async () => {
@@ -1912,87 +1852,162 @@ export function createProjectSlice(
     },
 
     refreshBookshelf: async () => {
-      await h.runAction(async (client) => {
-        if (!client.listBookshelf) return;
-        set({ bookshelf: await client.listBookshelf() });
+      await h.runAction(async () => {
+        await h.refreshShelfState({ reportError: true });
       });
     },
 
     saveToBookshelf: async (projectId?: string, label?: string) => {
+      const genAtStart = get().projectGen;
       await h.waitForPendingPatches();
-      const saved = await h.runAction(async (client) => {
-        if (!client.saveToBookshelf) return false;
+      if (get().projectGen !== genAtStart) return false;
+      const saved = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        const st = get().structure;
+        if (!shelf || !st) return false;
         const revAtStart = rt.editRevision;
-        const depthAtStart = get().structure?.undo_depth ?? 0;
-        const entry = await client.saveToBookshelf(projectId, label);
-        const shelf = await client.listBookshelf!();
+        const depthAtStart = st.undo_depth;
         if (rt.draftTimer !== null) {
           globalThis.clearTimeout(rt.draftTimer);
           rt.draftTimer = null;
         }
         rt.draftPendingReschedule = null;
-        rt.draftFullWarnedGen = null;
-        const activeSlot = deps.draftStore.getActiveSlot?.();
-        await deps.draftStore.clearDraft();
-        set((cur) => {
-          const remaining = activeSlot
-            ? cur.recoveredDrafts.filter((d) => d.id !== activeSlot)
-            : [];
-          return {
-            bookshelf: shelf,
-            recoveredDrafts: remaining,
-            recoveredDraft: remaining[0] ?? null,
-          };
+        rt.draftWriteSeq += 1;
+        const targetId =
+          projectId ??
+          (shelf.kind === 'browser_storage'
+            ? (get().activeShelfDocId ?? deps.browserDraftStore.getActiveDocId() ?? undefined)
+            : undefined);
+        const res = await shelf.save({
+          id: targetId,
+          title: st.title,
+          label,
+          sourceKind: st.source_kind,
+          isStillActive: () => get().projectGen === genAtStart && !rt.disposed,
         });
-        rt.savedBookshelfProjectId = entry.project_id;
+        if (get().projectGen !== genAtStart || rt.disposed) return false;
+        if (res.kind === 'locked_by_other_tab') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          return false;
+        }
+        if (res.kind === 'full') {
+          rt.draftBlockedByFull = true;
+          h.notifyDraftStorageFull(
+            res.maxEntries,
+            shelf.kind === 'browser_storage' && !get().bookshelfOpen,
+          );
+          return false;
+        }
+        if (res.kind === 'error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+        if (shelf.kind === 'local_bookshelf') {
+          const activeDraft = deps.browserDraftStore.getActiveDocId();
+          if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
+          await h.refreshNativeRecoveryDraft();
+        } else {
+          set({ activeShelfDocId: res.entry.id });
+        }
+        rt.draftBlockedByFull = false;
+        rt.shelfCapacityFreed = false;
+        rt.draftFullWarnedGen = null;
+        rt.savedShelfId = res.entry.id;
+        await h.refreshShelfState();
         h.markSaved(revAtStart, depthAtStart);
-        h.pushToast('ok', deps.i18n.t('toast.shelfSaved', { title: entry.title }));
+        h.pushToast(
+          'ok',
+          deps.i18n.t(
+            shelf.kind === 'browser_storage' ? 'toast.browserShelfSaved' : 'toast.shelfSaved',
+            { title: res.entry.title },
+          ),
+        );
         return true;
       });
       return saved === true;
     },
 
-    openFromBookshelf: async (projectId: string, checkpoint?: string) => {
-      const label = get().bookshelf.find((b) => b.project_id === projectId)?.title ?? projectId;
-      await guardReplaceOrRun(label, () =>
-        enqueueImport(async (isLatest) => {
-          const ok = await h.runAction(
-            async (client) => {
-              if (!client.openFromBookshelf) return false;
-              const report = await client.openFromBookshelf(projectId, checkpoint);
-              if (!isLatest()) return false;
-              rotateDraftSlotIfNeeded();
-              set({ recoveredDraft: null, recoveredDrafts: [], treeLimit: 200 });
-              if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
-              rt.savedBookshelfProjectId = projectId;
-              set({ bookshelfOpen: false });
-              h.pushToast('ok', deps.i18n.t('toast.shelfOpened', { title: report.title }));
-              return true;
-            },
-            deps.i18n.t('busy.openShelf'),
-            'structural',
-          );
-          return ok === true;
-        }),
-      );
+    openFromBookshelf: (id: string, opts?: { checkpoint?: string; asCopy?: boolean }) => {
+      const label = get().bookshelf.find((b) => b.id === id)?.title ?? id;
+      return guardReplaceOrRun(label, () => {
+        const shelf = rt.shelf;
+        if (!shelf) return Promise.resolve(false);
+        return openViaShelf(id, label, {
+          shelf,
+          busyLabel: deps.i18n.t('busy.openShelf'),
+          toastKey: opts?.asCopy ? 'toast.browserShelfOpenedCopy' : 'toast.shelfOpened',
+          checkpoint: opts?.checkpoint,
+          asCopy: opts?.asCopy,
+          refreshMainShelf: true,
+        });
+      });
+    },
+
+    downloadFromBookshelf: async (id: string) => {
+      const downloaded = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        if (!shelf || !shelf.capabilities.downloadEntry) return false;
+        const label = get().bookshelf.find((b) => b.id === id)?.title ?? 'project';
+        const res = await shelf.download(id);
+        if (res.kind === 'ok') {
+          const fname = slugFile(res.title || label, 'project.quire');
+          deps.triggerDownload(res.bytes, fname, 'application/octet-stream');
+          h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
+          return true;
+        }
+        if (res.kind === 'missing') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftUnavailable', { title: label }));
+          return false;
+        }
+        if (res.kind === 'corrupt') {
+          h.pushToast('warn', deps.i18n.t('toast.draftCorrupt', { title: label }));
+          return false;
+        }
+        if (res.kind === 'transient_error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+        return false;
+      });
+      return downloaded === true;
     },
 
     deleteFromBookshelf: async (projectId: string) => {
-      const deleted = await h.runAction(async (client) => {
-        if (!client.deleteFromBookshelf) return false;
-        const title = get().bookshelf.find((b) => b.project_id === projectId)?.title ?? projectId;
-        await client.deleteFromBookshelf(projectId);
+      const deleted = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        if (!shelf) return false;
+        const title = get().bookshelf.find((b) => b.id === projectId)?.title ?? projectId;
+        const res = await shelf.delete(projectId);
+        if (res.kind === 'locked_by_other_tab') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          return false;
+        }
+        if (res.kind === 'error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
         const open = get().structure;
-        if (rt.savedBookshelfProjectId === projectId && open) {
-          // The shelf copy was the open book's only save, so the book is unsaved again. No edit
-          // revision or undo depth matches a deleted save.
-          rt.savedBookshelfProjectId = null;
+        const isOpenEntry =
+          rt.savedShelfId === projectId ||
+          (shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId);
+        if (isOpenEntry && open) {
+          rt.draftWriteSeq += 1;
+          rt.savedShelfId = null;
           rt.savedRevision = -1;
           rt.savedUndoDepth = null;
           h.syncDirtyFlag(true);
-          h.scheduleDraftSnapshot(open.title, open.asset_bytes);
+          if (shelf.kind === 'local_bookshelf') {
+            h.scheduleDraftSnapshot(open.title, open.asset_bytes);
+          }
+        } else if (shelf.kind === 'browser_storage') {
+          // Deleting another entry frees capacity immediately so saving is unblocked.
+          rt.draftFullWarnedGen = null;
+          rt.shelfCapacityFreed = true;
         }
-        set({ bookshelf: await client.listBookshelf!() });
+        set((cur) => ({
+          recoveredDraft: cur.recoveredDraft?.id === projectId ? null : cur.recoveredDraft,
+        }));
+        await h.refreshShelfState();
         h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
         return true;
       });
@@ -2019,6 +2034,12 @@ export function createProjectSlice(
             );
             return;
           }
+          const previousDocId =
+            get().structure && hasUnsavedWork()
+              ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
+              : null;
+          const discardToken = previousDocId ? { docId: previousDocId } : null;
+          if (discardToken) rt.pendingDiscard = discardToken;
           // Only cancel in-flight work and bump projectGen once the tutorial bytes are ready
           // to import, so a failed download leaves the currently open book intact.
           rt.imposeSeq += 1;
@@ -2036,12 +2057,16 @@ export function createProjectSlice(
           // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
           // cannot trigger a competing auto-impose while the tutorial book loads.
           get().switchCanvasView('spread', { syncPosition: false });
-          if (await importManuscriptDirect(file)) {
-            set((s) => ({
-              canvasView: 'spread',
-              tourRunId: s.tourRunId + 1,
-              tourStep: 0,
-            }));
+          try {
+            if (await importManuscriptDirect(file)) {
+              set((s) => ({
+                canvasView: 'spread',
+                tourRunId: s.tourRunId + 1,
+                tourStep: 0,
+              }));
+            }
+          } finally {
+            if (discardToken && rt.pendingDiscard === discardToken) rt.pendingDiscard = null;
           }
         },
         'structural',

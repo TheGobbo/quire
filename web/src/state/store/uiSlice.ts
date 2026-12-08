@@ -421,8 +421,22 @@ export function createUiSlice(
     clearInspectorOverrideDrafts: () => set({ inspectorOverrideDrafts: {} }),
     setSettingsOpen: (open: boolean) =>
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
-    setBookshelfOpen: (open: boolean) =>
-      set((s) => ({ bookshelfOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
+    setBookshelfOpen: (open: boolean) => {
+      set((s) => ({ bookshelfOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen }));
+      if (
+        !open &&
+        rt.draftBlockedByFull &&
+        rt.shelfCapacityFreed &&
+        rt.shelf?.kind === 'browser_storage'
+      ) {
+        const st = get().structure;
+        rt.shelfCapacityFreed = false;
+        if (st) {
+          rt.draftBlockedByFull = false;
+          h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+        }
+      }
+    },
     setExportManuscriptOpen: (open: boolean) =>
       set((s) => {
         if (open && (!s.structure || !s.capabilities.can_typeset)) return s;

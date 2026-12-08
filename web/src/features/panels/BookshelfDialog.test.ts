@@ -93,5 +93,16 @@ describe('deleteConfirmBody', () => {
       expect(body).toMatch(/\b2\b/);
       expect(body).not.toContain('{');
     });
+
+    it(`describes Browser Storage removal without checkpoints or disk wording, in ${locale}`, () => {
+      const checkpoints = ['20261202-091502.quire', '20261202-092211.quire'];
+      const body = deleteConfirmBody(t, { title: 'Moby Dick', checkpoints }, false);
+      expect(body).toContain('Moby Dick');
+      expect(body).not.toMatch(/\{|\}/);
+      expect(body).not.toMatch(/\b2\b/);
+      expect(body).toBe(deleteConfirmBody(t, { title: 'Moby Dick', checkpoints: [] }, false));
+      expect(body).not.toBe(deleteConfirmBody(t, { title: 'Moby Dick', checkpoints: [] }, true));
+      expect(body).not.toBe(deleteConfirmBody(t, { title: 'Moby Dick', checkpoints }, true));
+    });
   }
 });

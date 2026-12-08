@@ -255,7 +255,11 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
 
   test('switches Studio language live across all 5 locales with diacritic/umlaut-insensitive Command Palette search', async ({
     page,
-  }) => {
+  }, testInfo) => {
+    const isNative = testInfo.project.name === 'local-native';
+    const shelfPaletteKey = isNative
+      ? 'palette.cmd.bookshelf.label'
+      : 'palette.cmd.browserShelf.label';
     await page.goto('/studio');
     await expectWelcomeIn(page, en, pt);
 
@@ -287,7 +291,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
         catalog: es,
         foldedQuery: 'estanteria',
         expectedItemId: 'palette-item-bookshelf',
-        expectedKey: 'palette.cmd.bookshelf.label',
+        expectedKey: shelfPaletteKey,
       },
       {
         label: 'Français',
@@ -301,9 +305,9 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
         label: 'Deutsch',
         code: 'de',
         catalog: de,
-        foldedQuery: 'stande',
+        foldedQuery: isNative ? 'stande' : 'bucher',
         expectedItemId: 'palette-item-bookshelf',
-        expectedKey: 'palette.cmd.bookshelf.label',
+        expectedKey: shelfPaletteKey,
       },
     ] as const;
 

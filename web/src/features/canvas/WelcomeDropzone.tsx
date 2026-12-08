@@ -10,20 +10,21 @@ import {
   Upload,
 } from '@/ui/icons';
 import { useId, useRef, useState } from 'react';
+import { formatShelfSize, resolveShelfUsage } from '@/client/shelf';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import { TUTORIAL_BOOK_COVER_URL, useStudioShallow } from '@/state/studioStore';
 import { TOUR_STEP_TITLES } from '@/features/panels/GuidedTour';
-import { QButton } from '@/ui';
+import { QBadge, QButton } from '@/ui';
 import styles from '@/components/studio.module.css';
 
 export function WelcomeDropzone() {
-  const { t, formatDate, locale } = useI18n();
+  const { t, formatDate, formatNumber, locale } = useI18n();
   const {
     runtime,
     recoveredDraft,
-    recoveredDrafts,
     bookshelf,
+    shelfUsage,
     importDroppedFile,
     importDroppedFiles,
     loadArchive,
@@ -36,8 +37,8 @@ export function WelcomeDropzone() {
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     recoveredDraft: s.recoveredDraft,
-    recoveredDrafts: s.recoveredDrafts,
     bookshelf: s.bookshelf,
+    shelfUsage: s.shelfUsage,
     importDroppedFile: s.importDroppedFile,
     importDroppedFiles: s.importDroppedFiles,
     loadArchive: s.loadArchive,
@@ -48,8 +49,8 @@ export function WelcomeDropzone() {
     requestTutorial: s.requestTutorial,
     busyLabel: s.busyLabel,
   }));
-  const draftsToShow =
-    recoveredDrafts.length > 0 ? recoveredDrafts : recoveredDraft ? [recoveredDraft] : [];
+  const isLocalBookshelf = runtime?.capabilities.bookshelf ?? false;
+  const usage = resolveShelfUsage(shelfUsage, bookshelf);
   const [dragging, setDragging] = useState(false);
   const [formatGuideOpen, setFormatGuideOpen] = useState(false);
   const formatGuideId = useId();
@@ -86,38 +87,45 @@ export function WelcomeDropzone() {
           {t('canvas.backToOverview')}
         </a>
       )}
-      {draftsToShow.map((draft, idx) => (
-        <div
-          key={draft.id}
-          className={`${styles.banner} ${styles.bannerAccent}`}
-          data-testid={idx === 0 ? 'draft-recovery-banner' : `draft-recovery-banner-${idx}`}
-        >
+      {recoveredDraft && (
+        <div className={`${styles.banner} ${styles.bannerAccent}`} data-testid="draft-recovery-banner">
           <span>
-            {t(draft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
-              title: draft.title,
-              date: formatDate(draft.savedAtUnix),
+            {t(recoveredDraft.afterOom ? 'canvas.draftFoundAfterOom' : 'canvas.draftFound', {
+              title: recoveredDraft.title,
+              date: formatDate(recoveredDraft.savedAtUnix),
             })}
           </span>
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             <QButton
               variant="primary"
               size="xs"
-              testId={idx === 0 ? 'btn-restore-draft' : `btn-restore-draft-${idx}`}
-              onClick={() => void restoreDraft(draft.id)}
+              testId="btn-restore-draft"
+              onClick={() => void restoreDraft(recoveredDraft.id)}
             >
               {t('canvas.restoreDraft')}
             </QButton>
-            <QButton
-              variant="ghost"
-              size="xs"
-              testId={idx === 0 ? 'btn-discard-draft' : `btn-discard-draft-${idx}`}
-              onClick={() => void discardDraft(draft.id)}
-            >
-              {t('canvas.discardDraft')}
-            </QButton>
+            {isLocalBookshelf ? (
+              <QButton
+                variant="ghost"
+                size="xs"
+                testId="btn-discard-draft"
+                onClick={() => void discardDraft(recoveredDraft.id)}
+              >
+                {t('canvas.discardDraft')}
+              </QButton>
+            ) : (
+              <QButton
+                variant="ghost"
+                size="xs"
+                testId="btn-manage-drafts"
+                onClick={() => setBookshelfOpen(true)}
+              >
+                {t('bookshelf.manage')}
+              </QButton>
+            )}
           </div>
         </div>
-      ))}
+      )}
 
       <div className={styles.welcomeGrid}>
         <div
@@ -315,19 +323,33 @@ export function WelcomeDropzone() {
         </section>
       </div>
 
-      {runtime?.capabilities.bookshelf && bookshelf.length > 0 && (
-        <div className={styles.banner} style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+      {bookshelf.length > 0 && (
+        <div
+          className={styles.banner}
+          style={{ flexDirection: 'column', alignItems: 'stretch' }}
+          data-testid="welcome-shelf-card"
+        >
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
               gap: 8,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontWeight: 600 }}>
               <BookMarked size={15} aria-hidden="true" />
-              <span>{t('bookshelf.title')}</span>
+              <span>{t(isLocalBookshelf ? 'bookshelf.title' : 'bookshelf.browserTitle')}</span>
+              {!isLocalBookshelf && usage.maxEntries !== null && (
+                <QBadge tone={usage.atCapacity ? 'warn' : 'neutral'}>
+                  {t('bookshelf.browserUsageCount', {
+                    count: formatNumber(usage.count, 0),
+                    max: formatNumber(usage.maxEntries, 0),
+                  })}{' '}
+                  · {formatShelfSize(usage.totalBytes, t, formatNumber)}
+                </QBadge>
+              )}
             </div>
             <QButton
               variant="ghost"
@@ -339,21 +361,31 @@ export function WelcomeDropzone() {
             </QButton>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {bookshelf.slice(0, 5).map((entry) => (
-              <div key={entry.project_id} className={styles.diagRow}>
-                <span>
-                  <strong>{entry.title}</strong> · {formatDate(entry.saved_at_unix)}
-                </span>
-                <QButton
-                  variant="secondary"
-                  size="xs"
-                  testId={`welcome-shelf-open-${entry.project_id}`}
-                  onClick={() => void openFromBookshelf(entry.project_id)}
-                >
-                  {t('common.open')}
-                </QButton>
-              </div>
-            ))}
+            {bookshelf.slice(0, 5).map((entry) => {
+              const lockedOther = !isLocalBookshelf && entry.lockState === 'other_tab';
+              return (
+                <div key={entry.id} className={styles.diagRow}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                    <strong>{entry.title}</strong>
+                    {lockedOther && <QBadge tone="warn">{t('bookshelf.openInAnotherTab')}</QBadge>}
+                    <span>
+                      · {formatDate(entry.savedAtUnix)}
+                      {!isLocalBookshelf && ` · ${formatShelfSize(entry.sizeBytes, t, formatNumber)}`}
+                    </span>
+                  </span>
+                  <QButton
+                    variant="secondary"
+                    size="xs"
+                    testId={`welcome-shelf-open-${entry.id}`}
+                    onClick={() =>
+                      void openFromBookshelf(entry.id, lockedOther ? { asCopy: true } : undefined)
+                    }
+                  >
+                    {lockedOther ? t('bookshelf.openCopy') : t('common.open')}
+                  </QButton>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

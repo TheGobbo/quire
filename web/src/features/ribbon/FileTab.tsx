@@ -115,6 +115,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
   const {
     hasProject,
     canTypeset,
+    isLocalBookshelf,
     textDraftCount,
     exportArchive,
     setExportManuscriptOpen,
@@ -129,6 +130,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
   } = useStudioShallow((s) => ({
     hasProject: s.structure !== null,
     canTypeset: s.capabilities.can_typeset,
+    isLocalBookshelf: s.runtime?.capabilities.bookshelf ?? false,
     textDraftCount: Object.keys(s.textDrafts).length,
     exportArchive: s.exportArchive,
     setExportManuscriptOpen: s.setExportManuscriptOpen,
@@ -272,7 +274,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
         <QButton
           variant="ribbon"
           icon={<BookMarked />}
-          title={t('tip.bookshelf')}
+          title={t(isLocalBookshelf ? 'tip.bookshelf' : 'tip.browserShelf')}
           testId="ribbon-open-bookshelf"
           onClick={() => setBookshelfOpen(true)}
         >

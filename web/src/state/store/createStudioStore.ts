@@ -1,18 +1,5 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import {
-  adoptBrowserDraftSlot,
-  allocateFreshBrowserDraftSlot,
-  clearBrowserDraft,
-  ensureBrowserDraftTabLock,
-  getActiveBrowserDraftSlotId,
-  isDraftSlotLockedByAnotherTab,
-  loadBrowserDraft,
-  loadBrowserDraftMeta,
-  loadBrowserDraftsMeta,
-  loadBrowserDraftsMetaResult,
-  saveBrowserDraft,
-  saveBrowserDraftWithStatus,
-} from '@/client/draftStore';
+import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
 import { defaultTranslator } from '@/i18n';
 import { createEditorSlice } from './editorSlice';
@@ -65,22 +52,7 @@ function defaultStudioDeps(): StudioDeps {
   const hasWindow = typeof window !== 'undefined';
   return {
     createClient: createQuireClient,
-    draftStore: {
-      loadDraftMeta: loadBrowserDraftMeta,
-      loadDraftsMeta: loadBrowserDraftsMeta,
-      loadDraftsMetaResult: loadBrowserDraftsMetaResult,
-      loadDraft: loadBrowserDraft,
-      saveDraft: saveBrowserDraft,
-      saveDraftWithStatus: saveBrowserDraftWithStatus,
-      clearDraft: clearBrowserDraft,
-      allocateFreshSlot: () => {
-        allocateFreshBrowserDraftSlot();
-      },
-      adoptActiveSlot: adoptBrowserDraftSlot,
-      getActiveSlot: getActiveBrowserDraftSlotId,
-      ensureTabLock: ensureBrowserDraftTabLock,
-      isSlotLockedByAnotherTab: isDraftSlotLockedByAnotherTab,
-    },
+    browserDraftStore: createBrowserDraftStore(),
     localStorage: hasWindow ? safeStorage(() => window.localStorage) : null,
     sessionStorage: hasWindow ? safeStorage(() => window.sessionStorage) : null,
     triggerDownload: triggerBrowserDownload,
@@ -106,7 +78,11 @@ function defaultStudioDeps(): StudioDeps {
 }
 
 export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreHandle {
-  const deps: StudioDeps = { ...defaultStudioDeps(), ...overrides };
+  const ownsBrowserDraftStore = !overrides?.browserDraftStore;
+  const deps: StudioDeps = {
+    ...defaultStudioDeps(),
+    ...overrides,
+  };
   const initialProblems = readStoredProblems(deps.sessionStorage);
 
   const rt: StudioRuntime = {
@@ -115,11 +91,17 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     toastDeadlines: new Map(),
     toastPaused: false,
     problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
+    shelf: null,
     draftTimer: null,
     draftInFlight: false,
     draftPendingReschedule: null,
-    draftDiscoveryUncertain: false,
+    draftBlockedByFull: false,
+    shelfCapacityFreed: false,
     draftFullWarnedGen: null,
+    draftWriteSeq: 0,
+    shelfRefreshSeq: 0,
+    nativeRecoveryRefreshSeq: 0,
+    pendingDiscard: null,
     imposeTimer: null,
     imposeSeq: 0,
     previewReqSeq: 0,
@@ -161,7 +143,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     savedRevision: 0,
     savedUndoDepth: 0,
     lastUndoDepth: null,
-    savedBookshelfProjectId: null,
+    savedShelfId: null,
     structuralBusyStack: [],
     previewBusyStack: [],
     unlabeledStructuralCount: 0,
@@ -173,12 +155,30 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   let clearTimersFn: () => void = () => {};
   let clearPendingPatchesFn: () => void = () => {};
   let hasPendingPatchesFn: () => boolean = () => false;
+  let onDocRotatedFn: (newDocId: string) => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
     const h = createRuntimeHelpers(set, get, rt, deps);
     clearTimersFn = h.clearTimers;
     clearPendingPatchesFn = h.clearPendingPatches;
     hasPendingPatchesFn = h.hasPendingPatches;
+    onDocRotatedFn = (newDocId: string) => {
+      if (rt.disposed) return;
+      rt.draftWriteSeq += 1;
+      rt.draftBlockedByFull = false;
+      rt.draftFullWarnedGen = null;
+      set({ activeShelfDocId: newDocId });
+      const st = get().structure;
+      if (rt.shelf?.kind === 'browser_storage') {
+        rt.savedShelfId = null;
+        if (st) {
+          h.markUnsaved();
+          h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+        }
+      } else if (st && get().hasUnsavedChanges) {
+        h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+      }
+    };
 
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
@@ -277,6 +277,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       images: [],
       localAssets: null,
       bookshelf: [],
+      shelfUsage: null,
+      activeShelfDocId: null,
 
       compileState: 'idle',
       lastError: null,
@@ -291,7 +293,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       activeSheetIndex: 0,
 
       recoveredDraft: null,
-      recoveredDrafts: [],
       toasts: [],
 
       structuralBusyLabel: null,
@@ -332,6 +333,14 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...render.actions,
     };
   });
+  let unsubDocRotation: (() => void) | null = null;
+  const attachDocRotation = () => {
+    if (unsubDocRotation) return;
+    unsubDocRotation = deps.browserDraftStore.onActiveDocRotated((newDocId) => {
+      onDocRotatedFn(newDocId);
+    });
+  };
+  attachDocRotation();
 
   return {
     store,
@@ -344,15 +353,24 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     hasPendingPatches: () => hasPendingPatchesFn(),
     activate: () => {
       rt.disposed = false;
+      attachDocRotation();
     },
     dispose: () => {
       rt.disposed = true;
+      unsubDocRotation?.();
+      unsubDocRotation = null;
       clearTimersFn();
       clearPendingPatchesFn();
       rt.fatalUnsub?.();
       rt.fatalUnsub = null;
       rt.sessionLostUnsub?.();
       rt.sessionLostUnsub = null;
+      rt.shelf = null;
+      if (ownsBrowserDraftStore) {
+        deps.browserDraftStore.dispose();
+      } else {
+        deps.browserDraftStore.releaseActiveDoc();
+      }
       const client = store.getState().client;
       if (client) {
         store.setState({ client: null });

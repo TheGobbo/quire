@@ -1,666 +1,579 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
 import {
-  adoptBrowserDraftSlot,
-  ensureBrowserDraftTabLock,
-  getActiveBrowserDraftSlotId,
-  getBrowserDraftTabId,
-  isDraftSlotLockedByAnotherTab,
-  loadBrowserDraft,
-  loadBrowserDraftsMetaResult,
+  type BrowserDraftStore,
+  createBrowserDraftStore,
+  createBrowserShelf,
   MAX_BROWSER_DRAFTS,
-  releaseBrowserDraftTabLock,
-  saveBrowserDraft,
-  saveBrowserDraftWithStatus,
 } from './draftStore';
+import { createNativeShelf } from './shelf';
+import {
+  createVirtualBrowser,
+  docLockName,
+  settle,
+  type VirtualBrowser,
+} from './testBrowserStorage';
+import { type BookshelfEntry, QuireError, type StructureReport } from './types';
 
-describe('draftStore (R3A-01 & R3A-08)', () => {
-  afterEach(() => {
-    releaseBrowserDraftTabLock();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+const bytes = (...xs: number[]) => new Uint8Array(xs);
+
+const opened: BrowserDraftStore[] = [];
+function openTab(
+  browser: VirtualBrowser,
+  owner: string,
+  opts?: Parameters<VirtualBrowser['tabEnv']>[1],
+) {
+  const env = browser.tabEnv(owner, opts);
+  const store = createBrowserDraftStore(env);
+  opened.push(store);
+  return { env, store };
+}
+
+afterEach(() => {
+  for (const store of opened.splice(0)) store.dispose();
+  vi.restoreAllMocks();
+});
+
+describe('createBrowserDraftStore: read and list outcomes', () => {
+  it('distinguishes ok, missing, and corrupt rows on read', async () => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    await store.list(); // creates the object stores
+    browser.idb.seedEntry('doc-ok', 'Good Book', bytes(0x50, 0x4b, 0x03, 0x04));
+    browser.idb.seedRaw('drafts', { id: 'doc-bad-header', title: 'Bad', savedAtUnix: 'x', bytes: bytes(1) });
+    browser.idb.seedRaw('drafts', { id: 'doc-empty', title: 'Empty', savedAtUnix: 1, bytes: bytes() });
+
+    const ok = await store.read('doc-ok');
+    expect(ok).toEqual({ kind: 'ok', id: 'doc-ok', title: 'Good Book', bytes: bytes(0x50, 0x4b, 0x03, 0x04) });
+    expect((await store.read('doc-bad-header')).kind).toBe('corrupt');
+    expect((await store.read('doc-empty')).kind).toBe('corrupt');
+    expect((await store.read('doc-none')).kind).toBe('missing');
   });
 
-  it('returns transient_error when IndexedDB is unavailable instead of collapsing to missing (R3A-01)', async () => {
-    vi.stubGlobal('indexedDB', undefined);
-    const res = await loadBrowserDraft('tab-x:0');
-    expect(res.kind).toBe('transient_error');
+  it('reports a transient error, never missing or empty, when IndexedDB is unavailable', async () => {
+    const browser = createVirtualBrowser();
+    const env = { ...browser.tabEnv('a'), indexedDB: undefined };
+    const store = createBrowserDraftStore(env);
+    opened.push(store);
+
+    expect((await store.read('doc-1')).kind).toBe('transient_error');
+    expect((await store.list()).kind).toBe('transient_error');
+    expect((await store.save('doc-1', 'Book', bytes(1))).kind).toBe('error');
+    expect((await store.delete('doc-1')).kind).toBe('error');
   });
 
-  it('distinguishes ok, missing, and corrupt draft rows in loadBrowserDraft (R3A-01)', async () => {
-    const rows = new Map<string, unknown>([
-      [
-        'tab-ok:0',
-        {
-          id: 'tab-ok:0',
-          title: 'Good Book',
-          savedAtUnix: 1_700_000_000,
-          bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
-        },
-      ],
-      [
-        'tab-bad:0',
-        {
-          id: 'tab-bad:0',
-          title: 'Corrupt Book',
-          savedAtUnix: 'not-a-number',
-          bytes: new Uint8Array([0x50, 0x4b]),
-        },
-      ],
+  it('reports a transient error when an IndexedDB operation throws or fails', async () => {
+    const browser = createVirtualBrowser();
+    const { store } = openTab(browser, 'a');
+    expect((await store.save('doc-1', 'Book', bytes(1, 2))).kind).toBe('saved');
+
+    browser.idb.failNext('open', 'throw');
+    expect((await store.read('doc-1')).kind).toBe('transient_error');
+    browser.idb.failNext('open', 'error');
+    expect((await store.list()).kind).toBe('transient_error');
+    browser.idb.failNext('getAll', 'throw');
+    expect((await store.list()).kind).toBe('transient_error');
+    browser.idb.failNext('get', 'error');
+    expect((await store.read('doc-1')).kind).toBe('transient_error');
+    browser.idb.failNext('put', 'error');
+    expect((await store.save('doc-1', 'Book v2', bytes(3))).kind).toBe('error');
+
+    // The failed write rolled back; the stored entry is the last committed one.
+    expect(await store.read('doc-1')).toMatchObject({ kind: 'ok', title: 'Book', bytes: bytes(1, 2) });
+  });
+
+  it('lists newest first with lock state and storage usage', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    const b = openTab(browser, 'b');
+    await a.store.save('doc-idle', 'Idle', bytes(1));
+    await a.store.tryLockDoc('doc-mine');
+    a.store.activateDoc('doc-mine');
+    await a.store.save('doc-mine', 'Mine', bytes(1, 2));
+    await b.store.tryLockDoc('doc-peer');
+    b.store.activateDoc('doc-peer');
+    await b.store.save('doc-peer', 'Peer', bytes(1, 2, 3));
+
+    const listed = await a.store.list();
+    expect(listed.kind).toBe('ok');
+    if (listed.kind !== 'ok') return;
+    expect(listed.entries.map((e) => [e.id, e.lockState])).toEqual([
+      ['doc-peer', 'other_tab'],
+      ['doc-mine', 'this_tab'],
+      ['doc-idle', 'idle'],
     ]);
-    const mockIndexedDb = {
-      open: () => {
-        const req: {
-          result?: unknown;
-          onsuccess?: () => void;
-          onerror?: () => void;
-          onupgradeneeded?: () => void;
-        } = {};
-        const db = {
-          objectStoreNames: { contains: () => true },
-          close: () => {},
-          transaction: () => ({
-            objectStore: () => ({
-              get: (key: string) => {
-                const getReq: { result?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
-                queueMicrotask(() => {
-                  getReq.result = rows.get(key);
-                  getReq.onsuccess?.();
-                });
-                return getReq;
-              },
-            }),
-          }),
-        };
-        queueMicrotask(() => {
-          req.result = db;
-          req.onsuccess?.();
-        });
-        return req;
-      },
-    };
-    vi.stubGlobal('indexedDB', mockIndexedDb);
-
-    const okRes = await loadBrowserDraft('tab-ok:0');
-    expect(okRes.kind).toBe('ok');
-    if (okRes.kind === 'ok') {
-      expect(okRes.record.title).toBe('Good Book');
-    }
-
-    const corruptRes = await loadBrowserDraft('tab-bad:0');
-    expect(corruptRes.kind).toBe('corrupt');
-
-    const missingRes = await loadBrowserDraft('tab-none:0');
-    expect(missingRes.kind).toBe('missing');
+    expect(listed.usage).toEqual({ count: 3, maxEntries: MAX_BROWSER_DRAFTS, totalBytes: 6 });
   });
 
-  it('detects a held Web Lock in a duplicated tab and mints a fresh tabId and slotId (R3A-08)', async () => {
-    const store = new Map<string, string>();
-    const mockSessionStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-      clear: () => store.clear(),
-      key: (i: number) => Array.from(store.keys())[i] ?? null,
-      get length() {
-        return store.size;
-      },
-    };
-    const listeners = new Map<string, Array<(ev: unknown) => void>>();
-    vi.stubGlobal('window', {
-      sessionStorage: mockSessionStorage,
-      addEventListener: (type: string, cb: (ev: unknown) => void) => {
-        const list = listeners.get(type) ?? [];
-        list.push(cb);
-        listeners.set(type, list);
-      },
-    });
+  it('removes unreadable metadata and orphaned legacy bytes rows on list unless another live tab holds their lock', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    const b = openTab(browser, 'b');
+    await a.store.list();
+    browser.idb.seedRaw('draft_meta', { id: 'doc-broken', title: 'Broken', savedAtUnix: 1, sizeBytes: 0 });
+    browser.idb.seedRaw('draft_meta', { id: 'doc-broken-live', title: 'Live', savedAtUnix: 1, sizeBytes: -1 });
+    browser.idb.seedRaw('drafts', { id: 'active-project', title: 'Legacy v1', savedAtUnix: 1, bytes: bytes(5, 6) });
+    browser.idb.seedRaw('drafts', { id: 'doc-orphan-live', title: 'Live Orphan', savedAtUnix: 1, bytes: bytes(7) });
+    await b.store.tryLockDoc('doc-broken-live');
+    await b.store.tryLockDoc('doc-orphan-live');
 
-    // Simulate a duplicated tab whose sessionStorage starts with the original tab's identity.
-    store.set('quire.draftTabId', 'tab-original');
-    store.set('quire.draftSlotId', 'tab-original:2');
-    store.set('quire.draftSlotSeq', '2');
-
-    const heldNames = new Set<string>(['quire-draft-tab:tab-original']);
-    const request = vi.fn(
-      async (
-        name: string,
-        _opts: { ifAvailable?: boolean },
-        cb: (lock: { name: string } | null) => Promise<void> | void,
-      ) => {
-        if (heldNames.has(name)) {
-          await cb(null);
-          return;
-        }
-        heldNames.add(name);
-        try {
-          await cb({ name });
-        } finally {
-          heldNames.delete(name);
-        }
-      },
-    );
-    vi.stubGlobal('navigator', { locks: { request } });
-
-    await ensureBrowserDraftTabLock();
-
-    const nextTabId = getBrowserDraftTabId();
-    const nextSlotId = getActiveBrowserDraftSlotId();
-    expect(nextTabId).not.toBe('tab-original');
-    expect(nextSlotId).toBe(`${nextTabId}:0`);
-    expect(heldNames.has(`quire-draft-tab:${nextTabId}`)).toBe(true);
-    expect(request).toHaveBeenCalledTimes(2);
-
-    // Releasing on unload clears the newly acquired tab lock cleanly.
-    releaseBrowserDraftTabLock();
-    await Promise.resolve();
-    expect(heldNames.has(`quire-draft-tab:${nextTabId}`)).toBe(false);
+    const listed = await a.store.list();
+    expect(listed.kind === 'ok' && listed.entries).toEqual([]);
+    expect(browser.idb.ids()).toEqual(['doc-broken-live']);
+    expect(browser.idb.ids('drafts')).toEqual(['doc-orphan-live']);
   });
 
-  it('keeps the tab Web Lock across beforeunload and persisted pagehide, releasing only on non-persisted pagehide (R3B-14)', async () => {
-    const store = new Map<string, string>();
-    const mockSessionStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-      clear: () => store.clear(),
-      key: (i: number) => Array.from(store.keys())[i] ?? null,
-      get length() {
-        return store.size;
-      },
-    };
-    const listeners = new Map<string, Array<(ev: { persisted?: boolean }) => void>>();
-    vi.stubGlobal('window', {
-      sessionStorage: mockSessionStorage,
-      addEventListener: (type: string, cb: (ev: { persisted?: boolean }) => void) => {
-        const list = listeners.get(type) ?? [];
-        list.push(cb);
-        listeners.set(type, list);
-      },
-    });
+  it('preserves a committed snapshot on autosave, restores it on discard, and preserves pdf sourceKind', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    await a.store.tryLockDoc('doc-pdf');
+    a.store.activateDoc('doc-pdf');
 
-    store.set('quire.draftTabId', 'tab-live');
-    store.set('quire.draftSlotId', 'tab-live:0');
+    // Explicit save commits V1 with sourceKind 'pdf'.
+    expect((await a.store.save('doc-pdf', 'Scanned Book', bytes(1, 2, 3), 'pdf')).kind).toBe('saved');
+    // Autosave writes V2 into drafts while backing up V1 into draft_snapshots.
+    expect((await a.store.save('doc-pdf', 'Scanned Book (edited)', bytes(9, 9), 'pdf', { autosave: true })).kind).toBe('saved');
+    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book (edited)', bytes: bytes(9, 9) });
 
-    const heldNames = new Set<string>();
-    const request = vi.fn(
-      async (
-        name: string,
-        _opts: { ifAvailable?: boolean },
-        cb: (lock: { name: string } | null) => Promise<void> | void,
-      ) => {
-        if (heldNames.has(name)) {
-          await cb(null);
-          return;
-        }
-        heldNames.add(name);
-        try {
-          await cb({ name });
-        } finally {
-          heldNames.delete(name);
-        }
-      },
-    );
-    const query = vi.fn(async () => ({
-      held: Array.from(heldNames, (name) => ({ name })),
-      pending: [],
-    }));
-    vi.stubGlobal('navigator', { locks: { request, query } });
-
-    await ensureBrowserDraftTabLock();
-    expect(heldNames.has('quire-draft-tab:tab-live')).toBe(true);
-
-    // No beforeunload listener should be registered (user may cancel the unsaved-changes prompt).
-    expect(listeners.get('beforeunload') ?? []).toHaveLength(0);
-
-    // Persisted pagehide (bfcache) must NOT release the lock.
-    for (const cb of listeners.get('pagehide') ?? []) {
-      cb({ persisted: true });
-    }
-    await Promise.resolve();
-    expect(heldNames.has('quire-draft-tab:tab-live')).toBe(true);
-
-    // Non-persisted pagehide DOES release the lock.
-    for (const cb of listeners.get('pagehide') ?? []) {
-      cb({ persisted: false });
-    }
-    await Promise.resolve();
-    expect(heldNames.has('quire-draft-tab:tab-live')).toBe(false);
-  });
-
-  it('probes whether another live tab holds a foreign slot lock without misclassifying own or legacy slots (R3B-04, R3B-07)', async () => {
-    const store = new Map<string, string>([
-      ['quire.draftTabId', 'tab-self'],
-      ['quire.draftSlotId', 'tab-self:0'],
-    ]);
-    vi.stubGlobal('window', {
-      sessionStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => store.set(k, v),
-        removeItem: (k: string) => store.delete(k),
-        clear: () => store.clear(),
-        key: (i: number) => Array.from(store.keys())[i] ?? null,
-        get length() {
-          return store.size;
-        },
-      },
-      addEventListener: () => {},
-    });
-
-    const heldNames = new Set<string>(['quire-draft-tab:tab-self', 'quire-draft-tab:tab-peer']);
-    vi.stubGlobal('navigator', {
-      locks: {
-        query: vi.fn(async () => ({
-          held: Array.from(heldNames, (name) => ({ name })),
-          pending: [],
-        })),
-      },
-    });
-
-    // Own slot and legacy v1 slot are never "locked by another tab".
-    expect(await isDraftSlotLockedByAnotherTab('tab-self:0')).toBe(false);
-    expect(await isDraftSlotLockedByAnotherTab('active-project')).toBe(false);
-    // Live peer tab's slot reports true; dead tab's slot reports false.
-    expect(await isDraftSlotLockedByAnotherTab('tab-peer:2')).toBe(true);
-    expect(await isDraftSlotLockedByAnotherTab('tab-dead:0')).toBe(false);
-  });
-
-  it('retires handed-off source slot in the same save transaction without evicting unrelated drafts at 4-slot capacity (R3C-03)', async () => {
-    const store = new Map<string, string>([
-      ['quire.draftTabId', 'tab-cur'],
-      ['quire.draftSlotId', 'tab-cur:1'],
-    ]);
-    vi.stubGlobal('window', {
-      sessionStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => store.set(k, v),
-        removeItem: (k: string) => store.delete(k),
-        clear: () => store.clear(),
-        key: (i: number) => Array.from(store.keys())[i] ?? null,
-        get length() {
-          return store.size;
-        },
-      },
-      addEventListener: () => {},
-    });
-    vi.stubGlobal('navigator', {});
-
-    const draftRows = new Map<string, unknown>();
-    const metaRows = new Map<string, unknown>();
-    const seed = (id: string, title: string, savedAtUnix: number) => {
-      draftRows.set(id, { id, title, savedAtUnix, bytes: new Uint8Array([1, 2, 3, 4]) });
-      metaRows.set(id, { id, title, savedAtUnix, sizeBytes: 4 });
-    };
-    seed('tab-oldest:0', 'Oldest Unrelated', 100);
-    seed('tab-mid-a:0', 'Mid A', 200);
-    seed('tab-restoring:0', 'Restored Source', 300);
-    seed('tab-newest:0', 'Newest Unrelated', 400);
-
-    const mockIndexedDb = {
-      open: () => {
-        const req: { result?: unknown; onsuccess?: () => void } = {};
-        const db = {
-          objectStoreNames: { contains: () => true },
-          close: () => {},
-          transaction: () => {
-            const tx: {
-              oncomplete?: () => void;
-              objectStore: (name: string) => {
-                getAll: () => { result?: unknown; onsuccess?: () => void };
-                put: (val: { id: string }) => void;
-                delete: (key: string) => void;
-              };
-            } = {
-              objectStore: (name: string) => {
-                const map = name === 'drafts' ? draftRows : metaRows;
-                return {
-                  getAll: () => {
-                    const getAllReq: { result?: unknown; onsuccess?: () => void } = {};
-                    queueMicrotask(() => {
-                      getAllReq.result = Array.from(map.values());
-                      getAllReq.onsuccess?.();
-                      queueMicrotask(() => tx.oncomplete?.());
-                    });
-                    return getAllReq;
-                  },
-                  put: (val: { id: string }) => {
-                    map.set(val.id, val);
-                  },
-                  delete: (key: string) => {
-                    map.delete(key);
-                  },
-                };
-              },
-            };
-            return tx;
-          },
-        };
-        queueMicrotask(() => {
-          req.result = db;
-          req.onsuccess?.();
-        });
-        return req;
-      },
-    };
-    vi.stubGlobal('indexedDB', mockIndexedDb);
-
-    const ok = await saveBrowserDraft(
-      'Restored Source',
-      new Uint8Array([9, 8, 7, 6]),
-      'tab-restoring:0',
-    );
-    expect(ok).toBe(true);
-    expect(metaRows.has('tab-restoring:0')).toBe(false);
-    expect(draftRows.has('tab-restoring:0')).toBe(false);
-    // All 3 unrelated slots (including the oldest!) plus the fresh `tab-cur:1` slot survive.
-    expect(Array.from(metaRows.keys()).sort()).toEqual([
-      'tab-cur:1',
-      'tab-mid-a:0',
-      'tab-newest:0',
-      'tab-oldest:0',
-    ]);
-  });
-
-  it('distinguishes transient IndexedDB open/getAll failures from an empty store in loadBrowserDraftsMetaResult (R4-04)', async () => {
-    vi.stubGlobal('navigator', {});
-
-    // 1. Synchronous throw during indexedDB.open
-    vi.stubGlobal('indexedDB', {
-      open: () => {
-        throw new DOMException('Connection to Indexed Database server lost', 'UnknownError');
-      },
-    });
-    const openErr = await loadBrowserDraftsMetaResult();
-    expect(openErr.kind).toBe('transient_error');
-
-    // 2. Synchronous throw during metaStore.getAll
-    vi.stubGlobal('indexedDB', {
-      open: () => {
-        const req: { result?: unknown; onsuccess?: () => void } = {};
-        const db = {
-          objectStoreNames: { contains: () => true },
-          close: () => {},
-          transaction: () => ({
-            objectStore: () => ({
-              getAll: () => {
-                throw new DOMException('Simulated transient failure', 'UnknownError');
-              },
-            }),
-          }),
-        };
-        queueMicrotask(() => {
-          req.result = db;
-          req.onsuccess?.();
-        });
-        return req;
-      },
-    });
-    const getAllErr = await loadBrowserDraftsMetaResult();
-    expect(getAllErr.kind).toBe('transient_error');
-  });
-
-  it('rotates away from an un-adopted prior-session draft slot, yet updates own-session and adopted slots in place (R4-04)', async () => {
-    const store = new Map<string, string>([
-      ['quire.draftTabId', 'tab-self'],
-      ['quire.draftSlotId', 'tab-self:0'],
-      ['quire.draftSlotSeq', '0'],
-    ]);
-    vi.stubGlobal('window', {
-      sessionStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => store.set(k, v),
-        removeItem: (k: string) => store.delete(k),
-        clear: () => store.clear(),
-        key: (i: number) => Array.from(store.keys())[i] ?? null,
-        get length() {
-          return store.size;
-        },
-      },
-      addEventListener: () => {},
-    });
-    vi.stubGlobal('navigator', {});
-
-    const draftRows = new Map<string, unknown>();
-    const metaRows = new Map<string, unknown>();
-    draftRows.set('tab-self:0', {
-      id: 'tab-self:0',
-      title: 'The Bindery Chronicles',
-      savedAtUnix: 100,
-      bytes: new Uint8Array([1, 2, 3]),
-      tabId: 'tab-self',
-    });
-    metaRows.set('tab-self:0', {
-      id: 'tab-self:0',
-      title: 'The Bindery Chronicles',
-      savedAtUnix: 100,
+    // Second autosave does not clobber the original committed V1 snapshot.
+    expect((await a.store.save('doc-pdf', 'Scanned Book (v3)', bytes(8), 'pdf', { autosave: true })).kind).toBe('saved');
+    expect(await a.store.discardUnsaved('doc-pdf')).toEqual({ kind: 'restored' });
+    expect(await a.store.read('doc-pdf')).toMatchObject({ kind: 'ok', title: 'Scanned Book', bytes: bytes(1, 2, 3) });
+    const listed = await a.store.list();
+    expect(listed.kind === 'ok' && listed.entries[0]).toMatchObject({
+      id: 'doc-pdf',
+      sourceKind: 'pdf',
       sizeBytes: 3,
-      tabId: 'tab-self',
     });
+    expect(browser.idb.ids('draft_snapshots')).toEqual([]);
 
-    const mockIndexedDb = {
-      open: () => {
-        const req: { result?: unknown; onsuccess?: () => void } = {};
-        const db = {
-          objectStoreNames: { contains: () => true },
-          close: () => {},
-          transaction: () => {
-            const tx: {
-              oncomplete?: () => void;
-              objectStore: (name: string) => {
-                getAll: () => { result?: unknown; onsuccess?: () => void };
-                put: (val: { id: string }) => void;
-                delete: (key: string) => void;
-              };
-            } = {
-              objectStore: (name: string) => {
-                const map = name === 'drafts' ? draftRows : metaRows;
-                return {
-                  getAll: () => {
-                    const getAllReq: { result?: unknown; onsuccess?: () => void } = {};
-                    queueMicrotask(() => {
-                      getAllReq.result = Array.from(map.values());
-                      getAllReq.onsuccess?.();
-                      queueMicrotask(() => tx.oncomplete?.());
-                    });
-                    return getAllReq;
-                  },
-                  put: (val: { id: string }) => {
-                    map.set(val.id, val);
-                  },
-                  delete: (key: string) => {
-                    map.delete(key);
-                  },
-                };
-              },
-            };
-            return tx;
-          },
-        };
-        queueMicrotask(() => {
-          req.result = db;
-          req.onsuccess?.();
-        });
-        return req;
-      },
-    };
-    vi.stubGlobal('indexedDB', mockIndexedDb);
+    // An ephemeral autosave that was never explicitly saved is deleted on discard.
+    expect((await a.store.save('doc-ephemeral', 'Scratch', bytes(4, 5), 'epub', { autosave: true })).kind).toBe('saved');
+    expect(await a.store.discardUnsaved('doc-ephemeral')).toEqual({ kind: 'deleted' });
+    expect(await a.store.read('doc-ephemeral')).toEqual({ kind: 'missing' });
+  });
+});
 
-    // 1. Fresh session with un-adopted `tab-self:0` in IDB must rotate to `tab-self:1`.
-    const first = await saveBrowserDraftWithStatus('RTL Book', new Uint8Array([4, 5, 6]));
-    expect(first).toEqual({ kind: 'saved', slotId: 'tab-self:1' });
-    expect((metaRows.get('tab-self:0') as { title: string }).title).toBe('The Bindery Chronicles');
-    expect((metaRows.get('tab-self:1') as { title: string }).title).toBe('RTL Book');
+describe('createBrowserDraftStore: per-document Web Locks', () => {
+  it('holds an exclusive quire-doc lock that a second tab cannot acquire', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    const b = openTab(browser, 'b');
 
-    // 2. Subsequent autosave in the same session updates `tab-self:1` in place without leaking slots.
-    const second = await saveBrowserDraftWithStatus('RTL Book v2', new Uint8Array([7, 8, 9]));
-    expect(second).toEqual({ kind: 'saved', slotId: 'tab-self:1' });
-    expect(Array.from(metaRows.keys()).sort()).toEqual(['tab-self:0', 'tab-self:1']);
-    expect((metaRows.get('tab-self:1') as { title: string }).title).toBe('RTL Book v2');
+    expect(await a.store.tryLockDoc('doc-1')).toBe('acquired');
+    expect(browser.locks.holder(docLockName('doc-1'))).toBe('a');
+    expect(await a.store.tryLockDoc('doc-1')).toBe('acquired');
+    expect(await b.store.tryLockDoc('doc-1')).toBe('held');
 
-    // 3. After reload + explicit adoption of `tab-self:0`, edits update `tab-self:0` in place.
-    releaseBrowserDraftTabLock();
-    store.set('quire.draftSlotId', 'tab-self:0');
-    adoptBrowserDraftSlot('tab-self:0');
-    const third = await saveBrowserDraftWithStatus('Bindery Edited', new Uint8Array([9, 9, 9]));
-    expect(third).toEqual({ kind: 'saved', slotId: 'tab-self:0' });
-    expect(Array.from(metaRows.keys()).sort()).toEqual(['tab-self:0', 'tab-self:1']);
-    expect((metaRows.get('tab-self:0') as { title: string }).title).toBe('Bindery Edited');
+    const noLocks = createBrowserDraftStore({ ...browser.tabEnv('c'), locks: undefined });
+    opened.push(noLocks);
+    expect(await noLocks.tryLockDoc('doc-2')).toBe('unavailable');
   });
 
-  it('never evicts live locked tabs or un-discarded recoverable drafts at capacity and supports atomic handoff (R4-05)', async () => {
-    const store = new Map<string, string>([
-      ['quire.draftTabId', 'tab-new'],
-      ['quire.draftSlotId', 'tab-new:0'],
-    ]);
-    vi.stubGlobal('window', {
-      sessionStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => store.set(k, v),
-        removeItem: (k: string) => store.delete(k),
-        clear: () => store.clear(),
-        key: (i: number) => Array.from(store.keys())[i] ?? null,
-        get length() {
-          return store.size;
-        },
-      },
-      addEventListener: () => {},
-    });
+  it('keeps the lock across beforeunload and persisted pagehide and releases it on non-persisted pagehide', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    await a.store.tryLockDoc('doc-1');
+    a.store.activateDoc('doc-1');
 
-    const heldLocks = new Set<string>(['quire-draft-tab:tab-live-0', 'quire-draft-tab:tab-live-1']);
-    vi.stubGlobal('navigator', {
-      locks: {
-        query: vi.fn(async () => ({
-          held: Array.from(heldLocks, (name) => ({ name })),
-          pending: [],
-        })),
-        request: vi.fn(
-          async (
-            name: string,
-            _opts: { ifAvailable?: boolean },
-            cb: (lock: { name: string } | null) => Promise<void> | void,
-          ) => {
-            if (heldLocks.has(name)) {
-              await cb(null);
-              return;
-            }
-            heldLocks.add(name);
-            try {
-              await cb({ name });
-            } finally {
-              heldLocks.delete(name);
-            }
-          },
-        ),
-      },
-    });
+    // The user may cancel the unsaved-changes prompt, so beforeunload never releases.
+    expect(a.env.window.listenerCount('beforeunload')).toBe(0);
+    a.env.window.dispatch('beforeunload');
+    a.env.window.dispatch('pagehide', { persisted: true });
+    await settle();
+    expect(browser.locks.holder(docLockName('doc-1'))).toBe('a');
 
-    const draftRows = new Map<string, unknown>();
-    const metaRows = new Map<string, unknown>();
-    const seed = (id: string, title: string, savedAtUnix: number, tabId: string) => {
-      draftRows.set(id, { id, title, savedAtUnix, bytes: new Uint8Array([1, 2, 3, 4]), tabId });
-      metaRows.set(id, { id, title, savedAtUnix, sizeBytes: 4, tabId });
-    };
-    seed('tab-live-0:0', 'Live Book 0', 100, 'tab-live-0');
-    seed('tab-live-1:0', 'Live Book 1', 101, 'tab-live-1');
-    for (let i = 2; i < MAX_BROWSER_DRAFTS; i += 1) {
-      seed(`tab-dead-${i}:0`, `Dead Book ${i}`, 100 + i, `tab-dead-${i}`);
+    a.env.window.dispatch('pagehide', { persisted: false });
+    await settle();
+    expect(browser.locks.holder(docLockName('doc-1'))).toBeUndefined();
+  });
+
+  it('rotates to a fresh document on persisted pageshow when a peer holds the active document lock', async () => {
+    const browser = createVirtualBrowser();
+    const rotated = vi.fn();
+    const ids = ['doc-shared', 'doc-fresh'];
+    const a = openTab(browser, 'a', { ids: () => ids.shift()!, onActiveDocRotated: rotated });
+    const b = openTab(browser, 'b');
+
+    // Tab A's active document is unlocked while a peer holds it.
+    await b.store.tryLockDoc('doc-shared');
+    expect(await a.store.startNewDoc()).toBe('doc-shared');
+    expect(browser.locks.holder(docLockName('doc-shared'))).toBe('b');
+
+    a.env.window.dispatch('pageshow', { persisted: true });
+    await settle();
+    expect(rotated).toHaveBeenCalledWith('doc-fresh');
+    expect(a.store.getActiveDocId()).toBe('doc-fresh');
+    expect(browser.locks.holder(docLockName('doc-fresh'))).toBe('a');
+    expect(browser.locks.holder(docLockName('doc-shared'))).toBe('b');
+  });
+
+  it('reclaims its active document on persisted pageshow when no peer took it', async () => {
+    const browser = createVirtualBrowser();
+    const rotated = vi.fn();
+    const a = openTab(browser, 'a', { ids: () => 'doc-1', onActiveDocRotated: rotated });
+    const b = openTab(browser, 'b');
+    await b.store.tryLockDoc('doc-1');
+    await a.store.startNewDoc();
+    b.store.dispose();
+    await settle();
+
+    a.env.window.dispatch('pageshow', { persisted: true });
+    await settle();
+    expect(rotated).not.toHaveBeenCalled();
+    expect(a.store.getActiveDocId()).toBe('doc-1');
+    expect(browser.locks.holder(docLockName('doc-1'))).toBe('a');
+  });
+
+  it('clears local lock ownership when the browser drops a held lock during freeze and rotates cleanly on pageshow', async () => {
+    const browser = createVirtualBrowser();
+    const rotated = vi.fn();
+    const ids = ['doc-1', 'doc-rotated'];
+    const a = openTab(browser, 'a', { ids: () => ids.shift()!, onActiveDocRotated: rotated });
+    const b = openTab(browser, 'b');
+
+    expect(await a.store.startNewDoc()).toBe('doc-1');
+    expect((await a.store.save('doc-1', 'Tab A Book', bytes(1, 2))).kind).toBe('saved');
+    expect(browser.locks.holder(docLockName('doc-1'))).toBe('a');
+
+    // Simulate the browser breaking Tab A's held lock while frozen, then Tab B claiming doc-1.
+    browser.locks.dropOwner('a');
+    await settle();
+    expect(await b.store.tryLockDoc('doc-1')).toBe('acquired');
+    b.store.activateDoc('doc-1');
+    expect((await b.store.save('doc-1', 'Tab B Book', bytes(9, 9))).kind).toBe('saved');
+
+    // Before pageshow fires, Tab A must not overwrite Tab B and must report doc-1 as other_tab.
+    expect(await a.store.save('doc-1', 'Stale Tab A', bytes(3))).toEqual({ kind: 'locked_by_other_tab' });
+    const listed = await a.store.list();
+    expect(listed.kind === 'ok' && listed.entries[0]?.lockState).toBe('other_tab');
+    expect(await b.store.read('doc-1')).toMatchObject({ title: 'Tab B Book', bytes: bytes(9, 9) });
+
+    // On persisted pageshow, Tab A detects the lost lock and rotates to a fresh docId.
+    a.env.window.dispatch('pageshow', { persisted: true });
+    await settle();
+    expect(rotated).toHaveBeenCalledWith('doc-rotated');
+    expect(a.store.getActiveDocId()).toBe('doc-rotated');
+    expect(browser.locks.holder(docLockName('doc-rotated'))).toBe('a');
+    expect(browser.locks.holder(docLockName('doc-1'))).toBe('b');
+  });
+
+  it('activating one document releases every other lock the tab held, and releaseLock never drops the active one', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    await a.store.tryLockDoc('doc-1');
+    await a.store.tryLockDoc('doc-2');
+    a.store.activateDoc('doc-2');
+    await settle();
+    expect(browser.locks.heldNames()).toEqual([docLockName('doc-2')]);
+
+    a.store.releaseLock('doc-2');
+    await settle();
+    expect(browser.locks.holder(docLockName('doc-2'))).toBe('a');
+
+    a.store.releaseActiveDoc();
+    await settle();
+    expect(a.store.getActiveDocId()).toBeNull();
+    expect(browser.locks.heldNames()).toEqual([]);
+  });
+
+  for (const withQuery of [true, false]) {
+    const probe = withQuery ? 'locks.query()' : 'ifAvailable probes';
+    it(`refuses to delete or overwrite a document another live tab holds, detected via ${probe}`, async () => {
+      const browser = createVirtualBrowser();
+      const a = openTab(browser, 'a', { withQuery });
+      const b = openTab(browser, 'b', { withQuery });
+      await b.store.tryLockDoc('doc-peer');
+      b.store.activateDoc('doc-peer');
+      expect((await b.store.save('doc-peer', 'Peer Book', bytes(7, 7))).kind).toBe('saved');
+
+      expect(await a.store.delete('doc-peer')).toEqual({ kind: 'locked_by_other_tab' });
+      expect(await a.store.save('doc-peer', 'Hijack', bytes(9))).toEqual({ kind: 'locked_by_other_tab' });
+      expect(await a.store.read('doc-peer')).toMatchObject({ title: 'Peer Book', bytes: bytes(7, 7) });
+      // Probing never takes the peer's lock.
+      expect(browser.locks.holder(docLockName('doc-peer'))).toBe('b');
+
+      // The owner can still overwrite and delete its own document.
+      expect((await b.store.save('doc-peer', 'Peer Book v2', bytes(8))).kind).toBe('saved');
+      expect(await b.store.delete('doc-peer')).toEqual({ kind: 'deleted' });
+      expect(await b.store.delete('doc-peer')).toEqual({ kind: 'not_found' });
+    });
+  }
+});
+
+describe('createBrowserDraftStore: capacity', () => {
+  it('blocks only brand-new documents at capacity, evicts nothing, and unblocks as soon as an idle entry is deleted', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    for (let i = 0; i < MAX_BROWSER_DRAFTS; i += 1) {
+      expect((await a.store.save(`doc-${i}`, `Book ${i}`, bytes(i + 1))).kind).toBe('saved');
     }
+    const before = browser.idb.ids();
 
-    const mockIndexedDb = {
-      open: () => {
-        const req: { result?: unknown; onsuccess?: () => void } = {};
-        const db = {
-          objectStoreNames: { contains: () => true },
-          close: () => {},
-          transaction: () => {
-            const tx: {
-              oncomplete?: () => void;
-              objectStore: (name: string) => {
-                getAll: () => { result?: unknown; onsuccess?: () => void };
-                put: (val: { id: string }) => void;
-                delete: (key: string) => void;
-              };
-            } = {
-              objectStore: (name: string) => {
-                const map = name === 'drafts' ? draftRows : metaRows;
-                return {
-                  getAll: () => {
-                    const getAllReq: { result?: unknown; onsuccess?: () => void } = {};
-                    queueMicrotask(() => {
-                      getAllReq.result = Array.from(map.values());
-                      getAllReq.onsuccess?.();
-                      queueMicrotask(() => tx.oncomplete?.());
-                    });
-                    return getAllReq;
-                  },
-                  put: (val: { id: string }) => {
-                    map.set(val.id, val);
-                  },
-                  delete: (key: string) => {
-                    map.delete(key);
-                  },
-                };
-              },
-            };
-            return tx;
-          },
-        };
-        queueMicrotask(() => {
-          req.result = db;
-          req.onsuccess?.();
-        });
-        return req;
-      },
-    };
-    vi.stubGlobal('indexedDB', mockIndexedDb);
-
-    // 1. At capacity, adding a new slot reports `full` and deletes NOTHING (neither live nor dead slots).
-    const fullRes = await saveBrowserDraftWithStatus('Overflow Book', new Uint8Array([9, 9]));
-    expect(fullRes).toEqual({
+    expect((await a.store.save('doc-3', 'Book 3 edited', bytes(42))).kind).toBe('saved');
+    expect(await a.store.save('doc-new', 'New Book', bytes(5))).toEqual({
       kind: 'full',
-      maxDrafts: MAX_BROWSER_DRAFTS,
-      liveSlotCount: 2,
+      maxEntries: MAX_BROWSER_DRAFTS,
+      count: MAX_BROWSER_DRAFTS,
     });
-    expect(metaRows.size).toBe(MAX_BROWSER_DRAFTS);
-    expect(metaRows.has('tab-live-0:0')).toBe(true);
-    expect(metaRows.has('tab-live-1:0')).toBe(true);
-    expect(metaRows.has('tab-dead-2:0')).toBe(true);
-    expect(metaRows.has('tab-new:0')).toBe(false);
+    expect(browser.idb.ids()).toEqual(before);
+    expect(browser.idb.ids('drafts')).toEqual(before);
 
-    // 2. Trying to retire a LIVE locked peer's slot at capacity refuses and leaves the peer intact.
-    const liveRetireRes = await saveBrowserDraftWithStatus(
-      'Live Book 0 Copy',
-      new Uint8Array([9, 9]),
-      'tab-live-0:0',
-    );
-    expect(liveRetireRes.kind).toBe('full');
-    expect(metaRows.has('tab-live-0:0')).toBe(true);
+    expect(await a.store.delete('doc-0')).toEqual({ kind: 'deleted' });
+    expect((await a.store.save('doc-new', 'New Book', bytes(5))).kind).toBe('saved');
+    expect(browser.idb.ids()).toHaveLength(MAX_BROWSER_DRAFTS);
+    expect(await a.store.read('doc-3')).toMatchObject({ title: 'Book 3 edited', bytes: bytes(42) });
+  });
 
-    // 3. Handing off an UNLOCKED dead-tab slot at capacity retires it atomically and saves the new slot.
-    const handoffRes = await saveBrowserDraftWithStatus(
-      'Dead Book 2 Restored',
-      new Uint8Array([5, 6, 7]),
-      'tab-dead-2:0',
-    );
-    expect(handoffRes).toEqual({ kind: 'saved', slotId: 'tab-new:0' });
-    expect(metaRows.size).toBe(MAX_BROWSER_DRAFTS);
-    expect(metaRows.has('tab-dead-2:0')).toBe(false);
-    expect(metaRows.has('tab-new:0')).toBe(true);
-    expect(metaRows.has('tab-live-0:0')).toBe(true);
+  it('rejects an empty payload or document id without touching storage', async () => {
+    const browser = createVirtualBrowser();
+    const a = openTab(browser, 'a');
+    expect((await a.store.save('doc-1', 'Book', bytes())).kind).toBe('error');
+    expect((await a.store.save('', 'Book', bytes(1))).kind).toBe('error');
+    expect(await a.store.read('')).toEqual({ kind: 'missing' });
+    expect(await a.store.delete('')).toEqual({ kind: 'not_found' });
+    expect(browser.idb.ids()).toEqual([]);
+  });
+});
 
-    // 4. Updating our own already-saved slot at capacity continues succeeding in place.
-    const updateRes = await saveBrowserDraftWithStatus(
-      'Dead Book 2 Restored v2',
-      new Uint8Array([8, 8, 8]),
-    );
-    expect(updateRes).toEqual({ kind: 'saved', slotId: 'tab-new:0' });
-    expect((metaRows.get('tab-new:0') as { title: string }).title).toBe('Dead Book 2 Restored v2');
+describe('createBrowserShelf', () => {
+  const report = (title: string): StructureReport => makeEpubReport({ title });
+
+  function setup(owner = 'a', opts?: Parameters<VirtualBrowser['tabEnv']>[1], browser = createVirtualBrowser()) {
+    const tab = openTab(browser, owner, opts);
+    const client = createMockClient({
+      exportProjectArchive: vi.fn(async () => bytes(1, 2, 3)),
+      loadProjectArchive: vi.fn(async () => report('Loaded Book')),
+    });
+    return { browser, client, ...tab, shelf: createBrowserShelf(client, tab.store) };
+  }
+
+  it('declares direct entry downloads as a browser storage capability', () => {
+    const { shelf } = setup();
+    expect(shelf.kind).toBe('browser_storage');
+    expect(shelf.capabilities).toEqual({ downloadEntry: true });
+  });
+
+  it('saves the active document, starting one when the tab has none, and skips a save whose project changed', async () => {
+    const { browser, shelf, store } = setup('a', { ids: () => 'doc-started' });
+    const saved = await shelf.save({ title: 'Book', sourceKind: 'epub' });
+    expect(saved).toMatchObject({ kind: 'saved', entry: { id: 'doc-started', lockState: 'this_tab', sourceKind: 'epub' } });
+    expect(store.getActiveDocId()).toBe('doc-started');
+    expect(browser.locks.holder(docLockName('doc-started'))).toBe('a');
+
+    expect((await shelf.save({ title: 'Stale', isStillActive: () => false })).kind).toBe('error');
+    expect(await store.read('doc-started')).toMatchObject({ title: 'Book' });
+  });
+
+  it('opens an idle entry by locking and activating it', async () => {
+    const { browser, shelf, store, client } = setup();
+    await store.list();
+    browser.idb.seedEntry('doc-idle', 'Idle Book', bytes(4, 5));
+
+    const res = await shelf.load('doc-idle');
+    expect(res).toMatchObject({ kind: 'ok', id: 'doc-idle' });
+    expect(client.loadProjectArchive).toHaveBeenCalledWith('draft.quire', bytes(4, 5));
+    expect(store.getActiveDocId()).toBe('doc-idle');
+    expect(browser.locks.holder(docLockName('doc-idle'))).toBe('a');
+  });
+
+  it('refuses to open a document a peer holds, and opens a copy on a fresh id without touching the peer', async () => {
+    const browser = createVirtualBrowser();
+    const peer = openTab(browser, 'peer');
+    await peer.store.tryLockDoc('doc-peer');
+    peer.store.activateDoc('doc-peer');
+    await peer.store.save('doc-peer', 'Peer Book', bytes(7, 7));
+    const { shelf, store, client } = setup('a', { ids: () => 'doc-copy' }, browser);
+
+    expect(await shelf.load('doc-peer')).toEqual({ kind: 'locked_by_other_tab' });
+    expect(client.loadProjectArchive).not.toHaveBeenCalled();
+
+    const copy = await shelf.load('doc-peer', { asCopy: true });
+    expect(copy).toMatchObject({ kind: 'ok', id: 'doc-copy', copiedFrom: 'doc-peer' });
+    expect(store.getActiveDocId()).toBe('doc-copy');
+    expect(browser.locks.holder(docLockName('doc-copy'))).toBe('a');
+    expect(browser.locks.holder(docLockName('doc-peer'))).toBe('peer');
+
+    // Saving the copy writes its own entry; the peer's bytes stay as the peer committed them.
+    await shelf.save({ title: 'Peer Book (copy)' });
+    expect(browser.idb.ids()).toEqual(['doc-copy', 'doc-peer']);
+    expect(await store.read('doc-peer')).toMatchObject({ title: 'Peer Book', bytes: bytes(7, 7) });
+  });
+
+  it('cleans up orphaned metadata with missing bytes on normal open, but never deletes corrupt or unparseable stored archives', async () => {
+    const { browser, shelf, store, client } = setup();
+    await store.list();
+    browser.idb.seedRaw('draft_meta', { id: 'doc-orphan', title: 'Orphan', savedAtUnix: 1, sizeBytes: 12 });
+    browser.idb.seedRaw('drafts', { id: 'doc-bad', title: 'Bad', savedAtUnix: 'x', bytes: bytes(1) });
+    browser.idb.seedRaw('draft_meta', { id: 'doc-bad', title: 'Bad', savedAtUnix: 1, sizeBytes: 1 });
+    browser.idb.seedEntry('doc-zip', 'Broken Zip', bytes(9));
+
+    // Orphaned metadata with missing bytes stays untouched on asCopy, and is cleaned up on normal open.
+    expect(await shelf.load('doc-orphan', { asCopy: true })).toEqual({ kind: 'unavailable' });
+    expect(browser.idb.ids()).toContain('doc-orphan');
+    expect(await shelf.load('doc-orphan')).toEqual({ kind: 'unavailable' });
+    expect(browser.idb.ids()).not.toContain('doc-orphan');
+    expect(await shelf.load('doc-gone')).toEqual({ kind: 'unavailable' });
+
+    // Corrupt rows report corrupt without deleting stored bytes.
+    expect(await shelf.load('doc-bad', { asCopy: true })).toEqual({ kind: 'corrupt' });
+    expect(await shelf.load('doc-bad')).toEqual({ kind: 'corrupt' });
+    expect(browser.idb.ids()).toContain('doc-bad');
+
+    // Archive parse failures return an error outcome and keep stored bytes intact for explicit download or deletion.
+    const zipErr = new QuireError('corrupt zip', 'archive_failed');
+    vi.mocked(client.loadProjectArchive).mockRejectedValue(zipErr);
+    expect(await shelf.load('doc-zip', { asCopy: true })).toEqual({ kind: 'error', error: zipErr });
+    expect(await shelf.load('doc-zip')).toEqual({ kind: 'error', error: zipErr });
+    expect(browser.idb.ids()).toContain('doc-zip');
+    expect(await store.read('doc-zip')).toMatchObject({ kind: 'ok', bytes: bytes(9) });
+    await settle();
+    expect(browser.locks.heldNames()).toEqual([]);
+  });
+
+  for (const code of ['wasm_oom', 'invalid_input'] as const) {
+    it(`keeps the entry and releases the speculative lock when loading fails with ${code}`, async () => {
+      const browser = createVirtualBrowser();
+      const { shelf, store, client } = setup('a', undefined, browser);
+      const other = openTab(browser, 'b');
+      await store.list();
+      browser.idb.seedEntry('doc-1', 'Book', bytes(1, 2));
+      const err = new QuireError(`failed: ${code}`, code);
+      vi.mocked(client.loadProjectArchive).mockRejectedValue(err);
+
+      expect(await shelf.load('doc-1')).toEqual({ kind: 'error', error: err });
+      expect(browser.idb.ids()).toEqual(['doc-1']);
+      expect(store.getActiveDocId()).toBeNull();
+      await settle();
+      expect(await other.store.tryLockDoc('doc-1')).toBe('acquired');
+    });
+  }
+
+  it('keeps the entry and releases the speculative lock on a transient read error', async () => {
+    const { browser, shelf, store } = setup();
+    await store.list();
+    browser.idb.seedEntry('doc-1', 'Book', bytes(1, 2));
+    browser.idb.failNext('get', 'error');
+
+    expect((await shelf.load('doc-1')).kind).toBe('error');
+    expect(browser.idb.ids()).toEqual(['doc-1']);
+    await settle();
+    expect(browser.locks.heldNames()).toEqual([]);
+  });
+
+  it('cancels a superseded open without activating it or keeping its lock', async () => {
+    const { browser, shelf, store } = setup();
+    await store.tryLockDoc('doc-current');
+    store.activateDoc('doc-current');
+    browser.idb.seedEntry('doc-1', 'Book', bytes(1, 2));
+
+    expect(await shelf.load('doc-1', { isLatest: () => false })).toEqual({ kind: 'cancelled' });
+    await settle();
+    expect(store.getActiveDocId()).toBe('doc-current');
+    expect(browser.locks.heldNames()).toEqual([docLockName('doc-current')]);
+  });
+
+  it('downloads any entry, including a locked peer one, without changing the active document or locks', async () => {
+    const browser = createVirtualBrowser();
+    const peer = openTab(browser, 'peer');
+    await peer.store.tryLockDoc('doc-peer');
+    peer.store.activateDoc('doc-peer');
+    await peer.store.save('doc-peer', 'Peer Book', bytes(7, 7));
+    const { shelf, store } = setup('a', undefined, browser);
+    await store.tryLockDoc('doc-mine');
+    store.activateDoc('doc-mine');
+
+    expect(await shelf.download('doc-peer')).toEqual({ kind: 'ok', id: 'doc-peer', title: 'Peer Book', bytes: bytes(7, 7) });
+    expect(store.getActiveDocId()).toBe('doc-mine');
+    expect(browser.locks.heldNames()).toEqual([docLockName('doc-mine'), docLockName('doc-peer')]);
+    expect(await shelf.download('doc-none')).toEqual({ kind: 'missing' });
+  });
+});
+
+describe('createNativeShelf', () => {
+  const nativeEntry = (project_id: string, archive_bytes: number): BookshelfEntry => ({
+    project_id,
+    title: `Title ${project_id}`,
+    authors: ['A. Writer'],
+    volume_count: 2,
+    total_words: 900,
+    archive_bytes,
+    saved_at_unix: 1_700_000_000,
+    checkpoints: ['20261202-091502.quire'],
+    source_kind: 'epub',
+    page_count: null,
+  });
+
+  it('maps native entries into shelf entries with unbounded usage', async () => {
+    const client = createMockClient({ listBookshelf: vi.fn(async () => [nativeEntry('p1', 100), nativeEntry('p2', 50)]) });
+    const shelf = createNativeShelf(client);
+    expect(shelf.kind).toBe('local_bookshelf');
+    expect(shelf.capabilities).toEqual({ downloadEntry: false });
+
+    const listed = await shelf.list();
+    expect(listed).toEqual({
+      kind: 'ok',
+      entries: [
+        {
+          id: 'p1',
+          title: 'Title p1',
+          savedAtUnix: 1_700_000_000,
+          sizeBytes: 100,
+          lockState: 'idle',
+          sourceKind: 'epub',
+          authors: ['A. Writer'],
+          volumeCount: 2,
+          totalWords: 900,
+          pageCount: null,
+          checkpoints: ['20261202-091502.quire'],
+        },
+        expect.objectContaining({ id: 'p2', sizeBytes: 50 }),
+      ],
+      usage: { count: 2, maxEntries: null, totalBytes: 150 },
+    });
+  });
+
+  it('reports a transient list error when the native server fails', async () => {
+    const client = createMockClient({ listBookshelf: vi.fn(async () => { throw new Error('server down'); }) });
+    const shelf = createNativeShelf(client);
+    expect((await shelf.list()).kind).toBe('transient_error');
+  });
+
+  it('saves, loads, and deletes through the native client, and has no direct download', async () => {
+    const saveToBookshelf = vi.fn(async () => nativeEntry('p1', 10));
+    const openFromBookshelf = vi.fn(async () => makeEpubReport({ title: 'Native Book' }));
+    const deleteFromBookshelf = vi.fn(async (id: string) => id === 'p1');
+    const client = createMockClient({ saveToBookshelf, openFromBookshelf, deleteFromBookshelf });
+    const shelf = createNativeShelf(client);
+
+    expect(await shelf.save({ id: 'p1', title: 'Native Book', label: 'proof' })).toMatchObject({
+      kind: 'saved',
+      entry: { id: 'p1', sizeBytes: 10 },
+    });
+    expect(saveToBookshelf).toHaveBeenCalledWith('p1', 'proof');
+
+    expect(await shelf.load('p1', { checkpoint: 'cp.quire' })).toMatchObject({ kind: 'ok', id: 'p1' });
+    expect(openFromBookshelf).toHaveBeenCalledWith('p1', 'cp.quire');
+    expect(await shelf.load('p1', { isLatest: () => false })).toEqual({ kind: 'cancelled' });
+
+    expect(await shelf.delete('p1')).toEqual({ kind: 'deleted' });
+    expect(await shelf.delete('p9')).toEqual({ kind: 'not_found' });
+    expect(await shelf.download('p1')).toEqual({ kind: 'unsupported' });
+  });
+
+  it('returns uniform error outcomes when native save, load, or delete throws', async () => {
+    const saveErr = new Error('disk full');
+    const loadErr = new Error('missing checkpoint');
+    const delErr = new Error('permission denied');
+    const client = createMockClient({
+      saveToBookshelf: vi.fn(async () => { throw saveErr; }),
+      openFromBookshelf: vi.fn(async () => { throw loadErr; }),
+      deleteFromBookshelf: vi.fn(async () => { throw delErr; }),
+    });
+    const shelf = createNativeShelf(client);
+
+    expect(await shelf.save({ id: 'p1', title: 'Native Book' })).toEqual({ kind: 'error', error: saveErr });
+    expect(await shelf.load('p1')).toEqual({ kind: 'error', error: loadErr });
+    expect(await shelf.delete('p1')).toEqual({ kind: 'error', error: delErr });
   });
 });

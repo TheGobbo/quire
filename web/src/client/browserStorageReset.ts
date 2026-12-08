@@ -1,5 +1,5 @@
 import { BROWSER_ASSETS_DB_NAME } from './browserAssetStore';
-import { DRAFT_DB_NAME, releaseBrowserDraftTabLock } from './draftStore';
+import { DRAFT_DB_NAME, releaseAllBrowserDocLocks } from './draftStore';
 
 function deleteIndexedDb(name: string): Promise<void> {
   return new Promise((resolve) => {
@@ -32,7 +32,7 @@ function safeStorage(getter: () => Storage): Storage | null {
  * from `localStorage` and `sessionStorage`.
  */
 export async function resetQuireBrowserStorage(): Promise<void> {
-  releaseBrowserDraftTabLock();
+  releaseAllBrowserDocLocks();
   await Promise.all([deleteIndexedDb(DRAFT_DB_NAME), deleteIndexedDb(BROWSER_ASSETS_DB_NAME)]);
   if (typeof window === 'undefined') return;
   for (const storage of [

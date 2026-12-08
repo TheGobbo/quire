@@ -67,6 +67,17 @@ export interface RuntimeHelpers {
     nextChapter?: ChapterView,
   ) => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
+  notifyDraftStorageFull: (maxEntries: number, includeManageAction?: boolean) => void;
+  refreshShelfState: (opts?: {
+    afterOom?: boolean;
+    preferredOomDocId?: string | null;
+    isCancelled?: () => boolean;
+    reportError?: boolean;
+  }) => Promise<void>;
+  refreshNativeRecoveryDraft: (
+    isCancelled?: () => boolean,
+    preferredDocId?: string | null,
+  ) => Promise<void>;
   hasPendingPatches: () => boolean;
   waitForPendingPatches: () => Promise<void>;
   clearPendingPatches: () => void;
@@ -391,6 +402,84 @@ export function createRuntimeHelpers(
     });
   };
 
+  const refreshShelfState = async (opts?: {
+    afterOom?: boolean;
+    preferredOomDocId?: string | null;
+    isCancelled?: () => boolean;
+    reportError?: boolean;
+  }): Promise<void> => {
+    const shelf = rt.shelf;
+    if (!shelf) return;
+    const seq = ++rt.shelfRefreshSeq;
+    const listed = await shelf.list();
+    if (rt.disposed || opts?.isCancelled?.()) return;
+    if (listed.kind !== 'ok') {
+      if (opts?.reportError) {
+        if (shelf.kind === 'browser_storage') {
+          pushToast('warn', deps.i18n.t('toast.draftStorageUnavailable'));
+        } else {
+          throw listed.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+      }
+      return;
+    }
+    const isLatestList = seq === rt.shelfRefreshSeq;
+    if (!isLatestList && !opts?.afterOom) return;
+    set((s) => {
+      let nextRecovered = s.recoveredDraft;
+      if (opts?.afterOom && !s.structure) {
+        const preferred = opts.preferredOomDocId
+          ? listed.entries.find(
+              (e) => e.id === opts.preferredOomDocId && e.lockState !== 'other_tab',
+            )
+          : undefined;
+        const target = preferred ?? listed.entries.find((e) => e.lockState !== 'other_tab') ?? null;
+        nextRecovered = target ? { ...target, afterOom: true } : null;
+      }
+      return isLatestList
+        ? {
+            bookshelf: listed.entries,
+            shelfUsage: listed.usage,
+            recoveredDraft: nextRecovered,
+          }
+        : { recoveredDraft: nextRecovered };
+    });
+  };
+
+  const refreshNativeRecoveryDraft = async (
+    isCancelled?: () => boolean,
+    preferredDocId?: string | null,
+  ): Promise<void> => {
+    const seq = ++rt.nativeRecoveryRefreshSeq;
+    const res = await deps.browserDraftStore.list();
+    if (
+      res.kind !== 'ok' ||
+      rt.disposed ||
+      isCancelled?.() ||
+      seq !== rt.nativeRecoveryRefreshSeq
+    ) {
+      return;
+    }
+    const preferred = preferredDocId
+      ? res.entries.find((e) => e.id === preferredDocId && e.lockState !== 'other_tab')
+      : undefined;
+    const candidate = preferred ?? res.entries.find((e) => e.lockState !== 'other_tab') ?? null;
+    set({ recoveredDraft: candidate });
+  };
+
+  const notifyDraftStorageFull = (maxEntries: number, includeManageAction = true) => {
+    const isNative = rt.shelf?.kind === 'local_bookshelf';
+    pushToast(
+      'warn',
+      deps.i18n.t(isNative ? 'toast.nativeDraftStorageFull' : 'toast.draftStorageFull', {
+        count: maxEntries,
+      }),
+      includeManageAction && !isNative
+        ? { label: deps.i18n.t('bookshelf.manage'), onClick: () => get().setBookshelfOpen(true) }
+        : undefined,
+    );
+  };
+
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
     const client = get().client;
     if (!client || !client.info.capabilities.draftRecovery || rt.disposed) return;
@@ -403,6 +492,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(rt.draftTimer);
     }
     const scheduledGen = get().projectGen;
+    const scheduledDocId = deps.browserDraftStore.getActiveDocId();
     const delayMs = get().memoryProfile === 'low_memory' ? 5000 : 1400;
     rt.draftTimer = globalThis.setTimeout(async () => {
       rt.draftTimer = null;
@@ -414,24 +504,40 @@ export function createRuntimeHelpers(
       rt.draftInFlight = true;
       rt.draftPendingReschedule = null;
       const gen = get().projectGen;
+      const writeSeq = rt.draftWriteSeq;
+      const stillCurrent = () =>
+        gen === get().projectGen && !rt.disposed && writeSeq === rt.draftWriteSeq;
       try {
         const bytes = await client.exportProjectArchive();
-        // A book closed or replaced meanwhile must not leave its draft behind.
-        if (gen !== get().projectGen || rt.disposed) return;
-        if (deps.draftStore.saveDraftWithStatus) {
-          const res = await deps.draftStore.saveDraftWithStatus(title, bytes);
-          if (
-            res.kind === 'full' &&
-            gen === get().projectGen &&
-            !rt.disposed &&
-            get().hasUnsavedChanges &&
-            rt.draftFullWarnedGen !== gen
-          ) {
-            rt.draftFullWarnedGen = gen;
-            pushToast('warn', deps.i18n.t('toast.draftStorageFull', { count: res.maxDrafts }));
+        // Drop if project changed, an explicit save/delete occurred meanwhile, or active doc switched.
+        if (!stillCurrent()) return;
+        let docId = deps.browserDraftStore.getActiveDocId();
+        if (scheduledDocId && docId && docId !== scheduledDocId) return;
+        if (!docId) {
+          docId = await deps.browserDraftStore.startNewDoc(stillCurrent);
+          if (!docId) return;
+          set({ activeShelfDocId: docId });
+        }
+        const res = await deps.browserDraftStore.save(
+          docId,
+          title,
+          bytes,
+          get().structure?.source_kind,
+          { autosave: true },
+        );
+        if (!stillCurrent()) return;
+        if (res.kind === 'saved') {
+          rt.draftBlockedByFull = false;
+          rt.shelfCapacityFreed = false;
+          if (rt.shelf?.kind === 'browser_storage') {
+            await refreshShelfState({ isCancelled: () => gen !== get().projectGen });
           }
-        } else {
-          await deps.draftStore.saveDraft(title, bytes);
+        } else if (res.kind === 'full') {
+          rt.draftBlockedByFull = true;
+          if (get().hasUnsavedChanges && rt.draftFullWarnedGen !== gen) {
+            rt.draftFullWarnedGen = gen;
+            notifyDraftStorageFull(res.maxEntries, rt.shelf?.kind === 'browser_storage');
+          }
         }
       } catch {
         // Best-effort draft save (fatal WASM OOMs still surface via onFatalReset).
@@ -544,6 +650,9 @@ export function createRuntimeHelpers(
     clearTextDrafts,
     remapChapterTextDrafts,
     scheduleDraftSnapshot,
+    notifyDraftStorageFull,
+    refreshShelfState,
+    refreshNativeRecoveryDraft,
     hasPendingPatches,
     waitForPendingPatches,
     clearPendingPatches,

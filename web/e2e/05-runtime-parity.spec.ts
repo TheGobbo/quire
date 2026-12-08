@@ -81,7 +81,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
 
   test('records invalid-EPUB rejection identically, preserves problem log & unsaved draft across reload', async ({
     page,
-  }) => {
+  }, testInfo) => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
@@ -104,9 +104,14 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await waitForDraftSaved(page, 'Parity Verification Book');
 
     await page.reload();
-    // Unsaved draft recovery works in BOTH Browser Mode and Local Native Mode!
-    await expect(page.getByTestId('draft-recovery-banner')).toBeVisible();
-    await page.getByTestId('btn-restore-draft').click();
+    // Unsaved work recovers cleanly across reload in BOTH runtimes (Native draft banner, Browser Storage shelf).
+    if (testInfo.project.name === 'local-native') {
+      await expect(page.getByTestId('draft-recovery-banner')).toBeVisible();
+      await page.getByTestId('btn-restore-draft').click();
+    } else {
+      await expect(page.getByTestId('welcome-shelf-card')).toBeVisible();
+      await page.locator('[data-testid^="welcome-shelf-open-"]').first().click();
+    }
     await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
 
     // Problem log from before reload survived inside Settings → Diagnostics!
