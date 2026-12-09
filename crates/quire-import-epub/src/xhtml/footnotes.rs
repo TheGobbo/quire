@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+//! Footnote and endnote analysis over a built document: which elements define notes, which
+//! references in the same file point at them, and the spine-wide cache that resolves references
+//! to notes in other files.
 
-use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
+use std::collections::{HashMap, HashSet};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -11,16 +12,12 @@ use quire_core::importer::budget::{
 use quire_core::importer::postprocess::{collapse_ws, normalize_inlines};
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::Inline;
-use quire_core::policy::MAX_NESTING_DEPTH;
+use quire_core::policy::MAX_CACHED_NOTE_DOM_BYTES;
 
-use crate::opf::{attr_value, local_name};
-
-use super::ruby::{RubySpanRole, RubyState, classify_ruby_span};
-use super::tags::{
-    has_class_token, is_body_content_tag, is_hidden_element, is_html_void_tag, is_skipped_tag,
-    is_svg_metadata_tag,
-};
-use super::{push_entity_ref, push_styled_text};
+use super::dom::{Built, Dom, NodeId, ROOT};
+use super::ruby::{RubyText, is_ruby_root};
+use super::tags::{Tag, mark};
+use super::{TextStyle, push_styled_text};
 
 #[derive(Clone)]
 pub(super) struct FootnoteDef {
@@ -32,49 +29,70 @@ pub(super) struct FootnoteDef {
     pub(super) has_leading_backlink_anchor: bool,
 }
 
-/// Spine-wide cross-file footnote/endnote resolution cache (`P5-05`).
-/// Lazily prescans target archive files on first cross-file noteref and reuses both the decoded
-/// XHTML (up to 16 MiB) and prescan when the spine later reaches that file, so neither
-/// `ZipBudget` nor `MAX_EPUB_XML_ELEMENTS` is double-charged.
+/// The notes one document defines, and the ids that a reference in the same document consumes.
+pub(super) struct FootnoteIndex {
+    pub(super) defs: HashMap<String, FootnoteDef>,
+    /// Fragment ids referenced by a same-file note reference (`epub:type="noteref"` /
+    /// `role="doc-noteref"`, or a plain same-file `#id` link whose marker text satisfies
+    /// `looks_like_plain_footnote_marker`), plus the notes that an unconsumed note cites.
+    pub(super) same_file_referenced: HashSet<String>,
+}
+
+/// A spine document built ahead of its turn to resolve a cross-file note reference.
+pub(crate) struct ScannedDoc {
+    pub(super) built: Built,
+    pub(super) index: FootnoteIndex,
+}
+
+impl ScannedDoc {
+    /// The heap bytes the tree and the note index hold.
+    fn heap_bytes(&self) -> usize {
+        let index = &self.index;
+        let defs: usize = index
+            .defs
+            .iter()
+            .map(|(id, def)| id.len() + def.text_bytes + def.inline_count * size_of::<Inline>())
+            .sum();
+        let referenced: usize = index.same_file_referenced.iter().map(String::len).sum();
+        self.built.dom.heap_bytes() + defs + referenced
+    }
+}
+
+/// Spine-wide cross-file footnote/endnote resolution cache.
+/// Builds a note file before lowering the first document that cites it, and keeps the built
+/// document (up to `MAX_CACHED_NOTE_DOM_BYTES` in total) for when the spine reaches that file,
+/// so neither `ZipBudget` nor `MAX_IMPORT_XML_ELEMENTS` is charged twice.
 #[derive(Default)]
 pub(crate) struct CrossFileFootnotes {
-    /// Parsed footnote definitions keyed by normalized archive path, then fragment ID.
+    /// Footnote definitions keyed by normalized archive path, then fragment ID.
     pub(super) defs_by_file: HashMap<String, HashMap<String, FootnoteDef>>,
     /// Normalized archive paths already scanned (even if empty or missing).
     pub(super) scanned_paths: HashSet<String>,
-    /// Normalized archive paths whose main spine parse already completed (`W5-07`).
+    /// Normalized archive paths whose own spine turn already completed.
     pub(super) parsed_paths: HashSet<String>,
-    /// Cached `(decoded_xhtml, prescan)` waiting for the main spine loop to visit `path`.
-    cached_files: HashMap<String, (String, XhtmlPrescan)>,
-    cached_xhtml_bytes: usize,
-    /// Fragment IDs already consumed by a cross-file noteref, keyed by normalized archive path
-    /// (`W5-01` O(1) lookup per spine file).
+    cached_files: HashMap<String, (usize, ScannedDoc)>,
+    cached_bytes: usize,
+    /// Fragment IDs already consumed by a cross-file noteref, keyed by normalized archive path.
     pub(super) consumed: HashMap<String, HashSet<String>>,
 }
 
-const MAX_CACHED_ENDNOTE_XHTML_BYTES: usize = 16 * 1024 * 1024;
-
 impl CrossFileFootnotes {
-    pub(crate) fn take_cached_file(&mut self, path: &str) -> Option<(String, XhtmlPrescan)> {
-        let entry = self.cached_files.remove(path)?;
-        self.cached_xhtml_bytes = self.cached_xhtml_bytes.saturating_sub(entry.0.len());
-        Some(entry)
+    pub(crate) fn take_cached_file(&mut self, path: &str) -> Option<ScannedDoc> {
+        let (bytes, doc) = self.cached_files.remove(path)?;
+        self.cached_bytes = self.cached_bytes.saturating_sub(bytes);
+        Some(doc)
     }
 
-    pub(super) fn store_scanned_file(
-        &mut self,
-        path: String,
-        xhtml: String,
-        prescan: XhtmlPrescan,
-    ) {
+    pub(super) fn store_scanned_file(&mut self, path: String, doc: ScannedDoc) {
         self.scanned_paths.insert(path.clone());
-        if !prescan.footnote_defs.is_empty() {
+        if !doc.index.defs.is_empty() {
             self.defs_by_file
-                .insert(path.clone(), prescan.footnote_defs.clone());
+                .insert(path.clone(), doc.index.defs.clone());
         }
-        if self.cached_xhtml_bytes.saturating_add(xhtml.len()) <= MAX_CACHED_ENDNOTE_XHTML_BYTES {
-            self.cached_xhtml_bytes += xhtml.len();
-            self.cached_files.insert(path, (xhtml, prescan));
+        let bytes = doc.heap_bytes();
+        if self.cached_bytes.saturating_add(bytes) <= MAX_CACHED_NOTE_DOM_BYTES {
+            self.cached_bytes += bytes;
+            self.cached_files.insert(path, (bytes, doc));
         }
     }
 
@@ -99,83 +117,26 @@ impl CrossFileFootnotes {
 }
 
 fn has_non_ws_inline(inlines: &[Inline]) -> bool {
-    for inl in inlines {
-        match inl {
-            Inline::Text(s) => {
-                if !s.trim().is_empty() {
-                    return true;
-                }
-            }
-            Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
-                if has_non_ws_inline(children) {
-                    return true;
-                }
-            }
-            Inline::Superscript(s) | Inline::Subscript(s) => {
-                if !s.trim().is_empty() {
-                    return true;
-                }
-            }
-            Inline::Ruby { base, annotation } => {
-                if !base.trim().is_empty() || !annotation.trim().is_empty() {
-                    return true;
-                }
-            }
-            Inline::LineBreak => {}
+    inlines.iter().any(|inl| match inl {
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => !s.trim().is_empty(),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            has_non_ws_inline(children)
         }
-    }
-    false
-}
-
-/// Information collected during the single-pass pre-scan of an XHTML spine document.
-pub(crate) struct XhtmlPrescan {
-    pub(super) footnote_defs: HashMap<String, FootnoteDef>,
-    /// Fragment IDs referenced by a same-file note reference (`epub:type="noteref"` /
-    /// `role="doc-noteref"`, or a plain same-file `#id` link whose marker text satisfies
-    /// `looks_like_plain_footnote_marker`).
-    pub(super) same_file_referenced_footnotes: HashSet<String>,
-    /// Byte offsets (matching `quick_xml::Reader::buffer_position()` after `Event::Start`) of
-    /// `<table>` start tags that have no matching `</table>` before `</body>` or EOF.
-    pub(super) unclosed_tables: HashSet<u64>,
-}
-
-fn is_footnote_block_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "p" | "div"
-            | "li"
-            | "blockquote"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "dt"
-            | "dd"
-            | "td"
-            | "th"
-            | "tr"
-            | "section"
-            | "header"
-            | "footer"
-            | "aside"
-            | "article"
-            | "nav"
-            | "hr"
-            | "figure"
-            | "figcaption"
-            | "pre"
-    )
+        Inline::Ruby { base, annotation } => {
+            !base.trim().is_empty() || !annotation.trim().is_empty()
+        }
+        Inline::LineBreak => false,
+    })
 }
 
 fn push_footnote_block_break(
-    buf: &mut Vec<Inline>,
+    def: &mut DefText,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
-    if !has_non_ws_inline(buf) {
+    if !def.has_text {
         return Ok(());
     }
+    let buf = &mut def.buf;
     while let Some(Inline::Text(s)) = buf.last() {
         if s.trim().is_empty() {
             buf.pop();
@@ -194,24 +155,15 @@ fn push_footnote_block_break(
     Ok(())
 }
 
-fn same_file_anchor_fragment(
-    e: &BytesStart<'_>,
+/// The fragment of an `href` that points into `source_path` itself.
+pub(super) fn same_file_fragment<'h>(
+    href: &'h str,
     source_path: &str,
     file_dir: &str,
     content_budget: &mut ImportContentBudget,
-) -> Result<Option<String>, ImportError> {
-    let Some(href) = attr_value(e, "href") else {
-        return Ok(None);
-    };
+) -> Result<Option<&'h str>, ImportError> {
     let trimmed = href.trim();
-    let is_external = ["http://", "https://", "mailto:", "tel:", "data:"]
-        .iter()
-        .any(|scheme| {
-            trimmed
-                .get(..scheme.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
-        });
-    if is_external {
+    if is_external_href(trimmed) {
         return Ok(None);
     }
     let Some((raw_file_part, frag)) = trimmed.split_once('#') else {
@@ -221,33 +173,70 @@ fn same_file_anchor_fragment(
         return Ok(None);
     }
     if raw_file_part.is_empty() {
-        return Ok(Some(frag.to_string()));
+        return Ok(Some(frag));
     }
-    // Bill relative href path normalization to the shared import budget (`R3A-11`).
     content_budget.add_path_work(file_dir.len().saturating_add(raw_file_part.len()).max(1))?;
     if raw_file_part.len() <= MAX_IMPORT_PATH_BYTES * 4
         && resolve_href(file_dir, raw_file_part) == source_path
     {
-        return Ok(Some(frag.to_string()));
+        return Ok(Some(frag));
     }
     Ok(None)
 }
 
-fn push_prescan_anchor_text(dst: &mut String, txt: &str) {
+pub(super) fn is_external_href(href: &str) -> bool {
+    ["http://", "https://", "mailto:", "tel:", "data:"]
+        .iter()
+        .any(|scheme| {
+            href.get(..scheme.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+        })
+}
+
+/// A note reference longer than this is not a marker, so its text is not compared with the note.
+pub(super) const MAX_NOTEREF_LABEL_BYTES: usize = 64;
+
+/// The first `MAX_NOTEREF_LABEL_BYTES` bytes of a reference's visible text, with whitespace runs collapsed, and
+/// whether any of it sits in a `<sup>`.
+fn anchor_marker_text(dom: &Dom, n: NodeId, prune: bool) -> (String, bool) {
+    fn walk(dom: &Dom, n: NodeId, prune: bool, text: &mut String, sup: &mut bool) {
+        for child in dom.children(n) {
+            if dom.is_text(child) {
+                if text.len() < MAX_NOTEREF_LABEL_BYTES {
+                    push_marker_text(text, dom.text(child));
+                }
+                continue;
+            }
+            if dom.self_closed(child) || (prune && dom.pruned(child)) {
+                continue;
+            }
+            if dom.tag(child) == Tag::Sup {
+                *sup = true;
+            }
+            walk(dom, child, prune, text, sup);
+        }
+    }
+    let mut text = String::new();
+    let mut sup = false;
+    walk(dom, n, prune, &mut text, &mut sup);
+    (text, sup)
+}
+
+fn push_marker_text(dst: &mut String, txt: &str) {
     for ch in txt.chars() {
         let is_ws = ch.is_whitespace() || ch == '\u{00A0}';
         if is_ws {
-            // Skip leading whitespace before counting toward the 64-byte cap and collapse
-            // internal whitespace runs so prescan matches body-parser collapsing (`R3A-09`).
+            // Leading whitespace does not count toward the cap, and internal runs
+            // collapse the way body text does.
             if dst.is_empty() || dst.ends_with(' ') {
                 continue;
             }
-            if dst.len() < 64 {
+            if dst.len() < MAX_NOTEREF_LABEL_BYTES {
                 dst.push(' ');
             } else {
                 break;
             }
-        } else if dst.len() + ch.len_utf8() <= 64 {
+        } else if dst.len() + ch.len_utf8() <= MAX_NOTEREF_LABEL_BYTES {
             dst.push(ch);
         } else {
             break;
@@ -255,524 +244,103 @@ fn push_prescan_anchor_text(dst: &mut String, txt: &str) {
     }
 }
 
-struct PrescanPlainAnchor {
-    frag: String,
-    depth: usize,
-    in_sup: bool,
-    text: String,
+struct Indexer<'d, 'b> {
+    dom: &'d Dom,
+    source_path: &'b str,
+    file_dir: &'b str,
+    content_budget: &'b mut ImportContentBudget,
+    defs: HashMap<String, FootnoteDef>,
+    referenced: HashSet<String>,
+    note_refs_order: Vec<(String, Vec<String>)>,
 }
 
-/// Pre-scans an XHTML document for EPUB3 footnote/endnote `<aside>` definitions keyed by `id`,
-/// records same-file note references, and records which `<table>` start tags lack a matching
-/// `</table>` end tag so closed tables are never torn by stray non-cell markup while truly
-/// unclosed tables recover cleanly.
+#[derive(Clone, Copy, Default)]
+struct BodyScope {
+    in_html_notes: bool,
+    in_sup: bool,
+    in_svg: bool,
+    in_anchor: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DefScope {
+    style: TextStyle,
+    in_svg: bool,
+    in_anchor: bool,
+}
+
+#[derive(Default)]
+struct DefText {
+    buf: Vec<Inline>,
+    refs: Vec<String>,
+    stripped_leading_backlink: bool,
+    has_leading_backlink_anchor: bool,
+    /// `buf` holds text other than whitespace, as `str::trim` and the cleanup of the finished
+    /// note count it. Text reaches `buf` only through `DefText::append`, which reads only what
+    /// it adds. Once set it stays set: a block break trims only the whitespace after that text.
+    has_text: bool,
+}
+
+impl DefText {
+    /// Runs `add`, which may only append to `buf`: push inlines or extend the text of its last
+    /// one. Until `buf` holds text, only the inlines `add` pushed and the text it appended are
+    /// read, so a definition costs time linear in its size however many blocks it holds.
+    fn append<R>(
+        &mut self,
+        add: impl FnOnce(&mut Vec<Inline>) -> Result<R, ImportError>,
+    ) -> Result<R, ImportError> {
+        if self.has_text {
+            return add(&mut self.buf);
+        }
+        let len = self.buf.len();
+        let last_text_len = match self.buf.last() {
+            Some(Inline::Text(s)) => Some(s.len()),
+            _ => None,
+        };
+        let added = add(&mut self.buf)?;
+        let extended = match (last_text_len, len.checked_sub(1).map(|i| &self.buf[i])) {
+            (Some(old), Some(Inline::Text(s))) => !s[old..].trim().is_empty(),
+            _ => false,
+        };
+        self.has_text = extended || has_non_ws_inline(&self.buf[len..]);
+        Ok(added)
+    }
+}
+
+/// Indexes the footnote definitions of one document and the same-file references to them.
 ///
-/// This scan reads every element of the document before the section parser does, so it is
-/// where the document's elements are charged to `MAX_EPUB_XML_ELEMENTS`. The section parser
-/// reads the same elements again and does not charge them a second time.
-pub(super) fn prescan_xhtml(
-    xhtml: &str,
+/// Definitions are `aside`/`div`/`section`/`li`/`p` elements marked as notes, plus the `li`
+/// items of an HTML footnotes list, outside `<head>` and outside hidden or skipped content.
+/// A definition still open when the document ends is not indexed.
+pub(super) fn index_footnotes(
+    dom: &Dom,
     source_path: &str,
     file_dir: &str,
     content_budget: &mut ImportContentBudget,
-) -> Result<XhtmlPrescan, ImportError> {
-    let mut defs: HashMap<String, FootnoteDef> = HashMap::new();
-    let mut same_file_referenced_footnotes: HashSet<String> = HashSet::new();
-    let mut open_tables: Vec<u64> = Vec::new();
-    let mut unclosed_tables: HashSet<u64> = HashSet::new();
-    let mut reader = Reader::from_str(xhtml);
-    reader.config_mut().check_end_names = false;
-
-    let mut in_head = false;
-    let mut head_skip_tag: Option<String> = None;
-    let mut seen_body = false;
-    let mut body_skip_depth = 0usize;
-    let mut body_svg_depth = 0usize;
-    let mut body_sup_depth = 0usize;
-    let mut html_footnotes_tags: Vec<String> = Vec::new();
-    let mut html_footnotes_overflow = 0usize;
-    let mut pending_anchor: Option<PrescanPlainAnchor> = None;
-    let mut note_refs_order: Vec<(String, Vec<String>)> = Vec::new();
-    let mut cur_note_refs: Vec<String> = Vec::new();
-    let mut note_pending_anchor: Option<PrescanPlainAnchor> = None;
-
-    let mut active_id: Option<String> = None;
-    let mut depth: usize = 0;
-    let mut buf: Vec<Inline> = Vec::new();
-    let mut em_depth = 0usize;
-    let mut strong_depth = 0usize;
-    let mut sup_depth = 0usize;
-    let mut sub_depth = 0usize;
-    let mut skip_backlink_depth = 0usize;
-    let mut stripped_leading_backlink = false;
-    let mut has_leading_backlink_anchor = false;
-    let mut svg_depth = 0usize;
-    let mut skip_svg_meta_depth = 0usize;
-    let mut ruby = RubyState::default();
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                content_budget.add_xml_element()?;
-                let event_pos = reader.buffer_position();
-                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
-                let is_void = is_html_void_tag(&tag);
-                if active_id.is_none() {
-                    if in_head {
-                        if head_skip_tag.is_some() {
-                            continue;
-                        }
-                        if is_body_content_tag(&tag) {
-                            in_head = false;
-                        } else {
-                            if !is_void
-                                && (is_skipped_tag(&tag) || tag == "template")
-                                && tag != "title"
-                                && tag != "style"
-                            {
-                                head_skip_tag = Some(tag);
-                            }
-                            continue;
-                        }
-                    }
-                    if tag == "head" {
-                        if !seen_body {
-                            in_head = true;
-                        }
-                        continue;
-                    }
-                    if body_skip_depth > 0 {
-                        if !is_void {
-                            body_skip_depth += 1;
-                        }
-                        continue;
-                    }
-                    if is_skipped_tag(&tag)
-                        || is_hidden_element(&e)
-                        || (body_svg_depth > 0 && is_svg_metadata_tag(&tag))
-                    {
-                        if !is_void {
-                            body_skip_depth = 1;
-                        }
-                        continue;
-                    }
-                    if tag == "svg" && !is_void {
-                        body_svg_depth += 1;
-                    }
-                    if tag == "body" {
-                        seen_body = true;
-                    }
-                    let is_html_note_li = !html_footnotes_tags.is_empty() && tag == "li";
-                    if (is_footnote_container(&tag, &e) || is_html_note_li)
-                        && let Some(id) = attr_value(&e, "id")
-                        && !id.is_empty()
-                    {
-                        pending_anchor = None;
-                        note_pending_anchor = None;
-                        cur_note_refs.clear();
-                        active_id = Some(id);
-                        depth = 1;
-                        buf.clear();
-                        em_depth = 0;
-                        strong_depth = 0;
-                        sup_depth = 0;
-                        sub_depth = 0;
-                        skip_backlink_depth = 0;
-                        stripped_leading_backlink = false;
-                        has_leading_backlink_anchor = false;
-                        svg_depth = 0;
-                        skip_svg_meta_depth = 0;
-                        ruby.reset();
-                    } else {
-                        if !is_void {
-                            if !html_footnotes_tags.is_empty() {
-                                if html_footnotes_tags.len() >= MAX_NESTING_DEPTH {
-                                    html_footnotes_overflow += 1;
-                                } else {
-                                    html_footnotes_tags.push(tag.clone());
-                                }
-                            } else if is_html_footnotes_container(&tag, &e) {
-                                html_footnotes_tags.push(tag.clone());
-                            }
-                        }
-                        if let Some(ref mut pending) = pending_anchor {
-                            if !is_void {
-                                pending.depth += 1;
-                            }
-                            if tag == "sup" {
-                                pending.in_sup = true;
-                            }
-                        } else if tag == "a"
-                            && let Some(frag) = same_file_anchor_fragment(
-                                &e,
-                                source_path,
-                                file_dir,
-                                content_budget,
-                            )?
-                        {
-                            if is_noteref_anchor(&e) {
-                                same_file_referenced_footnotes.insert(frag);
-                            } else if !is_void {
-                                pending_anchor = Some(PrescanPlainAnchor {
-                                    frag,
-                                    depth: 1,
-                                    in_sup: body_sup_depth > 0,
-                                    text: String::new(),
-                                });
-                            }
-                        }
-                        if tag == "sup" && !is_void {
-                            body_sup_depth += 1;
-                        } else if tag == "table" {
-                            open_tables.push(event_pos);
-                        }
-                    }
-                } else {
-                    if !is_void {
-                        depth += 1;
-                    }
-                    let mut is_nested_noteref = false;
-                    if let Some(ref mut pending) = note_pending_anchor {
-                        if !is_void {
-                            pending.depth += 1;
-                        }
-                        if skip_backlink_depth == 0 && skip_svg_meta_depth == 0 && tag == "sup" {
-                            pending.in_sup = true;
-                        }
-                    } else if skip_backlink_depth == 0
-                        && skip_svg_meta_depth == 0
-                        && tag == "a"
-                        && !is_backlink_anchor(&e)
-                        && let Some(frag) =
-                            same_file_anchor_fragment(&e, source_path, file_dir, content_budget)?
-                    {
-                        if is_noteref_anchor(&e) {
-                            cur_note_refs.push(frag);
-                            is_nested_noteref = true;
-                        } else if !is_void {
-                            note_pending_anchor = Some(PrescanPlainAnchor {
-                                frag,
-                                depth: 1,
-                                in_sup: sup_depth > 0,
-                                text: String::new(),
-                            });
-                        }
-                    }
-                    if skip_backlink_depth > 0 {
-                        if !is_void {
-                            skip_backlink_depth += 1;
-                        }
-                    } else if skip_svg_meta_depth > 0 {
-                        if !is_void {
-                            skip_svg_meta_depth += 1;
-                        }
-                    } else if svg_depth > 0 && is_svg_metadata_tag(&tag) {
-                        if !is_void {
-                            skip_svg_meta_depth = 1;
-                        }
-                    } else if tag == "svg" {
-                        if !is_void {
-                            svg_depth += 1;
-                        }
-                    } else if tag == "a" && is_backlink_anchor(&e) {
-                        skip_backlink_depth = 1;
-                        if !ruby.active && !has_non_ws_inline(&buf) {
-                            stripped_leading_backlink = true;
-                        }
-                    } else if tag == "a"
-                        && !is_nested_noteref
-                        && !ruby.active
-                        && !has_non_ws_inline(&buf)
-                        && attr_value(&e, "href").is_some_and(|h| h.contains('#'))
-                    {
-                        has_leading_backlink_anchor = true;
-                    } else {
-                        if !ruby.active && is_footnote_block_tag(&tag) {
-                            push_footnote_block_break(&mut buf, content_budget)?;
-                        }
-                        match tag.as_str() {
-                            "ruby" => ruby.start(),
-                            "rb" if ruby.active => ruby.start_rb(content_budget)?,
-                            "rt" if ruby.active => ruby.start_rt(),
-                            "rp" if ruby.active => ruby.in_rp = true,
-                            "span" => {
-                                if !ruby.active {
-                                    if classify_ruby_span(&e, false)
-                                        == Some(RubySpanRole::Container)
-                                    {
-                                        ruby.start_span();
-                                    }
-                                } else {
-                                    let role =
-                                        classify_ruby_span(&e, true).unwrap_or(RubySpanRole::Other);
-                                    ruby.enter_span(role, content_budget)?;
-                                }
-                            }
-                            "em" | "i" => em_depth += 1,
-                            "strong" | "b" => strong_depth += 1,
-                            "sup" => sup_depth += 1,
-                            "sub" => sub_depth += 1,
-                            "br" => {
-                                content_budget.add_inlines(1)?;
-                                buf.push(Inline::LineBreak);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
-                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
-                if active_id.is_none() {
-                    if in_head && head_skip_tag.is_none() && is_body_content_tag(&tag) {
-                        in_head = false;
-                    }
-                    if !in_head
-                        && body_skip_depth == 0
-                        && tag == "a"
-                        && is_noteref_anchor(&e)
-                        && let Some(frag) =
-                            same_file_anchor_fragment(&e, source_path, file_dir, content_budget)?
-                    {
-                        same_file_referenced_footnotes.insert(frag);
-                    }
-                } else if skip_backlink_depth == 0 && skip_svg_meta_depth == 0 {
-                    if tag == "br" {
-                        content_budget.add_inlines(1)?;
-                        buf.push(Inline::LineBreak);
-                    } else if !ruby.active && tag == "hr" {
-                        push_footnote_block_break(&mut buf, content_budget)?;
-                    } else if tag == "a"
-                        && is_noteref_anchor(&e)
-                        && let Some(frag) =
-                            same_file_anchor_fragment(&e, source_path, file_dir, content_budget)?
-                    {
-                        cur_note_refs.push(frag);
-                    }
-                }
-            }
-            // Text nodes, CDATA sections, and entity references are all character data.
-            Ok(ev @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
-                if active_id.is_some() {
-                    if skip_backlink_depth == 0 && skip_svg_meta_depth == 0 {
-                        let mut decoded = String::new();
-                        let txt: &str = match &ev {
-                            Event::Text(e) => e.as_ref(),
-                            Event::CData(e) => e.as_ref(),
-                            Event::GeneralRef(e) => {
-                                push_entity_ref(e.as_ref(), &mut decoded);
-                                decoded.as_str()
-                            }
-                            _ => continue,
-                        };
-                        if let Some(ref mut pending) = note_pending_anchor {
-                            push_prescan_anchor_text(&mut pending.text, txt);
-                        }
-                        if ruby.active {
-                            ruby.push_text(txt, content_budget)?;
-                        } else {
-                            push_styled_text(
-                                &mut buf,
-                                txt,
-                                em_depth,
-                                strong_depth,
-                                sup_depth,
-                                sub_depth,
-                                content_budget,
-                            )?;
-                        }
-                    }
-                } else if !in_head
-                    && body_skip_depth == 0
-                    && let Some(ref mut pending) = pending_anchor
-                    && pending.text.len() < 64
-                {
-                    let mut decoded = String::new();
-                    let txt: &str = match &ev {
-                        Event::Text(e) => e.as_ref(),
-                        Event::CData(e) => e.as_ref(),
-                        Event::GeneralRef(e) => {
-                            push_entity_ref(e.as_ref(), &mut decoded);
-                            decoded.as_str()
-                        }
-                        _ => continue,
-                    };
-                    push_prescan_anchor_text(&mut pending.text, txt);
-                }
-            }
-            Ok(Event::End(e)) => {
-                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
-                if is_html_void_tag(&tag) {
-                    continue;
-                }
-                if active_id.is_none() {
-                    if tag == "head" {
-                        in_head = false;
-                        head_skip_tag = None;
-                        continue;
-                    }
-                    if in_head {
-                        if head_skip_tag.as_deref() == Some(tag.as_str()) {
-                            head_skip_tag = None;
-                        }
-                        continue;
-                    }
-                    if body_skip_depth > 0 {
-                        body_skip_depth -= 1;
-                        continue;
-                    }
-                    if let Some(mut pending) = pending_anchor.take() {
-                        pending.depth = pending.depth.saturating_sub(1);
-                        if pending.depth == 0 {
-                            if looks_like_plain_footnote_marker(&pending.text, pending.in_sup) {
-                                same_file_referenced_footnotes.insert(pending.frag);
-                            }
-                        } else {
-                            pending_anchor = Some(pending);
-                        }
-                    }
-                    if tag == "sup" {
-                        body_sup_depth = body_sup_depth.saturating_sub(1);
-                    } else if tag == "svg" {
-                        body_svg_depth = body_svg_depth.saturating_sub(1);
-                    } else if tag == "table" {
-                        open_tables.pop();
-                    } else if tag == "body" {
-                        unclosed_tables.extend(open_tables.drain(..));
-                    }
-                    if !html_footnotes_tags.is_empty() {
-                        if html_footnotes_overflow > 0 {
-                            if matches!(tag.as_str(), "body" | "html")
-                                || html_footnotes_tags.first().is_some_and(|r| r == &tag)
-                            {
-                                html_footnotes_overflow = 0;
-                            } else {
-                                html_footnotes_overflow -= 1;
-                            }
-                        }
-                        if html_footnotes_overflow == 0 {
-                            if matches!(tag.as_str(), "body" | "html") {
-                                html_footnotes_tags.clear();
-                            } else if let Some(pos) =
-                                html_footnotes_tags.iter().rposition(|t| t == &tag)
-                            {
-                                html_footnotes_tags.truncate(pos);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if let Some(mut pending) = note_pending_anchor.take() {
-                    pending.depth = pending.depth.saturating_sub(1);
-                    if pending.depth == 0 {
-                        if looks_like_plain_footnote_marker(&pending.text, pending.in_sup) {
-                            cur_note_refs.push(pending.frag);
-                        }
-                    } else {
-                        note_pending_anchor = Some(pending);
-                    }
-                }
-                if skip_backlink_depth > 0 {
-                    skip_backlink_depth -= 1;
-                } else if skip_svg_meta_depth > 0 {
-                    skip_svg_meta_depth -= 1;
-                } else {
-                    if tag == "svg" {
-                        svg_depth = svg_depth.saturating_sub(1);
-                    }
-                    if !ruby.active && depth > 1 && is_footnote_block_tag(&tag) {
-                        push_footnote_block_break(&mut buf, content_budget)?;
-                    }
-                    match tag.as_str() {
-                        "rp" if ruby.active => ruby.in_rp = false,
-                        "rt" if ruby.active => ruby.end_rt(content_budget)?,
-                        "ruby" if ruby.active => {
-                            ruby.finish_into(
-                                &mut buf,
-                                em_depth,
-                                strong_depth,
-                                sup_depth,
-                                sub_depth,
-                                content_budget,
-                            )?;
-                        }
-                        "span" if !ruby.span_stack.is_empty() => {
-                            ruby.leave_span(
-                                &mut buf,
-                                em_depth,
-                                strong_depth,
-                                sup_depth,
-                                sub_depth,
-                                content_budget,
-                            )?;
-                        }
-                        "em" | "i" => em_depth = em_depth.saturating_sub(1),
-                        "strong" | "b" => strong_depth = strong_depth.saturating_sub(1),
-                        "sup" => sup_depth = sup_depth.saturating_sub(1),
-                        "sub" => sub_depth = sub_depth.saturating_sub(1),
-                        _ => {}
-                    }
-                }
-                depth = depth.saturating_sub(1);
-                if depth == 0
-                    && let Some(id) = active_id.take()
-                {
-                    note_pending_anchor = None;
-                    let refs = std::mem::take(&mut cur_note_refs);
-                    if !refs.is_empty() {
-                        note_refs_order.push((id.clone(), refs));
-                    }
-                    let mut cleaned = normalize_inlines(std::mem::take(&mut buf));
-                    while matches!(cleaned.first(), Some(Inline::LineBreak))
-                        || matches!(cleaned.first(), Some(Inline::Text(s)) if s.trim().is_empty())
-                    {
-                        cleaned.remove(0);
-                    }
-                    while matches!(cleaned.last(), Some(Inline::LineBreak))
-                        || matches!(cleaned.last(), Some(Inline::Text(s)) if s.trim().is_empty())
-                    {
-                        cleaned.pop();
-                    }
-                    if stripped_leading_backlink {
-                        strip_leading_post_backlink_separator(&mut cleaned);
-                    }
-                    let cleaned = normalize_inlines(cleaned);
-                    if !cleaned.is_empty() {
-                        let inline_count = count_inline_nodes(&cleaned);
-                        let word_count = count_inline_words(&cleaned);
-                        let text_bytes = count_inline_bytes(&cleaned);
-                        defs.insert(
-                            id,
-                            FootnoteDef {
-                                inlines: cleaned,
-                                inline_count,
-                                word_count,
-                                text_bytes,
-                                stripped_leading_backlink,
-                                has_leading_backlink_anchor,
-                            },
-                        );
-                    }
-                }
-            }
-            Ok(Event::Eof) | Err(_) => break,
-            _ => {}
-        }
-    }
-    if let Some(id) = active_id.take()
-        && !cur_note_refs.is_empty()
-    {
-        note_refs_order.push((id, std::mem::take(&mut cur_note_refs)));
-    }
-    // Propagate nested note references from unreferenced footnote definitions (which the body
-    // parser renders in place) so cited targets are skipped instead of duplicated (`R3A-09`).
-    // Process roots (notes not targeted by any other unskipped note) before cycles so chains
-    // `[C, B->C, A->B]` mark only `B` (rendered via `A`) and keep `C` in place.
+) -> Result<FootnoteIndex, ImportError> {
+    let mut ix = Indexer {
+        dom,
+        source_path,
+        file_dir,
+        content_budget,
+        defs: HashMap::new(),
+        referenced: HashSet::new(),
+        note_refs_order: Vec::new(),
+    };
+    ix.walk_body(ROOT, BodyScope::default())?;
+    let Indexer {
+        defs,
+        mut referenced,
+        note_refs_order,
+        ..
+    } = ix;
+    // A note that no reference consumes renders in place, so the notes it cites are consumed
+    // by it. Roots (notes no other unconsumed note cites) go first, so a chain `[C, B->C, A->B]`
+    // consumes only `B` (rendered inside `A`) and keeps `C` in place.
     if !note_refs_order.is_empty() {
         let mut targeted_by_unskipped: HashSet<String> = HashSet::new();
         for (src, targets) in &note_refs_order {
-            if !same_file_referenced_footnotes.contains(src) {
+            if !referenced.contains(src) {
                 for target in targets {
                     if target != src && defs.contains_key(target.as_str()) {
                         targeted_by_unskipped.insert(target.clone());
@@ -781,32 +349,244 @@ pub(super) fn prescan_xhtml(
             }
         }
         for (src_id, targets) in &note_refs_order {
-            if !same_file_referenced_footnotes.contains(src_id)
-                && !targeted_by_unskipped.contains(src_id)
-            {
+            if !referenced.contains(src_id) && !targeted_by_unskipped.contains(src_id) {
                 for target in targets {
                     if target != src_id && defs.contains_key(target.as_str()) {
-                        same_file_referenced_footnotes.insert(target.clone());
+                        referenced.insert(target.clone());
                     }
                 }
             }
         }
         for (src_id, targets) in &note_refs_order {
-            if !same_file_referenced_footnotes.contains(src_id) {
+            if !referenced.contains(src_id) {
                 for target in targets {
                     if target != src_id && defs.contains_key(target.as_str()) {
-                        same_file_referenced_footnotes.insert(target.clone());
+                        referenced.insert(target.clone());
                     }
                 }
             }
         }
     }
-    unclosed_tables.extend(open_tables);
-    Ok(XhtmlPrescan {
-        footnote_defs: defs,
-        same_file_referenced_footnotes,
-        unclosed_tables,
+    Ok(FootnoteIndex {
+        defs,
+        same_file_referenced: referenced,
     })
+}
+
+impl Indexer<'_, '_> {
+    fn same_file_fragment(&mut self, n: NodeId) -> Result<Option<String>, ImportError> {
+        let Some(href) = self.dom.attr(n, "href") else {
+            return Ok(None);
+        };
+        Ok(
+            same_file_fragment(href, self.source_path, self.file_dir, self.content_budget)?
+                .map(str::to_string),
+        )
+    }
+
+    fn walk_body(&mut self, n: NodeId, scope: BodyScope) -> Result<(), ImportError> {
+        let dom = self.dom;
+        for c in dom.children(n) {
+            if !dom.is_element(c) {
+                continue;
+            }
+            let tag = dom.tag(c);
+            if dom.self_closed(c) {
+                if dom.marked(c, mark::NOTEREF)
+                    && let Some(frag) = self.same_file_fragment(c)?
+                {
+                    self.referenced.insert(frag);
+                }
+                continue;
+            }
+            if tag == Tag::Head || dom.pruned(c) {
+                continue;
+            }
+            let mut inner = scope;
+            if tag == Tag::Svg {
+                inner.in_svg = true;
+            }
+            let is_note_li = scope.in_html_notes && tag == Tag::Li;
+            if (dom.marked(c, mark::NOTE_DEF) || is_note_li)
+                && let Some(id) = dom.attr(c, "id").filter(|id| !id.is_empty())
+            {
+                self.index_def(c, id.to_string(), scope.in_svg)?;
+                continue;
+            }
+            if dom.marked(c, mark::NOTES_LIST) {
+                inner.in_html_notes = true;
+            }
+            if tag == Tag::A
+                && !scope.in_anchor
+                && let Some(frag) = self.same_file_fragment(c)?
+            {
+                if dom.marked(c, mark::NOTEREF) {
+                    self.referenced.insert(frag);
+                } else {
+                    inner.in_anchor = true;
+                    let (text, has_sup) = anchor_marker_text(dom, c, true);
+                    if looks_like_plain_footnote_marker(&text, scope.in_sup || has_sup) {
+                        self.referenced.insert(frag);
+                    }
+                }
+            }
+            if tag == Tag::Sup {
+                inner.in_sup = true;
+            }
+            self.walk_body(c, inner)?;
+        }
+        Ok(())
+    }
+
+    fn index_def(&mut self, n: NodeId, id: String, in_svg: bool) -> Result<(), ImportError> {
+        let mut def = DefText::default();
+        self.walk_def(
+            n,
+            DefScope {
+                in_svg,
+                ..DefScope::default()
+            },
+            &mut def,
+        )?;
+        if !def.refs.is_empty() {
+            self.note_refs_order
+                .push((id.clone(), std::mem::take(&mut def.refs)));
+        }
+        if self.dom.open_at_eof(n) {
+            return Ok(());
+        }
+        let mut cleaned = normalize_inlines(def.buf);
+        let leading = cleaned.iter().take_while(|i| is_blank_or_break(i)).count();
+        cleaned.drain(..leading);
+        while cleaned.last().is_some_and(is_blank_or_break) {
+            cleaned.pop();
+        }
+        if def.stripped_leading_backlink {
+            strip_leading_post_backlink_separator(&mut cleaned);
+        }
+        let cleaned = normalize_inlines(cleaned);
+        if !cleaned.is_empty() {
+            let inline_count = count_inline_nodes(&cleaned);
+            let word_count = count_inline_words(&cleaned);
+            let text_bytes = count_inline_bytes(&cleaned);
+            self.defs.insert(
+                id,
+                FootnoteDef {
+                    inlines: cleaned,
+                    inline_count,
+                    word_count,
+                    text_bytes,
+                    stripped_leading_backlink: def.stripped_leading_backlink,
+                    has_leading_backlink_anchor: def.has_leading_backlink_anchor,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn walk_def(
+        &mut self,
+        n: NodeId,
+        scope: DefScope,
+        def: &mut DefText,
+    ) -> Result<(), ImportError> {
+        let dom = self.dom;
+        for c in dom.children(n) {
+            if dom.is_text(c) {
+                let budget = &mut *self.content_budget;
+                def.append(|buf| push_styled_text(buf, dom.text(c), scope.style, budget))?;
+                continue;
+            }
+            let tag = dom.tag(c);
+            if dom.self_closed(c) {
+                match tag {
+                    Tag::Br => {
+                        self.content_budget.add_inlines(1)?;
+                        def.buf.push(Inline::LineBreak);
+                    }
+                    Tag::Hr => push_footnote_block_break(def, self.content_budget)?,
+                    Tag::A if dom.marked(c, mark::NOTEREF) => {
+                        if let Some(frag) = self.same_file_fragment(c)? {
+                            def.refs.push(frag);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let mut inner = scope;
+            let mut is_nested_noteref = false;
+            let mut plain_ref: Option<String> = None;
+            if tag == Tag::A
+                && !scope.in_anchor
+                && !dom.marked(c, mark::BACKLINK)
+                && let Some(frag) = self.same_file_fragment(c)?
+            {
+                if dom.marked(c, mark::NOTEREF) {
+                    def.refs.push(frag);
+                    is_nested_noteref = true;
+                } else {
+                    inner.in_anchor = true;
+                    let (text, has_sup) = anchor_marker_text(dom, c, false);
+                    if looks_like_plain_footnote_marker(&text, scope.style.sup || has_sup) {
+                        plain_ref = Some(frag);
+                    }
+                }
+            }
+            if scope.in_svg && matches!(tag, Tag::Title | Tag::Desc | Tag::Metadata) {
+                continue;
+            }
+            if tag == Tag::Svg {
+                inner.in_svg = true;
+                self.walk_def(c, inner, def)?;
+            } else if dom.marked(c, mark::BACKLINK) {
+                if !def.has_text {
+                    def.stripped_leading_backlink = true;
+                }
+                continue;
+            } else if tag == Tag::A
+                && !is_nested_noteref
+                && !def.has_text
+                && dom.attr(c, "href").is_some_and(|h| h.contains('#'))
+            {
+                def.has_leading_backlink_anchor = true;
+                self.walk_def(c, inner, def)?;
+            } else if is_ruby_root(dom, c) {
+                let budget = &mut *self.content_budget;
+                def.append(|buf| {
+                    RubyText::collect(dom, c, false, budget)?.finish_into(buf, scope.style, budget)
+                })?;
+            } else {
+                let block = tag.is_note_block();
+                if block {
+                    push_footnote_block_break(def, self.content_budget)?;
+                }
+                match tag {
+                    Tag::Em | Tag::I => inner.style.em = true,
+                    Tag::Strong | Tag::B => inner.style.strong = true,
+                    Tag::Sup => inner.style.sup = true,
+                    Tag::Sub => inner.style.sub = true,
+                    Tag::Br => {
+                        self.content_budget.add_inlines(1)?;
+                        def.buf.push(Inline::LineBreak);
+                    }
+                    _ => {}
+                }
+                self.walk_def(c, inner, def)?;
+                if block && !tag.is_void() {
+                    push_footnote_block_break(def, self.content_budget)?;
+                }
+            }
+            if let Some(frag) = plain_ref {
+                def.refs.push(frag);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_blank_or_break(inline: &Inline) -> bool {
+    matches!(inline, Inline::LineBreak) || matches!(inline, Inline::Text(s) if s.trim().is_empty())
 }
 
 pub(super) fn looks_like_plain_footnote_marker(raw: &str, in_sup: bool) -> bool {
@@ -877,66 +657,8 @@ pub(super) fn looks_like_plain_footnote_marker(raw: &str, in_sup: bool) -> bool 
     false
 }
 
-pub(super) fn is_footnote_container(tag: &str, e: &BytesStart<'_>) -> bool {
-    if !matches!(tag, "aside" | "div" | "section" | "li" | "p") {
-        return false;
-    }
-    let etype = attr_value(e, "type")
-        .or_else(|| attr_value(e, "epub:type"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let role = attr_value(e, "role")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    etype
-        .split_whitespace()
-        .any(|t| matches!(t, "footnote" | "endnote" | "rearnote" | "note"))
-        || matches!(role.as_str(), "doc-footnote" | "doc-endnote")
-}
-
-/// Recognizes HTML5/DPUB-ARIA/Pandoc footnote-list containers (`<aside role="doc-endnotes">`,
-/// `<section class="footnotes">`, etc.) whose direct `<li id="...">` items represent individual
-/// footnotes without repeating `role="doc-footnote"` on every `<li>` (`R4-17`).
-pub(super) fn is_html_footnotes_container(tag: &str, e: &BytesStart<'_>) -> bool {
-    if !matches!(tag, "aside" | "section" | "div") {
-        return false;
-    }
-    let role = attr_value(e, "role")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    role.split_whitespace()
-        .any(|t| matches!(t, "doc-endnotes" | "doc-footnotes"))
-        || has_class_token(e, |t| matches!(t, "footnotes" | "endnotes"))
-}
-
-pub(super) fn is_noteref_anchor(e: &BytesStart<'_>) -> bool {
-    let etype = attr_value(e, "type")
-        .or_else(|| attr_value(e, "epub:type"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let role = attr_value(e, "role")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    etype.split_whitespace().any(|t| t == "noteref")
-        || role.split_whitespace().any(|t| t == "doc-noteref")
-        || has_class_token(e, |t| t == "footnote-ref")
-}
-
-fn is_backlink_anchor(e: &BytesStart<'_>) -> bool {
-    let etype = attr_value(e, "type")
-        .or_else(|| attr_value(e, "epub:type"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let role = attr_value(e, "role")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    etype.split_whitespace().any(|t| t == "backlink")
-        || role.split_whitespace().any(|t| t == "doc-backlink")
-        || has_class_token(e, |t| matches!(t, "footnote-back" | "footnote-backref"))
-}
-
 /// Removes a separator left immediately after a stripped leading backlink anchor (such as Pandoc's
-/// `<a role="doc-backlink">1</a>. Note text`, `R4-16`), without touching leading ellipses (`...`)
+/// `<a role="doc-backlink">1</a>. Note text`), without touching leading ellipses (`...`)
 /// or notes that did not begin with a stripped backlink anchor.
 fn strip_leading_post_backlink_separator(inlines: &mut [Inline]) {
     let has_more = inlines.len() > 1;

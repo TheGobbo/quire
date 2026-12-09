@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
-use quick_xml::events::BytesStart;
 use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
@@ -17,11 +16,9 @@ use quire_core::importer::zip_io::{
 };
 use quire_core::model::{AssetId, AssetStore, Block, Work};
 
-use crate::opf::attr_value;
-
 use super::BlockAlignOrigin;
 use super::align::sync_origins;
-use super::tags::has_class_token;
+use super::dom::{Dom, NodeId};
 
 /// Maximum distinct corrupt/unreadable archive assets remembered per import.
 const MAX_FAILED_ASSETS: usize = 4096;
@@ -87,58 +84,17 @@ pub(crate) fn upgrade_lightbox_thumbnails(
     }
 }
 
-/// `<figure>` or classic figure wrapper div (whole class tokens only).
-pub(super) fn is_figure_container(tag: &str, e: &BytesStart<'_>) -> bool {
-    tag == "figure"
-        || (tag == "div"
-            && has_class_token(e, |t| {
-                matches!(
-                    t,
-                    "figure"
-                        | "fig"
-                        | "figcenter"
-                        | "figleft"
-                        | "figright"
-                        | "illustration"
-                        | "plate"
-                )
-            }))
-}
-
-/// `<figcaption>`, or an element with a `caption` / `figcaption` class inside a figure container.
-pub(super) fn is_figure_caption(tag: &str, e: &BytesStart<'_>) -> bool {
-    tag == "figcaption" || has_class_token(e, |t| matches!(t, "caption" | "figcaption"))
-}
-
-pub(super) struct FigureState {
-    pub(super) depth: usize,
-    pub(super) section_count: usize,
-    pub(super) notes_chunk_count: usize,
-    pub(super) first_block: usize,
-    pub(super) caption: Option<FigureCaption>,
-}
-
-pub(super) struct FigureCaption {
-    pub(super) depth: usize,
-    pub(super) first_block: usize,
-    pub(super) end_block: Option<usize>,
-}
-
 /// Moves a closed figure's caption paragraphs into its single uncaptioned image.
+///
+/// The figure's blocks start at `first_block`; its caption's blocks are `caption`.
 pub(super) fn attach_figure_caption(
     blocks: &mut Vec<Block>,
     origins: &mut Vec<BlockAlignOrigin>,
-    figure: &FigureState,
+    first_block: usize,
+    caption: std::ops::Range<usize>,
 ) {
-    let Some(FigureCaption {
-        first_block: cap_start,
-        end_block: Some(cap_end),
-        ..
-    }) = figure.caption
-    else {
-        return;
-    };
-    if !(figure.first_block <= cap_start && cap_start < cap_end && cap_end <= blocks.len()) {
+    let (cap_start, cap_end) = (caption.start, caption.end);
+    if !(first_block <= cap_start && cap_start < cap_end && cap_end <= blocks.len()) {
         return;
     }
     let caption_blocks = &blocks[cap_start..cap_end];
@@ -201,16 +157,12 @@ pub(super) fn attach_figure_caption(
         false
     }
 
-    let rel_cap = (cap_start - figure.first_block)..(cap_end - figure.first_block);
-    if count_images(&blocks[figure.first_block..], Some(rel_cap.clone())) != 1 {
+    let rel_cap = (cap_start - first_block)..(cap_end - first_block);
+    if count_images(&blocks[first_block..], Some(rel_cap.clone())) != 1 {
         return;
     }
     let mut caption_slot = Some(text);
-    if attach_single_image(
-        &mut blocks[figure.first_block..],
-        Some(rel_cap),
-        &mut caption_slot,
-    ) {
+    if attach_single_image(&mut blocks[first_block..], Some(rel_cap), &mut caption_slot) {
         sync_origins(blocks, origins);
         blocks.drain(cap_start..cap_end);
         origins.drain(cap_start..cap_end);
@@ -218,7 +170,7 @@ pub(super) fn attach_figure_caption(
 }
 
 /// Concrete image source pinned to `Cursor<&'a [u8]>` so `EpubImporter` and `HtmlImporter` share
-/// one monomorphisation of `SectionParser` and `ImageImporter` (`L8`).
+/// one monomorphisation of lowering and `ImageImporter` (`L8`).
 pub(crate) enum ImageSource<'b, 'a> {
     Zip {
         archive: &'b mut ZipArchive<Cursor<&'a [u8]>>,
@@ -287,21 +239,23 @@ impl ImageImporter<'_, '_> {
     /// Appends the image an `<img>` or SVG `<image>` element points at to `blocks`.
     pub(super) fn push_image(
         &mut self,
-        e: &BytesStart<'_>,
+        dom: &Dom,
+        n: NodeId,
         active_link_href: Option<&str>,
         content_budget: &mut ImportContentBudget,
         import_warnings: &mut ImportWarningLog,
         blocks: &mut Vec<Block>,
     ) -> Result<(), ImportError> {
         let source_path = self.source_path;
-        let raw_src = attr_value(e, "src")
-            .or_else(|| attr_value(e, "href"))
-            .or_else(|| attr_value(e, "xlink:href"));
+        let raw_src = dom
+            .attr(n, "src")
+            .or_else(|| dom.attr(n, "href"))
+            .or_else(|| dom.attr(n, "xlink:href"));
         let Some(src) = raw_src else {
             return Ok(());
         };
         let trimmed_src = src.trim();
-        let alt = attr_value(e, "alt").unwrap_or_default();
+        let alt = dom.attr(n, "alt").unwrap_or_default().to_string();
 
         // Handle inline data:image/...;base64,... URIs directly instead of dropping them.
         if trimmed_src

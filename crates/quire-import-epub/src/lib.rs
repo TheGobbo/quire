@@ -32,7 +32,7 @@ use opf::{
     load_toc, parse_container_opf_path, parse_opf,
 };
 use xhtml::{
-    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode,
+    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SpineDoc,
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
     upgrade_lightbox_thumbnails,
 };
@@ -262,10 +262,8 @@ impl Importer for EpubImporter {
                 continue;
             }
 
-            let (xhtml, precomputed_prescan) = if let Some((cached_xhtml, cached_prescan)) =
-                cross_file_footnotes.take_cached_file(&item.path)
-            {
-                (cached_xhtml, Some(cached_prescan))
+            let doc = if let Some(scanned) = cross_file_footnotes.take_cached_file(&item.path) {
+                SpineDoc::Scanned(Box::new(scanned))
             } else {
                 raw_buf.clear();
                 if missing_spine_paths.contains(item.path.as_str()) {
@@ -288,10 +286,7 @@ impl Importer for EpubImporter {
                     }
                     return Err(err);
                 }
-                (
-                    decode_xml_bytes(&raw_buf, &item.path, import_warnings),
-                    None,
-                )
+                SpineDoc::Text(decode_xml_bytes(&raw_buf, &item.path, import_warnings))
             };
             let file_dir = parent_dir(&item.path);
             let file_toc = toc_index_by_file.get(item.path.as_str());
@@ -306,7 +301,7 @@ impl Importer for EpubImporter {
             let default_title = file_toc.map_or("", |idx| idx.default_title);
 
             let (sections, doc_meta) = match parse_xhtml_sections(
-                &xhtml,
+                doc,
                 &item.path,
                 &file_dir,
                 default_title,
@@ -328,7 +323,6 @@ impl Importer for EpubImporter {
                     zip_budget: budget,
                     manifest_by_path: &opf.manifest_by_path,
                 },
-                precomputed_prescan,
                 Some(&mut cross_file_footnotes),
                 content_budget,
                 &mut work.assets,

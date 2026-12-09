@@ -1,8 +1,11 @@
 mod align;
+mod dom;
 mod figures;
 mod footnotes;
-mod parser;
+mod head;
+mod lower;
 mod ruby;
+mod sections;
 mod tags;
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +14,9 @@ use quick_xml::escape::unescape;
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
-use quire_core::importer::postprocess::{collapse_inline_ws, duplicate_leading_heading_range};
+use quire_core::importer::postprocess::{
+    collapse_inline_ws, collapse_ws, duplicate_leading_heading_range,
+};
 use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
 };
@@ -19,12 +24,29 @@ use quire_core::model::{
 use crate::css::{CssAlignRules, OriginAllocator, OriginId};
 
 use figures::ImageImporter;
-use footnotes::{XhtmlPrescan, prescan_xhtml};
-use parser::{SectionInput, SectionParser};
+use footnotes::{ScannedDoc, index_footnotes};
+use lower::{DocumentInput, lower_document};
+use sections::SectionInput;
 
 pub(crate) use align::ComplexCssRuleCache;
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 pub(crate) use footnotes::CrossFileFootnotes;
+
+/// A spine document's source: its decoded text, which is dropped once its tree is built, or
+/// the tree that a cross-file note scan built ahead of the document's turn.
+pub(crate) enum SpineDoc {
+    Text(String),
+    Scanned(Box<ScannedDoc>),
+}
+
+/// The inline formatting that encloses a text run.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct TextStyle {
+    pub(super) em: bool,
+    pub(super) strong: bool,
+    pub(super) sup: bool,
+    pub(super) sub: bool,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct XhtmlDocMeta {
@@ -225,7 +247,7 @@ pub(crate) fn finalize_pending_nodes_with_alignment(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<'b, 'a>(
-    xhtml: &str,
+    doc: SpineDoc,
     source_path: &'b str,
     file_dir: &'b str,
     default_title: &'b str,
@@ -238,7 +260,6 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     shared_css_cache: &'b mut ComplexCssRuleCache,
     book_is_rtl: bool,
     image_source: ImageSource<'b, 'a>,
-    precomputed_prescan: Option<XhtmlPrescan>,
     cross_file_footnotes: Option<&'b mut CrossFileFootnotes>,
     content_budget: &'b mut ImportContentBudget,
     assets: &'b mut quire_core::model::AssetStore,
@@ -248,49 +269,74 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     linked_image_targets: &'b mut HashMap<AssetId, String>,
     import_warnings: &'b mut ImportWarningLog,
 ) -> Result<(Vec<ParsedSection>, XhtmlDocMeta), ImportError> {
-    let prescan = match precomputed_prescan {
-        Some(p) => p,
-        None => prescan_xhtml(xhtml, source_path, file_dir, content_budget)?,
+    let (built, index) = match doc {
+        SpineDoc::Scanned(scanned) => {
+            let ScannedDoc { built, index } = *scanned;
+            (built, Some(index))
+        }
+        SpineDoc::Text(xhtml) => (dom::build(&xhtml, source_path, content_budget)?, None),
     };
-    SectionParser::new(
-        SectionInput {
-            source_path,
-            file_dir,
-            default_title,
-            fragment_splits,
-            has_unfragmented_toc,
-            allow_leading_continuation,
-            isolate_preface_container,
-            manifest_css_rules,
-            book_is_rtl,
-        },
-        ImageImporter {
-            source_path,
-            file_dir,
-            source: image_source,
-            assets,
-            seen_assets,
-            failed_assets,
-            data_uri_seq,
-            linked_image_targets,
-        },
-        prescan,
-        cross_file_footnotes,
+    if let Some(err) = built.error {
+        return Err(ImportError::Parse(err));
+    }
+    let dom = built.dom;
+    let index = match index {
+        Some(index) => index,
+        None => index_footnotes(&dom, source_path, file_dir, content_budget)?,
+    };
+    let head = head::read_head(
+        &dom,
+        source_path,
+        manifest_css_rules,
         origin_alloc,
-        shared_css_cache,
         content_budget,
         import_warnings,
-    )
-    .parse(xhtml)
+    )?;
+    let input = SectionInput {
+        source_path,
+        file_dir,
+        default_title,
+        fragment_splits,
+        has_unfragmented_toc,
+        allow_leading_continuation,
+        isolate_preface_container,
+        manifest_css_rules,
+        book_is_rtl,
+    };
+    let sections = lower_document(
+        &dom,
+        DocumentInput {
+            input: &input,
+            images: ImageImporter {
+                source_path,
+                file_dir,
+                source: image_source,
+                assets,
+                seen_assets,
+                failed_assets,
+                data_uri_seq,
+                linked_image_targets,
+            },
+            head: &head,
+            index,
+            cross: cross_file_footnotes,
+            shared_css_cache,
+            budget: content_budget,
+            warnings: import_warnings,
+        },
+    )?;
+    let mut meta = head.meta;
+    let title = collapse_ws(&head.title);
+    if !title.is_empty() {
+        meta.title = Some(title);
+    }
+    Ok((sections, meta))
 }
 
 fn push_styled_text(
     inlines: &mut Vec<Inline>,
     raw: &str,
-    em_depth: usize,
-    strong_depth: usize,
-    sup_depth: usize,
-    sub_depth: usize,
+    style: TextStyle,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
     content_budget.add_text_words(raw)?;
@@ -298,41 +344,30 @@ fn push_styled_text(
     if text.is_empty() {
         return Ok(());
     }
-    push_styled_inlines(
-        inlines,
-        text,
-        em_depth,
-        strong_depth,
-        sup_depth,
-        sub_depth,
-        content_budget,
-    )
+    push_styled_inlines(inlines, text, style, content_budget)
 }
 
 fn push_styled_inlines(
     inlines: &mut Vec<Inline>,
     text: String,
-    em_depth: usize,
-    strong_depth: usize,
-    sup_depth: usize,
-    sub_depth: usize,
+    style: TextStyle,
     content_budget: &mut ImportContentBudget,
 ) -> Result<(), ImportError> {
-    if sup_depth > 0 {
+    if style.sup {
         content_budget.add_inlines(1)?;
         inlines.push(Inline::Superscript(text));
-    } else if sub_depth > 0 {
+    } else if style.sub {
         content_budget.add_inlines(1)?;
         inlines.push(Inline::Subscript(text));
-    } else if strong_depth > 0 && em_depth > 0 {
+    } else if style.strong && style.em {
         content_budget.add_inlines(3)?;
         inlines.push(Inline::Strong(vec![Inline::Emphasis(vec![Inline::Text(
             text,
         )])]));
-    } else if strong_depth > 0 {
+    } else if style.strong {
         content_budget.add_inlines(2)?;
         inlines.push(Inline::Strong(vec![Inline::Text(text)]));
-    } else if em_depth > 0 {
+    } else if style.em {
         content_budget.add_inlines(2)?;
         inlines.push(Inline::Emphasis(vec![Inline::Text(text)]));
     } else if let Some(Inline::Text(prev)) = inlines.last_mut() {
@@ -389,7 +424,7 @@ mod tests {
         let mut origin_alloc = OriginAllocator::new();
         let mut shared_css_cache = ComplexCssRuleCache::default();
         let (sections, _) = parse_xhtml_sections(
-            &xhtml,
+            SpineDoc::Text(xhtml),
             "OEBPS/ch1.xhtml",
             "OEBPS",
             "Chapter 1",
@@ -407,7 +442,6 @@ mod tests {
                 zip_budget: &mut zip_budget,
                 manifest_by_path: &manifest_by_path,
             },
-            None,
             None,
             &mut ImportContentBudget::new(),
             &mut quire_core::model::AssetStore::default(),

@@ -536,7 +536,13 @@ impl ZipIndex {
             if !owned.is_ascii() {
                 has_non_ascii = true;
             }
-            let norm_nfc: String = normalize_path(&owned).nfc().collect();
+            // ASCII text is already in NFC.
+            let normalized = normalize_path(&owned);
+            let norm_nfc: String = if normalized.is_ascii() {
+                normalized
+            } else {
+                normalized.nfc().collect()
+            };
             if !owned.ends_with('/')
                 && (!exact.insert(owned.clone()) || by_nfc.contains_key(&norm_nfc))
                 && warned_dups.insert(norm_nfc.clone())

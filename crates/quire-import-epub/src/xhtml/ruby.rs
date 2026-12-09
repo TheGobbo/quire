@@ -1,209 +1,201 @@
-use quick_xml::events::BytesStart;
+//! Ruby annotations, from `<ruby>` markup or from `<span class="ruby">` containers whose child
+//! spans carry `rb`, `rt`, and `rp` classes.
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::Inline;
 
-use crate::opf::attr_value;
-
+use super::dom::{Dom, NodeId};
 use super::push_styled_inlines;
+use super::tags::Tag;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RubySpanRole {
-    Container,
+pub(super) enum Role {
     Rb,
     Rt,
     Rp,
     Other,
 }
 
-pub(super) fn classify_ruby_span(e: &BytesStart<'_>, ruby_active: bool) -> Option<RubySpanRole> {
-    let cls = attr_value(e, "class")?;
-    let mut role = None;
-    for tok in cls.split_whitespace() {
-        match tok.to_ascii_lowercase().as_str() {
-            "ruby" if !ruby_active => return Some(RubySpanRole::Container),
-            "xhtml_rb" | "rb" if ruby_active => role = Some(RubySpanRole::Rb),
-            "xhtml_rt" | "rt" if ruby_active => role = Some(RubySpanRole::Rt),
-            "xhtml_rp" | "rp" if ruby_active => role = Some(RubySpanRole::Rp),
-            _ => {}
-        }
-    }
-    if ruby_active {
-        Some(role.unwrap_or(RubySpanRole::Other))
-    } else {
-        None
+/// Whether `n` starts a ruby annotation: a `<ruby>` element or a `ruby`-classed `<span>`.
+pub(super) fn is_ruby_root(dom: &Dom, n: NodeId) -> bool {
+    match dom.tag(n) {
+        Tag::Ruby => true,
+        Tag::Span => span_class_tokens(dom, n).any(|t| t == "ruby"),
+        _ => false,
     }
 }
 
+fn span_class_tokens(dom: &Dom, n: NodeId) -> impl Iterator<Item = String> + '_ {
+    dom.attr(n, "class")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+}
+
+/// The role of an element inside a ruby annotation.
+pub(super) fn role(dom: &Dom, n: NodeId) -> Role {
+    match dom.tag(n) {
+        Tag::Rb => Role::Rb,
+        Tag::Rt => Role::Rt,
+        Tag::Rp => Role::Rp,
+        Tag::Span => {
+            let mut role = Role::Other;
+            for tok in span_class_tokens(dom, n) {
+                match tok.as_str() {
+                    "xhtml_rb" | "rb" => role = Role::Rb,
+                    "xhtml_rt" | "rt" => role = Role::Rt,
+                    "xhtml_rp" | "rp" => role = Role::Rp,
+                    _ => {}
+                }
+            }
+            role
+        }
+        _ => Role::Other,
+    }
+}
+
+/// Base and annotation text gathered from one ruby annotation, paired in source order.
 #[derive(Default)]
-pub(super) struct RubyState {
-    pub(super) active: bool,
-    in_rt: bool,
-    pub(super) in_rp: bool,
+pub(super) struct RubyText {
     base: String,
     rt: String,
     pairs: Vec<(String, String)>,
-    pub(super) span_stack: Vec<RubySpanRole>,
 }
 
-impl RubyState {
-    pub(super) fn reset(&mut self) {
-        self.active = false;
-        self.in_rt = false;
-        self.in_rp = false;
-        self.base.clear();
-        self.rt.clear();
-        self.pairs.clear();
-        self.span_stack.clear();
+/// Where text inside a ruby annotation goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Base,
+    Annotation,
+    Parenthesis,
+}
+
+impl RubyText {
+    /// Gathers the text under ruby root `n`. With `prune`, hidden and skipped elements are left
+    /// out the way the body flow leaves them out.
+    pub(super) fn collect(
+        dom: &Dom,
+        n: NodeId,
+        prune: bool,
+        content_budget: &mut ImportContentBudget,
+    ) -> Result<Self, ImportError> {
+        let mut text = Self::default();
+        text.walk(dom, n, Mode::Base, prune, content_budget)?;
+        Ok(text)
     }
 
-    pub(super) fn start(&mut self) {
-        self.reset();
-        self.active = true;
-    }
-
-    pub(super) fn start_span(&mut self) {
-        self.reset();
-        self.active = true;
-        self.span_stack.push(RubySpanRole::Container);
-    }
-
-    pub(super) fn enter_span(
+    fn walk(
         &mut self,
-        role: RubySpanRole,
+        dom: &Dom,
+        n: NodeId,
+        mode: Mode,
+        prune: bool,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        match role {
-            RubySpanRole::Rb => self.start_rb(content_budget)?,
-            RubySpanRole::Rt => self.start_rt(),
-            RubySpanRole::Rp => self.in_rp = true,
-            RubySpanRole::Container | RubySpanRole::Other => {}
-        }
-        self.span_stack.push(role);
-        Ok(())
-    }
-
-    pub(super) fn leave_span(
-        &mut self,
-        target: &mut Vec<Inline>,
-        em_depth: usize,
-        strong_depth: usize,
-        sup_depth: usize,
-        sub_depth: usize,
-        content_budget: &mut ImportContentBudget,
-    ) -> Result<(), ImportError> {
-        let Some(role) = self.span_stack.pop() else {
-            return Ok(());
-        };
-        match role {
-            RubySpanRole::Rp => self.in_rp = false,
-            RubySpanRole::Rt => self.end_rt(content_budget)?,
-            RubySpanRole::Container => {
-                self.finish_into(
-                    target,
-                    em_depth,
-                    strong_depth,
-                    sup_depth,
-                    sub_depth,
-                    content_budget,
-                )?;
+        for child in dom.children(n) {
+            if dom.is_text(child) {
+                self.push_text(dom.text(child), mode, content_budget)?;
+                continue;
             }
-            RubySpanRole::Rb | RubySpanRole::Other => {}
+            if dom.self_closed(child) || (prune && dom.pruned(child)) {
+                continue;
+            }
+            match role(dom, child) {
+                Role::Rb => {
+                    self.begin_base(content_budget)?;
+                    self.walk(dom, child, Mode::Base, prune, content_budget)?;
+                }
+                Role::Rt => {
+                    self.walk(dom, child, Mode::Annotation, prune, content_budget)?;
+                    self.end_annotation(content_budget)?;
+                }
+                Role::Rp => self.walk(dom, child, Mode::Parenthesis, prune, content_budget)?,
+                Role::Other => self.walk(dom, child, mode, prune, content_budget)?,
+            }
         }
         Ok(())
     }
 
-    pub(super) fn start_rb(
+    /// An `rb` starts the next base text, closing a pair that already has its annotation.
+    pub(super) fn begin_base(
         &mut self,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if !self.rt.is_empty() {
-            self.pairs
-                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
-            content_budget.check_pending_inlines(self.pairs.len())?;
+        if self.rt.is_empty() {
+            return Ok(());
         }
-        self.in_rt = false;
-        Ok(())
+        self.push_pair(content_budget)
     }
 
-    pub(super) fn start_rt(&mut self) {
-        self.in_rt = true;
-    }
-
-    pub(super) fn end_rt(
+    /// The end of an `rt` closes the pair it annotates.
+    pub(super) fn end_annotation(
         &mut self,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        self.in_rt = false;
-        if !self.base.is_empty() || !self.rt.is_empty() {
-            self.pairs
-                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
-            content_budget.check_pending_inlines(self.pairs.len())?;
+        if self.base.is_empty() && self.rt.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.push_pair(content_budget)
+    }
+
+    fn push_pair(&mut self, content_budget: &mut ImportContentBudget) -> Result<(), ImportError> {
+        self.pairs
+            .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+        content_budget.check_pending_inlines(self.pairs.len())
     }
 
     pub(super) fn push_text(
         &mut self,
         txt: &str,
+        mode: Mode,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if self.in_rp {
-            return Ok(());
-        }
-        if self.in_rt {
-            content_budget.add_text_bytes(txt.len())?;
-            self.rt.push_str(txt);
-        } else {
-            content_budget.add_text_words(txt)?;
-            self.base.push_str(txt);
+        match mode {
+            Mode::Parenthesis => {}
+            Mode::Annotation => {
+                content_budget.add_text_bytes(txt.len())?;
+                self.rt.push_str(txt);
+            }
+            Mode::Base => {
+                content_budget.add_text_words(txt)?;
+                self.base.push_str(txt);
+            }
         }
         Ok(())
     }
 
+    /// Appends the annotation to `target`: a `Ruby` inline per annotated pair, plain styled
+    /// text for base text without an annotation.
     pub(super) fn finish_into(
-        &mut self,
+        mut self,
         target: &mut Vec<Inline>,
-        em_depth: usize,
-        strong_depth: usize,
-        sup_depth: usize,
-        sub_depth: usize,
+        style: super::TextStyle,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
         if !self.base.is_empty() || !self.rt.is_empty() {
             self.pairs
                 .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
         }
-        let pairs = std::mem::take(&mut self.pairs);
-        self.reset();
-        for (raw_base, raw_rt) in pairs {
+        for (raw_base, raw_rt) in self.pairs {
             let base = collapse_ws(&raw_base);
             let annotation = collapse_ws(&raw_rt);
             if !base.is_empty() && !annotation.is_empty() {
                 let mut count = 1usize;
                 let mut node = Inline::Ruby { base, annotation };
-                if em_depth > 0 {
+                if style.em {
                     node = Inline::Emphasis(vec![node]);
                     count += 1;
                 }
-                if strong_depth > 0 {
+                if style.strong {
                     node = Inline::Strong(vec![node]);
                     count += 1;
                 }
                 content_budget.add_inlines(count)?;
                 target.push(node);
             } else if !base.is_empty() {
-                push_styled_inlines(
-                    target,
-                    base,
-                    em_depth,
-                    strong_depth,
-                    sup_depth,
-                    sub_depth,
-                    content_budget,
-                )?;
+                push_styled_inlines(target, base, style, content_budget)?;
             }
         }
         Ok(())

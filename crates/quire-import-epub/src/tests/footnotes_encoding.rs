@@ -2090,3 +2090,154 @@ fn wave5_r4_footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget
         );
     }
 }
+
+#[test]
+fn notes_container_with_an_unclosed_child_ends_at_its_own_end_tag() {
+    let blocks = import_chapter_blocks(
+        r##"<p>Body<a epub:type="noteref" href="#n1">1</a>.</p><section epub:type="footnotes"><aside id="n1" epub:type="footnote"><p>Note text</aside><div>open child</div></section><p>After</p>"##,
+    );
+    // The note keeps only its own text. The open child after it stays in the chapter.
+    assert_eq!(
+        block_texts(&blocks),
+        ["Body [Note text].", "open child", "After"]
+    );
+}
+
+#[test]
+fn note_reference_left_open_hides_only_its_label() {
+    // `</p>` closes the reference: the label ends at the note nested in it, and the text after
+    // the note stays prose in the same paragraph, which the note leaves whole.
+    let closed_by_parent = import_chapter_blocks(
+        r##"<p>Body<a epub:type="noteref" href="#n1">1<aside id="n1" epub:type="footnote">Note</aside> after</p>"##,
+    );
+    assert_eq!(block_texts(&closed_by_parent), ["Body [Note] after"]);
+
+    // A reference still open at the end of the document holds the rest of it, all prose.
+    let open_at_end = import_document_blocks(
+        r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><aside id="n1" epub:type="footnote">Note</aside><p>Body<a epub:type="noteref" href="#n1">1 and the rest"##,
+    );
+    assert_eq!(block_texts(&open_at_end), ["Body [Note]1 and the rest"]);
+}
+
+#[test]
+fn deepest_document_citing_a_note_file_imports_on_a_one_mebibyte_stack() {
+    // The browser worker runs the importer on a 1 MiB WASM stack. Lowering recurses once per
+    // nesting level, so the deepest document, citing a note file nested as deep, must fit.
+    // With `<html>`, `<body>`, and the two elements inside, the reference and the note's
+    // paragraph sit at `MAX_NESTING_DEPTH`.
+    let depth = quire_core::policy::MAX_NESTING_DEPTH - 4;
+    let nest = |inner: &str| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body>{}{inner}{}</body></html>"#,
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        )
+    };
+    let chapter = nest(r#"<p>Deep<a epub:type="noteref" href="notes.xhtml#n1">1</a></p>"#);
+    let notes = nest(r#"<aside epub:type="footnote" id="n1"><p>Far note</p></aside>"#);
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Deep</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="n"/></spine></package>"#;
+    let epub = build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/ch1.xhtml", chapter.as_bytes()),
+        ("OEBPS/notes.xhtml", notes.as_bytes()),
+    ]);
+    let work = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || EpubImporter.import(&epub))
+        .unwrap()
+        .join()
+        .expect("import overflowed a 1 MiB stack")
+        .unwrap();
+    fn has_note(inlines: &[Inline]) -> bool {
+        inlines.iter().any(|i| match i {
+            Inline::Footnote(note) => {
+                let mut text = String::new();
+                note.iter().for_each(|n| n.plain_text(&mut text));
+                text.contains("Far note")
+            }
+            Inline::Emphasis(c) | Inline::Strong(c) => has_note(c),
+            _ => false,
+        })
+    }
+    let cited = work.tree.iter().flat_map(|n| &n.blocks).any(|b| match b {
+        Block::Paragraph { content, .. } => has_note(content),
+        _ => false,
+    });
+    assert!(
+        cited,
+        "the deep reference must carry its note: {:?}",
+        work.tree
+    );
+}
+
+#[test]
+fn a_ruby_the_note_never_closes_ends_with_the_note() {
+    // `</p>` and `</aside>` close the ruby, so the note is indexed and the text after it is
+    // body prose again.
+    let body = r##"<p>Body<a epub:type="noteref" href="#n1">1</a>.</p><aside epub:type="footnote" id="n1"><p><ruby>漢<rt>kan</rt></p></aside><p>After.</p>"##;
+    let blocks = import_chapter_blocks(body);
+    let texts = block_texts(&blocks);
+    assert_eq!(
+        texts.last().map(String::as_str),
+        Some("After."),
+        "{blocks:?}"
+    );
+    let note = blocks.iter().find_map(|b| match b {
+        Block::Paragraph { content, .. } => content.iter().find_map(|i| match i {
+            Inline::Footnote(note) => Some(note.clone()),
+            _ => None,
+        }),
+        _ => None,
+    });
+    assert_eq!(
+        note,
+        Some(vec![Inline::Ruby {
+            base: "漢".into(),
+            annotation: "kan".into()
+        }])
+    );
+}
+
+#[test]
+fn content_that_never_reaches_the_flow_leaves_the_paragraph_around_it_whole() {
+    // A note definition that a reference takes out of the flow, and a hidden block, sit inside
+    // a paragraph that goes on after them with its own alignment.
+    let blocks = import_chapter_blocks(
+        r##"<p style="text-align:center">See the note<a epub:type="noteref" href="#n1">1</a> here <aside epub:type="footnote" id="n1"><p>Note.</p></aside> and the sentence goes on.</p>"##,
+    );
+    assert_eq!(
+        block_texts(&blocks),
+        ["See the note [Note.] here and the sentence goes on."]
+    );
+    assert!(
+        matches!(
+            &blocks[0],
+            Block::Paragraph {
+                align: Some(TextAlign::Center),
+                ..
+            }
+        ),
+        "{blocks:?}"
+    );
+    let blocks =
+        import_chapter_blocks(r#"<p>Before <div style="display:none">p. 12</div> after.</p>"#);
+    assert_eq!(block_texts(&blocks), ["Before after."]);
+
+    // A block inside a note definition stays in the note, so the note keeps its tail.
+    let note_with_quote = r##"<p>x<a epub:type="noteref" href="#f">1</a></p><p epub:type="footnote" id="f">A<blockquote>B</blockquote>C</p><p>end</p>"##;
+    assert_eq!(
+        block_texts(&import_chapter_blocks(note_with_quote)),
+        ["x [A B C]", "end"]
+    );
+
+    // With no reference, the definition reads in place, and its blocks end the paragraphs
+    // around them as any block does.
+    let blocks = import_chapter_blocks(
+        r##"<p style="text-align:center">See here <aside epub:type="footnote" id="n1"><p>Note.</p></aside> and on.</p>"##,
+    );
+    assert_eq!(block_texts(&blocks), ["See here", "Note.", "and on."]);
+    let blocks = import_chapter_blocks(
+        r##"<p>x</p><p epub:type="footnote" id="f">A<blockquote>B</blockquote>C</p>"##,
+    );
+    assert_eq!(block_texts(&blocks), ["x", "A", "B", "C"]);
+}

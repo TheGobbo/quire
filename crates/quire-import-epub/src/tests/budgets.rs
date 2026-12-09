@@ -495,18 +495,27 @@ fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
     let ncx = format!(
         r#"<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap><navPoint id="n1" playOrder="1"><navLabel><text>{big_label}</text></navLabel><content src="ch1.xhtml#x"/></navPoint></navMap></ncx>"#
     );
-    let mut frag_body = String::new();
-    for _ in 0..3_200 {
-        frag_body.push_str(r#"<p id="x">a</p>"#);
-    }
-    let frag_ch1 = format!(
-        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Frag</title></head><body>{frag_body}</body></html>"#
-    );
-    let mut frag_buf = Cursor::new(Vec::new());
-    {
-        let mut zw = zip::ZipWriter::new(&mut frag_buf);
-        let opts = zip::write::SimpleFileOptions::default();
-        let opf = r#"<?xml version="1.0"?>
+    // The label is charged at every split, in the body and inside an endnotes container alike.
+    for in_endnotes in [false, true] {
+        let anchor = if in_endnotes {
+            r#"<a id="x"/>"#
+        } else {
+            r#"<p id="x">a</p>"#
+        };
+        let frag_body = anchor.repeat(3_200);
+        let frag_body = if in_endnotes {
+            format!(r#"<section epub:type="endnotes">{frag_body}</section>"#)
+        } else {
+            frag_body
+        };
+        let frag_ch1 = format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Frag</title></head><body>{frag_body}</body></html>"#
+        );
+        let mut frag_buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut frag_buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            let opf = r#"<?xml version="1.0"?>
 <package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
   <metadata><dc:title>FragBomb</dc:title><dc:language>en</dc:language></metadata>
   <manifest>
@@ -515,7 +524,7 @@ fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
   </manifest>
   <spine toc="ncx"><itemref idref="c1"/></spine>
 </package>"#;
-        for (name, content) in [
+            for (name, content) in [
             (
                 "META-INF/container.xml",
                 br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#
@@ -528,15 +537,16 @@ fn epub_importer_rejects_footnote_byte_amplification_and_classifies_coverpg() {
             zw.start_file(name, opts).unwrap();
             zw.write_all(content).unwrap();
         }
-        zw.finish().unwrap();
+            zw.finish().unwrap();
+        }
+        let frag_err = EpubImporter
+            .import(&frag_buf.into_inner())
+            .expect_err("TOC fragment label amplification bomb must trip text byte budget");
+        assert!(
+            frag_err.to_string().contains("MiB of text"),
+            "expected text byte budget error (in endnotes: {in_endnotes}), got: {frag_err}"
+        );
     }
-    let frag_err = EpubImporter
-        .import(&frag_buf.into_inner())
-        .expect_err("TOC fragment label amplification bomb must trip text byte budget");
-    assert!(
-        frag_err.to_string().contains("MiB of text"),
-        "expected text byte budget error, got: {frag_err}"
-    );
 
     // 4. L-14: Complex alignment rules from a manifest `.css` stylesheet combine cleanly with
     //    a per-chapter `<style>` overlay without cloning manifest rules, and local `<style>`
@@ -1445,4 +1455,170 @@ fn seeded_xhtml_nesting_never_panics_and_preserves_outer_direction() {
             "outer LTR text-align:end drifted after balanced RTL nesting"
         );
     });
+}
+
+/// A chapter document with `head` inside its `<head>` and `body` inside its `<body>`.
+fn hostile_doc(head: &str, body: &str) -> String {
+    format!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title>{head}</head><body>{body}</body></html>"#
+    )
+}
+
+/// An EPUB of one chapter, `xhtml`, whose NCX points one entry at each fragment in `toc`.
+fn hostile_epub(xhtml: &str, toc: &[&str]) -> Vec<u8> {
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Hostile</dc:title><dc:language>en</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="c1"/></spine></package>"#;
+    let nav_points: String = std::iter::once("ch1.xhtml".to_string())
+        .chain(toc.iter().map(|id| format!("ch1.xhtml#{id}")))
+        .map(|src| {
+            format!(
+                r#"<navPoint><navLabel><text>Entry</text></navLabel><content src="{src}"/></navPoint>"#
+            )
+        })
+        .collect();
+    let ncx = format!("<ncx><navMap>{nav_points}</navMap></ncx>");
+    build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/toc.ncx", ncx.as_bytes()),
+        ("OEBPS/ch1.xhtml", xhtml.as_bytes()),
+    ])
+}
+
+/// Every piece of work an import does on one chapter is bounded by a constant times something
+/// the import budget charges, so import time grows linearly with each shape that hostile input
+/// can repeat: building the tree, reopening formatting, indexing notes, and lowering.
+#[test]
+fn import_time_grows_linearly_with_every_hostile_shape() {
+    use std::time::{Duration, Instant};
+
+    const NOTE_REF: &str = r##"<p id="r">x<a epub:type="noteref" href="#n">1</a></p>"##;
+    /// A name, the TOC fragments that split the chapter, and the chapter at size `n`.
+    type Shape = (&'static str, &'static [&'static str], fn(usize) -> String);
+    let shapes: &[Shape] = &[
+        ("deep stray row groups", &[], |n| {
+            hostile_doc("", &format!("<p>x</p>{}", "<tbody>".repeat(n)))
+        }),
+        ("open spans, then rules", &[], |n| {
+            hostile_doc(
+                "",
+                &format!("<p>x</p>{}{}", "<span>".repeat(n), "<hr/>".repeat(n)),
+            )
+        }),
+        ("open spans, then unmatched end tags", &[], |n| {
+            hostile_doc(
+                "",
+                &format!("<p>x{}{}</p>", "<span>".repeat(n), "</q>".repeat(n)),
+            )
+        }),
+        ("a head, then html start tags", &[], |n| {
+            format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head>{}<p>x</p>"#,
+                "<html>".repeat(n)
+            )
+        }),
+        ("character references, plain and styled", &[], |n| {
+            let refs = "&lt;a&amp;".repeat(n);
+            hostile_doc("", &format!("<p>{refs}</p><p><em>{refs}</em></p>"))
+        }),
+        ("every formatting name reopened in many blocks", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r#"<p><b><i><em><strong><sup><sub><a href="ch2.xhtml">a</p>{}"#,
+                    "<p>b</p>".repeat(n)
+                ),
+            )
+        }),
+        (
+            "a long style on formatting reopened in many blocks",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r#"<p><em style="{}">a</p>{}"#,
+                        "x:y;".repeat(n),
+                        "<p>b</p>".repeat(n)
+                    ),
+                )
+            },
+        ),
+        ("a long href on a link reopened in many blocks", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r#"<p><a href="{}.xhtml">a</p>{}"#,
+                    "a".repeat(40 * n),
+                    "<p>b</p>".repeat(n)
+                ),
+            )
+        }),
+        (
+            "a long class under complex rules, reopened in many blocks",
+            &[],
+            |n| {
+                hostile_doc(
+                    "<style>.a .b { text-align: center }</style>",
+                    &format!(
+                        r#"<div class="a"><p><em class="{}b">a</p>{}</div>"#,
+                        "c ".repeat(4 * n),
+                        "<p>b</p>".repeat(n)
+                    ),
+                )
+            },
+        ),
+        ("whitespace a note gathers across many blocks", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r#"{NOTE_REF}<aside epub:type="footnote" id="n">{}Note.</aside>"#,
+                    "&#160;&#x3000;<p></p><em> </em>".repeat(n)
+                ),
+            )
+        }),
+        ("links before a note's text", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r##"{NOTE_REF}<aside epub:type="footnote" id="n">{}Note.</aside>"##,
+                    r##"<a epub:type="backlink" href="#r">^</a><a href="#r">*</a>"##.repeat(n)
+                ),
+            )
+        }),
+        (
+            "a TOC anchor repeated in an endnotes container",
+            &["e"],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r#"<p>x</p><section epub:type="endnotes">{}</section>"#,
+                        r#"<a id="e"/><p>Note.</p>"#.repeat(n)
+                    ),
+                )
+            },
+        ),
+    ];
+    const N: usize = 350;
+    let best_time = |toc: &[&str], xhtml: String| {
+        let epub = hostile_epub(&xhtml, toc);
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                EpubImporter
+                    .import(&epub)
+                    .unwrap_or_else(|err| panic!("import failed: {err:?}"));
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    for &(name, toc, chapter) in shapes {
+        let small = best_time(toc, chapter(N));
+        let large = best_time(toc, chapter(8 * N));
+        // Linear work takes about eight times as long, quadratic work about sixty-four.
+        assert!(
+            large < small * 24 + Duration::from_millis(15),
+            "{name}: 8x the input took {large:?} against {small:?}"
+        );
+    }
 }

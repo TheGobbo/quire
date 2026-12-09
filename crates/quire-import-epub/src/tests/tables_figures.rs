@@ -482,6 +482,44 @@ fn unclosed_table_ends_at_a_block_or_at_text_in_a_later_container() {
     let open_tr = import_chapter_blocks("<table><tr><td>a</td><tr><td>b</td></tr></table>");
     assert_eq!(open_tr.len(), 1, "{open_tr:?}");
     assert_eq!(table_cells(&open_tr[0]), [["a"], ["b"]]);
+
+    // Preformatted text and a definition list start prose after the table too.
+    for (block, texts) in [
+        ("<pre>code line</pre>", vec!["code line", "tail"]),
+        (
+            "<dl><dt>term</dt><dd>meaning</dd></dl>",
+            vec!["term", "meaning", "tail"],
+        ),
+    ] {
+        let blocks =
+            import_chapter_blocks(&format!("<table><tr><td>x</td></tr>{block}<p>tail</p>"));
+        assert_eq!(table_cells(&blocks[0]), [["x"]], "{blocks:?}");
+        assert_eq!(block_texts(&blocks[1..]), texts);
+    }
+}
+
+#[test]
+fn note_between_the_cells_of_an_unclosed_table_goes_out_before_it() {
+    // The note opens a paragraph in the flow around the table. When the end of the document
+    // or of an element around the table ends it, that paragraph closes first, before the table
+    // and the stray text kept beside it.
+    let note = r##"<aside epub:type="footnote" id="n"><p>N</p></aside>"##;
+    let cited = r##"<table><tr><td>a</td></tr><a epub:type="noteref" href="#n">1</a> stray "##;
+    for (body, texts) in [
+        (format!("{note}{cited}"), vec![" [N]", "a", "stray"]),
+        (
+            format!("{note}<div>{cited}</div><p>more</p>"),
+            vec![" [N]", "a", "stray", "more"],
+        ),
+        // A block that breaks the table ends it before the paragraph.
+        (
+            format!("{note}{cited}<p>next</p>"),
+            vec!["a", "stray", " [N]", "next"],
+        ),
+    ] {
+        let blocks = import_chapter_blocks(&body);
+        assert_eq!(block_texts(&blocks), texts, "{body}");
+    }
 }
 
 #[test]
@@ -893,4 +931,53 @@ fn wave5_r4_epub_ordered_list_preserves_start_type_css_style_and_li_value() {
             ..
         }
     ));
+}
+
+#[test]
+fn bidi_only_and_break_only_cells_and_list_items_hold_no_text() {
+    let blocks = import_chapter_blocks(
+        "<table><tr><td>A</td><td>&#x200F;</td></tr><tr><td><br/></td><td>&#x200F;</td></tr></table>\
+         <ul><li>one</li><li>&#x200F;</li><li><br/></li><li>two</li></ul>",
+    );
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    // A phantom cell next to a real one keeps its column empty. A row of phantom cells goes.
+    assert_eq!(table_cells(&blocks[0]), [["A", ""]]);
+    let Block::List { items, .. } = &blocks[1] else {
+        panic!("expected a list, got {:?}", blocks[1]);
+    };
+    let item_texts: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let mut text = String::new();
+            item.iter().for_each(|inline| inline.plain_text(&mut text));
+            text
+        })
+        .collect();
+    assert_eq!(item_texts, ["one", "two"]);
+}
+
+#[test]
+fn unclosed_table_ends_with_its_container_or_at_the_next_table() {
+    // `</blockquote>` ends the table opened inside it, so later prose leaves the quote.
+    let quote = import_chapter_blocks(
+        r#"<blockquote><table dir="rtl"><tr><td>x</td></tr></blockquote><p style="text-align:end">after</p>"#,
+    );
+    assert_eq!(quote.len(), 2, "{quote:?}");
+    let Block::BlockQuote(quoted) = &quote[0] else {
+        panic!("expected a quote, got {:?}", quote[0]);
+    };
+    assert_eq!(quoted.len(), 1, "{quoted:?}");
+    assert_eq!(table_cells(&quoted[0]), [["x"]]);
+    // The table's `dir` ends with it: `end` in the left-to-right body is the right edge.
+    assert_eq!(quote[1].plain_text(), "after");
+    assert_eq!(quote[1].align(), Some(TextAlign::Right));
+
+    // A second `<table>` ends the first one and stays a table.
+    let tables = import_chapter_blocks(
+        "<table><tr><td>x</td></tr><table><tr><td>y</td></tr></table><p>after</p>",
+    );
+    assert_eq!(tables.len(), 3, "{tables:?}");
+    assert_eq!(table_cells(&tables[0]), [["x"]]);
+    assert_eq!(table_cells(&tables[1]), [["y"]]);
+    assert_eq!(tables[2].plain_text(), "after");
 }

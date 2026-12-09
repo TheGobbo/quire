@@ -3,6 +3,7 @@ mod css_align;
 mod footnotes_encoding;
 mod structure;
 mod tables_figures;
+mod tag_soup;
 
 use std::io::Cursor;
 
@@ -21,7 +22,8 @@ pub(super) fn build_epub(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default();
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
         zw.start_file("META-INF/container.xml", opts).unwrap();
         zw.write_all(
             br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,

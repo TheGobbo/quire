@@ -905,3 +905,69 @@ fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() 
         ]
     );
 }
+
+#[test]
+fn list_split_by_an_anchor_inside_an_item_keeps_the_remaining_items_in_a_list() {
+    let work = import_fragment_book(
+        &[("Part One", "a"), ("Part Two", "b")],
+        r#"<p id="a">Intro</p><ul><li>i1</li><li><a id="b"/>i2</li><li>i3</li></ul><p>After</p>"#,
+    );
+    assert_eq!(work.tree.len(), 2, "{:?}", work.tree);
+    let first = &work.tree[0].blocks;
+    assert_eq!(block_texts(first), ["Intro", "\u{2022} i1"]);
+    let second = &work.tree[1].blocks;
+    assert_eq!(second.len(), 2, "{second:?}");
+    assert!(
+        matches!(&second[0], Block::List { items, .. } if items.len() == 2),
+        "{second:?}"
+    );
+    assert_eq!(second[1].plain_text(), "After");
+}
+
+#[test]
+fn inline_content_after_an_unclosed_head_starts_the_body() {
+    let blocks = import_document_blocks(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>B</title><em>Inline</em> first <p>next</p></html>"#,
+    );
+    assert_eq!(block_texts(&blocks), ["Inline first", "next"]);
+    let Block::Paragraph { content, .. } = &blocks[0] else {
+        panic!("expected a paragraph, got {:?}", blocks[0]);
+    };
+    assert!(
+        matches!(content.first(), Some(Inline::Emphasis(_))),
+        "{content:?}"
+    );
+}
+
+#[test]
+fn unknown_element_in_the_head_stays_out_of_the_chapter() {
+    for head_end in ["</head><body>", ""] {
+        let blocks = import_document_blocks(&format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title><x-data>internal</x-data>{head_end}<p>Text</p></html>"#
+        ));
+        assert_eq!(block_texts(&blocks), ["Text"], "{head_end:?}");
+    }
+}
+
+#[test]
+fn formatting_a_block_boundary_closed_carries_into_the_next_block() {
+    let blocks = import_chapter_blocks("<p><em>a</p><p>b</em> c</p>");
+    let content = |i: usize| match &blocks[i] {
+        Block::Paragraph { content, .. } => content.clone(),
+        other => panic!("not a paragraph: {other:?}"),
+    };
+    assert_eq!(
+        content(0),
+        vec![Inline::Emphasis(vec![Inline::Text("a".into())])]
+    );
+    assert_eq!(
+        content(1),
+        vec![
+            Inline::Emphasis(vec![Inline::Text("b".into())]),
+            Inline::Text(" c".into())
+        ]
+    );
+    // The end of a phrase never ends the block it sits in.
+    let blocks = import_chapter_blocks("<span><div>a</span>b</div><p>c</p>");
+    assert_eq!(block_texts(&blocks), ["ab", "c"]);
+}

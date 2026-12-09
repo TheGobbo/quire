@@ -175,15 +175,10 @@ pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
     content_budget: &mut ImportContentBudget,
     warnings: &mut ImportWarningLog,
 ) -> Result<bool, ImportError> {
+    const ENCRYPTION_XML: &str = "META-INF/encryption.xml";
     let mut raw = Vec::new();
-    if read_zip_into(
-        archive,
-        zip_index,
-        "META-INF/encryption.xml",
-        &mut raw,
-        budget,
-    )
-    .is_err()
+    if zip_index.resolve(ENCRYPTION_XML).is_none()
+        || read_zip_into(archive, zip_index, ENCRYPTION_XML, &mut raw, budget).is_err()
     {
         return Ok(false);
     }
@@ -459,13 +454,30 @@ pub(crate) fn inspect_writing_mode_meta(
     out_mode: &mut Option<SourceWritingMode>,
     warnings: &mut ImportWarningLog,
 ) {
-    let Some(name) = attr_value(e, "name") else {
+    inspect_writing_mode_meta_attrs(
+        attr_value(e, "name").as_deref(),
+        attr_value(e, "content").as_deref(),
+        origin,
+        out_mode,
+        warnings,
+    );
+}
+
+/// Reads a `<meta name="primary-writing-mode" content="...">` from its two attribute values.
+pub(crate) fn inspect_writing_mode_meta_attrs(
+    name: Option<&str>,
+    content: Option<&str>,
+    origin: &str,
+    out_mode: &mut Option<SourceWritingMode>,
+    warnings: &mut ImportWarningLog,
+) {
+    let Some(name) = name else {
         return;
     };
     if !name.trim().eq_ignore_ascii_case("primary-writing-mode") {
         return;
     }
-    let Some(content) = attr_value(e, "content") else {
+    let Some(content) = content else {
         return;
     };
     let norm = content.trim().to_ascii_lowercase();
@@ -478,7 +490,7 @@ pub(crate) fn inspect_writing_mode_meta(
             warnings.push_structured_with(|| {
                 StructuredWarning::epub_unrecognized_writing_mode(
                     &short_path(origin),
-                    short_path(&content).into_owned(),
+                    short_path(content).into_owned(),
                 )
             });
         }

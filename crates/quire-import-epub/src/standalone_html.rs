@@ -20,7 +20,7 @@ use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 use crate::css::{CssAlignRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, finalize_pending_nodes_with_alignment,
+    ComplexCssRuleCache, ImageSource, PendingNode, SpineDoc, finalize_pending_nodes_with_alignment,
     parse_xhtml_sections, strip_duplicate_leading_headings,
 };
 
@@ -80,7 +80,7 @@ impl Importer for HtmlImporter {
         let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
 
         let (sections, doc_meta) = parse_xhtml_sections(
-            &html,
+            SpineDoc::Text(html),
             &source_label,
             "",
             "",
@@ -93,7 +93,6 @@ impl Importer for HtmlImporter {
             &mut shared_css_cache,
             false,
             ImageSource::Standalone,
-            None,
             None,
             ctx.content_budget,
             &mut assets,
