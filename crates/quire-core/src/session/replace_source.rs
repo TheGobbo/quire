@@ -3011,7 +3011,7 @@ mod tests {
                 },
             );
         sess_b
-            .toggle_node_excluded(pro_id)
+            .update_node(pro_id, None, None, Some(true))
             .expect("exclude prologue");
         let stage_b = sess_b
             .stage_replace_manuscript(

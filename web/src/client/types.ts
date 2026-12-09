@@ -336,7 +336,7 @@ export type ExportManuscriptInput = Partial<Omit<ExportManuscriptArgs, 'format'>
   format: ExportManuscriptFormat;
 };
 
-export interface ExportedManuscript extends ManuscriptExportReport {
+export interface ExportedManuscript extends Omit<ManuscriptExportReport, 'bytes'> {
   bytes: Uint8Array;
   filename?: string;
 }
@@ -520,7 +520,8 @@ export interface QuireClient {
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string },
   ): Promise<SplitPreviewReport>;
-  toggleNodeExcluded(nodeId: number): Promise<boolean>;
+  /** Sets print exclusion idempotently and returns the resulting state. */
+  setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean>;
   autoSplitVolumes(opts: {
     nodeIds?: number[];
     targetPages: number;

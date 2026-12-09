@@ -24,7 +24,7 @@ export type StructureSliceActions = Pick<
   | 'setPhysicalSplits'
   | 'splitVolumeAtNode'
   | 'excludeBoilerplate'
-  | 'toggleNodeExcluded'
+  | 'setNodeExcluded'
   | 'organizeGroup'
   | 'ungroupLiterary'
   | 'updateNode'
@@ -233,7 +233,7 @@ export function createStructureSlice(
       );
     },
 
-    toggleNodeExcluded: async (nodeId: number): Promise<boolean> => {
+    setNodeExcluded: async (nodeId: number, exclude: boolean): Promise<boolean> => {
       const state = get();
       const cur = state.structure;
       if (!cur || !state.capabilities.can_split_volumes) return false;
@@ -247,7 +247,7 @@ export function createStructureSlice(
         const ok = await h.runAction(
           async (client) => {
             const gen = get().projectGen;
-            const excluded = await client.toggleNodeExcluded(nodeId);
+            const excluded = await client.setNodeExcluded(nodeId, exclude);
             if (gen !== get().projectGen) return false;
             const refreshed = await internals.refreshStructureAndSettings(get().activeVolumeId);
             if (!refreshed) return false;

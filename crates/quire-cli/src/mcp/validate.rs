@@ -43,6 +43,14 @@ pub(super) fn parse_args<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
         .map_err(|e| McpToolError::invalid_input(sanitize_serde_error(&e.to_string())))
 }
 
+/// Validates a JSON value against `T`'s closed MCP validation schema and deserializes it, for
+/// HTTP routes that accept the same typed payloads. Returns the validator's message on failure.
+pub(crate) fn parse_validated_json<T: serde::de::DeserializeOwned + JsonSchema + 'static>(
+    value: &Value,
+) -> Result<T, String> {
+    parse_args(value).map_err(|e| e.structured.message)
+}
+
 fn join_arg_path(base: &str, segment: &str) -> String {
     if base.is_empty() {
         segment.to_string()

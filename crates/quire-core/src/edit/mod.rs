@@ -801,12 +801,6 @@ pub(crate) fn edit_block_text_with_detail(
     }
 }
 
-/// Deletes a specific block (e.g. an inline scraper ad or Gutenberg header line).
-pub fn delete_block(work: &mut Work, node_id: NodeId, block_index: usize) -> Result<(), String> {
-    delete_blocks(work, node_id, &[block_index])?;
-    Ok(())
-}
-
 /// Deletes multiple blocks in a node atomically (validates every index before mutating).
 pub fn delete_blocks(
     work: &mut Work,

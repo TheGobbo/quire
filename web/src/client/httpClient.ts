@@ -111,21 +111,30 @@ export function isSessionExpiredError(status: number, bodyText: string): boolean
 }
 
 const STATELESS_RECOVERABLE_TOOLS = new Set([
-  'import_source',
-  'bookshelf',
-  'local_assets',
+  'list_bookshelf',
+  'open_from_bookshelf',
+  'delete_from_bookshelf',
+  'list_local_assets',
+  'remove_local_asset',
+  'reenable_font',
   'generate_calibration_sheet',
   'get_traces',
 ]);
 
+function carriesUploadToken(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(carriesUploadToken);
+  if (value === null || typeof value !== 'object') return false;
+  return Object.entries(value).some(
+    ([key, v]) =>
+      ((key === 'upload_id' || key === 'bundle_upload_id') && typeof v === 'string' && v !== '') ||
+      carriesUploadToken(v),
+  );
+}
+
 function isRecoverableTool(name: string, args: Record<string, unknown>): boolean {
-  // Upload tokens are session-scoped and revoked when a session expires, so blindly retrying a
-  // tool call with a stale `upload_id` on a fresh session can never succeed.
-  if (typeof args.upload_id === 'string' && args.upload_id.length > 0) return false;
-  if (name === 'bookshelf' && args.action === 'save') return false;
-  if (STATELESS_RECOVERABLE_TOOLS.has(name)) return true;
-  if (name === 'project_archive' && args.action === 'load') return true;
-  return false;
+  // Upload tokens are session-scoped and revoked when a session expires, so retrying a call that
+  // carries one, at any depth, on a fresh session can never succeed.
+  return STATELESS_RECOVERABLE_TOOLS.has(name) && !carriesUploadToken(args);
 }
 
 function buildQuireError(fallbackMessage: string, meta?: StructuredErrorMeta): Error {
@@ -382,12 +391,13 @@ export class LocalHttpQuireClient implements QuireClient {
         clientInfo: { name: 'quire-web-ui', version: this.info.version },
       });
       if (this.memoryProfile !== 'balanced') {
-        await this.applyMemoryProfile(this.memoryProfile, false).catch(() => {
-          // Older servers may not expose /api/memory-profile.
+        await this.applySessionLimits({ memory_profile: this.memoryProfile }, false).catch(() => {
+          // A refused profile leaves the server default in place.
         });
       }
       if (this.maxCompilePagesOverride !== null) {
-        await this.applyCompileLimit(this.maxCompilePagesOverride, false).catch(() => {
+        const limits = { max_compile_pages: this.maxCompilePagesOverride };
+        await this.applySessionLimits(limits, false).catch(() => {
           // The server refused the override: fall back to its default.
           this.maxCompilePagesOverride = null;
         });
@@ -408,64 +418,39 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
-  private async applyCompileLimit(maxPages: number | null, allowRetry = true): Promise<void> {
+  /**
+   * `allowRetry=false` runs inside `initializeSession`, so it must not wait for
+   * `initSessionPromise` (that promise is the caller and would never settle).
+   */
+  private async applySessionLimits(
+    limits: { memory_profile?: MemoryProfile; max_compile_pages?: number | null },
+    allowRetry = true,
+  ): Promise<void> {
     if (allowRetry) await this.waitForSessionReady();
     if (!this.sessionId) return;
-    const sentSid = this.sessionId;
-    const resp = await request(`${this.baseUrl}/api/compile-limit`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ max_pages: maxPages }),
-    });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      if (isSessionExpiredError(resp.status, raw) && allowRetry) {
-        await this.initializeSession(sentSid);
-        return this.applyCompileLimit(maxPages, false);
-      }
-      if (resp.status === 404) return;
-      throw buildHttpQuireError(
-        raw,
-        resp.statusText,
-        `Compile limit update failed (${resp.status}): `,
-      );
+    const outcome = await this.rpc(
+      'tools/call',
+      { name: 'set_session_limits', arguments: limits },
+      false,
+    );
+    if (outcome.sessionExpired) {
+      if (!allowRetry) return;
+      await this.initializeSession(outcome.expiredSessionId);
+      return this.applySessionLimits(limits, false);
     }
+    this.readToolResult('set_session_limits', outcome.response);
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
     // Remember the override only once the server accepted it, so a session re-init never
     // re-sends a limit the server already refused.
-    await this.applyCompileLimit(maxPages);
+    await this.applySessionLimits({ max_compile_pages: maxPages });
     this.maxCompilePagesOverride = maxPages;
-  }
-
-  private async applyMemoryProfile(profile: MemoryProfile, allowRetry = true): Promise<void> {
-    if (allowRetry) await this.waitForSessionReady();
-    if (!this.sessionId) return;
-    const sentSid = this.sessionId;
-    const resp = await request(`${this.baseUrl}/api/memory-profile`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ profile }),
-    });
-    if (!resp.ok) {
-      const msg = await resp.text().catch(() => resp.statusText);
-      if (isSessionExpiredError(resp.status, msg) && allowRetry) {
-        await this.initializeSession(sentSid);
-        return this.applyMemoryProfile(profile, false);
-      }
-      if (resp.status === 404) return;
-      throw buildHttpQuireError(
-        msg,
-        resp.statusText,
-        `Memory profile update failed (${resp.status}): `,
-      );
-    }
   }
 
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
     this.memoryProfile = profile;
-    await this.applyMemoryProfile(profile);
+    await this.applySessionLimits({ memory_profile: profile });
   }
 
   async init(): Promise<RuntimeInfo> {
@@ -521,11 +506,12 @@ export class LocalHttpQuireClient implements QuireClient {
   private async rpc(
     method: string,
     params?: Record<string, unknown>,
+    awaitSessionReady = method !== 'initialize',
   ): Promise<
     | { response: JsonRpcResponse; sessionExpired?: false }
     | { sessionExpired: true; expiredSessionId: string | null }
   > {
-    if (method !== 'initialize') {
+    if (awaitSessionReady) {
       await this.waitForSessionReady();
     }
     const sentSid = this.sessionId;
@@ -556,26 +542,36 @@ export class LocalHttpQuireClient implements QuireClient {
   private invalidateCompiledUrlsForTool(name: string, args: Record<string, unknown>): void {
     switch (name) {
       case 'import_source':
+      case 'import_manuscripts':
       case 'append_manuscript':
-      case 'organize_literary':
-      case 'set_physical_splits':
+      case 'group_nodes':
+      case 'ungroup_node':
+      case 'update_node':
+      case 'merge_with_previous':
+      case 'split_chapter_at_heading':
       case 'undo':
       case 'redo':
       case 'configure_image':
       case 'replace_book_asset':
+      case 'stage_asset_batch':
+      case 'apply_asset_batch':
+      case 'apply_replace_manuscript':
+      case 'apply_preset':
+      case 'load_project_archive':
+      case 'open_from_bookshelf':
+      case 'edit_block':
+      case 'delete_blocks':
+      case 'register_font':
+      case 'register_local_asset':
+      case 'remove_local_asset':
+      case 'reenable_font':
         this.compiledPdfUrls.clear();
         break;
-      case 'project_archive':
-        if (args.action === 'load') this.compiledPdfUrls.clear();
-        break;
-      case 'bookshelf':
-        if (args.action === 'open') this.compiledPdfUrls.clear();
-        break;
-      case 'edit_text':
+      case 'set_explicit_splits':
+      case 'auto_split_books':
+      case 'replace_text':
+      case 'smart_typography':
         if (!args.dry_run) this.compiledPdfUrls.clear();
-        break;
-      case 'local_assets':
-        if (args.action !== 'list') this.compiledPdfUrls.clear();
         break;
       case 'set_typography': {
         const volId = typeof args.volume_id === 'number' ? args.volume_id : null;
@@ -605,6 +601,18 @@ export class LocalHttpQuireClient implements QuireClient {
     }
   }
 
+  private readToolResult<T>(name: string, resp: JsonRpcResponse): T {
+    const text = resp.result?.content?.[0]?.text ?? '';
+    if (resp.result?.isError) {
+      throw buildQuireError(
+        text || `Tool '${name}' failed`,
+        resp.result._meta?.quire_error,
+      );
+    }
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  }
+
   private async callTool<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
     let outcome = await this.rpc('tools/call', { name, arguments: args });
     if (outcome.sessionExpired) {
@@ -620,17 +628,9 @@ export class LocalHttpQuireClient implements QuireClient {
         throw this.sessionLost(expiredSid);
       }
     }
-    const resp = outcome.response;
-    const text = resp.result?.content?.[0]?.text ?? '';
-    if (resp.result?.isError) {
-      throw buildQuireError(
-        text || `Tool '${name}' failed`,
-        resp.result._meta?.quire_error,
-      );
-    }
+    const result = this.readToolResult<T>(name, outcome.response);
     this.invalidateCompiledUrlsForTool(name, args);
-    if (!text) return undefined as T;
-    return JSON.parse(text) as T;
+    return result;
   }
 
   private async uploadFile(filename: string, bytes: Uint8Array, allowRetry = true): Promise<string> {
@@ -729,7 +729,7 @@ export class LocalHttpQuireClient implements QuireClient {
       }
       args.files = uploaded;
     }
-    return this.callTool<StructureReport>('import_source', args);
+    return this.callTool<StructureReport>('import_manuscripts', args);
   }
 
   async appendManuscript(
@@ -762,8 +762,7 @@ export class LocalHttpQuireClient implements QuireClient {
     title: string,
     memberIds: number[],
   ): Promise<number> {
-    const res = await this.callTool<{ created_node_id: number }>('organize_literary', {
-      action: 'group',
+    const res = await this.callTool<{ created_node_id: number }>('group_nodes', {
       kind,
       title,
       member_ids: memberIds,
@@ -772,30 +771,35 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async ungroupLiterary(containerId: number): Promise<number> {
-    const res = await this.callTool<{ restored_children: number }>('organize_literary', {
-      action: 'ungroup',
+    const res = await this.callTool<{ restored_children: number }>('ungroup_node', {
       node_id: containerId,
     });
     return res.restored_children;
   }
 
   async updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
-    const args: Record<string, unknown> = { action: 'update', node_id: nodeId };
+    const args: Record<string, unknown> = { node_id: nodeId };
     if (title !== undefined) args.title = title;
     if (kind !== undefined) args.kind = kind;
-    await this.callTool('organize_literary', args);
+    await this.callTool('update_node', args);
+  }
+
+  async setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean> {
+    const res = await this.callTool<{ excluded?: boolean }>('update_node', {
+      node_id: nodeId,
+      excluded,
+    });
+    return res.excluded ?? excluded;
   }
 
   async mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
-    return this.callTool<LiteraryMergeResult>('organize_literary', {
-      action: 'merge_with_previous',
+    return this.callTool<LiteraryMergeResult>('merge_with_previous', {
       node_id: nodeId,
     });
   }
 
   async splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
-    return this.callTool<LiterarySplitResult>('organize_literary', {
-      action: 'split_at_heading',
+    return this.callTool<LiterarySplitResult>('split_chapter_at_heading', {
       node_id: nodeId,
       block_index: blockIndex,
     });
@@ -805,28 +809,21 @@ export class LocalHttpQuireClient implements QuireClient {
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string; expectedStateVersion?: number },
   ): Promise<VolumeEstimate[]> {
-    const args: Record<string, unknown> = {
-      mode: 'explicit',
-      splits: specs,
-    };
+    const args: Record<string, unknown> = { splits: specs };
     if (opts?.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
     if (opts?.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
+    return this.callTool<VolumeEstimate[]>('set_explicit_splits', args);
   }
 
   async previewPhysicalSplits(
     specs: PhysicalSplitSpec[],
     opts?: { subtitlePattern?: string },
   ): Promise<SplitPreviewReport> {
-    const args: Record<string, unknown> = {
-      mode: 'explicit',
-      splits: specs,
-      dry_run: true,
-    };
+    const args: Record<string, unknown> = { splits: specs, dry_run: true };
     if (opts?.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
-    return this.callTool<SplitPreviewReport>('set_physical_splits', args);
+    return this.callTool<SplitPreviewReport>('set_explicit_splits', args);
   }
 
   async autoSplitVolumes(opts: {
@@ -838,7 +835,6 @@ export class LocalHttpQuireClient implements QuireClient {
     expectedStateVersion?: number;
   }): Promise<VolumeEstimate[]> {
     const args: Record<string, unknown> = {
-      mode: 'auto',
       target_pages: opts.targetPages,
       respect_containers: opts.respectContainers,
     };
@@ -848,7 +844,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<VolumeEstimate[]>('set_physical_splits', args);
+    return this.callTool<VolumeEstimate[]>('auto_split_books', args);
   }
 
   async previewAutoSplits(opts: {
@@ -859,7 +855,6 @@ export class LocalHttpQuireClient implements QuireClient {
     respectContainers: boolean;
   }): Promise<SplitPreviewReport> {
     const args: Record<string, unknown> = {
-      mode: 'auto',
       target_pages: opts.targetPages,
       respect_containers: opts.respectContainers,
       dry_run: true,
@@ -867,7 +862,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.nodeIds && opts.nodeIds.length > 0) args.node_ids = opts.nodeIds;
     if (opts.titlePrefix) args.title_prefix = opts.titlePrefix;
     if (opts.subtitlePattern) args.subtitle_pattern = opts.subtitlePattern;
-    return this.callTool<SplitPreviewReport>('set_physical_splits', args);
+    return this.callTool<SplitPreviewReport>('auto_split_books', args);
   }
 
   async readChapter(
@@ -888,28 +883,19 @@ export class LocalHttpQuireClient implements QuireClient {
     patch: string | import('./types').EditBlockOptions,
   ): Promise<EditBlockResult> {
     const opts = typeof patch === 'string' ? { newText: patch } : patch;
-    const args: Record<string, unknown> = {
-      action: 'edit_block',
-      node_id: nodeId,
-      block_index: blockIndex,
-    };
+    const args: Record<string, unknown> = { node_id: nodeId, block_index: blockIndex };
     if (opts.newText !== undefined) args.new_text = opts.newText;
     if (opts.format !== undefined) args.format = opts.format;
     if (opts.align !== undefined) args.align = opts.align;
-    return this.callTool<EditBlockResult>('edit_text', args);
+    return this.callTool<EditBlockResult>('edit_block', args);
   }
 
   async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.callTool('edit_text', {
-      action: 'delete_block',
-      node_id: nodeId,
-      block_index: blockIndex,
-    });
+    await this.deleteBlocks(nodeId, [blockIndex]);
   }
 
   async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
-    const res = await this.callTool<{ deleted: number }>('edit_text', {
-      action: 'delete_blocks',
+    const res = await this.callTool<{ deleted: number }>('delete_blocks', {
       node_id: nodeId,
       block_indices: blockIndices,
     });
@@ -918,7 +904,6 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
     const args: Record<string, unknown> = {
-      action: 'replace',
       find: opts.find,
       replace: opts.replace,
       case_sensitive: opts.caseSensitive,
@@ -935,14 +920,11 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<ReplaceReport>('edit_text', args);
+    return this.callTool<ReplaceReport>('replace_text', args);
   }
 
   async applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
-    const args: Record<string, unknown> = {
-      action: 'smart_typography',
-      dry_run: opts.dryRun,
-    };
+    const args: Record<string, unknown> = { dry_run: opts.dryRun };
     if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
       args.scope_node_ids = opts.scopeNodeIds;
     }
@@ -953,7 +935,7 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<TypographyCleanReport>('edit_text', args);
+    return this.callTool<TypographyCleanReport>('smart_typography', args);
   }
 
   async undo(): Promise<UndoReport> {
@@ -997,12 +979,11 @@ export class LocalHttpQuireClient implements QuireClient {
   ): Promise<AssetBatchStageReport> {
     const uploadId = await this.uploadFile(filename, bytes);
     const args: Record<string, unknown> = {
-      batch_action: 'stage',
       upload_id: uploadId,
       filename,
     };
     if (volumeId !== undefined) args.volume_id = volumeId;
-    return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+    return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
   }
 
   async stageBookAssetBatchFiles(
@@ -1024,11 +1005,10 @@ export class LocalHttpQuireClient implements QuireClient {
         wireFiles.push(entry);
       }
       const args: Record<string, unknown> = {
-        batch_action: 'stage',
         files: wireFiles,
       };
       if (volumeId !== undefined) args.volume_id = volumeId;
-      return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+      return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
     }
 
     const zipEntries: Array<{ name: string; bytes: Uint8Array }> = [];
@@ -1049,12 +1029,11 @@ export class LocalHttpQuireClient implements QuireClient {
       const zipBytes = buildStoredZip(zipEntries);
       const uploadId = await this.uploadFile('batch.zip', zipBytes);
       const args: Record<string, unknown> = {
-        batch_action: 'stage',
         upload_id: uploadId,
         filename: 'batch.zip',
       };
       if (volumeId !== undefined) args.volume_id = volumeId;
-      return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+      return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
     }
 
     const wireFiles: Array<Record<string, unknown>> = [];
@@ -1075,32 +1054,28 @@ export class LocalHttpQuireClient implements QuireClient {
       wireFiles.push(entry);
     }
     const args: Record<string, unknown> = {
-      batch_action: 'stage',
       files: wireFiles,
     };
     if (volumeId !== undefined) args.volume_id = volumeId;
-    return this.callTool<AssetBatchStageReport>('replace_book_asset', args);
+    return this.callTool<AssetBatchStageReport>('stage_asset_batch', args);
   }
 
   async applyBookAssetBatch(
     batchId: string,
     opts?: { selectedAssetIds?: string[]; expectedStateVersion?: number },
   ): Promise<AssetBatchApplyReport> {
-    const args: Record<string, unknown> = {
-      batch_action: 'apply',
-      batch_id: batchId,
-    };
+    const args: Record<string, unknown> = { batch_id: batchId };
     if (opts?.selectedAssetIds) args.selected_asset_ids = opts.selectedAssetIds;
     if (opts?.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<AssetBatchApplyReport>('replace_book_asset', args);
+    return this.callTool<AssetBatchApplyReport>('apply_asset_batch', args);
   }
 
   async discardBookAssetBatch(batchId?: string): Promise<boolean> {
-    const args: Record<string, unknown> = { batch_action: 'discard' };
-    if (batchId !== undefined) args.batch_id = batchId;
-    const res = await this.callTool<{ discarded?: boolean }>('replace_book_asset', args);
+    const args: Record<string, unknown> = { kind: 'asset_batch' };
+    if (batchId !== undefined) args.id = batchId;
+    const res = await this.callTool<{ discarded?: boolean }>('discard_staged', args);
     return Boolean(res.discarded);
   }
 
@@ -1312,57 +1287,21 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.fetchBinary(res.download_url);
   }
 
-  async toggleNodeExcluded(nodeId: number): Promise<boolean> {
-    await this.waitForSessionReady();
-    const sentSid = this.sessionId;
-    const resp = await request(`${this.baseUrl}/api/structure/toggle-exclude`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ node_id: nodeId }),
-    });
-    const text = await resp.text();
-    if (isSessionExpiredError(resp.status, text)) {
-      await this.initializeSession(sentSid);
-      throw this.sessionLost(sentSid);
-    }
-    if (!resp.ok) {
-      throw buildHttpQuireError(text, `HTTP ${resp.status}`);
-    }
-    let payload: { excluded?: boolean } = {};
-    try {
-      payload = JSON.parse(text) as { excluded?: boolean };
-    } catch {
-      // handled below
-    }
-    this.compiledPdfUrls.clear();
-    return Boolean(payload.excluded);
-  }
-
   async exportTestPrintPdf(
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
   ): Promise<Uint8Array> {
-    await this.waitForSessionReady();
-    const sentSid = this.sessionId;
-    const resp = await request(`${this.baseUrl}/api/test-print`, {
-      method: 'POST',
-      headers: this.headers({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        volume_id: volumeId,
-        node_id: opts.nodeId,
-        page: opts.page,
-        imposed_sheet: opts.imposedSheet,
-      }),
-    });
-    if (!resp.ok) {
-      const raw = await resp.text().catch(() => resp.statusText);
-      if (isSessionExpiredError(resp.status, raw)) {
-        await this.initializeSession(sentSid);
-        throw this.sessionLost(sentSid);
-      }
-      throw buildHttpQuireError(raw, `Test print failed (${resp.status})`);
+    const args: Record<string, unknown> = {
+      volume_id: volumeId,
+      page: opts.page,
+      imposed_sheet: opts.imposedSheet,
+    };
+    if (opts.nodeId !== undefined) args.node_id = opts.nodeId;
+    const res = await this.callTool<{ download_url?: string }>('export_test_print', args);
+    if (!res.download_url) {
+      throw new Error('Server did not return test print download_url');
     }
-    return new Uint8Array(await resp.arrayBuffer());
+    return this.fetchBinary(res.download_url);
   }
 
   async exportProjectArchiveWithReport(): Promise<ExportedArchive> {
@@ -1370,10 +1309,7 @@ export class LocalHttpQuireClient implements QuireClient {
       download_url?: string;
       warnings?: string[];
       structured_warnings?: StructuredWarning[];
-    }>('project_archive', {
-      action: 'save',
-      include_system_fonts: true,
-    });
+    }>('save_project_archive', { include_system_fonts: true });
     if (!res.download_url) {
       throw new Error('Server did not return archive download_url');
     }
@@ -1388,8 +1324,7 @@ export class LocalHttpQuireClient implements QuireClient {
   async exportProjectArchive(): Promise<Uint8Array> {
     // Local browser draft snapshots stay on the same machine where OS fonts are installed;
     // omit OS system fonts so background autosaves stay lightweight.
-    const res = await this.callTool<{ download_url?: string }>('project_archive', {
-      action: 'save',
+    const res = await this.callTool<{ download_url?: string }>('save_project_archive', {
       include_system_fonts: false,
     });
     if (!res.download_url) {
@@ -1433,7 +1368,6 @@ export class LocalHttpQuireClient implements QuireClient {
       filename: res.filename,
       filename_ext: res.filename_ext,
       mime_type: res.mime_type,
-      byte_length: res.bytes ?? bytes.byteLength,
       hidden_images_omitted: res.hidden_images_omitted ?? 0,
       warnings: res.warnings ?? [],
       structured_warnings: res.structured_warnings ?? [],
@@ -1442,7 +1376,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async exportPreset(args?: Partial<ExportPresetArgs>): Promise<PresetExported> {
-    const payload: Record<string, unknown> = { action: 'export' };
+    const payload: Record<string, unknown> = {};
     if (args?.volume_id !== undefined && args.volume_id !== null) {
       payload.volume_id = args.volume_id;
     }
@@ -1461,11 +1395,11 @@ export class LocalHttpQuireClient implements QuireClient {
       bytes?: number;
       warnings?: string[];
       structured_warnings?: StructuredWarning[];
-    }>('craft_preset', payload);
+    }>('export_preset', payload);
     return {
       name: res.name,
       preset_json: res.preset_json,
-      byte_length: res.bytes ?? new TextEncoder().encode(res.preset_json).byteLength,
+      bytes: res.bytes ?? new TextEncoder().encode(res.preset_json).byteLength,
       warnings: res.warnings ?? [],
       structured_warnings: res.structured_warnings ?? [],
     };
@@ -1475,17 +1409,14 @@ export class LocalHttpQuireClient implements QuireClient {
     presetJson: string,
     opts?: { volumeId?: number | null; applyDirection?: boolean },
   ): Promise<PresetApplied> {
-    const payload: Record<string, unknown> = {
-      action: 'apply',
-      preset_json: presetJson,
-    };
+    const payload: Record<string, unknown> = { preset_json: presetJson };
     if (opts?.volumeId !== undefined && opts.volumeId !== null) {
       payload.volume_id = opts.volumeId;
     }
     if (opts?.applyDirection !== undefined) {
       payload.apply_direction = opts.applyDirection;
     }
-    return this.callTool<PresetApplied>('craft_preset', payload);
+    return this.callTool<PresetApplied>('apply_preset', payload);
   }
 
   async stageReplaceManuscript(
@@ -1494,11 +1425,7 @@ export class LocalHttpQuireClient implements QuireClient {
     options?: Partial<ReplaceManuscriptStageOptions>,
   ): Promise<ReplaceManuscriptStageReport> {
     const uploadId = await this.uploadFile(filename, bytes);
-    const payload: Record<string, unknown> = {
-      action: 'stage',
-      upload_id: uploadId,
-      filename,
-    };
+    const payload: Record<string, unknown> = { upload_id: uploadId, filename };
     if (options?.preserve_nudges !== undefined) {
       payload.preserve_nudges = options.preserve_nudges;
     }
@@ -1514,12 +1441,11 @@ export class LocalHttpQuireClient implements QuireClient {
     if (options?.match_overrides && Object.keys(options.match_overrides).length > 0) {
       payload.match_overrides = options.match_overrides;
     }
-    return this.callTool<ReplaceManuscriptStageReport>('replace_manuscript_source', payload);
+    return this.callTool<ReplaceManuscriptStageReport>('stage_replace_manuscript', payload);
   }
 
   async applyReplaceManuscript(args: ApplyReplaceManuscriptArgs): Promise<StructureReport> {
-    return this.callTool<StructureReport>('replace_manuscript_source', {
-      action: 'apply',
+    return this.callTool<StructureReport>('apply_replace_manuscript', {
       stage_id: args.stage_id,
       expected_state_version: args.expected_state_version,
       source_digest: args.source_digest,
@@ -1527,18 +1453,15 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async discardReplaceManuscript(stageId?: string): Promise<boolean> {
-    const args: Record<string, unknown> = { action: 'discard' };
-    if (stageId !== undefined) args.stage_id = stageId;
-    const res = await this.callTool<{ discarded?: boolean }>('replace_manuscript_source', args);
+    const args: Record<string, unknown> = { kind: 'manuscript' };
+    if (stageId !== undefined) args.id = stageId;
+    const res = await this.callTool<{ discarded?: boolean }>('discard_staged', args);
     return Boolean(res.discarded);
   }
 
   async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes);
-    return this.callTool<StructureReport>('project_archive', {
-      action: 'load',
-      upload_id: uploadId,
-    });
+    return this.callTool<StructureReport>('load_project_archive', { upload_id: uploadId });
   }
 
   async registerUserFont(
@@ -1548,21 +1471,13 @@ export class LocalHttpQuireClient implements QuireClient {
   ): Promise<FontRegisterResult> {
     const uploadId = await this.uploadFile(filename, bytes);
     const res = await this.callTool<{
-      saved_path?: string | null;
-      filename?: string | null;
       filenames?: string[];
       faces_added?: number;
       skipped_variable_count?: number;
       loaded_font_families: string[];
-    }>('local_assets', {
-      action: 'register_font',
-      upload_id: uploadId,
-      overwrite,
-    });
+    }>('register_font', { upload_id: uploadId, overwrite });
     const filenames =
-      Array.isArray(res.filenames) && res.filenames.length > 0
-        ? res.filenames
-        : [res.filename ?? filename];
+      Array.isArray(res.filenames) && res.filenames.length > 0 ? res.filenames : [filename];
     return {
       families: res.loaded_font_families ?? [],
       filenames,
@@ -1578,8 +1493,7 @@ export class LocalHttpQuireClient implements QuireClient {
     overwrite = true,
   ): Promise<void> {
     const uploadId = await this.uploadFile(filename, bytes);
-    await this.callTool('local_assets', {
-      action: 'register_asset',
+    await this.callTool('register_local_asset', {
       category,
       asset_id: assetId,
       upload_id: uploadId,
@@ -1599,7 +1513,7 @@ export class LocalHttpQuireClient implements QuireClient {
         quarantined_fonts?: QuarantinedFontEntry[];
       };
       loaded_font_families: string[];
-    }>('local_assets', { action: 'list' });
+    }>('list_local_assets');
     return {
       fonts: res.library.fonts ?? [],
       initials: res.library.initials ?? [],
@@ -1613,8 +1527,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async reenableQuarantinedFont(idOrDigest: string): Promise<boolean> {
-    const res = await this.callTool<{ reenabled?: boolean }>('local_assets', {
-      action: 'reenable_font',
+    const res = await this.callTool<{ reenabled?: boolean }>('reenable_font', {
       asset_id: idOrDigest,
     });
     return Boolean(res.reenabled);
@@ -1624,8 +1537,7 @@ export class LocalHttpQuireClient implements QuireClient {
     category: 'fonts' | 'initials' | 'ornaments' | 'pages',
     assetId: string,
   ): Promise<boolean> {
-    const res = await this.callTool<{ removed: boolean }>('local_assets', {
-      action: 'remove',
+    const res = await this.callTool<{ removed: boolean }>('remove_local_asset', {
       category,
       asset_id: assetId,
     });
@@ -1677,28 +1589,25 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async listBookshelf(): Promise<BookshelfEntry[]> {
-    const res = await this.callTool<{ projects: BookshelfEntry[] }>('bookshelf', {
-      action: 'list',
-    });
+    const res = await this.callTool<{ projects: BookshelfEntry[] }>('list_bookshelf');
     return res.projects ?? [];
   }
 
   async saveToBookshelf(projectId?: string, label?: string): Promise<BookshelfEntry> {
-    const args: Record<string, unknown> = { action: 'save' };
+    const args: Record<string, unknown> = {};
     if (projectId) args.project_id = projectId;
     if (label) args.label = label;
-    return this.callTool<BookshelfEntry>('bookshelf', args);
+    return this.callTool<BookshelfEntry>('save_to_bookshelf', args);
   }
 
   async openFromBookshelf(projectId: string, checkpoint?: string): Promise<StructureReport> {
-    const args: Record<string, unknown> = { action: 'open', project_id: projectId };
+    const args: Record<string, unknown> = { project_id: projectId };
     if (checkpoint) args.checkpoint = checkpoint;
-    return this.callTool<StructureReport>('bookshelf', args);
+    return this.callTool<StructureReport>('open_from_bookshelf', args);
   }
 
   async deleteFromBookshelf(projectId: string): Promise<boolean> {
-    const res = await this.callTool<{ deleted: boolean }>('bookshelf', {
-      action: 'delete',
+    const res = await this.callTool<{ deleted: boolean }>('delete_from_bookshelf', {
       project_id: projectId,
     });
     return res.deleted;

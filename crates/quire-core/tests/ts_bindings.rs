@@ -11,7 +11,7 @@ use quire_core::command::{
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
     PreviewImpositionArgs, ReadChapterArgs, SetCompileLimitArgs, SetImpositionArgs,
-    SetMemoryProfileArgs, SetTypographyArgs, ToggleNodeExcludedArgs,
+    SetMemoryProfileArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
@@ -310,7 +310,6 @@ fn render_core_ts() -> String {
     export_decl::<GetVolumeSettingsArgs>(&cfg, &mut out);
     export_decl::<OrganizeLiteraryCommand>(&cfg, &mut out);
     export_decl::<PhysicalSplitsCommand>(&cfg, &mut out);
-    export_decl::<ToggleNodeExcludedArgs>(&cfg, &mut out);
     export_decl::<ReadChapterArgs>(&cfg, &mut out);
     export_decl::<ReplaceOptions>(&cfg, &mut out);
     export_decl::<SmartTypographyOptions>(&cfg, &mut out);

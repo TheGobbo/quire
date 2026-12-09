@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use quire_core::command::{
     ApplyPresetArgs, CompileBookArgs, CoreCommand, CoreOutput, ExportPresetArgs,
     ExportTestPrintArgs, GenerateCalibrationSheetArgs, ImposePdfArgs, NudgeTrailingPagesArgs,
-    PreviewChapterArgs, SetImpositionArgs, SetTypographyArgs, default_volume_id, reject_some,
+    PreviewChapterArgs, SetImpositionArgs, SetTypographyArgs, default_volume_id,
 };
 use quire_core::export::{
     ExportManuscriptArgs, ExportManuscriptFormat, ExportScope, MAX_PRESET_JSON_BYTES,
@@ -17,7 +17,7 @@ use quire_core::slugify_ascii;
 use quire_core::typeset::PreviewFormat;
 
 use crate::mcp::args::{
-    CompileBookMcpArgs, CraftPresetAction, CraftPresetMcpArgs, ExportManuscriptMcpArgs,
+    ApplyPresetMcpArgs, CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs,
     ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
     PreviewChapterMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
 };
@@ -283,6 +283,10 @@ impl McpServer {
         if let Some(pdf) = self.session.compiled_pdf(volume_id) {
             if let Some(out_path) = output_path {
                 write_output_file(out_path, pdf)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("output_path".into(), json!(out_path));
+                    obj.insert("bytes".into(), json!(pdf.len()));
+                }
             }
             if let Some(ctx) = http_ctx {
                 let is_pdf = self.session.project().is_ok_and(|p| p.is_pdf());
@@ -589,131 +593,97 @@ impl McpServer {
         }))
     }
 
-    pub(super) fn tool_craft_preset(
+    pub(super) fn tool_export_preset(
         &mut self,
         args: &Value,
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
-        let parsed: CraftPresetMcpArgs = parse_args(args)?;
-        match parsed.action {
-            CraftPresetAction::Export => {
-                reject_some(
-                    "action 'export'",
-                    &[
-                        ("apply_direction", parsed.apply_direction.is_some()),
-                        ("preset_json", parsed.preset_json.is_some()),
-                    ],
-                )?;
-                parsed.input.reject_unexpected("action 'export'")?;
-                let output_path = resolve_output_path(
-                    parsed.output_path.as_deref(),
-                    http_ctx,
-                    false,
-                    "download via returned download_url or read preset_json",
-                )?;
-                let exported =
-                    match self
-                        .session
-                        .execute(CoreCommand::ExportPreset(ExportPresetArgs {
-                            volume_id: parsed.volume_id,
-                            name: parsed.name,
-                            description: parsed.description,
-                            include_direction: parsed.include_direction.unwrap_or(false),
-                        }))? {
-                        CoreOutput::PresetExported(res) => res,
-                        _ => unreachable!(),
-                    };
-                if let Some(path) = output_path {
-                    write_output_file(path, exported.preset_json.as_bytes())?;
-                }
-                let slug = slugify_ascii(&exported.name, 64);
-                let filename = if slug.is_empty() {
-                    "craft-preset.quire-preset.json".to_string()
-                } else {
-                    format!("{slug}.quire-preset.json")
-                };
-                let download_url = if let Some(ctx) = http_ctx {
-                    let (token, _) = ctx.files.put(
-                        &ctx.session_id,
-                        &filename,
-                        "application/json",
-                        exported.preset_json.as_bytes(),
-                    )?;
-                    Some(format!("{}/api/files/{token}", ctx.base_url))
-                } else {
-                    None
-                };
-                Ok(json!({
-                    "name": exported.name,
-                    "filename": filename,
-                    "preset_json": exported.preset_json,
-                    "bytes": exported.byte_length,
-                    "output_path": output_path,
-                    "download_url": download_url,
-                    "warnings": exported.warnings,
-                    "structured_warnings": exported.structured_warnings
-                }))
-            }
-            CraftPresetAction::Apply => {
-                reject_some(
-                    "action 'apply'",
-                    &[
-                        ("name", parsed.name.is_some()),
-                        ("description", parsed.description.is_some()),
-                        ("include_direction", parsed.include_direction.is_some()),
-                        ("output_path", parsed.output_path.is_some()),
-                    ],
-                )?;
-                if parsed.input.path.is_some() && http_ctx.is_some() {
-                    return Err(McpToolError::invalid_input(
-                        "server filesystem 'path' is disabled over HTTP for security; pass inline 'preset_json' (<= 256 KiB), 'upload_id' from POST /api/upload, or 'base64_data'",
-                    ));
-                }
-                if parsed.preset_json.is_some() && parsed.input.has_any() {
-                    return Err(McpToolError::invalid_input(
-                        "conflicting preset sources; pass either 'preset_json' or a file input, not both",
-                    ));
-                }
-                let preset_json = if let Some(inline) = parsed.preset_json {
-                    inline
-                } else if !parsed.input.has_source() {
-                    let hint = if http_ctx.is_some() {
-                        "action 'apply' requires one of 'preset_json', 'upload_id', or 'base64_data'"
-                    } else {
-                        "action 'apply' requires one of 'preset_json', 'path', or 'base64_data'"
-                    };
-                    return Err(McpToolError::invalid_input(hint));
-                } else {
-                    let (_, raw_bytes) = parsed
-                        .input
-                        .resolve_bytes_opt(http_ctx, Some("preset.quire-preset.json"))?;
-                    if raw_bytes.len() > MAX_PRESET_JSON_BYTES {
-                        return Err(McpToolError::invalid_input(format!(
-                            "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
-                            MAX_PRESET_JSON_BYTES / 1024,
-                            raw_bytes.len()
-                        )));
-                    }
-                    String::from_utf8(raw_bytes).map_err(|_| {
-                        McpToolError::invalid_input(
-                            "craft preset file must be valid UTF-8 JSON".to_string(),
-                        )
-                    })?
-                };
-                let applied =
-                    match self
-                        .session
-                        .execute(CoreCommand::ApplyPreset(ApplyPresetArgs {
-                            preset_json,
-                            volume_id: parsed.volume_id,
-                            apply_direction: parsed.apply_direction.unwrap_or(false),
-                        }))? {
-                        CoreOutput::PresetApplied(res) => res,
-                        _ => unreachable!(),
-                    };
-                to_json(applied)
-            }
+        let parsed: ExportPresetMcpArgs = parse_args(args)?;
+        let output_path = resolve_output_path(
+            parsed.output_path.as_deref(),
+            http_ctx,
+            false,
+            "download via returned download_url or read preset_json",
+        )?;
+        let exported = match self
+            .session
+            .execute(CoreCommand::ExportPreset(ExportPresetArgs {
+                volume_id: parsed.volume_id,
+                name: parsed.name,
+                description: parsed.description,
+                include_direction: parsed.include_direction,
+            }))? {
+            CoreOutput::PresetExported(res) => res,
+            _ => unreachable!(),
+        };
+        if let Some(path) = output_path {
+            write_output_file(path, exported.preset_json.as_bytes())?;
         }
+        let slug = slugify_ascii(&exported.name, 64);
+        let filename = if slug.is_empty() {
+            "craft-preset.quire-preset.json".to_string()
+        } else {
+            format!("{slug}.quire-preset.json")
+        };
+        let download_url = if let Some(ctx) = http_ctx {
+            let (token, _) = ctx.files.put(
+                &ctx.session_id,
+                &filename,
+                "application/json",
+                exported.preset_json.as_bytes(),
+            )?;
+            Some(format!("{}/api/files/{token}", ctx.base_url))
+        } else {
+            None
+        };
+        let mut out = to_json(exported)?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("filename".into(), json!(filename));
+            obj.insert("output_path".into(), json!(output_path));
+            obj.insert("download_url".into(), json!(download_url));
+        }
+        Ok(out)
+    }
+
+    pub(super) fn tool_apply_preset(
+        &mut self,
+        args: &Value,
+        http_ctx: Option<&HttpContext>,
+    ) -> Result<Value, McpToolError> {
+        let parsed: ApplyPresetMcpArgs = parse_args(args)?;
+        let preset_json = match (parsed.preset_json, parsed.input.has_source()) {
+            (Some(_), true) => {
+                return Err(McpToolError::invalid_input(
+                    "conflicting preset sources; pass either 'preset_json' or a file input, not both",
+                ));
+            }
+            (Some(inline), false) => inline,
+            (None, false) => {
+                return Err(McpToolError::invalid_input(
+                    "missing preset source; pass 'preset_json' or a file input",
+                ));
+            }
+            (None, true) => {
+                let (_, raw_bytes) = parsed
+                    .input
+                    .resolve_bytes_opt(http_ctx, Some("preset.quire-preset.json"))?;
+                if raw_bytes.len() > MAX_PRESET_JSON_BYTES {
+                    return Err(McpToolError::invalid_input(format!(
+                        "craft preset JSON exceeds maximum {} KiB limit (got {} bytes)",
+                        MAX_PRESET_JSON_BYTES / 1024,
+                        raw_bytes.len()
+                    )));
+                }
+                String::from_utf8(raw_bytes).map_err(|_| {
+                    McpToolError::invalid_input("craft preset file must be valid UTF-8 JSON")
+                })?
+            }
+        };
+        self.run_json_command(CoreCommand::ApplyPreset(ApplyPresetArgs {
+            preset_json,
+            volume_id: parsed.volume_id,
+            apply_direction: parsed.apply_direction,
+        }))
     }
 
     pub(super) fn tool_generate_calibration_sheet(

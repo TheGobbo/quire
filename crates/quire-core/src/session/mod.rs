@@ -1926,6 +1926,42 @@ mod tests {
     }
 
     #[test]
+    fn exclusion_only_update_keeps_no_node_text_in_history() {
+        let work = Work {
+            tree: (1..=2)
+                .map(|i| LiteraryNode {
+                    id: NodeId(i),
+                    kind: NodeKind::Chapter,
+                    title: format!("Chapter {i}"),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("x".repeat(4096))])],
+                    children: Vec::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let archive = export_project_archive(&Project::from_work(work)).unwrap();
+        let mut session = QuireSession::new();
+        session.load_project_archive(&archive).unwrap();
+
+        session
+            .update_node(NodeId(2), None, None, Some(true))
+            .unwrap();
+        let step = session.undo_stack.back().unwrap();
+        assert_eq!(step.action, "set_node_excluded");
+        assert_eq!(estimate_tree_snapshot_bytes(&step.tree), 0);
+
+        session
+            .update_node(NodeId(1), Some("Renamed".into()), None, None)
+            .unwrap();
+        assert!(estimate_tree_snapshot_bytes(&session.undo_stack.back().unwrap().tree) > 0);
+
+        session.undo().unwrap();
+        session.undo().unwrap();
+        let volumes = &session.project().unwrap().volumes;
+        assert!(volumes.iter().any(|v| v.node_ids.contains(&NodeId(2))));
+    }
+
+    #[test]
     fn trim_asset_history_drops_contiguous_prefix_to_preserve_delta_undo_and_redo_consistency() {
         let fig = AssetId("OEBPS/fig1.svg".into());
         let svg_v0 = make_svg(10);

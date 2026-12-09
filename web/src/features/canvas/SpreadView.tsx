@@ -771,7 +771,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     selectNode,
     loadPreviewWindow,
     compileActiveVolume,
-    toggleNodeExcluded,
+    setNodeExcluded,
     setPageDesignTarget,
     memoryProfile,
     ribbonSheetOpen,
@@ -787,7 +787,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
     selectNode: s.selectNode,
     loadPreviewWindow: s.loadPreviewWindow,
     compileActiveVolume: s.compileActiveVolume,
-    toggleNodeExcluded: s.toggleNodeExcluded,
+    setNodeExcluded: s.setNodeExcluded,
     setPageDesignTarget: s.setPageDesignTarget,
     memoryProfile: s.memoryProfile,
     ribbonSheetOpen: s.ribbonSheetOpen,
@@ -969,7 +969,7 @@ function PreviewSpread({ isExcluded = false }: { isExcluded?: boolean }) {
               variant="secondary"
               size="xs"
               testId="btn-reinclude-chapter"
-              onClick={() => void toggleNodeExcluded(chapterPreview.node_id)}
+              onClick={() => void setNodeExcluded(chapterPreview.node_id, false)}
             >
               {t('canvas.reincludeChapter')}
             </QButton>

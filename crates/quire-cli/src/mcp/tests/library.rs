@@ -46,8 +46,8 @@ fn mcp_bookshelf_open_remembers_project_id_and_woodcut_keys_normalize() {
     // Save under custom project_id "custom-slug-42".
     let saved = s1
         .dispatch_tool(
-            "bookshelf",
-            &json!({ "action": "save", "project_id": "custom-slug-42" }),
+            "save_to_bookshelf",
+            &json!({ "project_id": "custom-slug-42" }),
             None,
         )
         .unwrap();
@@ -57,8 +57,8 @@ fn mcp_bookshelf_open_remembers_project_id_and_woodcut_keys_normalize() {
     // -> must update "custom-slug-42" (creating a checkpoint), NOT a new "different-book-title"!
     let mut s2 = McpServer::with_host(Arc::clone(&host), false);
     s2.dispatch_tool(
-        "bookshelf",
-        &json!({ "action": "open", "project_id": "custom-slug-42" }),
+        "open_from_bookshelf",
+        &json!({ "project_id": "custom-slug-42" }),
         None,
     )
     .unwrap();
@@ -66,13 +66,13 @@ fn mcp_bookshelf_open_remembers_project_id_and_woodcut_keys_normalize() {
         .edit_block(NodeId(1), 0, "Updated craft text.".into())
         .unwrap();
     let resaved = s2
-        .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
         .unwrap();
     assert_eq!(resaved["project_id"], "custom-slug-42");
     assert_eq!(resaved["checkpoints"].as_array().unwrap().len(), 1);
 
     let listed = s2
-        .dispatch_tool("bookshelf", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_bookshelf", &json!({}), None)
         .unwrap();
     assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
 
@@ -169,15 +169,15 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     .unwrap();
     let reg_font = session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "register_font", "path": font_src.to_str().unwrap() }),
+            "register_font",
+            &json!({ "path": font_src.to_str().unwrap() }),
             None,
         )
         .expect("session A register_font");
-    let font_file = reg_font["filename"].as_str().unwrap().to_string();
+    let font_file = reg_font["filenames"][0].as_str().unwrap().to_string();
 
     let b_list = session_b
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .expect("session B local_assets list");
     let b_fams: Vec<&str> = b_list["loaded_font_families"]
         .as_array()
@@ -202,9 +202,8 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     fs::write(&orn_path, svg_v1).unwrap();
     session_a
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "fleuron",
                 "path": orn_path.to_str().unwrap()
@@ -232,9 +231,8 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     fs::write(&orn_path, svg_v2).unwrap();
     session_a
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "fleuron",
                 "path": orn_path.to_str().unwrap(),
@@ -257,21 +255,21 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     //    its archive-embedded custom asset intact.
     session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "remove", "category": "fonts", "asset_id": font_file }),
+            "remove_local_asset",
+            &json!({ "category": "fonts", "asset_id": font_file }),
             None,
         )
         .expect("session A remove font");
     session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+            "remove_local_asset",
+            &json!({ "category": "ornaments", "asset_id": "fleuron" }),
             None,
         )
         .expect("session A remove fleuron");
 
     let b_after = session_b
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .expect("session B list after removal");
     assert!(
         b_after["loaded_font_families"]
@@ -367,20 +365,19 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     fs::write(&font_src, &serif_bytes).unwrap();
     let reg_font = session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "register_font", "path": font_src.to_str().unwrap() }),
+            "register_font",
+            &json!({ "path": font_src.to_str().unwrap() }),
             None,
         )
         .expect("register library font");
-    let font_file = reg_font["filename"].as_str().unwrap().to_string();
+    let font_file = reg_font["filenames"][0].as_str().unwrap().to_string();
 
     let orn_path = tmp.join("fleuron.svg");
     fs::write(&orn_path, lib_svg_1).unwrap();
     session_a
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "fleuron",
                 "path": orn_path.to_str().unwrap()
@@ -392,8 +389,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     // Session B loads the self-contained archive via `project_archive`.
     session_b
         .dispatch_tool(
-            "project_archive",
-            &json!({ "action": "load", "path": archive_path.to_str().unwrap() }),
+            "load_project_archive",
+            &json!({ "path": archive_path.to_str().unwrap() }),
             None,
         )
         .expect("session B load archive");
@@ -411,9 +408,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     fs::write(&orn_path, lib_svg_2).unwrap();
     session_a
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "fleuron",
                 "path": orn_path.to_str().unwrap(),
@@ -434,8 +430,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
 
     session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+            "remove_local_asset",
+            &json!({ "category": "ornaments", "asset_id": "fleuron" }),
             None,
         )
         .unwrap();
@@ -452,9 +448,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     fs::write(&orn_path, lib_svg_1).unwrap();
     session_a
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "fleuron",
                 "path": orn_path.to_str().unwrap()
@@ -473,8 +468,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     );
     session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "remove", "category": "ornaments", "asset_id": "fleuron" }),
+            "remove_local_asset",
+            &json!({ "category": "ornaments", "asset_id": "fleuron" }),
             None,
         )
         .unwrap();
@@ -492,13 +487,13 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     // `"Liberation Serif"` from its own archive AND re-export it inside `.quire`!
     session_a
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "remove", "category": "fonts", "asset_id": font_file }),
+            "remove_local_asset",
+            &json!({ "category": "fonts", "asset_id": font_file }),
             None,
         )
         .unwrap();
     let b_list = session_b
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .unwrap();
     let b_fams: Vec<&str> = b_list["loaded_font_families"]
         .as_array()
@@ -516,8 +511,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     let reexport_path = tmp.join("reexported.quire");
     let saved_res = session_b
         .dispatch_tool(
-            "project_archive",
-            &json!({ "action": "save", "output_path": reexport_path.to_str().unwrap() }),
+            "save_project_archive",
+            &json!({ "output_path": reexport_path.to_str().unwrap() }),
             None,
         )
         .expect("re-export archive from session B");
@@ -525,8 +520,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     let mut session_c = McpServer::with_host(Arc::clone(&host), false);
     session_c
         .dispatch_tool(
-            "project_archive",
-            &json!({ "action": "load", "path": reexport_path.to_str().unwrap() }),
+            "load_project_archive",
+            &json!({ "path": reexport_path.to_str().unwrap() }),
             None,
         )
         .expect("load re-exported archive in fresh session C");
@@ -560,8 +555,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
         let mut session_d = McpServer::with_host(Arc::clone(&host), false);
         session_a
             .dispatch_tool(
-                "local_assets",
-                &json!({ "action": "register_font", "path": overwrite_src.to_str().unwrap() }),
+                "register_font",
+                &json!({ "path": overwrite_src.to_str().unwrap() }),
                 None,
             )
             .unwrap();
@@ -577,9 +572,8 @@ fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
         fs::write(&overwrite_src, &mono).unwrap();
         session_a
             .dispatch_tool(
-                "local_assets",
+                "register_font",
                 &json!({
-                    "action": "register_font",
                     "path": overwrite_src.to_str().unwrap(),
                     "overwrite": true
                 }),
@@ -645,16 +639,14 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
     fs::write(&disk_zip, &zip_bytes).unwrap();
     let stdio_res = session_a
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "path": disk_zip.to_string_lossy()
             }),
             None,
         )
         .expect("stdio register_font zip");
-    assert!(stdio_res["saved_path"].is_string());
-    assert_eq!(stdio_res["filename"], "Demo-Bold.ttf");
+    assert_eq!(stdio_res["saved_paths"].as_array().map(Vec::len), Some(2));
     assert_eq!(
         stdio_res["filenames"],
         json!(["Demo-Bold.ttf", "Demo-Regular.ttf"])
@@ -665,7 +657,7 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
 
     // Sibling session syncs the newly registered fonts from disk.
     let b_list = session_b
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .unwrap();
     assert_eq!(
         b_list["library"]["fonts"],
@@ -683,9 +675,8 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
         .unwrap();
     let conflict_err = session_a
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "upload_id": upload_id
             }),
             Some(&http_ctx),
@@ -695,17 +686,15 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
 
     let http_overwrite = session_a
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "upload_id": upload_id,
                 "overwrite": true
             }),
             Some(&http_ctx),
         )
         .expect("HTTP register_font zip overwrite");
-    assert!(http_overwrite["saved_path"].is_null());
-    assert_eq!(http_overwrite["filename"], "Demo-Bold.ttf");
+    assert!(http_overwrite.get("saved_paths").is_none());
     assert_eq!(
         http_overwrite["filenames"],
         json!(["Demo-Bold.ttf", "Demo-Regular.ttf"])
@@ -716,16 +705,14 @@ fn mcp_local_assets_register_font_accepts_zip_in_stdio_and_http_modes() {
     let italic_zip = crate::assets::tests::build_stored_zip(&[("static/Demo-Italic.ttf", &italic)]);
     let b64_res = session_a
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "base64_data": encode_base64(&italic_zip)
             }),
             Some(&http_ctx),
         )
         .expect("HTTP register_font zip via base64 magic sniffing");
-    assert!(b64_res["saved_path"].is_null());
-    assert_eq!(b64_res["filename"], "Demo-Italic.ttf");
+    assert!(b64_res.get("saved_paths").is_none());
     assert_eq!(b64_res["filenames"], json!(["Demo-Italic.ttf"]));
     assert_eq!(b64_res["faces_added"], 1);
     assert_eq!(b64_res["skipped_variable_count"], 0);
@@ -753,9 +740,8 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
 
     server
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "filename": "mystery-font.ttf",
                 "base64_data": encode_base64(&regular)
             }),
@@ -764,7 +750,7 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
         .expect("register mystery-font.ttf");
 
     let stdio_list = server
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .expect("stdio local_assets list");
     assert_eq!(stdio_list["library"]["fonts"], json!(["mystery-font.ttf"]));
     assert_eq!(
@@ -773,11 +759,7 @@ fn mcp_local_assets_list_reports_parsed_font_families_in_stdio_and_http_without_
     );
 
     let http_list = server
-        .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "list" }),
-            Some(&http_ctx),
-        )
+        .dispatch_tool("list_local_assets", &json!({}), Some(&http_ctx))
         .expect("http local_assets list");
     assert_eq!(http_list["library"]["fonts"], json!(["mystery-font.ttf"]));
     assert_eq!(
@@ -842,7 +824,7 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
     // Both stdio and HTTP list report the quarantined font and keep it unloaded from the session.
     for ctx in [None, Some(&http_ctx)] {
         let listed = server
-            .dispatch_tool("local_assets", &json!({ "action": "list" }), ctx)
+            .dispatch_tool("list_local_assets", &json!({}), ctx)
             .expect("list quarantined fonts");
         assert_eq!(listed["library"]["fonts"], json!(["Suspect.ttf"]));
         assert_eq!(
@@ -859,8 +841,8 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
     // Re-enabling via MCP action restores the font and clears quarantine.
     let reenabled = server
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "reenable_font", "asset_id": digest }),
+            "reenable_font",
+            &json!({ "asset_id": digest }),
             Some(&http_ctx),
         )
         .expect("reenable quarantined font");
@@ -877,8 +859,8 @@ fn mcp_local_assets_exposes_quarantined_fonts_and_supports_reenable_and_remove()
     // Rejects unexpected fields on reenable_font.
     let bad = server
         .dispatch_tool(
-            "local_assets",
-            &json!({ "action": "reenable_font", "asset_id": "Suspect.ttf", "category": "fonts" }),
+            "reenable_font",
+            &json!({ "asset_id": "Suspect.ttf", "category": "fonts" }),
             Some(&http_ctx),
         )
         .expect_err("category must be rejected on reenable_font");

@@ -9,7 +9,7 @@ use crate::mcp::{HttpContext, McpServer};
 use super::temp_mcp_host;
 
 #[test]
-fn mcp_unified_toggle_exclude_and_export_test_print() {
+fn mcp_update_node_sets_exclusion_idempotently_and_export_test_print() {
     use quire_core::archive::export_project_archive;
     use quire_core::model::{
         AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
@@ -61,16 +61,39 @@ fn mcp_unified_toggle_exclude_and_export_test_print() {
         "nothing_to_redo"
     );
 
-    let toggled = srv
-        .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
-        .expect("toggle_node_excluded");
-    assert_eq!(toggled["node_id"], 2);
-    assert_eq!(toggled["excluded"], true);
+    let excluded = srv
+        .dispatch_tool(
+            "update_node",
+            &json!({ "node_id": 2, "excluded": true }),
+            None,
+        )
+        .expect("exclude node");
+    assert_eq!(excluded, json!({ "node_id": 2, "excluded": true }));
+    let undo_depth = srv.session.undo_depth();
+    srv.dispatch_tool(
+        "update_node",
+        &json!({ "node_id": 2, "excluded": true }),
+        None,
+    )
+    .expect("excluding again is a no-op");
+    assert_eq!(srv.session.undo_depth(), undo_depth);
 
     let restored = srv
-        .dispatch_tool("toggle_node_excluded", &json!({ "node_id": 2 }), None)
+        .dispatch_tool(
+            "update_node",
+            &json!({ "node_id": 2, "excluded": false }),
+            None,
+        )
         .expect("restore excluded node");
     assert_eq!(restored["excluded"], false);
+    let renamed = srv
+        .dispatch_tool("update_node", &json!({ "node_id": 2, "title": "B" }), None)
+        .expect("rename node");
+    assert_eq!(
+        renamed,
+        json!({ "node_id": 2 }),
+        "excluded is absent when not set"
+    );
 
     // Schema-advertised `null` values on set_typography (volume_id: null, patch: null) work cleanly.
     let noop_typo = srv
@@ -390,9 +413,8 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
     // 3. Multi-point plain edit around untouched <i> preserves italics with zero warnings.
     let multi = srv
         .dispatch_tool(
-            "edit_text",
+            "edit_block",
             &json!({
-                "action": "edit_block",
                 "node_id": 1,
                 "block_index": 0,
                 "new_text": "Start fixed italic end fixed."
@@ -417,9 +439,8 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
     // 4. Atomic markup + alignment edit.
     let markup_edit = srv
         .dispatch_tool(
-            "edit_text",
+            "edit_block",
             &json!({
-                "action": "edit_block",
                 "node_id": 1,
                 "block_index": 0,
                 "format": "markup",
@@ -446,9 +467,8 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
     // 5. Invalid markup fails cleanly without mutating text, align, or undo depth.
     let bad = srv
         .dispatch_tool(
-            "edit_text",
+            "edit_block",
             &json!({
-                "action": "edit_block",
                 "node_id": 1,
                 "block_index": 0,
                 "format": "markup",
@@ -471,9 +491,8 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
     // 6. Alignment-only reset to inherit + undo/redo round-trip.
     let reset = srv
         .dispatch_tool(
-            "edit_text",
+            "edit_block",
             &json!({
-                "action": "edit_block",
                 "node_id": 1,
                 "block_index": 0,
                 "align": "inherit"
@@ -647,13 +666,12 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
     let prose_id = prose_id.expect("1. Plain Prose");
     let inlines_id = inlines_id.expect("2. Every Inline");
 
-    // 3. One mutating `edit_text` of each action: edit_block (plain), edit_block (markup),
-    //    delete_block, replace, smart_typography.
+    // 3. One call of each text tool: edit_block (plain), edit_block (markup),
+    //    delete_blocks, replace_text, smart_typography.
     let e_plain = call(
         &mut srv,
-        "edit_text",
+        "edit_block",
         json!({
-            "action": "edit_block",
             "node_id": prose_id,
             "block_index": 2,
             "new_text": "QP-012 edited"
@@ -663,9 +681,8 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
 
     let e_markup = call(
         &mut srv,
-        "edit_text",
+        "edit_block",
         json!({
-            "action": "edit_block",
             "node_id": inlines_id,
             "block_index": 1,
             "format": "markup",
@@ -676,20 +693,18 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
 
     let e_del = call(
         &mut srv,
-        "edit_text",
+        "delete_blocks",
         json!({
-            "action": "delete_block",
             "node_id": prose_id,
-            "block_index": 6
+            "block_indices": [6]
         }),
     );
     assert_eq!(e_del["isError"], false, "{e_del}");
 
     let e_replace = call(
         &mut srv,
-        "edit_text",
+        "replace_text",
         json!({
-            "action": "replace",
             "find": "thread",
             "replace": "twine",
             "case_sensitive": true,
@@ -700,9 +715,8 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
 
     let e_smart = call(
         &mut srv,
-        "edit_text",
+        "smart_typography",
         json!({
-            "action": "smart_typography",
             "dry_run": false
         }),
     );
@@ -711,9 +725,8 @@ fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
     // 4. Refused edit (scene_break at 1. Plain Prose [5]) carries `_meta.quire_error`.
     let refused = call(
         &mut srv,
-        "edit_text",
+        "edit_block",
         json!({
-            "action": "edit_block",
             "node_id": prose_id,
             "block_index": 5,
             "new_text": "should fail"
@@ -1036,7 +1049,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
     let html = "<!doctype html><html><head><title>Finale</title></head><body><h1>Finale</h1><p>End.</p></body></html>";
     let combined = srv
         .dispatch_tool(
-            "import_source",
+            "import_manuscripts",
             &json!({
                 "files": [
                     { "base64_data": encode_base64(&docx), "filename": "01-draft.docx" },
@@ -1088,6 +1101,21 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
     assert_eq!(after_undo["chapter_count"], 4);
     assert_eq!(after_undo["volumes"].as_array().unwrap().len(), 1);
 
+    // `import_manuscripts` takes exactly one of `files` or a bundle; `import_source` one file.
+    for args in [
+        json!({}),
+        json!({ "files": [], "bundle_path": "batch.zip" }),
+    ] {
+        let err = srv
+            .dispatch_tool("import_manuscripts", &args, None)
+            .expect_err("import_manuscripts needs exactly one source");
+        assert!(err.contains("exactly one of 'files'"), "{err:?}");
+    }
+    let err = srv
+        .dispatch_tool("import_source", &json!({ "files": [] }), None)
+        .expect_err("import_source takes one file");
+    assert!(err.contains("unknown argument 'files'"), "{err:?}");
+
     // 4. HTTP Stored `.zip` batch combine (> 8 loose files -> 10 files packed into 1 Stored ZIP
     // with `0000-manifest.json`), AND verify HTTP `bundle_path` is strictly refused!
     let files_store = std::sync::Arc::new(crate::files::FileStore::new().expect("filestore"));
@@ -1099,7 +1127,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
 
     let path_err = srv
         .dispatch_tool(
-            "import_source",
+            "import_manuscripts",
             &json!({ "bundle_path": "/etc/passwd" }),
             Some(&http_ctx),
         )
@@ -1136,7 +1164,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
 
     let batch_report = srv
         .dispatch_tool(
-            "import_source",
+            "import_manuscripts",
             &json!({
                 "bundle_upload_id": bundle_token,
                 "combine_mode": "flat",
@@ -1180,7 +1208,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
     //    and missing upload_id preserves its original structured error code (not `invalid_input`).
     let anon_docx_report = srv
         .dispatch_tool(
-            "import_source",
+            "import_manuscripts",
             &json!({
                 "files": [
                     { "base64_data": encode_base64(&docx) }
@@ -1195,7 +1223,7 @@ fn mcp_wave4d_docx_combine_http_stored_bundle_and_append_manuscript() {
     fs::create_dir_all(&tmp).expect("create temp dir");
     let io_err = srv
         .dispatch_tool(
-            "import_source",
+            "import_manuscripts",
             &json!({
                 "files": [
                     { "path": tmp.to_string_lossy() }
@@ -1415,7 +1443,7 @@ fn mcp_wave4e_export_manuscript_http_stdio_and_pdf_gating() {
 }
 
 #[test]
-fn mcp_craft_preset_http_stdio_and_pdf_parity() {
+fn mcp_presets_http_stdio_and_pdf_parity() {
     use super::encode_base64;
     let (tmp, host) = temp_mcp_host("craft-preset");
     fs::create_dir_all(&tmp).unwrap();
@@ -1455,7 +1483,7 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     // 1. Over HTTP, both `output_path` (export) and `path` (apply) MUST be rejected with `_meta.quire_error`.
     let http_export_path_err = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"craft_preset","arguments":{"action":"export","output_path":"/tmp/blocked.quire-preset.json"}}}"#,
+            r#"{"jsonrpc":"2.0","id":801,"method":"tools/call","params":{"name":"export_preset","arguments":{"output_path":"/tmp/blocked.quire-preset.json"}}}"#,
             Some(&http_ctx),
         )
         .unwrap();
@@ -1467,7 +1495,7 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
 
     let http_apply_path_err = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":802,"method":"tools/call","params":{"name":"craft_preset","arguments":{"action":"apply","path":"/tmp/blocked.quire-preset.json"}}}"#,
+            r#"{"jsonrpc":"2.0","id":802,"method":"tools/call","params":{"name":"apply_preset","arguments":{"path":"/tmp/blocked.quire-preset.json"}}}"#,
             Some(&http_ctx),
         )
         .unwrap();
@@ -1480,8 +1508,8 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     // 2. HTTP export returns preset JSON and a `/api/files/` download_url.
     let exported_http = srv
         .dispatch_tool(
-            "craft_preset",
-            &json!({ "action": "export", "name": "House A5 Quarto" }),
+            "export_preset",
+            &json!({ "name": "House A5 Quarto" }),
             Some(&http_ctx),
         )
         .expect("export preset over HTTP");
@@ -1501,15 +1529,14 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     );
     assert!(
         exported_http.get("byte_length").is_none(),
-        "craft_preset export should report bytes instead of byte_length"
+        "export_preset reports bytes"
     );
 
     // 3. Stdio export writes `.quire-preset.json` to disk, and stdio apply reads it via `path`.
     let preset_file = tmp.join("house.quire-preset.json");
     srv.dispatch_tool(
-        "craft_preset",
+        "export_preset",
         &json!({
-            "action": "export",
             "name": "Stdio House",
             "output_path": preset_file.to_string_lossy()
         }),
@@ -1530,9 +1557,8 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     .expect("import fresh book");
     let applied_stdio = srv
         .dispatch_tool(
-            "craft_preset",
+            "apply_preset",
             &json!({
-                "action": "apply",
                 "path": preset_file.to_string_lossy()
             }),
             None,
@@ -1571,8 +1597,8 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     .expect("import pdf");
     let applied_pdf = srv
         .dispatch_tool(
-            "craft_preset",
-            &json!({ "action": "apply", "upload_id": upload_id }),
+            "apply_preset",
+            &json!({ "upload_id": upload_id }),
             Some(&http_ctx),
         )
         .expect("apply preset via upload_id on PDF");
@@ -1587,8 +1613,8 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
     // Inline `preset_json` and `base64_data` both work over HTTP too.
     let applied_inline = srv
         .dispatch_tool(
-            "craft_preset",
-            &json!({ "action": "apply", "preset_json": preset_json }),
+            "apply_preset",
+            &json!({ "preset_json": preset_json }),
             Some(&http_ctx),
         )
         .expect("apply preset inline on PDF");
@@ -1596,9 +1622,8 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
 
     let applied_b64 = srv
         .dispatch_tool(
-            "craft_preset",
+            "apply_preset",
             &json!({
-                "action": "apply",
                 "base64_data": encode_base64(preset_json.as_bytes()),
                 "filename": "house.quire-preset.json"
             }),
@@ -1612,7 +1637,7 @@ fn mcp_craft_preset_http_stdio_and_pdf_parity() {
 }
 
 #[test]
-fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
+fn mcp_replace_manuscript_stage_apply_discard_and_guards() {
     use super::encode_base64;
     let (tmp, host) = temp_mcp_host("replace-source");
     fs::create_dir_all(&tmp).unwrap();
@@ -1654,8 +1679,8 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
                 "id": 901,
                 "method": "tools/call",
                 "params": {
-                    "name": "replace_manuscript_source",
-                    "arguments": { "action": "stage", "path": v2_path.to_string_lossy() }
+                    "name": "stage_replace_manuscript",
+                    "arguments": { "path": v2_path.to_string_lossy() }
                 }
             }))
             .unwrap(),
@@ -1674,8 +1699,8 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
         .expect("stage upload");
     let staged = srv
         .dispatch_tool(
-            "replace_manuscript_source",
-            &json!({ "action": "stage", "upload_id": upload_id }),
+            "stage_replace_manuscript",
+            &json!({ "upload_id": upload_id }),
             Some(&http_ctx),
         )
         .expect("stage replace over HTTP");
@@ -1686,27 +1711,28 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
     let staged_id = staged["stage_id"].as_str().unwrap().to_string();
     let stale_discard = srv
         .dispatch_tool(
-            "replace_manuscript_source",
-            &json!({ "action": "discard", "stage_id": "stale-stage-id" }),
+            "discard_staged",
+            &json!({ "kind": "manuscript", "id": "stale-stage-id" }),
             Some(&http_ctx),
         )
-        .expect("stale stage_id discard must succeed with discarded: false");
+        .expect("stale id discard must succeed with discarded: false");
     assert_eq!(stale_discard["discarded"], false);
+    assert_eq!(stale_discard["kind"], "manuscript");
 
     let discarded = srv
         .dispatch_tool(
-            "replace_manuscript_source",
-            &json!({ "action": "discard", "stage_id": staged_id }),
+            "discard_staged",
+            &json!({ "kind": "manuscript", "id": staged_id }),
             Some(&http_ctx),
         )
-        .expect("discard staged replace by stage_id");
+        .expect("discard staged replace by id");
     assert_eq!(discarded["discarded"], true);
 
     // Re-stage over stdio via `path`.
     let staged_stdio = srv
         .dispatch_tool(
-            "replace_manuscript_source",
-            &json!({ "action": "stage", "path": v2_path.to_string_lossy() }),
+            "stage_replace_manuscript",
+            &json!({ "path": v2_path.to_string_lossy() }),
             None,
         )
         .expect("stage replace over stdio");
@@ -1722,9 +1748,8 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
                 "id": 902,
                 "method": "tools/call",
                 "params": {
-                    "name": "replace_manuscript_source",
+                    "name": "apply_replace_manuscript",
                     "arguments": {
-                        "action": "apply",
                         "stage_id": stage_id,
                         "expected_state_version": state_version + 10,
                         "source_digest": source_digest
@@ -1744,9 +1769,8 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
     // Exact apply commits v2 while preserving trim_width_mm == 132.0!
     let applied = srv
         .dispatch_tool(
-            "replace_manuscript_source",
+            "apply_replace_manuscript",
             &json!({
-                "action": "apply",
                 "stage_id": stage_id,
                 "expected_state_version": state_version,
                 "source_digest": source_digest
@@ -1764,7 +1788,7 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
         132.0
     );
 
-    // 3. On a PDF project, `replace_manuscript_source` returns `unsupported_for_pdf`.
+    // 3. On a PDF project, `stage_replace_manuscript` returns `unsupported_for_pdf`.
     let pdf_bytes = quire_core::impose::generate_calibration_sheet_pdf(
         &quire_core::impose::ImpositionSpec::default(),
     )
@@ -1785,9 +1809,8 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
                 "id": 903,
                 "method": "tools/call",
                 "params": {
-                    "name": "replace_manuscript_source",
+                    "name": "stage_replace_manuscript",
                     "arguments": {
-                        "action": "stage",
                         "base64_data": encode_base64(v2_md),
                         "filename": "v2.md"
                     }
@@ -1808,7 +1831,7 @@ fn mcp_replace_manuscript_source_stage_apply_discard_and_guards() {
 }
 
 #[test]
-fn mcp_replace_manuscript_source_positional_review_rows_default_drop_and_keep_migrates() {
+fn mcp_replace_manuscript_positional_review_rows_default_drop_and_keep_migrates() {
     use super::encode_base64;
     let (tmp, host) = temp_mcp_host("replace-review");
     fs::create_dir_all(&tmp).unwrap();
@@ -1836,22 +1859,21 @@ fn mcp_replace_manuscript_source_positional_review_rows_default_drop_and_keep_mi
     };
     let old_id = leaf_id(&srv, "Chapter Two").expect("Chapter Two leaf");
     srv.dispatch_tool(
-        "toggle_node_excluded",
-        &json!({ "node_id": old_id.0 }),
+        "update_node",
+        &json!({ "node_id": old_id.0, "excluded": true }),
         None,
     )
     .expect("exclude Chapter Two");
 
     let stage = |srv: &mut McpServer, extra: serde_json::Value| {
         let mut args = json!({
-            "action": "stage",
             "base64_data": encode_base64(v2_md),
             "filename": "v2.md"
         });
         args.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        srv.dispatch_tool("replace_manuscript_source", &args, None)
+        srv.dispatch_tool("stage_replace_manuscript", &args, None)
             .expect("stage replace")
     };
 
@@ -1880,37 +1902,44 @@ fn mcp_replace_manuscript_source_positional_review_rows_default_drop_and_keep_mi
     assert_eq!(kept["matched_by_position_fallback"], 1);
     assert_eq!(kept["options"]["match_overrides"][&row_id], "keep");
 
-    for action in ["apply", "discard"] {
+    // Review decisions belong to the stage; apply and discard take only the stage handle.
+    for (name, mut args) in [
+        (
+            "apply_replace_manuscript",
+            json!({
+                "stage_id": kept["stage_id"],
+                "expected_state_version": kept["state_version"],
+                "source_digest": kept["source_digest"]
+            }),
+        ),
+        (
+            "discard_staged",
+            json!({ "kind": "manuscript", "id": kept["stage_id"] }),
+        ),
+    ] {
+        args["match_overrides"] = json!({ row_id.clone(): "keep" });
         let err = srv
             .handle_message(
                 &serde_json::to_string(&json!({
                     "jsonrpc": "2.0",
                     "id": 904,
                     "method": "tools/call",
-                    "params": {
-                        "name": "replace_manuscript_source",
-                        "arguments": {
-                            "action": action,
-                            "stage_id": kept["stage_id"],
-                            "match_overrides": { row_id.clone(): "keep" }
-                        }
-                    }
+                    "params": { "name": name, "arguments": args }
                 }))
                 .unwrap(),
                 None,
             )
             .unwrap();
-        assert_eq!(err["result"]["isError"], true, "{action}");
+        assert_eq!(err["result"]["isError"], true, "{name}");
         assert_eq!(
             err["result"]["_meta"]["quire_error"]["code"], "invalid_input",
-            "{action}"
+            "{name}"
         );
     }
 
     srv.dispatch_tool(
-        "replace_manuscript_source",
+        "apply_replace_manuscript",
         &json!({
-            "action": "apply",
             "stage_id": kept["stage_id"],
             "expected_state_version": kept["state_version"],
             "source_digest": kept["source_digest"]
@@ -2045,9 +2074,8 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
     //    at the `## Sub Section` heading block (block_index 1).
     let non_heading = srv
         .dispatch_tool(
-            "organize_literary",
+            "split_chapter_at_heading",
             &json!({
-                "action": "split_at_heading",
                 "node_id": first_id,
                 "block_index": 0
             }),
@@ -2058,9 +2086,8 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
 
     let split = srv
         .dispatch_tool(
-            "organize_literary",
+            "split_chapter_at_heading",
             &json!({
-                "action": "split_at_heading",
                 "node_id": first_id,
                 "block_index": 1
             }),
@@ -2074,9 +2101,8 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
     //    and `undo` restores the exact pre-merge tree.
     let merged = srv
         .dispatch_tool(
-            "organize_literary",
+            "merge_with_previous",
             &json!({
-                "action": "merge_with_previous",
                 "node_id": second_id
             }),
             None,
@@ -2097,12 +2123,11 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
         .expect("inspect after undo");
     assert_eq!(after_undo["tree"].as_array().unwrap().len(), 3);
 
-    // 5. `replace_manuscript_source` rejects `structure_policy` on `apply` and `discard`.
+    // 5. `apply_replace_manuscript` rejects `structure_policy`.
     let apply_reject = srv
         .dispatch_tool(
-            "replace_manuscript_source",
+            "apply_replace_manuscript",
             &json!({
-                "action": "apply",
                 "stage_id": "x",
                 "expected_state_version": 1,
                 "source_digest": "abc",

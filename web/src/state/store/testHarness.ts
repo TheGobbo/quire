@@ -181,7 +181,6 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
             : args.format === 'markdown'
               ? 'text/markdown; charset=utf-8'
               : 'application/zip',
-      byte_length: 4,
       hidden_images_omitted: 0,
       warnings: [],
       structured_warnings: [],
@@ -190,7 +189,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
     exportPreset: vi.fn(async (args) => ({
       name: args?.name ?? 'Craft Preset',
       preset_json: JSON.stringify({ schema_version: 1, name: args?.name ?? 'Craft Preset' }),
-      byte_length: 48,
+      bytes: 48,
       warnings: [],
       structured_warnings: [],
     })),
@@ -309,7 +308,7 @@ export function createMockClient(overrides?: Partial<QuireClient>): QuireClient 
       state_version: 0,
       bounds: TEST_CONTRACT_BOUNDS,
     })),
-    toggleNodeExcluded: vi.fn(async () => true),
+    setNodeExcluded: vi.fn(async () => true),
     organizeLiteraryGroup: vi.fn(async () => 99),
     ungroupLiterary: vi.fn(async () => 2),
     updateNode: vi.fn(async () => undefined),

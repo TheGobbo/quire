@@ -547,7 +547,7 @@ export interface StudioActions {
   ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
-  toggleNodeExcluded: (nodeId: number) => Promise<boolean>;
+  setNodeExcluded: (nodeId: number, excluded: boolean) => Promise<boolean>;
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,

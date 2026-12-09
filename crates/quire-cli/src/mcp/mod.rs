@@ -26,6 +26,7 @@ use crate::files::FileStore;
 use crate::host::{HostOpError, HostServices};
 
 use self::schema::tool_definitions;
+pub(crate) use self::validate::parse_validated_json;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
@@ -46,17 +47,21 @@ impl McpTransport {
 }
 
 const MCP_WORKFLOW_CORE: &str = "\
-Quire is a local-first craft bookbinding engine turning manuscripts (EPUB, DOCX, HTML, Markdown, plain text, or pre-typeset PDF) into imposed Folio, Quarto, Octavo, or Sextodecimo signature PDFs.
+Quire is a local-first bookbinding engine: it turns manuscripts (EPUB, DOCX, HTML, Markdown, text, or pre-typeset PDF) into imposed signature PDFs.
 
 Workflow:
-1. Open a project with `import_source` (single file, multi-file `files`, or Stored batch `.zip`), append via `append_manuscript`, stage/apply a source refresh via `replace_manuscript_source`, or resume from `bookshelf` (`list`/`open`) or `project_archive` (`load`).
-2. Inspect tree, capabilities, and settings with `inspect_structure` and `get_volume_settings`. For PDF projects (`source_kind: 'pdf'`), skip steps 3-5 and go straight to `set_imposition`, `compile_book`, and `impose_pdf`.
-3. Organize and partition: `organize_literary`, `toggle_node_excluded`, and `set_physical_splits` (`explicit` or `auto`, with `dry_run` + `expected_state_version`).
-4. Proof text and art: `read_chapter`, `edit_text` (`edit_block`, `delete_block`, `delete_blocks`, `replace`, `smart_typography`), `inspect_images`, `configure_image`, `replace_book_asset`, `export_book_assets_zip`, and `undo`/`redo`.
-5. Style and preview: `set_typography`, `set_imposition`, `craft_preset` (`export`/`apply` reusable `.quire-preset.json` recipes), `local_assets`, `preview_chapter`, and `export_test_print`.
-6. Compile, refine, and export: `compile_book`, `nudge_trailing_pages`, `impose_pdf`, `generate_calibration_sheet`, `export_manuscript` (`epub`, `docx`, `markdown`, `typst_bundle`), `set_memory_profile`, `set_compile_limit`, `project_archive` (`save`), `bookshelf` (`save`), and `get_traces`.
+1. Open: `import_source`, `import_manuscripts`, `load_project_archive`, or `open_from_bookshelf`. Extend with `append_manuscript`.
+2. Inspect: `inspect_structure`, `get_volume_settings`. PDF projects (`source_kind: 'pdf'`) skip to step 5.
+3. Structure: `group_nodes`, `ungroup_node`, `update_node`, `merge_with_previous`, `split_chapter_at_heading`, `set_explicit_splits`, `auto_split_books`.
+4. Text and art: `read_chapter`, `edit_block`, `delete_blocks`, `replace_text`, `smart_typography`, `inspect_images`, `configure_image`, `replace_book_asset`, `undo`, `redo`.
+5. Style and output: `set_typography`, `set_imposition`, `preview_chapter`, `compile_book`, `nudge_trailing_pages`, `impose_pdf`, `export_test_print`, `export_manuscript`, `export_preset`, `apply_preset`.
+6. Keep: `save_project_archive`, `save_to_bookshelf`.
 
-All tool inputs strictly reject unknown fields and wrong types.";
+Previews: parameter-only changes take `dry_run: true` (plus `expected_state_version` on apply). Byte-carrying changes stage first: `stage_replace_manuscript` / `stage_asset_batch`, then `apply_replace_manuscript` / `apply_asset_batch`, or `discard_staged`.
+
+Text markup (`format: 'markup'` on `read_chapter` and `edit_block`): `<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>BASE<rt>RT</rt></ruby>`.
+
+Tool inputs reject unknown fields and wrong types.";
 
 const MCP_IO_STDIO: &str = "\n\nTransport (stdio): pass file inputs via local `path` or `base64_data` (+ optional `filename`); write file outputs to local `output_path` (required on export-only tools).";
 

@@ -360,9 +360,8 @@ describe('WasmWorkerQuireClient', () => {
   it('sends each JSON client method to the worker as one typed CoreCommand', async () => {
     const sent: PostedMessage[] = [];
     const replies: Record<string, unknown> = {
-      organize_literary: { created_node_id: 9 },
+      organize_literary: { created_node_id: 9, excluded: true },
       discard_book_asset_batch: { discarded: true },
-      toggle_node_excluded: { node_id: 4, excluded: true },
       edit_text: { deleted: 2 },
     };
     class FakeWorker {
@@ -427,8 +426,9 @@ describe('WasmWorkerQuireClient', () => {
         skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
       });
       expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
-      expect(await client.toggleNodeExcluded(4)).toBe(true);
+      expect(await client.setNodeExcluded(4, true)).toBe(true);
       expect(await client.deleteBlocks(4, [0, 1])).toBe(2);
+      await client.deleteBlock(4, 3);
       await client.undo();
 
       expect(sent.slice(1).every((m) => m.method === 'command')).toBe(true);
@@ -523,8 +523,9 @@ describe('WasmWorkerQuireClient', () => {
           },
         },
         { organize_literary: { group: { kind: 'part', title: 'Part I', member_ids: [1, 2] } } },
-        { toggle_node_excluded: { node_id: 4 } },
+        { organize_literary: { update: { node_id: 4, excluded: true } } },
         { edit_text: { delete_blocks: { node_id: 4, block_indices: [0, 1] } } },
+        { edit_text: { delete_blocks: { node_id: 4, block_indices: [3] } } },
         'undo',
       ]);
 

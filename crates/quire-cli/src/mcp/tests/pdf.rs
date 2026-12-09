@@ -116,12 +116,8 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
     let batch_err = srv
-        .dispatch_tool(
-            "replace_book_asset",
-            &json!({ "batch_action": "stage", "files": [] }),
-            None,
-        )
-        .expect_err("replace_book_asset batch stage must fail on PDF");
+        .dispatch_tool("stage_asset_batch", &json!({ "files": [] }), None)
+        .expect_err("stage_asset_batch must fail on PDF");
     assert_eq!(
         batch_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
@@ -138,11 +134,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
     let merge_err = srv
-        .dispatch_tool(
-            "organize_literary",
-            &json!({ "action": "merge_with_previous", "node_id": 1 }),
-            None,
-        )
+        .dispatch_tool("merge_with_previous", &json!({ "node_id": 1 }), None)
         .expect_err("merge_with_previous must fail on PDF");
     assert_eq!(
         merge_err.structured.code,
@@ -150,8 +142,8 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     );
     let split_err = srv
         .dispatch_tool(
-            "organize_literary",
-            &json!({ "action": "split_at_heading", "node_id": 1, "block_index": 0 }),
+            "split_chapter_at_heading",
+            &json!({ "node_id": 1, "block_index": 0 }),
             None,
         )
         .expect_err("split_at_heading must fail on PDF");
@@ -187,7 +179,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     assert!(fs::read(&imposed_path).unwrap().starts_with(b"%PDF-"));
 
     let saved = srv
-        .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
         .expect("save pdf to bookshelf");
     assert_eq!(saved["source_kind"], "pdf");
     assert_eq!(saved["page_count"], 2);
@@ -195,8 +187,8 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     let mut srv2 = McpServer::with_host(Arc::clone(&host), false);
     let reopened = srv2
         .dispatch_tool(
-            "bookshelf",
-            &json!({ "action": "open", "project_id": saved["project_id"].as_str().unwrap() }),
+            "open_from_bookshelf",
+            &json!({ "project_id": saved["project_id"].as_str().unwrap() }),
             None,
         )
         .expect("reopen pdf from bookshelf");
@@ -212,7 +204,7 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     )
     .unwrap();
     let saved2 = srv3
-        .dispatch_tool("bookshelf", &json!({ "action": "save" }), None)
+        .dispatch_tool("save_to_bookshelf", &json!({}), None)
         .expect("second save with colliding title");
     assert_ne!(saved2["project_id"], saved["project_id"]);
     assert_eq!(saved2["project_id"], "pamphlet-draft-2");

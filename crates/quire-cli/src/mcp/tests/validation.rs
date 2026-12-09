@@ -157,10 +157,10 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         "no_project"
     );
 
-    // `bookshelf` tool is registered and validates unknown actions cleanly.
+    // Bookshelf tools validate their required fields.
     let bad_shelf = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"bookshelf","arguments":{"action":"purge"}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"open_from_bookshelf","arguments":{}}}"#,
             None,
         )
         .unwrap();
@@ -254,40 +254,40 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         .unwrap();
     assert_eq!(missing_params["error"]["code"], -32602);
 
-    // A1c-1-02: `set_physical_splits` requires explicit `mode`, and `mode: "explicit"` with `node_ids` returns a clear hint.
-    let missing_mode = srv
+    // Each split tool owns one field set: explicit splits take `splits`, never `node_ids`.
+    let missing_splits = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"node_ids":[1,2]}}}"#,
+            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"set_explicit_splits","arguments":{}}}"#,
             None,
         )
         .unwrap();
-    assert_eq!(missing_mode["result"]["isError"], true);
-    let missing_mode_msg = missing_mode["result"]["content"][0]["text"]
+    assert_eq!(missing_splits["result"]["isError"], true);
+    let missing_splits_msg = missing_splits["result"]["content"][0]["text"]
         .as_str()
         .unwrap();
     assert!(
-        missing_mode_msg.contains("missing required argument 'mode'"),
-        "expected missing required mode error, got: {missing_mode_msg}"
+        missing_splits_msg.contains("missing required argument 'splits'"),
+        "expected missing splits error, got: {missing_splits_msg}"
     );
 
-    let split_hint = srv
+    let stray_node_ids = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":150,"method":"tools/call","params":{"name":"set_physical_splits","arguments":{"mode":"explicit","node_ids":[1,2]}}}"#,
+            r#"{"jsonrpc":"2.0","id":150,"method":"tools/call","params":{"name":"set_explicit_splits","arguments":{"splits":[],"node_ids":[1,2]}}}"#,
             None,
         )
         .unwrap();
-    assert_eq!(split_hint["result"]["isError"], true);
+    assert_eq!(stray_node_ids["result"]["isError"], true);
     assert!(
-        split_hint["result"]["content"][0]["text"]
+        stray_node_ids["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("mode: 'auto'")
+            .contains("unknown argument 'node_ids'")
     );
 
-    // A1c-1-01: `local_assets register_font` accepts optional `category: "fonts"` (and rejects wrong category).
+    // `register_font` has no category; fonts are its only category.
     let bad_cat = srv
         .handle_message(
-            r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"local_assets","arguments":{"action":"register_font","category":"ornaments","base64_data":"AAAA"}}}"#,
+            r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"register_font","arguments":{"category":"ornaments","base64_data":"AAAA"}}}"#,
             None,
         )
         .unwrap();
@@ -296,27 +296,60 @@ fn mcp_strict_arg_validation_batch_rejection_and_http_path_guards() {
         bad_cat["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("category must be 'fonts'")
+            .contains("unknown argument 'category'")
     );
 
-    // Unified `set_memory_profile` and `set_compile_limit` work over both stdio and loopback HTTP.
+    // `set_session_limits` patches: absent leaves a field, `null` resets the page limit to the
+    // profile default, `0` lifts it, and an empty call only reports. Same over stdio and HTTP.
     let mem = srv
         .dispatch_tool(
-            "set_memory_profile",
-            &json!({ "profile": "low_memory" }),
+            "set_session_limits",
+            &json!({ "memory_profile": "low_memory" }),
             None,
         )
-        .expect("set_memory_profile");
-    assert_eq!(mem["profile"], "low_memory");
+        .expect("set memory profile");
+    assert_eq!(mem["memory_profile"], "low_memory");
+    assert!(mem["max_compile_pages"].is_null());
+    let default_pages = mem["effective_max_pages"]
+        .as_u64()
+        .expect("profile page limit");
 
     let lim = srv
         .dispatch_tool(
-            "set_compile_limit",
-            &json!({ "max_pages": 1200 }),
+            "set_session_limits",
+            &json!({ "max_compile_pages": 1200 }),
             Some(&http_ctx),
         )
-        .expect("host set_compile_limit");
-    assert_eq!(lim["max_pages"], 1200);
+        .expect("set compile limit over HTTP");
+    assert_eq!(lim["memory_profile"], "low_memory");
+    assert_eq!(lim["max_compile_pages"], 1200);
+    assert_eq!(lim["effective_max_pages"], 1200);
+
+    let report = srv
+        .dispatch_tool("set_session_limits", &json!({}), None)
+        .expect("report limits");
+    assert_eq!(report, lim);
+
+    let lifted = srv
+        .dispatch_tool(
+            "set_session_limits",
+            &json!({ "max_compile_pages": 0 }),
+            None,
+        )
+        .expect("lift compile limit");
+    assert_eq!(lifted["max_compile_pages"], 0);
+    assert!(lifted["effective_max_pages"].is_null());
+    assert!(lifted["effective_max_words"].is_null());
+
+    let reset = srv
+        .dispatch_tool(
+            "set_session_limits",
+            &json!({ "max_compile_pages": null }),
+            None,
+        )
+        .expect("reset compile limit");
+    assert!(reset["max_compile_pages"].is_null());
+    assert_eq!(reset["effective_max_pages"], default_pages);
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -397,18 +430,18 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
             "patch.sewing_marks",
         ),
         (
-            "edit_text",
-            json!({ "action": "smart_typography", "samples": [null, 0, 20] }),
+            "smart_typography",
+            json!({ "samples": [null, 0, 20] }),
             "samples",
         ),
         (
-            "set_physical_splits",
-            json!({ "mode": "explicit", "splits": [["Book 1", null, null, [1], null, null]] }),
+            "set_explicit_splits",
+            json!({ "splits": [["Book 1", null, null, [1], null, null]] }),
             "splits[0]",
         ),
         (
-            "set_physical_splits",
-            json!({ "mode": "explicit", "splits": [{ "title": "Book 1", "node_ids": [1], "toc": [true, "Contents", "classic", 1] }] }),
+            "set_explicit_splits",
+            json!({ "splits": [{ "title": "Book 1", "node_ids": [1], "toc": [true, "Contents", "classic", 1] }] }),
             "splits[0].toc",
         ),
     ];
@@ -439,14 +472,14 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
     assert_clean_error(&err, &["volume_id", "expected integer", "1.5"]);
 
     let err = srv
-        .dispatch_tool("set_physical_splits", &json!({ "splits": [] }), None)
+        .dispatch_tool("set_explicit_splits", &json!({}), None)
         .unwrap_err();
-    assert_clean_error(&err, &["missing required argument 'mode'"]);
+    assert_clean_error(&err, &["missing required argument 'splits'"]);
 
     let err = srv
         .dispatch_tool(
-            "set_physical_splits",
-            &json!({ "mode": "explicit", "splits": [{ "title": 42, "node_ids": [1] }] }),
+            "set_explicit_splits",
+            &json!({ "splits": [{ "title": 42, "node_ids": [1] }] }),
             None,
         )
         .unwrap_err();
@@ -454,8 +487,8 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
 
     let err = srv
         .dispatch_tool(
-            "set_physical_splits",
-            &json!({ "mode": "explicit", "splits": [{ "title": "Book 1" }] }),
+            "set_explicit_splits",
+            &json!({ "splits": [{ "title": "Book 1" }] }),
             None,
         )
         .unwrap_err();
@@ -501,18 +534,11 @@ fn mcp_rejects_positional_arrays_and_reports_clean_field_path_errors() {
     assert_clean_error(&err, &["unknown argument 'patch.bogus'"]);
 
     let err = srv
-        .dispatch_tool("bookshelf", &json!({ "action": "purge" }), None)
+        .dispatch_tool("discard_staged", &json!({ "kind": "purge" }), None)
         .unwrap_err();
     assert_clean_error(
         &err,
-        &[
-            "action",
-            "\"list\"",
-            "\"save\"",
-            "\"open\"",
-            "\"delete\"",
-            "\"purge\"",
-        ],
+        &["kind", "\"manuscript\"", "\"asset_batch\"", "\"purge\""],
     );
 
     // Tagged union (`DropCapStyle`) variant-specific validation preserves paths.

@@ -825,9 +825,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async deleteBlock(nodeId: number, blockIndex: number): Promise<void> {
-    await this.command({
-      edit_text: { delete_block: { node_id: nodeId, block_index: blockIndex } },
-    });
+    await this.deleteBlocks(nodeId, [blockIndex]);
   }
 
   async deleteBlocks(nodeId: number, blockIndices: number[]): Promise<number> {
@@ -997,11 +995,11 @@ export class WasmWorkerQuireClient implements QuireClient {
     }
   }
 
-  async toggleNodeExcluded(nodeId: number): Promise<boolean> {
-    const res = await this.command<{ excluded: boolean }>({
-      toggle_node_excluded: { node_id: nodeId },
+  async setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean> {
+    const res = await this.command<{ excluded?: boolean }>({
+      organize_literary: { update: { node_id: nodeId, excluded } },
     });
-    return res.excluded;
+    return res.excluded ?? excluded;
   }
 
   setTypography(

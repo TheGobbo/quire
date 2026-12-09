@@ -457,9 +457,8 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
         "id": 1,
         "method": "tools/call",
         "params": {
-            "name": "local_assets",
+            "name": "register_local_asset",
             "arguments": {
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "star-orn",
                 "upload_id": upload_id
@@ -494,9 +493,8 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
         "id": 2,
         "method": "tools/call",
         "params": {
-            "name": "local_assets",
+            "name": "remove_local_asset",
             "arguments": {
-                "action": "remove",
                 "category": "ornaments",
                 "asset_id": "star-orn"
             }
@@ -635,19 +633,6 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
     );
     assert!(ok_origin.starts_with("HTTP/1.1 204 No Content"));
     assert!(ok_origin.contains("Access-Control-Allow-Origin: http://localhost:7420"));
-
-    // Compile-limit override works on loopback HTTP.
-    let (lim_sid, _) = loop_state.create_session().unwrap();
-    let lim_body = r#"{"max_pages":1200}"#;
-    let lim_ok = send_raw_http(
-        &loop_state,
-        &format!(
-            "POST /api/compile-limit HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {lim_sid}\r\nContent-Length: {}\r\n\r\n{lim_body}",
-            lim_body.len()
-        ),
-    );
-    assert!(lim_ok.starts_with("HTTP/1.1 200 OK"), "{lim_ok}");
-    assert!(lim_ok.contains("\"max_pages\":1200"));
 
     // Requests without Origin must NEVER receive Access-Control-Allow-Origin: * and must include security headers.
     let health = send_raw_http(
@@ -976,11 +961,7 @@ fn http_raw_socket_parser_strictness_and_length_required() {
         "/mcp",
         "/api/upload?filename=a.epub",
         "/api/theme.css",
-        "/api/memory-profile",
-        "/api/compile-limit",
-        "/api/test-print",
         "/api/impose/preview",
-        "/api/structure/toggle-exclude",
     ] {
         let resp = send_raw_http(
             &state,
@@ -1211,9 +1192,8 @@ fn upload_and_download_tokens_are_session_scoped_and_revoked_on_delete_mcp() {
         "id": 1,
         "method": "tools/call",
         "params": {
-            "name": "local_assets",
+            "name": "register_local_asset",
             "arguments": {
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "stolen",
                 "upload_id": tok_a
@@ -1409,10 +1389,6 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
     // 2. Every route that touches a session applies the same policy to a poisoned lock.
     let routes = [
         ("POST", "/api/close", ""),
-        ("POST", "/api/test-print", "{}"),
-        ("POST", "/api/structure/toggle-exclude", r#"{"node_id":1}"#),
-        ("POST", "/api/compile-limit", r#"{"max_pages":1200}"#),
-        ("POST", "/api/memory-profile", r#"{"profile":"balanced"}"#),
         ("GET", "/api/asset?id=missing", ""),
         (
             "POST",
@@ -2384,7 +2360,9 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
     );
 
     // `/api/impose/preview` names the offending field on JSON type errors.
-    let bad_preview_body = r#"{"spec":{"creep_mode":123},"query":{}}"#;
+    let mut bad_spec = serde_json::to_value(quire_core::impose::ImpositionSpec::default()).unwrap();
+    bad_spec["creep_mode"] = serde_json::json!(123);
+    let bad_preview_body = serde_json::json!({ "spec": bad_spec, "query": {} }).to_string();
     let bad_preview = send_raw_http(
         &state,
         &format!(

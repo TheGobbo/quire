@@ -934,8 +934,12 @@ fn continuation_physical_book_does_not_repeat_divider_of_volume_opened_earlier()
     assert_eq!(opening.node_id, NodeId(10));
 
     // Book 2 opens Volume 1 itself once Book 1 no longer holds any of it.
-    assert!(session.toggle_node_excluded(NodeId(1)).unwrap());
-    assert!(session.toggle_node_excluded(NodeId(2)).unwrap());
+    session
+        .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
+    session
+        .update_node(NodeId(2), None, None, Some(true))
+        .unwrap();
     let book2 = session.compile_and_inspect(1).unwrap();
     assert_eq!(
         dividers(&book2),

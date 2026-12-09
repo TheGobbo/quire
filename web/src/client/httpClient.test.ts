@@ -233,7 +233,7 @@ describe('LocalHttpQuireClient', () => {
           { 'Mcp-Session-Id': `sid-${initCalls}` },
         );
       }
-      if (req.params?.name === 'local_assets') {
+      if (req.params?.name === 'list_local_assets') {
         listCalls += 1;
         if (listCalls === 1) {
           return sessionExpiredResponse();
@@ -302,7 +302,58 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('lists quarantined fonts with file digests and re-enables one through local_assets', async () => {
+  it('never retries a call that carries upload tokens at any depth on a fresh session', async () => {
+    const toolNames: string[] = [];
+    let initCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/upload')) {
+        return jsonResponse({ upload_id: 'up-1' });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        initCalls += 1;
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-${initCalls}`,
+        });
+      }
+      toolNames.push(req.params?.name ?? '');
+      return sessionExpiredResponse();
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      const onSessionLost = vi.fn();
+      client.onSessionLost(onSessionLost);
+      await client.init();
+      const bytes = new Uint8Array([1, 2, 3]);
+
+      await expect(
+        client.importManuscripts([
+          { filename: 'a.md', bytes },
+          { filename: 'b.md', bytes },
+        ]),
+      ).rejects.toMatchObject({ code: 'session_expired' });
+      await expect(client.importManuscript('a.md', bytes)).rejects.toMatchObject({
+        code: 'session_expired',
+      });
+      expect(toolNames).toEqual(['import_manuscripts', 'import_source']);
+      expect(onSessionLost).toHaveBeenCalledTimes(2);
+
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('lists quarantined fonts with file digests and re-enables one through reenable_font', async () => {
     const digest = 'f'.repeat(64);
     const systemDigest = 'c'.repeat(64);
     const toolCalls: Array<Record<string, unknown>> = [];
@@ -322,9 +373,10 @@ describe('LocalHttpQuireClient', () => {
         });
       }
       const args = req.params?.arguments ?? {};
-      toolCalls.push(args);
+      const name = req.params?.name ?? '';
+      toolCalls.push({ name, ...args });
       const body =
-        args.action === 'reenable_font'
+        name === 'reenable_font'
           ? {
               asset_id: args.asset_id,
               reenabled: args.asset_id === digest,
@@ -363,10 +415,67 @@ describe('LocalHttpQuireClient', () => {
       ]);
       expect(await client.reenableQuarantinedFont(digest)).toBe(true);
       expect(await client.reenableQuarantinedFont('other.ttf')).toBe(false);
-      expect(toolCalls.filter((a) => a.action === 'reenable_font')).toEqual([
-        { action: 'reenable_font', asset_id: digest },
-        { action: 'reenable_font', asset_id: 'other.ttf' },
+      expect(toolCalls.filter((a) => a.name === 'reenable_font')).toEqual([
+        { name: 'reenable_font', asset_id: digest },
+        { name: 'reenable_font', asset_id: 'other.ttf' },
       ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('drops cached compiled PDFs after every apply that changes the book', async () => {
+    const tools: string[] = [];
+    let compiles = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes('/api/files/')) {
+        return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-cache',
+        });
+      }
+      const name = req.params?.name ?? '';
+      tools.push(name);
+      if (name === 'compile_book') compiles += 1;
+      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : {};
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      await client.compileBook(1);
+      await client.getCompiledPdf(1);
+      expect(compiles).toBe(1);
+
+      await client.applyPreset('{}');
+      await client.getCompiledPdf(1);
+      expect(compiles).toBe(2);
+
+      await client.applyReplaceManuscript({
+        stage_id: 's',
+        expected_state_version: 1,
+        source_digest: 'd',
+      });
+      await client.getCompiledPdf(1);
+      expect(compiles).toBe(3);
+      expect(tools).toContain('apply_replace_manuscript');
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();
@@ -580,7 +689,7 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('preserves structured QuireError on HTTP endpoints and never retries stale upload_id after session expiry', async () => {
+  it('preserves structured QuireError on tool and HTTP errors and never retries stale upload_id after session expiry', async () => {
     let initCalls = 0;
     let importToolCalls = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -604,27 +713,29 @@ describe('LocalHttpQuireClient', () => {
           importToolCalls += 1;
           return sessionExpiredResponse();
         }
+        const toolErrors: Record<string, { code: string; message: string }> = {
+          update_node: { code: 'invalid_input', message: 'cannot exclude the only printed chapter' },
+          export_test_print: { code: 'unsupported_for_pdf', message: 'unsupported for pdf' },
+          set_session_limits: { code: 'invalid_input', message: 'invalid session limits' },
+        };
+        const toolError = toolErrors[req.params?.name ?? ''];
+        if (toolError) {
+          return jsonResponse({
+            jsonrpc: '2.0',
+            id: req.id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: toolError.message }],
+              _meta: { quire_error: toolError },
+            },
+          });
+        }
       }
       if (url.includes('/api/upload')) {
         return jsonResponse({ upload_id: 'up-revoked' });
       }
-      if (url.endsWith('/api/structure/toggle-exclude')) {
-        return jsonResponse(
-          { error: 'cannot exclude the only printed chapter', code: 'invalid_input' },
-          400,
-        );
-      }
-      if (url.endsWith('/api/test-print')) {
-        return jsonResponse({ error: 'unsupported for pdf', code: 'unsupported_for_pdf' }, 400);
-      }
       if (url.endsWith('/api/impose/preview')) {
         return jsonResponse({ error: 'invalid sheet dims', code: 'invalid_input' }, 400);
-      }
-      if (url.endsWith('/api/compile-limit')) {
-        return jsonResponse({ error: 'invalid compile limit', code: 'invalid_input' }, 400);
-      }
-      if (url.endsWith('/api/memory-profile')) {
-        return jsonResponse({ error: 'bad profile', code: 'invalid_input' }, 400);
       }
       throw new Error(`Unexpected URL: ${url}`);
     });
@@ -645,7 +756,7 @@ describe('LocalHttpQuireClient', () => {
         }
       };
 
-      await assertCoded(client.toggleNodeExcluded(1), 'invalid_input');
+      await assertCoded(client.setNodeExcluded(1, true), 'invalid_input');
       await assertCoded(
         client.exportTestPrintPdf(1, { page: 1, imposedSheet: false }),
         'unsupported_for_pdf',
@@ -777,7 +888,7 @@ describe('LocalHttpQuireClient', () => {
             'Mcp-Session-Id': 'sid-export',
           });
         }
-        seenArgs.push(req.params?.arguments ?? {});
+        seenArgs.push({ name: req.params?.name, ...req.params?.arguments });
         const includeSys = req.params?.arguments?.include_system_fonts;
         return jsonResponse({
           jsonrpc: '2.0',
@@ -832,8 +943,8 @@ describe('LocalHttpQuireClient', () => {
       });
 
       expect(seenArgs).toEqual([
-        { action: 'save', include_system_fonts: false },
-        { action: 'save', include_system_fonts: true },
+        { name: 'save_project_archive', include_system_fonts: false },
+        { name: 'save_project_archive', include_system_fonts: true },
       ]);
 
       await client.dispose();
@@ -902,18 +1013,16 @@ describe('LocalHttpQuireClient', () => {
 
       expect(calls).toEqual([
         {
-          name: 'set_physical_splits',
+          name: 'set_explicit_splits',
           args: {
-            mode: 'explicit',
             splits: [{ title: 'Book I', node_ids: [1] }],
             subtitle_pattern: 'Vol {n}',
             dry_run: true,
           },
         },
         {
-          name: 'set_physical_splits',
+          name: 'auto_split_books',
           args: {
-            mode: 'auto',
             target_pages: 280,
             respect_containers: true,
             subtitle_pattern: 'Vol {n}',
@@ -921,9 +1030,8 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'set_physical_splits',
+          name: 'set_explicit_splits',
           args: {
-            mode: 'explicit',
             splits: [{ title: 'Book I', node_ids: [1] }],
             expected_state_version: 7,
           },
@@ -939,9 +1047,8 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'edit_text',
+          name: 'replace_text',
           args: {
-            action: 'replace',
             find: 'a',
             replace: 'b',
             case_sensitive: false,
@@ -951,9 +1058,8 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'edit_text',
+          name: 'smart_typography',
           args: {
-            action: 'smart_typography',
             dry_run: false,
             expected_state_version: 9,
           },
@@ -999,7 +1105,7 @@ describe('LocalHttpQuireClient', () => {
         const name = req.params?.name ?? '';
         toolCalls.push({ name, args: req.params?.arguments ?? {} });
         const text =
-          name === 'replace_book_asset' && req.params?.arguments?.batch_action === 'discard'
+          name === 'discard_staged'
             ? JSON.stringify({ discarded: true })
             : JSON.stringify({});
         return jsonResponse({
@@ -1058,18 +1164,16 @@ describe('LocalHttpQuireClient', () => {
       expect(uploadedFilenames).toEqual(['plates.zip', 'batch.zip']);
       expect(toolCalls).toEqual([
         {
-          name: 'replace_book_asset',
+          name: 'stage_asset_batch',
           args: {
-            batch_action: 'stage',
             upload_id: 'up-1',
             filename: 'plates.zip',
             volume_id: 2,
           },
         },
         {
-          name: 'replace_book_asset',
+          name: 'stage_asset_batch',
           args: {
-            batch_action: 'stage',
             files: [
               { filename: 'batch.zip', upload_id: 'up-2' },
               { filename: 'huge.png', declared_size_bytes: 70 * 1024 * 1024 },
@@ -1078,17 +1182,16 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'replace_book_asset',
+          name: 'apply_asset_batch',
           args: {
-            batch_action: 'apply',
             batch_id: 'batch-1',
             selected_asset_ids: ['img-1'],
             expected_state_version: 12,
           },
         },
         {
-          name: 'replace_book_asset',
-          args: { batch_action: 'discard', batch_id: 'batch-1' },
+          name: 'discard_staged',
+          args: { kind: 'asset_batch', id: 'batch-1' },
         },
         {
           name: 'set_typography',
@@ -1119,9 +1222,8 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'edit_text',
+          name: 'replace_text',
           args: {
-            action: 'replace',
             find: 'foo',
             replace: 'bar',
             case_sensitive: true,
@@ -1132,9 +1234,8 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'edit_text',
+          name: 'smart_typography',
           args: {
-            action: 'smart_typography',
             dry_run: false,
             skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
             expected_state_version: 15,
@@ -1230,9 +1331,8 @@ describe('LocalHttpQuireClient', () => {
       expect(uploadedBodies).toHaveLength(1);
       expect(toolCalls).toEqual([
         {
-          name: 'replace_book_asset',
+          name: 'stage_asset_batch',
           args: {
-            batch_action: 'stage',
             upload_id: 'up-batch-zip',
             filename: 'batch.zip',
             volume_id: 1,
@@ -1269,7 +1369,7 @@ describe('LocalHttpQuireClient', () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const replies: Record<string, unknown> = {
       merge_with_previous: { merged_node_id: 5, target_node_id: 4 },
-      split_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+      split_chapter_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
     };
     let uploads = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1292,8 +1392,9 @@ describe('LocalHttpQuireClient', () => {
         });
       }
       const args = req.params?.arguments ?? {};
-      calls.push({ name: req.params?.name ?? '', args });
-      const reply = replies[String(args.action)] ?? {};
+      const name = req.params?.name ?? '';
+      calls.push({ name, args });
+      const reply = replies[name] ?? {};
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -1328,18 +1429,15 @@ describe('LocalHttpQuireClient', () => {
       });
 
       expect(calls).toEqual([
-        { name: 'organize_literary', args: { action: 'merge_with_previous', node_id: 5 } },
-        {
-          name: 'organize_literary',
-          args: { action: 'split_at_heading', node_id: 5, block_index: 3 },
-        },
+        { name: 'merge_with_previous', args: { node_id: 5 } },
+        { name: 'split_chapter_at_heading', args: { node_id: 5, block_index: 3 } },
         { name: 'import_source', args: { upload_id: 'up-1', filename: 'a.md' } },
         {
           name: 'import_source',
           args: { upload_id: 'up-2', filename: 'b.md', structure_policy: 'h2_chapters' },
         },
         {
-          name: 'import_source',
+          name: 'import_manuscripts',
           args: {
             combine_mode: 'auto',
             structure_policy: 'h1_chapters',
@@ -1356,27 +1454,182 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'replace_manuscript_source',
+          name: 'stage_replace_manuscript',
           args: {
-            action: 'stage',
             upload_id: 'up-5',
             filename: 'e.md',
             structure_policy: 'h1_parts_h2_chapters',
           },
         },
+        { name: 'stage_replace_manuscript', args: { upload_id: 'up-6', filename: 'f.md' } },
         {
-          name: 'replace_manuscript_source',
-          args: { action: 'stage', upload_id: 'up-6', filename: 'f.md' },
-        },
-        {
-          name: 'replace_manuscript_source',
+          name: 'stage_replace_manuscript',
           args: {
-            action: 'stage',
             upload_id: 'up-7',
             filename: 'g.md',
             match_overrides: { 'chapter:2->1': 'keep' },
           },
         },
+      ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends each structure, text, host, and session-limit call as its own MCP tool with flat arguments', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const replies: Record<string, unknown> = {
+      group_nodes: { created_node_id: 9 },
+      ungroup_node: { node_id: 9, restored_children: 2 },
+      update_node: { node_id: 4, excluded: false },
+      delete_blocks: { deleted: 1 },
+      export_test_print: { download_url: '/api/files/tok-test-print' },
+      export_preset: { name: 'House', preset_json: '{}', bytes: 2 },
+      discard_staged: { kind: 'manuscript', discarded: true },
+      register_font: { filenames: ['a.ttf'], loaded_font_families: ['A'] },
+      remove_local_asset: { removed: true },
+      list_bookshelf: { projects: [] },
+      delete_from_bookshelf: { project_id: 'p', deleted: true },
+    };
+    let uploads = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/upload')) {
+        uploads += 1;
+        return jsonResponse({ upload_id: `up-${uploads}` });
+      }
+      if (url.endsWith('/api/files/tok-test-print')) {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200 });
+      }
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      if (!url.endsWith('/mcp')) throw new Error(`Unexpected URL: ${url}`);
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': 'sid-split',
+        });
+      }
+      const name = req.params?.name ?? '';
+      calls.push({ name, args: req.params?.arguments ?? {} });
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: JSON.stringify(replies[name] ?? {}) }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      const bytes = new Uint8Array([1]);
+
+      expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
+      expect(await client.ungroupLiterary(9)).toBe(2);
+      await client.updateNode(4, 'Renamed');
+      expect(await client.setNodeExcluded(4, false)).toBe(false);
+      await client.editBlock(4, 0, { align: 'center' });
+      await client.deleteBlock(4, 2);
+      const pdf = await client.exportTestPrintPdf(1, { page: 3, imposedSheet: true });
+      expect(Array.from(pdf)).toEqual([0x25, 0x50, 0x44, 0x46]);
+      expect((await client.exportPreset({ name: 'House' })).bytes).toBe(2);
+      await client.applyPreset('{}', { volumeId: 2 });
+      expect(await client.discardReplaceManuscript('stage-1')).toBe(true);
+      await client.loadProjectArchive('p.quire', bytes);
+      expect((await client.registerUserFont('a.ttf', bytes)).filenames).toEqual(['a.ttf']);
+      await client.registerCraftAsset('initials', 'drop-a', 'a.png', bytes);
+      expect(await client.removeLocalAsset('initials', 'drop-a')).toBe(true);
+      expect(await client.listBookshelf()).toEqual([]);
+      await client.saveToBookshelf(undefined, 'Draft');
+      await client.openFromBookshelf('p', 'cp-1');
+      expect(await client.deleteFromBookshelf('p')).toBe(true);
+      await client.setMemoryProfile('low_memory');
+      await client.setMaxCompilePagesOverride(null);
+
+      expect(calls).toEqual([
+        { name: 'group_nodes', args: { kind: 'part', title: 'Part I', member_ids: [1, 2] } },
+        { name: 'ungroup_node', args: { node_id: 9 } },
+        { name: 'update_node', args: { node_id: 4, title: 'Renamed' } },
+        { name: 'update_node', args: { node_id: 4, excluded: false } },
+        { name: 'edit_block', args: { node_id: 4, block_index: 0, align: 'center' } },
+        { name: 'delete_blocks', args: { node_id: 4, block_indices: [2] } },
+        { name: 'export_test_print', args: { volume_id: 1, page: 3, imposed_sheet: true } },
+        { name: 'export_preset', args: { name: 'House' } },
+        { name: 'apply_preset', args: { preset_json: '{}', volume_id: 2 } },
+        { name: 'discard_staged', args: { kind: 'manuscript', id: 'stage-1' } },
+        { name: 'load_project_archive', args: { upload_id: 'up-1' } },
+        { name: 'register_font', args: { upload_id: 'up-2', overwrite: true } },
+        {
+          name: 'register_local_asset',
+          args: { category: 'initials', asset_id: 'drop-a', upload_id: 'up-3', overwrite: true },
+        },
+        { name: 'remove_local_asset', args: { category: 'initials', asset_id: 'drop-a' } },
+        { name: 'list_bookshelf', args: {} },
+        { name: 'save_to_bookshelf', args: { label: 'Draft' } },
+        { name: 'open_from_bookshelf', args: { project_id: 'p', checkpoint: 'cp-1' } },
+        { name: 'delete_from_bookshelf', args: { project_id: 'p' } },
+        { name: 'set_session_limits', args: { memory_profile: 'low_memory' } },
+        { name: 'set_session_limits', args: { max_compile_pages: null } },
+      ]);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('re-sends session limits while a fresh session initializes without waiting on itself', async () => {
+    let initCalls = 0;
+    let inspectCalls = 0;
+    const limitCalls: Array<{ sid: string; args: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      if (req.method === 'initialize') {
+        initCalls += 1;
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, {
+          'Mcp-Session-Id': `sid-${initCalls}`,
+        });
+      }
+      const sid = new Headers(init?.headers).get('Mcp-Session-Id') ?? '';
+      if (req.params?.name === 'set_session_limits') {
+        limitCalls.push({ sid, args: req.params.arguments ?? {} });
+      } else if (req.params?.name === 'inspect_structure') {
+        inspectCalls += 1;
+        if (inspectCalls === 1) return sessionExpiredResponse();
+      }
+      return jsonResponse({
+        jsonrpc: '2.0',
+        id: req.id,
+        result: { content: [{ type: 'text', text: '{}' }] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const client = makeClient();
+      await client.init();
+      await client.setMemoryProfile('fast');
+      await client.setMaxCompilePagesOverride(0);
+
+      await expect(client.inspectStructure()).rejects.toMatchObject({ code: 'session_expired' });
+      expect(initCalls).toBe(2);
+      expect(limitCalls).toEqual([
+        { sid: 'sid-1', args: { memory_profile: 'fast' } },
+        { sid: 'sid-1', args: { max_compile_pages: 0 } },
+        { sid: 'sid-2', args: { memory_profile: 'fast' } },
+        { sid: 'sid-2', args: { max_compile_pages: 0 } },
       ]);
       await client.dispose();
     } finally {

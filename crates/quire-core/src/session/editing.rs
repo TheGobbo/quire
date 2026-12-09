@@ -11,7 +11,7 @@ use crate::diagnostics::{
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockError, EditBlockResult, ReadChapterOptions,
     ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions, TextFormat,
-    TypographyCleanReport, apply_smart_typography, delete_block, delete_blocks, detect_boilerplate,
+    TypographyCleanReport, apply_smart_typography, delete_blocks, detect_boilerplate,
     edit_block_text_with_detail, read_chapter_with, replace_text,
 };
 use crate::error::{RangeUnit, SessionError};
@@ -49,7 +49,7 @@ use crate::typeset::{
 
 use super::{
     HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
-    StructureReport, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
+    StructureReport, TreeSnapshot, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
     remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
     summarize_siblings,
 };
@@ -549,29 +549,36 @@ impl QuireSession {
         })
     }
 
+    /// Updates a literary node's title, kind, and print exclusion as one undo step. `excluded`
+    /// sets the state idempotently: a node already in that state is left as it is.
     pub fn update_node(
         &mut self,
         node_id: NodeId,
         title: Option<String>,
         kind: Option<NodeKind>,
+        excluded: Option<bool>,
     ) -> Result<(), SessionError> {
         let sw = Stopwatch::start();
         let mut snap = None;
-        let mut changed = false;
+        let mut metadata_changed = false;
+        let mut exclusion_changed = false;
         let res = (|| {
             self.require_editable_work("update_node")?;
             snap = self.capture_node_snapshot("update_node", node_id);
-            let project = self.project_mut()?;
-            let work = project
+            let work = self
+                .project_mut()?
                 .work_mut()
                 .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
-            changed = update_node_metadata(work, node_id, title, kind)
+            metadata_changed = update_node_metadata(work, node_id, title, kind)
                 .map_err(SessionError::InvalidInput)?;
-            if changed {
+            if let Some(excluded) = excluded {
+                exclusion_changed = self.set_exclusion_in_place(node_id, excluded)?;
+            }
+            if metadata_changed {
                 if let Some(k) = kind
                     && !matches!(k, NodeKind::Part | NodeKind::Volume | NodeKind::Book)
                 {
-                    for vol in &mut project.volumes {
+                    for vol in &mut self.project_mut()?.volumes {
                         vol.layout.divider_page_assets.remove(&node_id);
                         vol.layout.divider_page_framings.remove(&node_id);
                         vol.layout.added_pages.retain(|p| {
@@ -586,16 +593,131 @@ impl QuireSession {
             }
             Ok(())
         })();
-        if res.is_ok()
-            && changed
-            && let Some(mut s) = snap
-        {
-            s.scope = s.scope.in_place(Vec::new());
-            self.push_snapshot(s);
+        if let Some(mut s) = snap {
+            if res.is_ok() && (metadata_changed || exclusion_changed) {
+                if metadata_changed {
+                    s.scope = s.scope.in_place(Vec::new());
+                } else {
+                    // Exclusion lives in `volumes` alone, so the step keeps no node text.
+                    s.action = "set_node_excluded".into();
+                    s.scope = HistoryScope::default();
+                    s.tree = TreeSnapshot::Unchanged;
+                }
+                self.push_snapshot(s);
+            } else if res.is_err() && metadata_changed {
+                // The exclusion step validates before it mutates, so only the node's own
+                // metadata needs restoring, and no cache saw the change.
+                let _ = self.apply_snapshot_to_project(s);
+            }
         }
-        self.record_result("update_node", &sw, res, |_| {
-            format!("updated node {}", node_id.0)
+        self.record_result("update_node", &sw, res, |()| match excluded {
+            Some(true) => format!("updated node {} (excluded)", node_id.0),
+            Some(false) => format!("updated node {} (included)", node_id.0),
+            None => format!("updated node {}", node_id.0),
         })
+    }
+
+    /// Sets the print exclusion of node `node_id` without pushing history. Validates before
+    /// mutating. Uses the canonical document reading order in `project.work`, preserves every
+    /// surviving physical volume's own settings, and refuses to exclude the last printed chapter.
+    /// Returns whether anything changed.
+    fn set_exclusion_in_place(
+        &mut self,
+        node_id: NodeId,
+        excluded: bool,
+    ) -> Result<bool, SessionError> {
+        let project = self.project_mut()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
+        let node_map = work.node_map();
+        let Some(&target) = node_map.get(&node_id) else {
+            return Err(SessionError::NodeNotFound(node_id.0));
+        };
+        if target.blocks.is_empty() && !target.children.is_empty() {
+            return Err(SessionError::InvalidInput(format!(
+                "node {} is an empty container; set exclusion on individual content nodes",
+                node_id.0
+            )));
+        }
+
+        let all_leaves: Vec<NodeId> = work
+            .reading_order_nodes()
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        let order_pos: HashMap<NodeId, usize> = all_leaves
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i))
+            .collect();
+        let Some(&target_pos) = order_pos.get(&node_id) else {
+            return Err(SessionError::NodeNotFound(node_id.0));
+        };
+
+        // Expand every volume's node_ids to canonical leaf lists in O(N) total using `node_map`.
+        let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
+        for vol in &project.volumes {
+            let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+                .map_err(SessionError::InvalidInput)?;
+            vol_leaves.push(expanded);
+        }
+        let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
+        if owner_idx.is_some() != excluded {
+            return Ok(false);
+        }
+        let continued_before = Self::continuation_snapshot(project);
+
+        if let Some(v_idx) = owner_idx {
+            let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
+            if total_assigned <= 1 {
+                return Err(SessionError::InvalidInput(
+                    "cannot exclude the only printed chapter in the book".into(),
+                ));
+            }
+            vol_leaves[v_idx].retain(|&id| id != node_id);
+            if vol_leaves[v_idx].is_empty() {
+                // Drop the emptied volume cleanly while preserving each surviving volume's
+                // exact settings, then re-number IDs sequentially 1..=N.
+                project.volumes.remove(v_idx);
+                for (idx, vol) in project.volumes.iter_mut().enumerate() {
+                    vol.id = (idx + 1) as u32;
+                }
+                self.invalidate_compiled_all();
+            } else {
+                let vol = &mut project.volumes[v_idx];
+                vol.node_ids = vol_leaves[v_idx].clone();
+                let vid = vol.id;
+                self.invalidate_compiled_volume(vid);
+            }
+        } else {
+            if project.volumes.is_empty() {
+                return Err(SessionError::InvalidInput(
+                    "no physical volumes available to include chapter".into(),
+                ));
+            }
+            // Pick the last volume whose first leaf starts at or before `target_pos`
+            // so volumes remain strictly monotonically ordered in reading order.
+            let mut dest_idx = 0usize;
+            for (i, ids) in vol_leaves.iter().enumerate() {
+                if let Some(min_pos) = ids.iter().filter_map(|id| order_pos.get(id)).min()
+                    && *min_pos <= target_pos
+                {
+                    dest_idx = i;
+                }
+            }
+            let mut next_ids = vol_leaves[dest_idx].clone();
+            next_ids.push(node_id);
+            next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
+            next_ids.dedup();
+            let vol = &mut project.volumes[dest_idx];
+            vol.node_ids = next_ids;
+            let vid = vol.id;
+            self.invalidate_compiled_volume(vid);
+        }
+        // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
+        self.evict_changed_continuations(&continued_before);
+        Ok(true)
     }
 
     /// Merges a leaf chapter onto the end of its immediately preceding leaf sibling (`DA-09`),
@@ -1041,126 +1163,6 @@ impl QuireSession {
         })
     }
 
-    /// Toggles whether a single leaf chapter `node_id` is excluded from print.
-    ///
-    /// Uses the canonical document reading order in `project.work`, preserves every surviving
-    /// physical volume's own layout/imposition/TOC/caliper settings (never shifting Volume 2's
-    /// settings onto Volume 1), and refuses to exclude the last printed chapter in the book.
-    /// Returns `Ok(true)` if the chapter is now excluded, `Ok(false)` if re-included.
-    pub fn toggle_node_excluded(&mut self, node_id: NodeId) -> Result<bool, SessionError> {
-        let sw = Stopwatch::start();
-        let mut snap = None;
-        let res = (|| {
-            self.require_editable_work("toggle_node_excluded")?;
-            snap = self.capture_meta_snapshot("toggle_node_excluded");
-            let project = self.project_mut()?;
-            let work = project
-                .work()
-                .ok_or(SessionError::UnsupportedForPdf("toggle_node_excluded"))?;
-            let node_map = work.node_map();
-            let Some(&target) = node_map.get(&node_id) else {
-                return Err(SessionError::NodeNotFound(node_id.0));
-            };
-            if target.blocks.is_empty() && !target.children.is_empty() {
-                return Err(SessionError::InvalidInput(format!(
-                    "node {} is an empty container; toggle exclusion on individual content nodes",
-                    node_id.0
-                )));
-            }
-
-            let all_leaves: Vec<NodeId> = work
-                .reading_order_nodes()
-                .into_iter()
-                .map(|n| n.id)
-                .collect();
-            let order_pos: HashMap<NodeId, usize> = all_leaves
-                .iter()
-                .enumerate()
-                .map(|(i, &id)| (id, i))
-                .collect();
-            let Some(&target_pos) = order_pos.get(&node_id) else {
-                return Err(SessionError::NodeNotFound(node_id.0));
-            };
-
-            // Expand every volume's node_ids to canonical leaf lists in O(N) total using `node_map`.
-            let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
-            for vol in &project.volumes {
-                let expanded =
-                    crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-                        .map_err(SessionError::InvalidInput)?;
-                vol_leaves.push(expanded);
-            }
-            let continued_before = Self::continuation_snapshot(project);
-
-            let owner_idx = vol_leaves.iter().position(|ids| ids.contains(&node_id));
-            let now_excluded = if let Some(v_idx) = owner_idx {
-                let total_assigned: usize = vol_leaves.iter().map(Vec::len).sum();
-                if total_assigned <= 1 {
-                    return Err(SessionError::InvalidInput(
-                        "cannot exclude the only printed chapter in the book".into(),
-                    ));
-                }
-                vol_leaves[v_idx].retain(|&id| id != node_id);
-                if vol_leaves[v_idx].is_empty() {
-                    // Drop the emptied volume cleanly while preserving each surviving volume's
-                    // exact settings, then re-number IDs sequentially 1..=N.
-                    project.volumes.remove(v_idx);
-                    for (idx, vol) in project.volumes.iter_mut().enumerate() {
-                        vol.id = (idx + 1) as u32;
-                    }
-                    self.invalidate_compiled_all();
-                } else {
-                    let vol = &mut project.volumes[v_idx];
-                    vol.node_ids = vol_leaves[v_idx].clone();
-                    let vid = vol.id;
-                    self.invalidate_compiled_volume(vid);
-                }
-                true
-            } else {
-                if project.volumes.is_empty() {
-                    return Err(SessionError::InvalidInput(
-                        "no physical volumes available to include chapter".into(),
-                    ));
-                }
-                // Pick the last volume whose first leaf starts at or before `target_pos`
-                // so volumes remain strictly monotonically ordered in reading order.
-                let mut dest_idx = 0usize;
-                for (i, ids) in vol_leaves.iter().enumerate() {
-                    if let Some(min_pos) = ids.iter().filter_map(|id| order_pos.get(id)).min()
-                        && *min_pos <= target_pos
-                    {
-                        dest_idx = i;
-                    }
-                }
-                let mut next_ids = vol_leaves[dest_idx].clone();
-                next_ids.push(node_id);
-                next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
-                next_ids.dedup();
-                let vol = &mut project.volumes[dest_idx];
-                vol.node_ids = next_ids;
-                let vid = vol.id;
-                self.invalidate_compiled_volume(vid);
-                false
-            };
-            // Moving a chapter can change which volume opens a Volume/Part in a neighbour.
-            self.evict_changed_continuations(&continued_before);
-
-            Ok(now_excluded)
-        })();
-        if res.is_ok()
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
-        self.record_result("toggle_node_excluded", &sw, res, |excluded| {
-            format!(
-                "node {} {}",
-                node_id.0,
-                if *excluded { "excluded" } else { "included" }
-            )
-        })
-    }
-
     /// Auto-splits into balanced physical books targeting `target_pages` each using
     /// the layout-aware page estimator (zero sample-compile overhead or giant-chapter OOM risk).
     /// With `node_ids: None`, splits the chapters the volumes print now, so manual exclusions and
@@ -1370,40 +1372,6 @@ impl QuireSession {
                 "edited node {} block {block_index} (changed={})",
                 node_id.0, r.changed
             )
-        })
-    }
-
-    pub fn delete_block(
-        &mut self,
-        node_id: NodeId,
-        block_index: usize,
-    ) -> Result<(), SessionError> {
-        let sw = Stopwatch::start();
-        let mut snap = None;
-        let res = (|| {
-            self.require_editable_work("delete_block")?;
-            snap = self.capture_node_snapshot("delete_block", node_id);
-            let project = self.project_mut()?;
-            let work = project
-                .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("delete_block"))?;
-            delete_block(work, node_id, block_index).map_err(SessionError::InvalidInput)?;
-            remap_keep_with_next_after_delete(&mut project.volumes, node_id, &[block_index]);
-            remap_occurrence_caption_overrides_after_delete(
-                &mut project.image_overrides,
-                node_id,
-                &[block_index],
-            );
-            self.invalidate_compiled_all();
-            Ok(())
-        })();
-        if res.is_ok()
-            && let Some(s) = snap
-        {
-            self.push_snapshot(s);
-        }
-        self.record_result("delete_block", &sw, res, |_| {
-            format!("deleted node {} block {block_index}", node_id.0)
         })
     }
 

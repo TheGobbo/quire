@@ -1072,9 +1072,9 @@ export function createProjectSlice(
                 : `manuscript.${exported.filename_ext}`;
           const fname = exported.filename ?? slugFile(baseTitle, suffix);
           deps.triggerDownload(exported.bytes, fname, exported.mime_type);
-          const { bytes: _bytes, filename: _filename, ...report } = exported;
-          void _bytes;
+          const { bytes, filename: _filename, ...rest } = exported;
           void _filename;
+          const report: ManuscriptExportReport = { ...rest, bytes: bytes.byteLength };
           exportedReport = report;
           const noteCount =
             report.structured_warnings.length > 0

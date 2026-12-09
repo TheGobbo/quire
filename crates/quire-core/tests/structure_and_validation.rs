@@ -77,14 +77,14 @@ fn literary_grouping_nesting_ungroup_and_strict_rejection() {
     // Populated container cannot be reclassified to a non-container kind (must ungroup first).
     assert!(
         session
-            .update_node(vol1, None, Some(NodeKind::Chapter))
+            .update_node(vol1, None, Some(NodeKind::Chapter), None)
             .is_err(),
         "reclassifying a container with children to chapter must fail"
     );
 
     // No-op update does not consume an undo slot.
     let before_undo = session.undo_depth();
-    session.update_node(NodeId(5), None, None).unwrap();
+    session.update_node(NodeId(5), None, None, None).unwrap();
     assert_eq!(session.undo_depth(), before_undo);
 
     // Ungroup Part A restores Ch 1 and Ch 2 directly into Volume 1 in exact order.
@@ -1003,9 +1003,114 @@ fn physical_splits_carry_settings_by_shared_chapters_not_position() {
 }
 
 #[test]
+fn edit_block_command_rejects_format_without_text_and_an_empty_edit() {
+    let mut session = common::make_session(make_flat_work(1, 50), false).unwrap();
+    let depth = session.undo_depth();
+    for (raw, needle) in [
+        (
+            r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"format":"markup","align":"center"}}}"#,
+            "'format' requires 'new_text'",
+        ),
+        (
+            r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0}}}"#,
+            "'new_text' or 'align'",
+        ),
+    ] {
+        let cmd: CoreCommand = serde_json::from_str(raw).unwrap();
+        match session.execute(cmd) {
+            Err(SessionError::InvalidInput(msg)) => assert!(msg.contains(needle), "{msg}"),
+            Err(other) => panic!("{raw}: expected invalid input, got {other:?}"),
+            Ok(_) => panic!("{raw}: expected invalid input"),
+        }
+    }
+    assert_eq!(session.undo_depth(), depth);
+}
+
+#[test]
+fn node_exclusion_set_is_idempotent_and_combined_update_is_one_undo_step() {
+    let mut session = common::make_session(make_flat_work(3, 50), false).unwrap();
+    let printed = |session: &QuireSession| -> Vec<NodeId> {
+        session
+            .project()
+            .unwrap()
+            .volumes
+            .iter()
+            .flat_map(|v| v.node_ids.iter().copied())
+            .collect()
+    };
+    let depth = session.undo_depth();
+    session
+        .update_node(NodeId(2), None, None, Some(false))
+        .unwrap();
+    assert_eq!(
+        session.undo_depth(),
+        depth,
+        "including an included node is a no-op"
+    );
+
+    session
+        .update_node(NodeId(2), Some("Renamed".into()), None, Some(true))
+        .unwrap();
+    assert_eq!(
+        session.undo_depth(),
+        depth + 1,
+        "one step for title and exclusion"
+    );
+    assert_eq!(printed(&session), vec![NodeId(1), NodeId(3)]);
+    session
+        .update_node(NodeId(2), None, None, Some(true))
+        .unwrap();
+    assert_eq!(
+        session.undo_depth(),
+        depth + 1,
+        "excluding an excluded node is a no-op"
+    );
+
+    assert_eq!(session.undo().unwrap().reverted_action, "update_node");
+    assert_eq!(printed(&session), vec![NodeId(1), NodeId(2), NodeId(3)]);
+    let title = session.inspect_structure(0, 10).unwrap().tree[1]
+        .title
+        .clone();
+    assert_eq!(
+        title, "Chapter 2",
+        "undo reverts title and exclusion together"
+    );
+
+    session
+        .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
+    session
+        .update_node(NodeId(3), None, None, Some(true))
+        .unwrap();
+    let version = session.state_version();
+    let depth = session.undo_depth();
+    let err = session
+        .update_node(NodeId(2), Some("Renamed".into()), None, Some(true))
+        .expect_err("excluding the only printed chapter rejects the whole update");
+    assert!(err.to_string().contains("only printed chapter"));
+    assert_eq!(printed(&session), vec![NodeId(2)]);
+    let title = session.inspect_structure(0, 10).unwrap().tree[1]
+        .title
+        .clone();
+    assert_eq!(
+        title, "Chapter 2",
+        "a rejected update leaves the title unchanged"
+    );
+    assert_eq!(session.state_version(), version);
+    assert_eq!(session.undo_depth(), depth);
+    assert_eq!(
+        session.undo().unwrap().reverted_action,
+        "set_node_excluded",
+        "an exclusion-only update keeps its own history label"
+    );
+}
+
+#[test]
 fn auto_split_without_node_ids_keeps_manual_chapter_exclusions() {
     let mut session = common::make_session(make_flat_work(8, 4000), false).unwrap();
-    assert!(session.toggle_node_excluded(NodeId(3)).unwrap());
+    session
+        .update_node(NodeId(3), None, None, Some(true))
+        .unwrap();
     let printed = |session: &QuireSession| -> Vec<NodeId> {
         session
             .project()
@@ -1238,7 +1343,7 @@ fn core_validation_formats_extreme_floats_compactly() {
 #[test]
 fn large_3000_chapter_structure_ops_and_dense_running_headers_stay_linear_and_accurate() {
     // 1. 3,000-chapter book partitioned across 30 physical volumes exercises Project::validate,
-    //    group_literary_nodes, set_physical_splits, and toggle_node_excluded without O(V*N)/O(M*N).
+    //    group_literary_nodes, set_physical_splits, and node exclusion without O(V*N)/O(M*N).
     let work = make_flat_work(3_000, 10);
     let mut session = common::make_session(work, false).unwrap();
 
@@ -1278,8 +1383,12 @@ fn large_3000_chapter_structure_ops_and_dense_running_headers_stay_linear_and_ac
         .validate()
         .expect("valid project");
 
-    assert!(session.toggle_node_excluded(NodeId(1500)).unwrap());
-    assert!(!session.toggle_node_excluded(NodeId(1500)).unwrap());
+    session
+        .update_node(NodeId(1500), None, None, Some(true))
+        .unwrap();
+    session
+        .update_node(NodeId(1500), None, None, Some(false))
+        .unwrap();
     session.project().unwrap().validate().expect("still valid");
 
     // 2. Chapter-dense compile with Recto chapter starts and running headers exercises binary-search
@@ -1314,7 +1423,7 @@ fn ungroup_refuses_direct_blocks_or_reclassified_leaves_and_ids_stay_monotonic()
     // 1. Leaf chapter reclassified to Part/Volume/Book cannot be ungrouped (no text loss / empty tree).
     let mut single = common::make_session(make_flat_work(1, 20), false).unwrap();
     single
-        .update_node(NodeId(1), None, Some(NodeKind::Part))
+        .update_node(NodeId(1), None, Some(NodeKind::Part), None)
         .expect("reclassify leaf to Part");
     let err = single
         .ungroup_literary(NodeId(1))
@@ -1500,7 +1609,7 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
                     // Attempt update (rename and/or reclassify) on any existing node.
                     let target = *rng.choose(&all_ids);
                     let kind = *rng.choose(&kinds);
-                    let _ = session.update_node(target, Some(format!("N{step}")), Some(kind));
+                    let _ = session.update_node(target, Some(format!("N{step}")), Some(kind), None);
                 }
             }
 
@@ -1765,7 +1874,7 @@ fn wave1a_contracts_bounds_stale_preview_splits_images_and_special_pages() {
     let dry_ver = dry_rep.state_version;
     // Mutate project to advance state_version.
     session
-        .update_node(NodeId(100), Some("Opening Note".into()), None)
+        .update_node(NodeId(100), Some("Opening Note".into()), None, None)
         .unwrap();
     assert_ne!(session.state_version(), dry_ver);
 
@@ -2292,7 +2401,7 @@ fn wave2a_illustrations_batch_replace_zip_loose_undo_headroom_and_bp11() {
     // 2. StalePreview guard when state changes before apply.
     let stale_ver = staged.state_version;
     session
-        .update_node(NodeId(1), Some("Chapter One".into()), None)
+        .update_node(NodeId(1), Some("Chapter One".into()), None, None)
         .unwrap();
     let stale_err = session
         .apply_book_asset_batch(&staged.batch_id, None, Some(stale_ver))
@@ -3497,8 +3606,8 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(1), NodeId(2), NodeId(3)]
         );
-        assert!(sess.toggle_node_excluded(NodeId(2)).unwrap());
-        assert!(sess.toggle_node_excluded(NodeId(3)).unwrap());
+        sess.update_node(NodeId(2), None, None, Some(true)).unwrap();
+        sess.update_node(NodeId(3), None, None, Some(true)).unwrap();
 
         let proj = sess.project().unwrap();
         assert_eq!(proj.volumes[0].node_ids, vec![NodeId(1)]);
@@ -3514,7 +3623,8 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
         proj.validate().expect("project remains valid");
 
         // Re-including ch1 restores only ch1; ch2 stays excluded.
-        assert!(!sess.toggle_node_excluded(NodeId(2)).unwrap());
+        sess.update_node(NodeId(2), None, None, Some(false))
+            .unwrap();
         assert_eq!(
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(1), NodeId(2)]
@@ -3547,7 +3657,7 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
         ])
         .expect("initial split");
 
-        assert!(sess.toggle_node_excluded(NodeId(2)).unwrap());
+        sess.update_node(NodeId(2), None, None, Some(true)).unwrap();
         let proj = sess.project().unwrap();
         assert_eq!(proj.volumes[0].node_ids, vec![NodeId(1)]);
         assert_eq!(proj.volumes[1].node_ids, vec![NodeId(3)]);
@@ -3632,20 +3742,21 @@ fn prose_bearing_container_exclusions_and_splits_never_reexpand_children() {
         );
 
         let empty_err = sess
-            .toggle_node_excluded(NodeId(10))
+            .update_node(NodeId(10), None, None, Some(true))
             .expect_err("empty container toggle must be rejected");
         assert!(empty_err.to_string().contains("empty container"));
         sess.project().unwrap().validate().unwrap();
 
         // Toggling exclude on prose-bearing container excludes only its intro prose cleanly.
-        assert!(sess.toggle_node_excluded(NodeId(1)).unwrap());
+        sess.update_node(NodeId(1), None, None, Some(true)).unwrap();
         assert_eq!(
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(2), NodeId(3)]
         );
         sess.project().unwrap().validate().unwrap();
 
-        assert!(!sess.toggle_node_excluded(NodeId(1)).unwrap());
+        sess.update_node(NodeId(1), None, None, Some(false))
+            .unwrap();
         assert_eq!(
             sess.project().unwrap().volumes[0].node_ids,
             vec![NodeId(1), NodeId(2), NodeId(3)]
@@ -4172,7 +4283,7 @@ fn merge_with_previous_and_split_at_heading_state_machine_invariants() {
     //    `NodeSummary.can_merge_with_previous` reflects the exact same rule (even when windowed).
     let mut excl_session = common::make_session(make_flat_work(3, 50), false).unwrap();
     excl_session
-        .toggle_node_excluded(NodeId(1))
+        .update_node(NodeId(1), None, None, Some(true))
         .expect("exclude chapter 1");
     let report = excl_session.inspect_structure(0, 10).unwrap();
     assert!(!report.tree[1].can_merge_with_previous);
@@ -4187,7 +4298,7 @@ fn merge_with_previous_and_split_at_heading_state_machine_invariants() {
     assert_eq!(excl_err.code(), ErrorCode::InvalidInput);
     assert_eq!(excl_session.undo_depth(), undo_depth);
     excl_session
-        .toggle_node_excluded(NodeId(2))
+        .update_node(NodeId(2), None, None, Some(true))
         .expect("exclude chapter 2");
     assert!(excl_session.inspect_structure(0, 10).unwrap().tree[1].can_merge_with_previous);
     excl_session
@@ -4333,7 +4444,7 @@ fn merge_with_previous_and_split_at_heading_state_machine_invariants() {
     assert!(init_report.structure_decision.is_some());
     let beta_id = init_report.tree[1].id;
     rep_sess
-        .toggle_node_excluded(beta_id)
+        .update_node(beta_id, None, None, Some(true))
         .expect("exclude second untitled chapter");
     let updated_md = b"# \n\nDistinct opening alpha prose.\n\n# \n\nDistinct opening beta prose.\n\n# Added\n\nNew gamma prose.\n";
     let stage = rep_sess
@@ -6141,7 +6252,6 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::GetVolumeSettings(_) => "get_volume_settings",
         CoreCommand::OrganizeLiterary(_) => "organize_literary",
         CoreCommand::SetPhysicalSplits(_) => "set_physical_splits",
-        CoreCommand::ToggleNodeExcluded(_) => "toggle_node_excluded",
         CoreCommand::ReadChapter(_) => "read_chapter",
         CoreCommand::EditText(_) => "edit_text",
         CoreCommand::Undo => "undo",
@@ -6185,15 +6295,13 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"get_volume_settings":{"volume_id":1}}"#,
         r#"{"organize_literary":{"group":{"kind":"part","title":"I","member_ids":[1,2]}}}"#,
         r#"{"organize_literary":{"ungroup":{"node_id":3}}}"#,
-        r#"{"organize_literary":{"update":{"node_id":3,"title":"T","kind":"chapter"}}}"#,
+        r#"{"organize_literary":{"update":{"node_id":3,"title":"T","kind":"chapter","excluded":true}}}"#,
         r#"{"organize_literary":{"merge_with_previous":{"node_id":3}}}"#,
         r#"{"organize_literary":{"split_at_heading":{"node_id":3,"block_index":2}}}"#,
         r#"{"set_physical_splits":{"explicit":{"splits":[{"title":"A","node_ids":[1]}],"subtitle_pattern":"Book {n}","dry_run":true,"expected_state_version":4}}}"#,
         r#"{"set_physical_splits":{"auto":{"node_ids":[1],"target_pages":300,"title_prefix":"P","respect_containers":false,"dry_run":false}}}"#,
-        r#"{"toggle_node_excluded":{"node_id":1}}"#,
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
-        r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
         r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
@@ -6240,7 +6348,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        28,
+        27,
         "every JSON command variant has a wire sample"
     );
 
@@ -6252,7 +6360,9 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"export_test_print":{"volume_id":1}}"#,
         r#"{"generate_calibration_sheet":{}}"#,
         r#"{"inspect_structure":{"tree_offset":"0"}}"#,
-        r#"{"toggle_node_excluded":{"node_id":1,"extra":true}}"#,
+        r#"{"toggle_node_excluded":{"node_id":1}}"#,
+        r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
+        r#"{"organize_literary":{"update":{"node_id":1,"extra":true}}}"#,
     ] {
         assert!(
             serde_json::from_str::<CoreCommand>(raw).is_err(),
@@ -6428,9 +6538,8 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
             3 => cmd(json!({"edit_text": {"edit_block": {
                 "node_id": leaf, "block_index": block,
                 "align": *rng.choose(&["center", "right", "inherit"])}}})),
-            4 => {
-                cmd(json!({"edit_text": {"delete_block": {"node_id": leaf, "block_index": block}}}))
-            }
+            4 => cmd(json!({"edit_text": {"delete_blocks": {
+                "node_id": leaf, "block_indices": [block]}}})),
             5 => cmd(json!({"edit_text": {"delete_blocks": {
                 "node_id": leaf, "block_indices": [block, block + 1]}}})),
             6 => cmd(json!({"edit_text": {"replace": {
@@ -6451,8 +6560,16 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
                 let id = containers.first().copied().unwrap_or(MISSING);
                 cmd(json!({"organize_literary": {"ungroup": {"node_id": id}}}))
             }
-            10 => cmd(json!({"organize_literary": {"update": {
-                "node_id": leaf, "title": format!("Renamed {}", rng.range(9))}}})),
+            10 => {
+                let excluded = if rng.bool_pct(50) {
+                    json!(null)
+                } else {
+                    json!(rng.bool_pct(50))
+                };
+                cmd(json!({"organize_literary": {"update": {
+                    "node_id": leaf, "title": format!("Renamed {}", rng.range(9)),
+                    "excluded": excluded}}}))
+            }
             11 => cmd(json!({"organize_literary": {"merge_with_previous": {"node_id": leaf}}})),
             12 => cmd(json!({"organize_literary": {"split_at_heading": {
                 "node_id": leaf, "block_index": block}}})),
@@ -6480,7 +6597,8 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
             }}})),
             _ => {
                 if rng.bool_pct(50) {
-                    cmd(json!({"toggle_node_excluded": {"node_id": leaf}}))
+                    cmd(json!({"organize_literary": {"update": {
+                        "node_id": leaf, "excluded": rng.bool_pct(50)}}}))
                 } else {
                     let id = if bad { "missing.png" } else { "img/fig.png" };
                     cmd(json!({"configure_image": {

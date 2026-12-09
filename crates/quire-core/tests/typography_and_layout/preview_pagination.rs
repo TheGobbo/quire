@@ -134,7 +134,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
     assert!(kept.contains(&2) && kept.contains(&5));
 
     // Delete block 1 -> indices shift down to [1, 4].
-    session.delete_block(NodeId(1), 1).unwrap();
+    session.delete_blocks(NodeId(1), &[1]).unwrap();
     let view_after = session.get_volume_settings(1).unwrap();
     let kept_after = view_after
         .layout
@@ -254,7 +254,7 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         "M7: generated Typst markup must emit #block(sticky: true, ...) for keep_with_next_blocks"
     );
 
-    // 8. Codex #3: toggle_node_excluded preserves surviving volume's custom typography when an
+    // 8. Excluding a node with update_node preserves surviving volume's custom typography when an
     //    earlier 1-chapter volume becomes empty, and refuses to exclude the last printed chapter.
     session
         .set_physical_splits(vec![
@@ -285,7 +285,9 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
             },
         )
         .unwrap();
-    assert!(session.toggle_node_excluded(NodeId(1)).unwrap());
+    session
+        .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
     let surviving = session.get_volume_settings(1).unwrap();
     assert_eq!(surviving.title, "Vol Two");
     assert!(
@@ -294,10 +296,14 @@ fn sliding_window_preview_keep_with_next_and_compile_limit_override() {
         surviving.layout.font_size_pt
     );
     assert!(
-        session.toggle_node_excluded(NodeId(2)).is_err(),
+        session
+            .update_node(NodeId(2), None, None, Some(true))
+            .is_err(),
         "cannot exclude the last remaining printed chapter in the book"
     );
-    assert!(!session.toggle_node_excluded(NodeId(1)).unwrap());
+    session
+        .update_node(NodeId(1), None, None, Some(false))
+        .unwrap();
 
     // 9. H2: Giant chapter (> 500 blocks) slides smoothly past the opening block cap.
     let giant_blocks: Vec<Block> = (0..620)

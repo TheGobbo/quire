@@ -87,7 +87,7 @@ describe('ExportManuscriptBody helpers', () => {
       format: 'docx',
       filename_ext: 'docx',
       mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      byte_length: 4096,
+      bytes: 4096,
       hidden_images_omitted: 2,
       warnings: [],
       structured_warnings: [

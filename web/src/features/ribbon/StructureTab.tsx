@@ -110,13 +110,13 @@ export function useStructureDialogController(): StructureDialogController {
     selectedNodeId,
     organizeGroup,
     updateNode,
-    toggleNodeExcluded,
+    setNodeExcluded,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
     organizeGroup: s.organizeGroup,
     updateNode: s.updateNode,
-    toggleNodeExcluded: s.toggleNodeExcluded,
+    setNodeExcluded: s.setNodeExcluded,
   }));
 
   const [groupOpen, setGroupOpen] = useState(false);
@@ -248,7 +248,7 @@ export function useStructureDialogController(): StructureDialogController {
         });
       }
       if (!was.container && renameIncluded !== was.included) {
-        const ok = await toggleNodeExcluded(selectedNodeId);
+        const ok = await setNodeExcluded(selectedNodeId, !renameIncluded);
         if (!ok) return;
       }
       setRenameOpen(false);

@@ -844,33 +844,37 @@ describe('quire-core mirror parity', () => {
     const httpClientTs = readRust('web/src/client/httpClient.ts');
     const typesTs = readRust('web/src/client/types.ts');
 
-    // `combine_mode` is standardized across both import_source and append_manuscript.
+    // `combine_mode` is standardized across both import_manuscripts and append_manuscript.
     const combineModeFields = argsRust.match(/pub\(super\)\s+combine_mode:\s*Option<CombineMode>/g);
     expect(combineModeFields?.length).toBe(2);
     expect(httpClientTs).toContain('args.combine_mode = options.mode');
     expect(httpClientTs).not.toMatch(/callTool\([^)]*'append_manuscript'[\s\S]{0,120}\bmode\s*:/);
 
-    // `structure_policy` rides on import_source, append_manuscript, and replace_manuscript_source.
+    // `structure_policy` rides on import_source, import_manuscripts, append_manuscript, and
+    // stage_replace_manuscript.
     const policyFields = argsRust.match(/pub\(super\)\s+structure_policy:\s*Option<StructurePolicy>/g);
-    expect(policyFields?.length).toBe(3);
+    expect(policyFields?.length).toBe(4);
     expect(httpClientTs.match(/\.structure_policy = /g)?.length).toBe(4);
 
-    // Chapter boundary actions use the core's snake_case `OrganizeLiteraryAction` names.
-    const commandRust = readRust('crates/quire-core/src/command.rs');
-    const actionEnum = /pub enum OrganizeLiteraryAction \{([\s\S]*?)\}/.exec(commandRust)?.[1] ?? '';
-    for (const [variant, wire] of [
-      ['MergeWithPrevious', 'merge_with_previous'],
-      ['SplitAtHeading', 'split_at_heading'],
-    ]) {
-      expect(actionEnum).toContain(variant);
-      expect(httpClientTs).toContain(`action: '${wire}'`);
+    // Every tool the HTTP client calls is one the MCP server dispatches, with no `action` selector.
+    const toolsModRust = readRust('crates/quire-cli/src/mcp/tools/mod.rs');
+    const dispatched = new Set(
+      [...toolsModRust.matchAll(/^\s*"([a-z_]+)" => self\.tool_/gm)].map((m) => m[1]),
+    );
+    const called = [
+      ...httpClientTs.matchAll(/callTool(?:<[\s\S]*?>)?\(\s*'([a-z_]+)'/g),
+      ...httpClientTs.matchAll(/\{ name: '([a-z_]+)', arguments:/g),
+    ].map((m) => m[1]);
+    expect(called.length).toBeGreaterThanOrEqual(50);
+    for (const name of called) {
+      expect(dispatched.has(name), `MCP server dispatches '${name}'`).toBe(true);
     }
-    expect(commandRust).toMatch(/pub block_index: Option<usize>/);
+    expect(httpClientTs).not.toMatch(/\b(?:action|batch_action): '|\bmode: '(?:explicit|auto)'/);
     expect(httpClientTs).toContain('block_index: blockIndex');
 
     // `compile_book` returns `download_url` and `export_manuscript` returns `bytes` + `download_url`.
     expect(outputRust).toContain('"download_url".into()');
-    expect(outputRust).toContain('"bytes": exported.byte_length');
+    expect(outputRust).toContain('"bytes": bytes.len()');
     expect(httpClientTs).toContain('diag.download_url');
     expect(httpClientTs).toContain('res.bytes');
     expect(typesTs).toContain('download_url?: string');

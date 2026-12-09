@@ -109,9 +109,8 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
     // 1. Stdio accepts `base64_data` for the local library, like every other binary tool.
     let asset = srv
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "inline-fleuron",
                 "base64_data": svg_b64,
@@ -121,28 +120,28 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
         )
         .expect("stdio register_asset via base64_data");
     assert_eq!(asset["asset_id"], "inline-fleuron");
-    assert!(
-        asset["saved_path"].is_string(),
+    assert_eq!(asset["filenames"], json!(["inline-fleuron.svg"]));
+    assert_eq!(
+        asset["saved_paths"].as_array().map(Vec::len),
+        Some(1),
         "stdio reports the saved path"
     );
     let font = srv
         .dispatch_tool(
-            "local_assets",
+            "register_font",
             &json!({
-                "action": "register_font",
                 "base64_data": encode_base64(&bundled_font()),
                 "filename": "Inline-Regular.ttf"
             }),
             None,
         )
         .expect("stdio register_font via base64_data");
-    assert_eq!(font["filename"], "Inline-Regular.ttf");
-    assert!(font["saved_path"].is_string());
+    assert_eq!(font["filenames"], json!(["Inline-Regular.ttf"]));
+    assert_eq!(font["saved_paths"].as_array().map(Vec::len), Some(1));
     // A stdio `path` still works and goes through the same resolver.
     srv.dispatch_tool(
-        "local_assets",
+        "register_local_asset",
         &json!({
-            "action": "register_asset",
             "category": "ornaments",
             "asset_id": "disk-fleuron",
             "path": disk_path
@@ -151,7 +150,7 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
     )
     .expect("stdio register_asset via path");
     let listing = srv
-        .dispatch_tool("local_assets", &json!({ "action": "list" }), None)
+        .dispatch_tool("list_local_assets", &json!({}), None)
         .unwrap();
     assert_eq!(
         listing["library"]["ornaments"]
@@ -171,19 +170,19 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
     };
     for (tool, args) in [
         ("import_source", two_sources(json!({}))),
-        ("project_archive", two_sources(json!({ "action": "load" }))),
+        ("append_manuscript", two_sources(json!({}))),
+        ("stage_replace_manuscript", two_sources(json!({}))),
+        ("stage_asset_batch", two_sources(json!({}))),
+        ("apply_preset", two_sources(json!({}))),
+        ("load_project_archive", two_sources(json!({}))),
         (
             "replace_book_asset",
             two_sources(json!({ "asset_id": "img-1" })),
         ),
+        ("register_font", two_sources(json!({}))),
         (
-            "local_assets",
-            two_sources(json!({ "action": "register_font" })),
-        ),
-        (
-            "local_assets",
+            "register_local_asset",
             two_sources(json!({
-                "action": "register_asset",
                 "category": "ornaments",
                 "asset_id": "twice"
             })),
@@ -197,6 +196,12 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
             "{tool}: {err:?}"
         );
     }
+
+    // A tool whose source may be inline names every accepted source when none is given.
+    let err = srv
+        .dispatch_tool("apply_preset", &json!({}), None)
+        .expect_err("apply_preset needs a source");
+    assert!(err.contains("'preset_json'"), "{err:?}");
 
     // 3. Over HTTP a `path` is refused even when a valid source comes with it.
     let (upload_id, _) = files
@@ -222,19 +227,15 @@ fn binary_inputs_follow_one_source_policy_in_every_tool() {
         };
         for (tool, args) in [
             ("import_source", path_plus(json!({}))),
-            ("project_archive", path_plus(json!({ "action": "load" }))),
+            ("load_project_archive", path_plus(json!({}))),
             (
                 "replace_book_asset",
                 path_plus(json!({ "asset_id": "img-1" })),
             ),
+            ("register_font", path_plus(json!({}))),
             (
-                "local_assets",
-                path_plus(json!({ "action": "register_font" })),
-            ),
-            (
-                "local_assets",
+                "register_local_asset",
                 path_plus(json!({
-                    "action": "register_asset",
                     "category": "ornaments",
                     "asset_id": "over-http"
                 })),
@@ -319,39 +320,39 @@ fn every_tool_error_carries_meta_quire_error() {
         ),
         ("redo", json!({}), None, "no_project"),
         (
-            "project_archive",
-            json!({ "action": "save", "output_path": missing_path }),
+            "save_project_archive",
+            json!({ "output_path": missing_path }),
             None,
             "no_project",
         ),
-        ("bookshelf", json!({ "action": "save" }), None, "no_project"),
+        ("save_to_bookshelf", json!({}), None, "no_project"),
         (
-            "bookshelf",
-            json!({ "action": "open", "project_id": "nowhere" }),
+            "open_from_bookshelf",
+            json!({ "project_id": "nowhere" }),
             None,
             "invalid_input",
         ),
         (
-            "bookshelf",
-            json!({ "action": "delete", "project_id": "../escape" }),
+            "delete_from_bookshelf",
+            json!({ "project_id": "../escape" }),
             None,
             "invalid_input",
         ),
         (
-            "bookshelf",
-            json!({ "action": "list", "label": "x" }),
+            "list_bookshelf",
+            json!({ "label": "x" }),
             None,
             "invalid_input",
         ),
         (
-            "local_assets",
-            json!({ "action": "remove", "category": "ornaments", "asset_id": "../escape" }),
+            "remove_local_asset",
+            json!({ "category": "ornaments", "asset_id": "../escape" }),
             None,
             "invalid_input",
         ),
         (
-            "local_assets",
-            json!({ "action": "register_font", "base64_data": "QUFB" }),
+            "register_font",
+            json!({ "base64_data": "QUFB" }),
             None,
             "invalid_input",
         ),
@@ -512,8 +513,8 @@ fn oversize_error_forwards_structured_details_in_meta_quire_error() {
 
     let prof = call(
         &mut srv,
-        "set_memory_profile",
-        json!({ "profile": "low_memory" }),
+        "set_session_limits",
+        json!({ "memory_profile": "low_memory" }),
         None,
     );
     assert_eq!(prof["isError"], false, "{prof}");
@@ -554,8 +555,8 @@ fn host_io_failures_map_to_io_error_code() {
 
     let shelf_err = call(
         &mut srv,
-        "bookshelf",
-        json!({ "action": "save", "project_id": "io-book" }),
+        "save_to_bookshelf",
+        json!({ "project_id": "io-book" }),
         None,
     );
     let shelf_structured = assert_structured_error(&shelf_err, "bookshelf I/O failure");
@@ -563,9 +564,8 @@ fn host_io_failures_map_to_io_error_code() {
 
     let asset_err = call(
         &mut srv,
-        "local_assets",
+        "register_local_asset",
         json!({
-            "action": "register_asset",
             "category": "ornaments",
             "asset_id": "blocked-orn",
             "base64_data": encode_base64(ORNAMENT_SVG),
@@ -581,8 +581,8 @@ fn host_io_failures_map_to_io_error_code() {
     fs::create_dir_all(&dir_target).unwrap();
     let archive_err = call(
         &mut srv,
-        "project_archive",
-        json!({ "action": "save", "output_path": dir_target.to_str().unwrap() }),
+        "save_project_archive",
+        json!({ "output_path": dir_target.to_str().unwrap() }),
         None,
     );
     let archive_structured = assert_structured_error(&archive_err, "project_archive write I/O");
@@ -636,9 +636,8 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
         .unwrap();
     let conflict = call(
         &mut srv,
-        "local_assets",
+        "register_local_asset",
         json!({
-            "action": "register_asset",
             "category": "initials",
             "asset_id": "init-a",
             "base64_data": encode_base64(ORNAMENT_SVG),
@@ -655,9 +654,8 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
 
     let ok_overwrite = call(
         &mut srv,
-        "local_assets",
+        "register_local_asset",
         json!({
-            "action": "register_asset",
             "category": "initials",
             "asset_id": "init-a",
             "base64_data": encode_base64(ORNAMENT_SVG),
@@ -677,9 +675,8 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
     let font_b64 = encode_base64(&sample_font);
     let font_first = call(
         &mut srv,
-        "local_assets",
+        "register_font",
         json!({
-            "action": "register_font",
             "filename": "ContractFont.ttf",
             "base64_data": font_b64,
             "overwrite": false
@@ -689,9 +686,8 @@ fn mcp_set_imposition_auto_creep_and_embedded_asset_conflict_code() {
     assert_eq!(font_first["isError"], false, "{font_first}");
     let font_dup = call(
         &mut srv,
-        "local_assets",
+        "register_font",
         json!({
-            "action": "register_font",
             "filename": "ContractFont.ttf",
             "base64_data": font_b64,
             "overwrite": false
@@ -762,9 +758,8 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     // 2. Dry-run split preview does not mutate state_version and returns leaf estimates.
     let split_preview = call(
         &mut srv,
-        "set_physical_splits",
+        "auto_split_books",
         json!({
-            "mode": "auto",
             "target_pages": 300,
             "dry_run": true
         }),
@@ -779,9 +774,8 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
     // 3. Stale expected_state_version fails with `_meta.quire_error.code == "stale_preview"`.
     let stale_replace = call(
         &mut srv,
-        "edit_text",
+        "replace_text",
         json!({
-            "action": "replace",
             "find": "paragraph",
             "replace": "passage",
             "dry_run": false,
@@ -794,9 +788,8 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 
     let stale_smarten = call(
         &mut srv,
-        "edit_text",
+        "smart_typography",
         json!({
-            "action": "smart_typography",
             "dry_run": false,
             "expected_state_version": v0 + 99
         }),
@@ -809,9 +802,8 @@ fn wave1a_mcp_contracts_stale_preview_splits_nudge_and_special_pages() {
 
     let stale_split = call(
         &mut srv,
-        "set_physical_splits",
+        "auto_split_books",
         json!({
-            "mode": "auto",
             "target_pages": 300,
             "dry_run": false,
             "expected_state_version": v0 + 99
@@ -922,9 +914,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>"#;
     let staged = srv
         .dispatch_tool(
-            "replace_book_asset",
+            "stage_asset_batch",
             &json!({
-                "batch_action": "stage",
                 "volume_id": 1,
                 "files": [{
                     "filename": export_name,
@@ -941,9 +932,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
     // HTTP mode must reject local `path` inside `files[]` entries.
     let path_err = call(
         &mut srv,
-        "replace_book_asset",
+        "stage_asset_batch",
         json!({
-            "batch_action": "stage",
             "files": [{ "filename": "hero.svg", "path": "/etc/passwd" }]
         }),
         Some(&http),
@@ -955,9 +945,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
 
     let applied = srv
         .dispatch_tool(
-            "replace_book_asset",
+            "apply_asset_batch",
             &json!({
-                "batch_action": "apply",
                 "batch_id": batch_id,
                 "expected_state_version": staged_ver,
             }),
@@ -966,11 +955,7 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
         .expect("apply batch via MCP");
     assert_eq!(applied["replaced_count"], 1);
     let discarded = srv
-        .dispatch_tool(
-            "replace_book_asset",
-            &json!({ "batch_action": "discard" }),
-            None,
-        )
+        .dispatch_tool("discard_staged", &json!({ "kind": "asset_batch" }), None)
         .expect("discard empty batch");
     assert_eq!(discarded["discarded"], false);
 
@@ -1028,9 +1013,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
     // 3. Edit Proofing: plain_newline_unsupported error code + `only` single-occurrence replace.
     let nl_res = call(
         &mut srv,
-        "edit_text",
+        "edit_block",
         json!({
-            "action": "edit_block",
             "node_id": 1,
             "block_index": 0,
             "new_text": "line1\nline2",
@@ -1044,9 +1028,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
     );
     let rep = srv
         .dispatch_tool(
-            "edit_text",
+            "replace_text",
             &json!({
-                "action": "replace",
                 "find": "alpha",
                 "replace": "BETA",
                 "case_sensitive": true,
@@ -1065,9 +1048,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
     // 4. BP-11: local_assets register_asset sniffs real SVG over spoofed .png filename & rejects corrupt bytes without writing to disk.
     let bad_asset = call(
         &mut srv,
-        "local_assets",
+        "register_local_asset",
         json!({
-            "action": "register_asset",
             "category": "pages",
             "asset_id": "corrupt-plate",
             "base64_data": encode_base64(b"not an image"),
@@ -1083,9 +1065,8 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
 
     let spoofed = srv
         .dispatch_tool(
-            "local_assets",
+            "register_local_asset",
             &json!({
-                "action": "register_asset",
                 "category": "pages",
                 "asset_id": "sniffed-plate",
                 "base64_data": encode_base64(ORNAMENT_SVG),
@@ -1095,8 +1076,9 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
         )
         .expect("sniffed SVG stored with .svg extension");
     assert_eq!(spoofed["asset_id"], "sniffed-plate");
+    assert_eq!(spoofed["filenames"], json!(["sniffed-plate.svg"]));
     assert!(
-        spoofed["saved_path"]
+        spoofed["saved_paths"][0]
             .as_str()
             .is_some_and(|p| p.ends_with("sniffed-plate.svg"))
     );

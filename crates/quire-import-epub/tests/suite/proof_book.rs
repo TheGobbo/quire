@@ -936,7 +936,7 @@ fn proof_book_captions_and_keep_with_next() {
     );
 
     session
-        .delete_block(fig_id, 2)
+        .delete_blocks(fig_id, &[2])
         .expect("delete paragraph QP-172");
     assert_eq!(
         session

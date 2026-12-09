@@ -114,7 +114,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImposeOptionsOpen,
     pulseSpotlight,
     openSplitEditor,
-    toggleNodeExcluded,
+    setNodeExcluded,
     pushToast,
   } = useStudioShallow((s) => ({
     projectGen: s.projectGen,
@@ -162,7 +162,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     pulseSpotlight: s.pulseSpotlight,
     openSplitEditor: s.openSplitEditor,
-    toggleNodeExcluded: s.toggleNodeExcluded,
+    setNodeExcluded: s.setNodeExcluded,
     pushToast: s.pushToast,
   }));
 
@@ -1065,7 +1065,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                             size="xs"
                             held={structuralBusy}
                             title={structuralBusy ? holdTip : undefined}
-                            onClick={() => void toggleNodeExcluded(selectedNodeId)}
+                            onClick={() => void setNodeExcluded(selectedNodeId, false)}
                           >
                             {t('canvas.reincludeChapter')}
                           </QButton>

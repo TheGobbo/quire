@@ -311,10 +311,6 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
         Err(SessionError::UnsupportedForPdf("edit_block"))
     ));
     assert!(matches!(
-        session.delete_block(NodeId(1), 0),
-        Err(SessionError::UnsupportedForPdf("delete_block"))
-    ));
-    assert!(matches!(
         session.delete_blocks(NodeId(1), &[0]),
         Err(SessionError::UnsupportedForPdf("delete_blocks"))
     ));
@@ -335,7 +331,7 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
         Err(SessionError::UnsupportedForPdf("ungroup_literary"))
     ));
     assert!(matches!(
-        session.update_node(NodeId(1), Some("X".into()), None),
+        session.update_node(NodeId(1), Some("X".into()), None, None),
         Err(SessionError::UnsupportedForPdf("update_node"))
     ));
     assert!(matches!(

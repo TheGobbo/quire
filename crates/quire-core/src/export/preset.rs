@@ -504,7 +504,7 @@ pub struct ApplyPresetArgs {
 pub struct PresetExported {
     pub name: String,
     pub preset_json: String,
-    pub byte_length: usize,
+    pub bytes: usize,
     pub warnings: Vec<String>,
     pub structured_warnings: Vec<StructuredWarning>,
 }
@@ -709,11 +709,11 @@ pub(crate) fn build_craft_preset(
             MAX_PRESET_JSON_BYTES / 1024
         )));
     }
-    let byte_length = preset_json.len();
+    let bytes = preset_json.len();
     Ok(PresetExported {
         name: raw_name,
         preset_json,
-        byte_length,
+        bytes,
         warnings: Vec::new(),
         structured_warnings: Vec::new(),
     })
@@ -1348,7 +1348,7 @@ mod tests {
             .expect("export preset");
 
         assert_eq!(exported.name, "House Trade Style");
-        assert!(exported.byte_length > 50);
+        assert!(exported.bytes > 50);
         // Book-specific strings/fields must never leak into the serialized preset.
         for forbidden in [
             "Private Book Title",

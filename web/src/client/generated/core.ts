@@ -1458,7 +1458,7 @@ include_hidden_images: boolean,
  */
 modified_utc?: string | null, };
 
-export type ManuscriptExportReport = { format: ExportManuscriptFormat, filename_ext: string, mime_type: string, byte_length: number, hidden_images_omitted: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
+export type ManuscriptExportReport = { format: ExportManuscriptFormat, filename_ext: string, mime_type: string, bytes: number, hidden_images_omitted: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
 
 export type PresetAssetRef = { asset_id: AssetId, 
 /**
@@ -1513,7 +1513,7 @@ volume_id?: number | null,
  */
 apply_direction?: boolean, };
 
-export type PresetExported = { name: string, preset_json: string, byte_length: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
+export type PresetExported = { name: string, preset_json: string, bytes: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
 
 export type PresetApplied = { preset_name: string, volumes_updated: Array<number>, direction_applied: boolean, pdf_imposition_only: boolean, state_version: number, warnings: Array<string>, structured_warnings: Array<StructuredWarning>, };
 
@@ -1689,15 +1689,9 @@ export type InspectStructureArgs = { tree_offset: number, tree_limit: number, };
 
 export type GetVolumeSettingsArgs = { volume_id: number, };
 
-export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at_heading": { node_id: NodeId, block_index: number, } };
+export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, excluded?: boolean, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at_heading": { node_id: NodeId, block_index: number, } };
 
 export type PhysicalSplitsCommand = { "explicit": { splits: Array<PhysicalSplitSpec>, subtitle_pattern?: string, dry_run: boolean, expected_state_version?: number, } } | { "auto": { node_ids?: Array<NodeId>, target_pages: number, title_prefix?: string, subtitle_pattern?: string, respect_containers: boolean, dry_run: boolean, expected_state_version?: number, } };
-
-export type ToggleNodeExcludedArgs = { 
-/**
- * Literary node ID to exclude from (or restore into) physical print volumes.
- */
-node_id: NodeId, };
 
 export type ReadChapterArgs = { node_id: NodeId, offset: number, limit: number, 
 /**
@@ -1737,7 +1731,7 @@ skip?: Array<ChangeOccurrence>,
  */
 only?: Array<ChangeOccurrence>, };
 
-export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, } } | { "delete_block": { node_id: NodeId, block_index: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
+export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
 
 export type InspectImagesArgs = { volume_id: number, };
 
@@ -1821,5 +1815,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "toggle_node_excluded": ToggleNodeExcludedArgs } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_memory_profile": SetMemoryProfileArgs } | { "set_compile_limit": SetCompileLimitArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_memory_profile": SetMemoryProfileArgs } | { "set_compile_limit": SetCompileLimitArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

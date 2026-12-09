@@ -364,11 +364,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     vi.mocked(mockClient.updateNode).mockRejectedValueOnce(new Error('rename failed'));
     expect(await store.getState().updateNode(1, 'Broken')).toBe(false);
 
-    expect(await store.getState().toggleNodeExcluded(1)).toBe(true);
-    vi.mocked(mockClient.toggleNodeExcluded).mockRejectedValueOnce(
+    expect(await store.getState().setNodeExcluded(1, true)).toBe(true);
+    expect(mockClient.setNodeExcluded).toHaveBeenLastCalledWith(1, true);
+    vi.mocked(mockClient.setNodeExcluded).mockRejectedValueOnce(
       new Error('cannot exclude the only printed chapter'),
     );
-    expect(await store.getState().toggleNodeExcluded(1)).toBe(false);
+    expect(await store.getState().setNodeExcluded(1, true)).toBe(false);
 
     handle.dispose();
   });

@@ -1,124 +1,117 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, EditTextCommand, EditTextMcpArgs, EmptyArgs, GetVolumeSettingsArgs,
-    InspectStructureArgs, OrganizeLiteraryCommand, OrganizeLiteraryMcpArgs, PhysicalSplitsCommand,
-    ReadChapterArgs, SetPhysicalSplitsMcpArgs, ToggleNodeExcludedArgs,
+    CoreCommand, CoreOutput, EditTextCommand, EmptyArgs, GetVolumeSettingsArgs,
+    InspectStructureArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs,
 };
 
+use crate::mcp::args::{
+    AutoSplitBooksMcpArgs, DeleteBlocksMcpArgs, EditBlockMcpArgs, GroupNodesMcpArgs,
+    NodeRefMcpArgs, ReplaceTextMcpArgs, SetExplicitSplitsMcpArgs, SmartTypographyMcpArgs,
+    SplitAtHeadingMcpArgs, UpdateNodeMcpArgs,
+};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{McpServer, McpToolError, to_json};
 
 impl McpServer {
     pub(super) fn tool_inspect_structure(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: InspectStructureArgs = parse_args(args)?;
-        match self
-            .session
-            .execute(CoreCommand::InspectStructure(parsed))?
-        {
-            CoreOutput::Structure(report) => to_json(report),
-            _ => unreachable!(),
-        }
+        self.run_json_command(CoreCommand::InspectStructure(parsed))
     }
 
     pub(super) fn tool_get_volume_settings(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: GetVolumeSettingsArgs = parse_args(args)?;
-        match self
-            .session
-            .execute(CoreCommand::GetVolumeSettings(parsed))?
-        {
-            CoreOutput::VolumeSettings(view) => to_json(*view),
-            _ => unreachable!(),
-        }
+        self.run_json_command(CoreCommand::GetVolumeSettings(parsed))
     }
 
-    pub(super) fn tool_organize_literary(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let parsed: OrganizeLiteraryMcpArgs = parse_args(args)?;
-        let cmd = OrganizeLiteraryCommand::try_from(parsed)?;
-        match self.session.execute(CoreCommand::OrganizeLiterary(cmd))? {
-            CoreOutput::LiteraryGrouped { created_node_id } => {
-                Ok(json!({ "created_node_id": created_node_id.0 }))
-            }
-            CoreOutput::LiteraryUngrouped {
-                node_id,
-                restored_children,
-            } => Ok(json!({
-                "ungrouped": node_id.0,
-                "restored_children": restored_children
-            })),
-            CoreOutput::LiteraryUpdated { node_id } => Ok(json!({ "updated": node_id.0 })),
-            CoreOutput::LiteraryMerged(report) => to_json(report),
-            CoreOutput::LiterarySplit(report) => to_json(report),
-            _ => unreachable!(),
-        }
+    pub(super) fn tool_group_nodes(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: GroupNodesMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::OrganizeLiterary(parsed.into()))
     }
 
-    pub(super) fn tool_set_physical_splits(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let parsed: SetPhysicalSplitsMcpArgs = parse_args(args)?;
-        let cmd = PhysicalSplitsCommand::try_from(parsed)?;
-        match self.session.execute(CoreCommand::SetPhysicalSplits(cmd))? {
-            CoreOutput::PhysicalSplits(summary) => to_json(summary),
-            CoreOutput::PhysicalSplitsPreview(report) => to_json(report),
-            _ => unreachable!(),
-        }
+    pub(super) fn tool_ungroup_node(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: NodeRefMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::OrganizeLiterary(
+            OrganizeLiteraryCommand::Ungroup {
+                node_id: parsed.node_id,
+            },
+        ))
     }
 
-    pub(super) fn tool_toggle_node_excluded(
+    pub(super) fn tool_update_node(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: UpdateNodeMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::OrganizeLiterary(parsed.into()))
+    }
+
+    pub(super) fn tool_merge_with_previous(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: NodeRefMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::OrganizeLiterary(
+            OrganizeLiteraryCommand::MergeWithPrevious {
+                node_id: parsed.node_id,
+            },
+        ))
+    }
+
+    pub(super) fn tool_split_chapter_at_heading(
         &mut self,
         args: &Value,
     ) -> Result<Value, McpToolError> {
-        let parsed: ToggleNodeExcludedArgs = parse_args(args)?;
-        match self
-            .session
-            .execute(CoreCommand::ToggleNodeExcluded(parsed))?
-        {
-            CoreOutput::ToggleExcluded(report) => to_json(report),
-            _ => unreachable!(),
-        }
+        let parsed: SplitAtHeadingMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::OrganizeLiterary(parsed.into()))
+    }
+
+    pub(super) fn tool_set_explicit_splits(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SetExplicitSplitsMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::SetPhysicalSplits(PhysicalSplitsCommand::from(
+            parsed,
+        )))
+    }
+
+    pub(super) fn tool_auto_split_books(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: AutoSplitBooksMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::SetPhysicalSplits(PhysicalSplitsCommand::from(
+            parsed,
+        )))
     }
 
     pub(super) fn tool_read_chapter(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let parsed: ReadChapterArgs = parse_args(args)?;
-        match self.session.execute(CoreCommand::ReadChapter(parsed))? {
-            CoreOutput::Chapter(view) => to_json(view),
-            _ => unreachable!(),
-        }
+        self.run_json_command(CoreCommand::ReadChapter(parsed))
     }
 
-    pub(super) fn tool_edit_text(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let parsed: EditTextMcpArgs = parse_args(args)?;
-        let cmd = EditTextCommand::try_from(parsed)?;
-        match self.session.execute(CoreCommand::EditText(cmd))? {
-            CoreOutput::BlockEdited(res) => {
-                let mut out = json!({ "ok": true, "changed": res.changed });
-                if !res.warnings.is_empty()
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("warnings".into(), json!(res.warnings));
-                }
-                Ok(out)
-            }
-            CoreOutput::BlockDeleted => Ok(json!({ "ok": true })),
-            CoreOutput::BlocksDeleted { deleted } => Ok(json!({ "deleted": deleted })),
-            CoreOutput::TextReplaced(report) => to_json(report),
-            CoreOutput::SmartTypography(report) => to_json(report),
-            _ => unreachable!(),
-        }
+    pub(super) fn tool_edit_block(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: EditBlockMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::EditText(EditTextCommand::from(parsed)))
+    }
+
+    pub(super) fn tool_delete_blocks(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: DeleteBlocksMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::EditText(EditTextCommand::from(parsed)))
+    }
+
+    pub(super) fn tool_replace_text(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: ReplaceTextMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::EditText(EditTextCommand::from(parsed)))
+    }
+
+    pub(super) fn tool_smart_typography(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SmartTypographyMcpArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::EditText(EditTextCommand::from(parsed)))
     }
 
     pub(super) fn tool_undo(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let _: EmptyArgs = parse_args(args)?;
-        match self.session.execute(CoreCommand::Undo)? {
-            CoreOutput::Undone(report) => to_json(report),
-            _ => unreachable!(),
-        }
+        self.run_json_command(CoreCommand::Undo)
     }
 
     pub(super) fn tool_redo(&mut self, args: &Value) -> Result<Value, McpToolError> {
         let _: EmptyArgs = parse_args(args)?;
-        match self.session.execute(CoreCommand::Redo)? {
-            CoreOutput::Redone(report) => to_json(report),
-            _ => unreachable!(),
-        }
+        self.run_json_command(CoreCommand::Redo)
+    }
+
+    /// Runs a command whose `CoreOutput` serializes to the tool's JSON result unchanged.
+    pub(super) fn run_json_command(&mut self, cmd: CoreCommand) -> Result<Value, McpToolError> {
+        let out: CoreOutput = self.session.execute(cmd)?;
+        to_json(out)
     }
 }

@@ -2,19 +2,24 @@ use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
 use quire_core::command::{
-    ConfigureImageArgs, EditTextMcpArgs, EmptyArgs, GetTracesArgs, GetVolumeSettingsArgs,
-    InspectImagesArgs, InspectStructureArgs, NudgeTrailingPagesArgs, OrganizeLiteraryMcpArgs,
-    ReadChapterArgs, SetCompileLimitArgs, SetMemoryProfileArgs, SetPhysicalSplitsMcpArgs,
-    ToggleNodeExcludedArgs,
+    ConfigureImageArgs, EmptyArgs, GetTracesArgs, GetVolumeSettingsArgs, InspectImagesArgs,
+    InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs,
 };
+use quire_core::session::ApplyReplaceManuscriptArgs;
 
 use super::McpTransport;
 use super::args::{
-    AppendManuscriptMcpArgs, BookshelfMcpArgs, CompileBookMcpArgs, CraftPresetMcpArgs,
-    ExportBookAssetsZipMcpArgs, ExportManuscriptMcpArgs, ExportTestPrintMcpArgs,
-    GenerateCalibrationSheetMcpArgs, ImportSourceMcpArgs, ImposePdfMcpArgs, LocalAssetsMcpArgs,
-    PreviewChapterMcpArgs, ProjectArchiveMcpArgs, ReplaceBookAssetMcpArgs,
-    ReplaceManuscriptSourceMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs,
+    AppendManuscriptMcpArgs, ApplyAssetBatchMcpArgs, ApplyPresetMcpArgs, AssetIdMcpArgs,
+    AutoSplitBooksMcpArgs, CompileBookMcpArgs, DeleteBlocksMcpArgs, DiscardStagedMcpArgs,
+    EditBlockMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs, ExportTestPrintMcpArgs,
+    FileOnlyMcpArgs, GenerateCalibrationSheetMcpArgs, GroupNodesMcpArgs, ImportManuscriptsMcpArgs,
+    ImportSourceMcpArgs, ImposePdfMcpArgs, NodeRefMcpArgs, OpenFromBookshelfMcpArgs,
+    OutputPathMcpArgs, PreviewChapterMcpArgs, ProjectIdMcpArgs, RegisterFontMcpArgs,
+    RegisterLocalAssetMcpArgs, RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs,
+    ReplaceTextMcpArgs, SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs,
+    SetExplicitSplitsMcpArgs, SetImpositionMcpArgs, SetSessionLimitsMcpArgs, SetTypographyMcpArgs,
+    SmartTypographyMcpArgs, SplitAtHeadingMcpArgs, StageAssetBatchMcpArgs,
+    StageReplaceManuscriptMcpArgs, UpdateNodeMcpArgs,
 };
 
 const HTTP_FORBIDDEN_PROPS: &[&str] = &["path", "output_path", "bundle_path"];
@@ -24,7 +29,7 @@ const STDIO_FORBIDDEN_PROPS: &[&str] = &["upload_id", "bundle_upload_id"];
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
 /// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
-/// - When `flatten_for_wire` is true, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
+/// - When `flatten_for_wire` is true, drops `null` and `false` defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
 ///   into one flat object schema with discriminator `enum`, and rewrites `patternProperties` +
 ///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
 /// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
@@ -42,7 +47,8 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
             }
 
             if flatten_for_wire {
-                if map.get("default") == Some(&Value::Null) {
+                // An omitted optional field already reads as `null` or an unset flag.
+                if matches!(map.get("default"), Some(Value::Null | Value::Bool(false))) {
                     map.remove("default");
                 }
                 if map.get("format").and_then(Value::as_str).is_some_and(|f| {
@@ -318,16 +324,30 @@ fn build_tool_schema<T: JsonSchema>(flatten_for_wire: bool) -> Value {
     normalize_mcp_schema_with_mode(&mut val, flatten_for_wire);
     if let Some(obj) = val.as_object_mut() {
         obj.remove("title");
+        obj.remove("description");
         obj.remove("definitions");
         obj.entry("properties".to_string())
             .or_insert_with(|| json!({}));
-        // `schemars` omits `additionalProperties: false` on structs with `#[serde(flatten)]`, so
-        // root tool schemas always pin `additionalProperties: false` alongside
-        // `#[serde(deny_unknown_fields)]` for validation and wire parity.
-        obj.entry("additionalProperties".to_string())
-            .or_insert(Value::Bool(false));
     }
+    close_object_schemas(&mut val);
     val
+}
+
+/// Pins `additionalProperties: false` on every object schema that lists `properties` and leaves
+/// it unset (`schemars` omits it on structs with `#[serde(flatten)]` and on structs without
+/// `deny_unknown_fields`), so the advertised schema and the validator reject unknown keys at
+/// every depth. Map schemas carry no `properties` and stay open.
+fn close_object_schemas(val: &mut Value) {
+    match val {
+        Value::Array(items) => items.iter_mut().for_each(close_object_schemas),
+        Value::Object(map) => {
+            if map.contains_key("properties") && !map.contains_key("additionalProperties") {
+                map.insert("additionalProperties".into(), Value::Bool(false));
+            }
+            map.values_mut().for_each(close_object_schemas);
+        }
+        _ => {}
+    }
 }
 
 fn schema_for_tool<T: JsonSchema>(
@@ -361,193 +381,308 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<ImportSourceMcpArgs>(
             transport,
             "import_source",
-            "Import a manuscript (.epub, .docx, .html/.xhtml, .md, .txt) or pre-typeset .pdf, or combine ordered literary files via `files` or a Stored batch `.zip` with `combine_mode` and optional `title`.",
+            "Open one manuscript (.epub, .docx, .html, .md, .txt) or pre-typeset .pdf as a new project.",
+            false,
+        ),
+        tool_def::<ImportManuscriptsMcpArgs>(
+            transport,
+            "import_manuscripts",
+            "Combine ordered literary files into one new project from `files` or a Stored `.zip` bundle (one, not both).",
             false,
         ),
         tool_def::<AppendManuscriptMcpArgs>(
             transport,
             "append_manuscript",
-            "Append a literary manuscript onto the open project in one undoable step without renumbering existing nodes. Unsupported on PDF projects.",
+            "Append a literary manuscript to the open project as one undo step. Not for PDF projects.",
             false,
         ),
-        tool_def::<ReplaceManuscriptSourceMcpArgs>(
+        tool_def::<StageReplaceManuscriptMcpArgs>(
             transport,
-            "replace_manuscript_source",
-            "Staged replacement of the open literary manuscript preserving layout, imposition, custom assets, and inserts (`stage` -> `apply` with `stage_id`, `expected_state_version`, `source_digest`, or `discard`). Unsupported on PDF projects.",
+            "stage_replace_manuscript",
+            "Stage a new source for the literary project, keeping layout, imposition, assets, and inserts. Returns `stage_id`, `state_version`, and `source_digest`.",
+            false,
+        ),
+        tool_def::<ApplyReplaceManuscriptArgs>(
+            transport,
+            "apply_replace_manuscript",
+            "Apply a staged manuscript replacement.",
+            false,
+        ),
+        tool_def::<DiscardStagedMcpArgs>(
+            transport,
+            "discard_staged",
+            "Discard a staged manuscript replacement or asset batch.",
             false,
         ),
         tool_def::<InspectStructureArgs>(
             transport,
             "inspect_structure",
-            "Return the literary tree, capabilities, physical volume splits, page/spine estimates, undo depth, loaded fonts, and boilerplate candidates.",
+            "Return the literary tree, capabilities, volume splits, page/spine estimates, undo depth, fonts, and boilerplate.",
             false,
         ),
         tool_def::<GetVolumeSettingsArgs>(
             transport,
             "get_volume_settings",
-            "Read current typography, TOC, imposition, and paper caliper settings for a physical volume.",
+            "Read a volume's typography, TOC, imposition, and caliper settings.",
             false,
         ),
-        tool_def::<OrganizeLiteraryMcpArgs>(
+        tool_def::<GroupNodesMcpArgs>(
             transport,
-            "organize_literary",
-            "Organize literary structure: `group`, `ungroup`, `update`, `merge_with_previous`, or `split_at_heading`.",
+            "group_nodes",
+            "Group sibling nodes under a new container node.",
             false,
         ),
-        tool_def::<SetPhysicalSplitsMcpArgs>(
+        tool_def::<NodeRefMcpArgs>(
             transport,
-            "set_physical_splits",
-            "Partition literary nodes into physical volumes (`explicit` splits or layout-calibrated `auto` split; supports `dry_run` and `expected_state_version`).",
+            "ungroup_node",
+            "Dissolve a container node, keeping its children.",
             false,
         ),
-        tool_def::<ToggleNodeExcludedArgs>(
+        tool_def::<UpdateNodeMcpArgs>(
             transport,
-            "toggle_node_excluded",
-            "Exclude a content-bearing literary node from print volumes or restore it into reading order.",
+            "update_node",
+            "Set a node's title, kind, or print exclusion as one undo step.",
+            false,
+        ),
+        tool_def::<NodeRefMcpArgs>(
+            transport,
+            "merge_with_previous",
+            "Merge a chapter onto the end of its preceding sibling.",
+            false,
+        ),
+        tool_def::<SplitAtHeadingMcpArgs>(
+            transport,
+            "split_chapter_at_heading",
+            "Split a chapter into two at a heading block.",
+            false,
+        ),
+        tool_def::<SetExplicitSplitsMcpArgs>(
+            transport,
+            "set_explicit_splits",
+            "Partition nodes into physical volumes.",
+            false,
+        ),
+        tool_def::<AutoSplitBooksMcpArgs>(
+            transport,
+            "auto_split_books",
+            "Split the book into volumes of about `target_pages` each.",
             false,
         ),
         tool_def::<ReadChapterArgs>(
             transport,
             "read_chapter",
-            "Read numbered blocks of a literary node; `format: 'markup'` adds canonical inline tags (`<b>`, `<i>`, `<sup>`, `<sub>`, `<br/>`, `<fn>`, `<ruby>`) and `include_inlines` adds AST runs.",
+            "Read numbered blocks of a node; `format: 'markup'` adds inline tags.",
             false,
         ),
-        tool_def::<EditTextMcpArgs>(
+        tool_def::<EditBlockMcpArgs>(
             transport,
-            "edit_text",
-            "Proof manuscript text: `edit_block` (plain or canonical `markup`, plus optional `align`), `delete_block`/`delete_blocks`, `replace`, or `smart_typography` (supports `dry_run`, `skip`/`only`, and paged `samples`).",
+            "edit_block",
+            "Rewrite one block's text (plain or markup) and/or alignment.",
+            false,
+        ),
+        tool_def::<DeleteBlocksMcpArgs>(
+            transport,
+            "delete_blocks",
+            "Delete blocks from one node as one undo step.",
+            false,
+        ),
+        tool_def::<ReplaceTextMcpArgs>(
+            transport,
+            "replace_text",
+            "Find and replace text across the book or `scope_node_ids`.",
+            false,
+        ),
+        tool_def::<SmartTypographyMcpArgs>(
+            transport,
+            "smart_typography",
+            "Apply smart quotes, dashes, ellipses, and spacing rules.",
             false,
         ),
         tool_def::<EmptyArgs>(
             transport,
             "undo",
-            "Revert the most recent mutating operation (up to 30 steps).",
+            "Revert the last change (up to 30 steps).",
             false,
         ),
-        tool_def::<EmptyArgs>(
-            transport,
-            "redo",
-            "Reapply the most recently undone operation.",
-            false,
-        ),
+        tool_def::<EmptyArgs>(transport, "redo", "Reapply the last undone change.", false),
         tool_def::<InspectImagesArgs>(
             transport,
             "inspect_images",
-            "List imported illustrations with pixel dimensions, effective print DPI, and low-DPI warnings.",
+            "List illustrations with pixel size, print DPI, and low-DPI warnings.",
             false,
         ),
         tool_def::<ConfigureImageArgs>(
             transport,
             "configure_image",
-            "Partially update an illustration's placement, grayscale, contrast/brightness, width, DPI cap, framing, or caption.",
+            "Patch an illustration's placement, tone, width, DPI cap, framing, or caption.",
             false,
         ),
         tool_def::<ReplaceBookAssetMcpArgs>(
             transport,
             "replace_book_asset",
-            "Replace one book illustration (`asset_id`) or run a staged multi-illustration batch (`batch_action`: `stage`, `apply`, `discard`) from a `.zip` or `files` list.",
+            "Replace one book illustration.",
             false,
         ),
-        tool_def::<ExportBookAssetsZipMcpArgs>(
+        tool_def::<StageAssetBatchMcpArgs>(
+            transport,
+            "stage_asset_batch",
+            "Stage replacement images from `files` or one `.zip` (not both); returns matched rows and `batch_id`.",
+            false,
+        ),
+        tool_def::<ApplyAssetBatchMcpArgs>(
+            transport,
+            "apply_asset_batch",
+            "Apply a staged illustration batch.",
+            false,
+        ),
+        tool_def::<OutputPathMcpArgs>(
             transport,
             "export_book_assets_zip",
-            "Export all book illustrations as a single uncompressed `.zip` with clean, collision-free filenames.",
+            "Export all illustrations as one uncompressed `.zip`.",
             true,
         ),
         tool_def::<SetTypographyMcpArgs>(
             transport,
             "set_typography",
-            "Update a volume's typography, book pages (`added_pages`), and craft settings, or preview impact with `dry_run: true`.",
+            "Update a volume's typography, added pages, and craft settings.",
             false,
         ),
         tool_def::<SetImpositionMcpArgs>(
             transport,
             "set_imposition",
-            "Update physical imposition settings and paper caliper for a volume.",
+            "Update a volume's imposition and paper caliper.",
             false,
         ),
         tool_def::<NudgeTrailingPagesArgs>(
             transport,
             "nudge_trailing_pages",
-            "Compute and verify subtle per-chapter leading/tracking nudges to pull back 1-4 line trailing pages (supports `dry_run` and `expected_state_version`).",
+            "Pull back 1-4 line trailing pages with small leading/tracking nudges.",
             false,
         ),
         tool_def::<PreviewChapterMcpArgs>(
             transport,
             "preview_chapter",
-            "Fast 1..=20 page vector SVG or PDF preview of a chapter or named special page (`title_page`, `divider_page`, `end_page`, `added_page`).",
+            "Render 1-20 pages of a chapter or special page as SVG or PDF.",
             false,
         ),
         tool_def::<CompileBookMcpArgs>(
             transport,
             "compile_book",
-            "Typeset a physical volume through embedded Typst and return page/spine diagnostics, trailing lines, widows/orphans, image DPI warnings, and signature plan.",
+            "Typeset a volume; returns page, spine, widow, DPI, and signature diagnostics.",
             false,
         ),
         tool_def::<ImposePdfMcpArgs>(
             transport,
             "impose_pdf",
-            "Impose a compiled volume into a print-ready Folio/Quarto/Octavo/Sextodecimo signature PDF (or per-signature `.zip`).",
+            "Impose a volume into a print-ready signature PDF (or per-signature `.zip`).",
             true,
         ),
         tool_def::<ExportTestPrintMcpArgs>(
             transport,
             "export_test_print",
-            "Generate a fast 1-page trim reading PDF or 1-sheet imposed test print to check font size, margins, and registration.",
+            "Generate a 1-page trim PDF or 1-sheet imposed test print.",
             true,
         ),
         tool_def::<ExportManuscriptMcpArgs>(
             transport,
             "export_manuscript",
-            "Export the open literary manuscript as `epub`, `docx`, `markdown` (or `.zip` with images), or a self-contained `typst_bundle` `.zip`. Unsupported on PDF projects.",
+            "Export the literary manuscript as `epub`, `docx`, `markdown`, or `typst_bundle`. Not for PDF projects.",
             true,
         ),
-        tool_def::<CraftPresetMcpArgs>(
+        tool_def::<ExportPresetMcpArgs>(
             transport,
-            "craft_preset",
-            "Export or apply a portable `.quire-preset.json` craft recipe (typography, TOC, SHA-256-verified ornaments/initials, imposition, caliper; PDF applies imposition/caliper only).",
+            "export_preset",
+            "Export a volume's craft settings as a `.quire-preset.json` recipe.",
+            false,
+        ),
+        tool_def::<ApplyPresetMcpArgs>(
+            transport,
+            "apply_preset",
+            "Apply a `.quire-preset.json` recipe from `preset_json` or a file (not both). PDF projects: imposition and caliper only.",
             false,
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             transport,
             "generate_calibration_sheet",
-            "Generate a 1-sheet (Front+Back) duplex registration calibration PDF sized to the volume's configured sheet.",
+            "Generate a duplex registration calibration sheet PDF.",
             true,
         ),
-        tool_def::<SetMemoryProfileArgs>(
+        tool_def::<SetSessionLimitsMcpArgs>(
             transport,
-            "set_memory_profile",
-            "Switch the session's Typst memory/caching profile (`low_memory`, `balanced`, `fast`).",
+            "set_session_limits",
+            "Set the memory profile and/or compile page cap; omit both to read them.",
             false,
         ),
-        tool_def::<SetCompileLimitArgs>(
+        tool_def::<SaveProjectArchiveMcpArgs>(
             transport,
-            "set_compile_limit",
-            "Override the single-volume estimated page compile ceiling (`null` resets default, `0` disables).",
+            "save_project_archive",
+            "Save the project as a portable `.quire` archive.",
+            true,
+        ),
+        tool_def::<FileOnlyMcpArgs>(
+            transport,
+            "load_project_archive",
+            "Open a `.quire` archive, replacing the project and clearing undo.",
             false,
         ),
-        tool_def::<ProjectArchiveMcpArgs>(
+        tool_def::<EmptyArgs>(
             transport,
-            "project_archive",
-            "Save or load a portable `.quire` project archive (embedding license-permitted OS fonts by default on `save`; `load` replaces the open project and clears undo).",
+            "list_bookshelf",
+            "List Bookshelf projects and checkpoints.",
             false,
         ),
-        tool_def::<BookshelfMcpArgs>(
+        tool_def::<SaveToBookshelfMcpArgs>(
             transport,
-            "bookshelf",
-            "List, save, open (with optional checkpoint; replaces the open project and clears undo), or delete projects in the local `.quire`-backed Bookshelf.",
+            "save_to_bookshelf",
+            "Save the open project to the Bookshelf.",
             false,
         ),
-        tool_def::<LocalAssetsMcpArgs>(
+        tool_def::<OpenFromBookshelfMcpArgs>(
             transport,
-            "local_assets",
-            "List, install, remove, or re-enable quarantined persistent local fonts (`.ttf`/`.otf`/`.ttc`/`.zip`), initials, ornaments, and full-page artwork.",
+            "open_from_bookshelf",
+            "Open a Bookshelf project, replacing the project and clearing undo.",
+            false,
+        ),
+        tool_def::<ProjectIdMcpArgs>(
+            transport,
+            "delete_from_bookshelf",
+            "Delete a Bookshelf project.",
+            false,
+        ),
+        tool_def::<EmptyArgs>(
+            transport,
+            "list_local_assets",
+            "List the local font, initial, ornament, and page-art library.",
+            false,
+        ),
+        tool_def::<RegisterFontMcpArgs>(
+            transport,
+            "register_font",
+            "Install a font (`.ttf`, `.otf`, `.ttc`, or `.zip`) into the local library.",
+            false,
+        ),
+        tool_def::<RegisterLocalAssetMcpArgs>(
+            transport,
+            "register_local_asset",
+            "Install an initial, ornament, or page image into the local library.",
+            false,
+        ),
+        tool_def::<RemoveLocalAssetMcpArgs>(
+            transport,
+            "remove_local_asset",
+            "Remove a local library asset.",
+            false,
+        ),
+        tool_def::<AssetIdMcpArgs>(
+            transport,
+            "reenable_font",
+            "Re-enable a quarantined local font.",
             false,
         ),
         tool_def::<GetTracesArgs>(
             transport,
             "get_traces",
-            "Export a privacy-safe diagnostic trace bundle (version, loaded fonts, timings, error chains; zero book text or host paths).",
+            "Export a privacy-safe diagnostic trace bundle (no book text or host paths).",
             false,
         ),
     ])

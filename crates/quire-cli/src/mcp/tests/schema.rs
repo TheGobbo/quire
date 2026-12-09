@@ -46,6 +46,33 @@ fn prop_allows_null(schema: &Value) -> bool {
         .is_some_and(|arr| arr.iter().any(|t| t == "null"))
 }
 
+/// Smallest value the advertised property schema accepts, so a probe call clears every
+/// required-field check and reaches the checks under test.
+fn minimal_valid_value(schema: &Value) -> Value {
+    if let Some(first) = schema["enum"]
+        .as_array()
+        .and_then(|vals| vals.iter().find(|v| !v.is_null()))
+    {
+        return first.clone();
+    }
+    let ty = match &schema["type"] {
+        Value::String(t) => t.as_str(),
+        Value::Array(types) => types
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null")
+            .unwrap_or("null"),
+        _ => "object",
+    };
+    match ty {
+        "string" => json!("x"),
+        "integer" | "number" => schema.get("minimum").cloned().unwrap_or(json!(1)),
+        "boolean" => json!(false),
+        "array" => json!([]),
+        _ => json!({}),
+    }
+}
+
 #[test]
 fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls() {
     let (tmp, host) = temp_mcp_host("schema");
@@ -63,7 +90,7 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             .handle_message(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, ctx)
             .expect("tools/list response");
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 32, "expected 32 unified MCP tools");
+        assert_eq!(tools.len(), 52, "expected 52 MCP tools");
 
         for tool in tools {
             let name = tool["name"].as_str().expect("tool name");
@@ -105,56 +132,12 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
                     json!(tmp.join("probe.out").to_string_lossy()),
                 );
             }
-            match name {
-                "organize_literary" => {
-                    null_args.insert("action".into(), json!("ungroup"));
-                    null_args.insert("node_id".into(), json!(1));
-                }
-                "set_physical_splits" => {
-                    null_args.insert("mode".into(), json!("auto"));
-                }
-                "toggle_node_excluded" | "read_chapter" => {
-                    null_args.insert("node_id".into(), json!(1));
-                }
-                "edit_text" => {
-                    null_args.insert("action".into(), json!("smart_typography"));
-                }
-                "configure_image" => {
-                    null_args.insert("asset_id".into(), json!("img-1"));
-                    null_args.insert("spec".into(), json!({}));
-                }
-                "replace_book_asset" => {
-                    null_args.insert("asset_id".into(), json!("img-1"));
-                    null_args.insert("base64_data".into(), json!("QUFB"));
-                }
-                "set_memory_profile" => {
-                    null_args.insert("profile".into(), json!("balanced"));
-                }
-                "project_archive" => {
-                    null_args.insert("action".into(), json!("save"));
-                    if ctx.is_none() {
-                        null_args.insert(
-                            "output_path".into(),
-                            json!(tmp.join("probe.quire").to_string_lossy()),
-                        );
+            if let Some(Value::Array(required)) = schema.get("required") {
+                for key in required.iter().filter_map(Value::as_str) {
+                    if !null_args.contains_key(key) {
+                        null_args.insert(key.into(), minimal_valid_value(&props[key]));
                     }
                 }
-                "bookshelf" | "local_assets" => {
-                    null_args.insert("action".into(), json!("list"));
-                }
-                "import_source" => {
-                    null_args.insert("base64_data".into(), json!("QUFB"));
-                }
-                "export_manuscript" => {
-                    null_args.insert("format".into(), json!("epub"));
-                }
-                "craft_preset" => {
-                    null_args.insert("action".into(), json!("export"));
-                }
-                "replace_manuscript_source" => {
-                    null_args.insert("action".into(), json!("discard"));
-                }
-                _ => {}
             }
 
             // Unknown fields must reach the unknown-argument guard on every tool (all required
@@ -193,14 +176,14 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
             }
         }
 
-        // Nested FileInputArg items inside `import_source.files` must also reject unknown fields.
+        // Nested FileInputArg items inside `import_manuscripts.files` reject unknown fields too.
         let nested_err = srv
             .dispatch_tool(
-                "import_source",
+                "import_manuscripts",
                 &json!({ "files": [{ "base64_data": "QUFB", "__unknown_field__": 1 }] }),
                 ctx,
             )
-            .expect_err("import_source.files[] must reject unknown fields");
+            .expect_err("import_manuscripts.files[] must reject unknown fields");
         assert!(
             nested_err.structured.message.contains("unknown argument"),
             "unexpected nested unknown-field error: {}",
@@ -223,13 +206,13 @@ fn mcp_live_schemars_tool_definitions_are_flat_wired_and_accept_advertised_nulls
 }
 
 #[test]
-fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds() {
+fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds() {
     let (tmp, host) = temp_mcp_host("schema-parity");
     let mut srv = McpServer::with_host(host, false);
     let tools_val = tool_definitions(McpTransport::Stdio);
     let tools = tools_val.as_array().expect("tools array");
 
-    // 1. Every nullable enum field across ALL 26 tools must include `null` in `enum`.
+    // 1. Every nullable enum field across all tools must include `null` in `enum`.
     fn check_nullable_enums(val: &Value, path: &str, count: &mut usize) {
         match val {
             Value::Object(map) => {
@@ -270,29 +253,18 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
         "expected at least 17 nullable enum fields across MCP tools, found {nullable_enum_count}"
     );
 
-    // 2. Every multi-action tool declares its discriminator in `required` and rejects `{}`.
-    for (tool_name, discriminator) in [
-        ("project_archive", "action"),
-        ("organize_literary", "action"),
-        ("set_physical_splits", "mode"),
-        ("edit_text", "action"),
-        ("bookshelf", "action"),
-        ("local_assets", "action"),
-        ("craft_preset", "action"),
-        ("replace_manuscript_source", "action"),
-    ] {
-        let schema = by_name[tool_name];
-        let required = schema["required"]
-            .as_array()
-            .unwrap_or_else(|| panic!("tool '{tool_name}' missing 'required' array"));
-        assert!(
-            required.iter().any(|v| v == discriminator),
-            "tool '{tool_name}' must declare '{discriminator}' in required: {required:?}"
-        );
-
+    // 2. Every declared required field is enforced: `{}` names the first missing one.
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let Some(Value::Array(required)) = tool["inputSchema"].get("required") else {
+            continue;
+        };
+        if required.iter().all(|r| r == "output_path") {
+            continue;
+        }
         let err = srv
-            .dispatch_tool(tool_name, &json!({}), None)
-            .expect_err(&format!("tool '{tool_name}' with {{}} must fail"));
+            .dispatch_tool(name, &json!({}), None)
+            .expect_err(&format!("tool '{name}' with {{}} must fail"));
         assert_eq!(
             err.structured.code,
             quire_core::error::ErrorCode::InvalidInput.as_str()
@@ -300,8 +272,8 @@ fn mcp_schema_parity_nullable_enums_required_discriminators_and_numeric_bounds()
         assert!(
             err.structured
                 .message
-                .contains(&format!("missing required argument '{discriminator}'")),
-            "tool '{tool_name}' expected missing '{discriminator}', got: {}",
+                .contains("missing required argument '"),
+            "tool '{name}' expected a missing required argument, got: {}",
             err.structured.message
         );
     }
@@ -757,9 +729,11 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Calibrated ceiling for compact `tools/list` JSON (pre-diet baseline: 65,482 B on both
-    // transports; measured post-diet: 39,037 B stdio / 38,330 B HTTP; headroom for minor edits).
-    const MAX_TOOLS_LIST_BYTES: usize = 42_000;
+    // Calibrated ceiling for compact `tools/list` JSON, about 2% over the measured 40,848 B stdio /
+    // 40,604 B HTTP for 52 single-shape tools. Never raise it past `HARD_CEILING_BYTES`.
+    const MAX_TOOLS_LIST_BYTES: usize = 41_600;
+    const HARD_CEILING_BYTES: usize = 42_000;
+    const _: () = assert!(MAX_TOOLS_LIST_BYTES <= HARD_CEILING_BYTES);
     const HTTP_FORBIDDEN: &[&str] = &[
         "path",
         "output_path",
@@ -769,6 +743,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
     ];
     const STDIO_FORBIDDEN: &[&str] = &["upload_id", "bundle_upload_id"];
     const STDIO_REQUIRED_OUTPUT_TOOLS: &[&str] = &[
+        "save_project_archive",
         "impose_pdf",
         "export_test_print",
         "export_manuscript",
@@ -911,8 +886,10 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
             "{label} instructions contain internal ticket ref: {instructions}"
         );
         for covered in [
-            "replace_manuscript_source",
-            "craft_preset",
+            "stage_replace_manuscript",
+            "discard_staged",
+            "dry_run",
+            "export_preset",
             "export_manuscript",
         ] {
             assert!(
@@ -938,7 +915,7 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
             .expect("tools/list response");
         let tools_val = &list["result"]["tools"];
         let tools = tools_val.as_array().expect("tools array");
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 52);
 
         let mut forbidden_hits = Vec::new();
         check_forbidden_props(tools_val, forbidden, label, &mut forbidden_hits);
@@ -1002,4 +979,94 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
 
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn mcp_tools_are_closed_bounded_and_free_of_action_discriminators() {
+    const MAX_DESCRIPTION_BYTES: usize = 500;
+    const MAX_TOP_LEVEL_PROPERTIES: usize = 12;
+
+    fn assert_closed(val: &Value, path: &str) {
+        match val {
+            Value::Object(map) => {
+                if map.contains_key("properties") {
+                    assert_eq!(
+                        map.get("additionalProperties"),
+                        Some(&Value::Bool(false)),
+                        "object schema at {path} accepts unknown keys"
+                    );
+                }
+                for (k, v) in map {
+                    assert_closed(v, &format!("{path}.{k}"));
+                }
+            }
+            Value::Array(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    assert_closed(item, &format!("{path}[{idx}]"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for transport in [McpTransport::Stdio, McpTransport::Http] {
+        let tools_val = tool_definitions(transport);
+        for tool in tools_val.as_array().expect("tools array") {
+            let name = tool["name"].as_str().expect("tool name");
+            let description = tool["description"].as_str().expect("tool description");
+            assert!(
+                description.len() <= MAX_DESCRIPTION_BYTES,
+                "tool '{name}' description is {} B",
+                description.len()
+            );
+            let props = tool["inputSchema"]["properties"]
+                .as_object()
+                .expect("tool properties");
+            assert!(
+                props.len() <= MAX_TOP_LEVEL_PROPERTIES,
+                "tool '{name}' has {} top-level properties",
+                props.len()
+            );
+            for discriminator in ["action", "mode", "batch_action"] {
+                assert!(
+                    !props.contains_key(discriminator),
+                    "tool '{name}' switches its field set on '{discriminator}'"
+                );
+            }
+            assert_closed(&tool["inputSchema"], name);
+        }
+    }
+}
+
+#[test]
+fn mcp_sources_keep_no_per_action_rejection_helpers() {
+    fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read source dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                rust_sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    rust_sources(&manifest.join("src/mcp"), &mut files);
+    files.push(manifest.join("../quire-core/src/command.rs"));
+    let needles = [
+        ["reject", "_some"].concat(),
+        ["reject", "_unexpected"].concat(),
+    ];
+    for file in files {
+        let text = fs::read_to_string(&file).expect("read source file");
+        for needle in &needles {
+            assert!(
+                !text.contains(needle.as_str()),
+                "{} still validates per action with '{needle}'",
+                file.display()
+            );
+        }
+    }
 }

@@ -1696,7 +1696,7 @@ impl QuireSession {
             build_craft_preset(project, args)
         })();
         self.record_result("export_preset", &sw, res, |r| {
-            format!("bytes={} warnings={}", r.byte_length, r.warnings.len())
+            format!("bytes={} warnings={}", r.bytes, r.warnings.len())
         })
     }
 

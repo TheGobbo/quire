@@ -1852,7 +1852,7 @@ fn occurrence_caption_override_preserves_other_figures_across_typst_and_exports(
     }
 
     // 4. Deleting block 0 in Chapter 1 shifts "1:1" -> "1:0" cleanly.
-    sess.delete_block(NodeId(1), 0).expect("delete block 0");
+    sess.delete_blocks(NodeId(1), &[0]).expect("delete block 0");
     let ch1_after_del = sess.read_chapter(NodeId(1), 0, 10).unwrap();
     assert_eq!(
         ch1_after_del.blocks[0].caption.as_deref(),

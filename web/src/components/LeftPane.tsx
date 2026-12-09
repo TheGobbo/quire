@@ -554,7 +554,7 @@ function ChaptersView({
     nodeMatchCounts,
     selectNode,
     selectVolume,
-    toggleNodeExcluded,
+    setNodeExcluded,
     loadMoreTreeNodes,
     loadAllTreeNodes,
   } = useStudioShallow((s) => ({
@@ -565,7 +565,7 @@ function ChaptersView({
     nodeMatchCounts: s.editTool.nodeMatchCounts,
     selectNode: s.selectNode,
     selectVolume: s.selectVolume,
-    toggleNodeExcluded: s.toggleNodeExcluded,
+    setNodeExcluded: s.setNodeExcluded,
     loadMoreTreeNodes: s.loadMoreTreeNodes,
     loadAllTreeNodes: s.loadAllTreeNodes,
   }));
@@ -606,18 +606,18 @@ function ChaptersView({
 
   // One toggle per chapter at a time: a double click must not exclude and re-include.
   const toggleExcluded = useCallback(
-    async (nodeId: number) => {
+    async (nodeId: number, exclude: boolean) => {
       if (pendingExcludeRef.current.has(nodeId)) return;
       pendingExcludeRef.current.add(nodeId);
       setPendingExclude(Array.from(pendingExcludeRef.current));
       try {
-        await toggleNodeExcluded(nodeId);
+        await setNodeExcluded(nodeId, exclude);
       } finally {
         pendingExcludeRef.current.delete(nodeId);
         setPendingExclude(Array.from(pendingExcludeRef.current));
       }
     },
-    [toggleNodeExcluded],
+    [setNodeExcluded],
   );
 
   const renderRow = (
@@ -892,7 +892,7 @@ interface ChapterRowProps {
   pending: boolean;
   matchCount: number | null;
   muteZeroMatch: boolean;
-  onToggleExclude: (nodeId: number) => Promise<void>;
+  onToggleExclude: (nodeId: number, exclude: boolean) => Promise<void>;
   children?: ReactNode;
 }
 
@@ -979,12 +979,12 @@ const ChapterRow = memo(function ChapterRow({
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
                   e.stopPropagation();
-                  void onToggleExclude(node.id);
+                  void onToggleExclude(node.id, !excluded);
                 }
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                void onToggleExclude(node.id);
+                void onToggleExclude(node.id, !excluded);
               }}
             >
               {excluded ? <EyeOff size={12} aria-hidden="true" /> : <Eye size={12} aria-hidden="true" />}

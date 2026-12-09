@@ -977,13 +977,13 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().editTool.skippedKeys).toEqual(['2:0:0']);
     expect(store.getState().editTool.skipsResetChapter).toBe('Chapter 1');
 
-    // Undoing delete_block in node 1 drops stale skips in node 1 while preserving chapter 2.
+    // Undoing delete_blocks in node 1 drops stale skips in node 1 while preserving chapter 2.
     store.getState().patchEditTool({
       skippedKeys: ['1:0:0', '2:0:0'],
       skipsResetChapter: null,
     });
     vi.mocked(mockClient.undo).mockResolvedValueOnce({
-      reverted_action: 'delete_block',
+      reverted_action: 'delete_blocks',
       scope: { affects_text: true, node_ids: [1] },
       remaining_undo_depth: 1,
       redo_depth: 1,
