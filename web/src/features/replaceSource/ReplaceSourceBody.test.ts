@@ -260,6 +260,16 @@ describe('ReplaceSourceBody helpers', () => {
           evidence: 'ambiguous_candidate',
           decision: 'drop',
         },
+        {
+          row_id: 'chapter:3->2',
+          kind: 'chapter_override',
+          old_label: 'The Harbor',
+          candidate_new_label: 'The Harbor',
+          old_context: 'The keeper walks the western shore.',
+          candidate_new_context: 'A lantern maker counts gulls at dusk.',
+          evidence: 'title_only',
+          decision: 'drop',
+        },
       ],
       review_rows_omitted: 3,
     };
@@ -289,16 +299,18 @@ describe('ReplaceSourceBody helpers', () => {
       expect(html).toContain('data-testid="replace-review-row-1"');
       expect(html).toContain('data-testid="replace-review-keep-0"');
       expect(html).toContain('data-testid="replace-review-drop-1"');
+      expect(html).toContain('data-testid="replace-review-drop-2"');
       expect(html).toContain('Chapter Two -&gt; The Second Act');
       expect(html).toContain('data-testid="replace-preview-review-omitted"');
       expect(html).toContain('data-testid="replace-preview-positional"');
-      expect(html).toContain(i18n.tp('replaceSource.reviewTitle', 5, { count: '5' }));
+      expect(html).toContain(i18n.tp('replaceSource.reviewTitle', 6, { count: '6' }));
       for (const key of [
         'replaceSource.reviewHint',
         'replaceSource.reviewKind.chapter',
         'replaceSource.reviewKind.figure',
         'replaceSource.reviewEvidence.positional',
         'replaceSource.reviewEvidence.ambiguous',
+        'replaceSource.reviewEvidence.titleOnly',
         'replaceSource.reviewDrop',
         'replaceSource.reviewKeep',
       ] as const) {
@@ -309,6 +321,34 @@ describe('ReplaceSourceBody helpers', () => {
       expect(html).not.toContain('replaceSource.');
       expect(html).not.toContain('—');
     }
+  });
+
+  it('shows the structure policy picker with Auto by default and the chosen policy otherwise', () => {
+    const render = (structure_policy: typeof DEFAULT_REPLACE_STAGE_OPTIONS.structure_policy) =>
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          initialLocale: 'en',
+          children: createElement(ReplaceSourceBody, {
+            selectedFileName: null,
+            selectedFileBytes: null,
+            textDraftCount: 0,
+            options: { ...DEFAULT_REPLACE_STAGE_OPTIONS, structure_policy },
+            onOptionsChange: () => {},
+            onSelectFile: () => {},
+            report: null,
+            staging: false,
+          }),
+        }),
+      );
+    const i18n = createTranslator('en', null);
+    const auto = render(DEFAULT_REPLACE_STAGE_OPTIONS.structure_policy);
+    expect(auto).toContain('data-testid="replace-opt-structure-policy"');
+    expect(auto).toContain(i18n.t('import.structurePolicyLabel'));
+    expect(auto).toContain(`data-q-tip="${i18n.t('import.structurePolicyTip')}"`);
+    expect(auto).toContain(`>${i18n.t('combine.mode.auto')}<`);
+    expect(render('h2_chapters')).toContain(
+      `>${i18n.t('import.structurePolicy.h2_chapters')}<`,
+    );
   });
 });
 

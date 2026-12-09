@@ -281,6 +281,19 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     await expect(dialog).toBeVisible();
     await expect(page.getByTestId('replace-source-apply')).toBeDisabled();
 
+    // Without a picked file, a changed heading policy is not a draft: Escape closes at once.
+    const policySelect = page.getByTestId('replace-opt-structure-policy');
+    await expect(policySelect).toContainText('Auto');
+    await policySelect.click();
+    await page.getByRole('option', { name: 'Level 2 chapters', exact: true }).click();
+    await expect(policySelect).toContainText('Level 2 chapters');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await replaceBtn.click();
+    await expect(dialog).toBeVisible();
+    await expect(policySelect).toContainText('Auto');
+
     // Stage v2 manuscript and inspect dry-run preview card.
     await page.getByTestId('replace-source-input').setInputFiles({
       name: 'v2.md',
@@ -300,12 +313,36 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     await expect(preserveNudges).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('replace-source-apply')).toBeEnabled();
 
+    // Each heading policy re-stages the dry run with that policy: one chapter, then three.
+    await policySelect.click();
+    await page.getByRole('option', { name: 'Single chapter', exact: true }).click();
+    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 -> 1');
+    await policySelect.click();
+    await page.getByRole('option', { name: 'Level 1 chapters', exact: true }).click();
+    await expect(policySelect).toContainText('Level 1 chapters');
+    await expect(page.getByTestId('replace-preview-chapters')).toContainText('2 -> 3');
+    await expect(page.getByTestId('replace-source-apply')).toBeEnabled();
+
     // Apply staged replacement -> v2 chapters render while font size 11.5 pt is preserved!
     await page.getByTestId('replace-source-apply').click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId('literary-tree')).toContainText('Chapter Three');
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('input-font-size')).toHaveValue('11.5');
+
+    // Craft Inspector records the policy the replacement was imported with. The import summary
+    // is not a warning, so a clean book leaves Layout & Binding closed until it is opened.
+    await page.getByTestId('status-inspector-toggle').click();
+    const warningsHead = page.getByTestId('inspector-tab-warnings');
+    await expect(warningsHead).toHaveAttribute('aria-expanded', 'false');
+    await warningsHead.click();
+    const decisionCard = page.getByTestId('inspector-structure-decision');
+    await expect(decisionCard).toBeVisible();
+    const decisionRow = (label: string) =>
+      decisionCard.locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('~ dd');
+    await expect(decisionRow('Heading policy')).toHaveText('Level 1 chapters');
+    await expect(decisionRow('Chapters')).toHaveText('3');
+    await page.getByTestId('craft-inspector-close').click();
 
     // Undo restores v1 chapters cleanly!
     await page.getByTestId('btn-undo').click();
@@ -324,7 +361,9 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
       buffer: Buffer.from(v2Md, 'utf8'),
     });
     await expect(preview).toBeVisible({ timeout: 20_000 });
+    // A picked manuscript is unsaved input: Cancel asks before dropping it.
     await page.getByTestId('replace-source-cancel').click();
+    await dialog.getByTestId('dialog-dirty-discard').click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId('literary-tree')).not.toContainText('Chapter Three');
 
@@ -467,6 +506,7 @@ test.describe('Wave 4F: Style & Imposition Presets and Staged Replace Manuscript
     }
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.getByTestId('replace-source-cancel').click();
+    await replaceDialog.getByTestId('dialog-dirty-discard').click();
     await expect(replaceDialog).toHaveCount(0);
 
     // 3. German (`de`) audit across desktop, compact, and phone viewports for BOTH dialogs.

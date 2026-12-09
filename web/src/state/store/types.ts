@@ -63,8 +63,20 @@ export interface SpotlightTarget {
   label?: string;
 }
 
+/** Imposed sheets an Imposed PDF export decided its preflight from, for its download to reuse. */
+export interface HeldExportImposed {
+  output: ImposedOutput;
+  gen: number;
+  volId: number;
+}
+
+/**
+ * An open export preflight. An Imposed PDF preflight holds the sheets it decided from, so every
+ * exit that closes it releases them.
+ */
 export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
+  imposed?: HeldExportImposed;
 }
 
 /** `returnToBookOptions` reopens Book Options when Book Pages closes. */
@@ -486,7 +498,7 @@ export interface StudioActions {
   noteCommandPaletteSearch: () => void;
   pulseSpotlight: (selector: string, label?: string) => void;
   clearSpotlight: () => void;
-  requestExportPdf: (kind: 'reading' | 'imposed') => void;
+  requestExportPdf: (kind: 'reading' | 'imposed') => Promise<void>;
   confirmExportPreflight: () => Promise<void>;
   cancelExportPreflight: () => void;
   setSelectedImageAssetId: (assetId: string | null) => void;
@@ -779,6 +791,8 @@ export interface StudioRuntime {
   pendingDiscard: { docId: string } | null;
   imposeTimer: ReturnType<typeof setTimeout> | null;
   imposeSeq: number;
+  /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
+  exportRequestSeq: number;
   previewReqSeq: number;
   previewDebounceTimer: ReturnType<typeof setTimeout> | null;
   previewInFlight: boolean;

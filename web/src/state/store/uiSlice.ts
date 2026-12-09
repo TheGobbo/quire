@@ -1,4 +1,5 @@
 import type { MemoryProfile } from '@/client/types';
+import { collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
   activeModalOf,
@@ -376,24 +377,22 @@ export function createUiSlice(
             if (diag.short_trailing_pages.length > 0) initial.push('trailing');
             if (diag.widows_and_orphans.length > 0) initial.push('widows');
             if (diag.image_warnings.length > 0) initial.push('images');
-            if (
-              diag.warnings.length > 0 ||
-              (s.structure?.import_warnings?.length ?? 0) > 0 ||
-              (s.structure?.warnings?.length ?? 0) > 0
-            ) {
-              initial.push('warnings');
-            }
           } else {
             const imgCount =
               s.images.filter((i) => i.severity !== 'ok').length +
               (s.volumeSettings?.artwork_diagnostics ?? []).filter((i) => i.severity !== 'ok').length;
             if (imgCount > 0) initial.push('images');
-            const warnCount =
-              (s.structure?.import_warnings?.length ?? 0) +
-              (s.structure?.warnings?.length ?? 0) +
-              (s.volumeSettings?.warnings?.length ?? 0);
-            if (warnCount > 0) initial.push('warnings');
           }
+          const engineWarns = collectCountedEngineWarnings(
+            {
+              structure: s.structure,
+              volumeSettings: s.volumeSettings,
+              diagnostics: diag,
+              imposedOutput: s.imposedOutput,
+            },
+            deps.i18n,
+          );
+          if (engineWarns.length > 0) initial.push('warnings');
           nextSections = initial;
           reveal = reveal ?? initial[0];
         }

@@ -17,6 +17,10 @@ use super::{
 
 const MAX_FINGERPRINT_CHARS: usize = 240;
 const REVIEW_SNIPPET_CHARS: usize = 80;
+/// Below this [`shared_prose_share`], a chapter matched by title alone counts as rewritten. 0.5
+/// sits between the corpus maximum for unrelated chapters (0.27) and the minimum for edited
+/// ones (0.72), and a rewritten chapter that keeps only a shared footer stays below it.
+const MIN_SHARED_PROSE_FOR_TITLE_MATCH: f64 = 0.5;
 
 /// Matched old/new `NodeId` sets after monotonic ID rewriting (every matched node keeps `old_id`).
 pub(crate) struct NodeMap {
@@ -179,6 +183,74 @@ fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
     let mut buf = vec![b'C'];
     buf.extend_from_slice(text.to_lowercase().as_bytes());
     Some(sha256_bytes(&buf))
+}
+
+/// Lowercased word tokens of a leaf's prose. Letters from U+2E80 on (kana, CJK ideographs,
+/// Hangul) are one token each, since those scripts do not separate words with spaces.
+fn prose_tokens(node: &LiteraryNode) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for block in &node.blocks {
+        let mut word = String::new();
+        for ch in block_prose_text(block).chars() {
+            if ch.is_alphanumeric() && ch < '\u{2E80}' {
+                word.extend(ch.to_lowercase());
+                continue;
+            }
+            if !word.is_empty() {
+                tokens.push(std::mem::take(&mut word));
+            }
+            if ch.is_alphanumeric() {
+                tokens.push(ch.to_string());
+            }
+        }
+        if !word.is_empty() {
+            tokens.push(word);
+        }
+    }
+    tokens
+}
+
+/// Dice coefficient over two leaves' word-bigram multisets (unigrams when either side has a
+/// single word): 1.0 for identical prose, near 0.0 for unrelated prose. Leaves with no prose on
+/// either side count as unchanged.
+///
+/// Calibration on the EPUB corpus (fiction, non-fiction, web novels, Arabic, Chinese): unrelated
+/// chapters of the same book score at most 0.27; a chapter with 15% of its words changed scores
+/// at least 0.72.
+fn shared_prose_share(old: &LiteraryNode, new: &LiteraryNode) -> f64 {
+    let (old_tokens, new_tokens) = (prose_tokens(old), prose_tokens(new));
+    let width = if old_tokens.len() < 2 || new_tokens.len() < 2 {
+        1
+    } else {
+        2
+    };
+    fn grams(tokens: &[String], width: usize) -> Vec<Vec<&str>> {
+        tokens
+            .windows(width)
+            .map(|w| w.iter().map(String::as_str).collect())
+            .collect()
+    }
+    let (old_grams, new_grams) = (grams(&old_tokens, width), grams(&new_tokens, width));
+    let total = old_grams.len() + new_grams.len();
+    if total == 0 {
+        return 1.0;
+    }
+    let mut remaining: HashMap<&[&str], usize> = HashMap::new();
+    for g in &new_grams {
+        *remaining.entry(g.as_slice()).or_default() += 1;
+    }
+    let shared = old_grams
+        .iter()
+        .filter(|g| {
+            remaining.get_mut(g.as_slice()).is_some_and(|n| {
+                *n > 0 && {
+                    *n -= 1;
+                    true
+                }
+            })
+        })
+        .count();
+    (2 * shared) as f64 / total as f64
 }
 
 /// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence.
@@ -445,9 +517,10 @@ pub(crate) fn plan_nodes(
 
         // Leaf evidence ladder: globally unique (title, opening) -> globally unique (title,
         // closing) -> globally unique opening -> globally unique closing (skipping shared
-        // boilerplate across chapters) -> unique title (guarded against heading renumbering) ->
-        // exact full-block match for identical duplicates. Ambiguous buckets and positional gaps
-        // never apply silently.
+        // boilerplate across chapters) -> unique title (guarded against heading renumbering, and
+        // against rewritten prose when the old chapter carries user state) -> exact full-block
+        // match for identical duplicates. Ambiguous buckets, rewritten title-only pairs, and
+        // positional gaps never apply silently.
         let mut leaf_bij = Bijection::new(old_leaves.len(), new_leaves.len());
         let unique_open: HashSet<[u8; 32]> = globally_unique_digests(&old_k, |k| k.1)
             .intersection(&globally_unique_digests(&new_k, |k| k.1))
@@ -470,7 +543,11 @@ pub(crate) fn plan_nodes(
         let new_leaf_titles: Vec<Option<&str>> = new_k.iter().map(|k| k.0.as_deref()).collect();
         let renumbered_headings =
             has_renumbered_titles(&leaf_bij, &old_leaf_titles, &new_leaf_titles);
+        let is_st = |oi: usize| stateful.contains(&old_leaves[oi].id);
         let mut title_contradicted: Vec<(usize, usize)> = Vec::new();
+        // A unique title alone carries user state only onto prose that is mostly the same; a
+        // rewritten chapter under an unchanged title goes to review instead (`DA-13`).
+        let mut title_only_rewritten: Vec<(usize, usize)> = Vec::new();
         leaf_bij.pair_by_key(
             &old_k,
             &new_k,
@@ -484,8 +561,16 @@ pub(crate) fn plan_nodes(
                     || old_k[oi]
                         .2
                         .is_some_and(|d| unique_close.contains(&d) && new_k[ni].2 == Some(d));
-                if renumbered_headings && !corroborated {
+                if corroborated {
+                    true
+                } else if renumbered_headings {
                     title_contradicted.push((oi, ni));
+                    false
+                } else if is_st(oi)
+                    && shared_prose_share(old_leaves[oi], new_leaves[ni])
+                        < MIN_SHARED_PROSE_FOR_TITLE_MATCH
+                {
+                    title_only_rewritten.push((oi, ni));
                     false
                 } else {
                     true
@@ -565,7 +650,21 @@ pub(crate) fn plan_nodes(
             };
 
         let (mut reviewed_old, mut reviewed_new) = (HashSet::new(), HashSet::new());
-        let is_st = |oi: usize| stateful.contains(&old_leaves[oi].id);
+        for &(oi, ni) in &title_only_rewritten {
+            if !leaf_bij.is_old_matched(oi)
+                && !leaf_bij.is_new_matched(ni)
+                && reviewed_old.insert(oi)
+                && reviewed_new.insert(ni)
+            {
+                emit_leaf_review(
+                    oi,
+                    ni,
+                    ReplaceMatchEvidence::TitleOnly,
+                    &mut leaf_bij,
+                    report,
+                );
+            }
+        }
         let mut amb: Vec<(usize, usize)> = title_contradicted
             .iter()
             .copied()
@@ -612,9 +711,9 @@ pub(crate) fn plan_nodes(
                 );
             }
         }
-        // Still-unmatched renumbering-refused title pairs act as boundary-only volume anchors only
-        // when disjoint from and monotonic with both matched pairs and positional gap anchors.
-        for (oi, ni) in title_contradicted {
+        // Still-unmatched refused title pairs act as boundary-only volume anchors only when
+        // disjoint from and monotonic with both matched pairs and positional gap anchors.
+        for (oi, ni) in title_contradicted.into_iter().chain(title_only_rewritten) {
             if !leaf_bij.is_old_matched(oi)
                 && !leaf_bij.is_new_matched(ni)
                 && !anchor_old.contains(&oi)

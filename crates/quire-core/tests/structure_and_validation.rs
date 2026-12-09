@@ -6265,6 +6265,294 @@ mod replace_source_properties {
             );
         });
     }
+
+    /// What the old target chapter carries into Replace Source.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum CarriedState {
+        Nothing,
+        Excluded,
+        DropCap,
+        Nudges,
+        /// Nudges with `preserve_nudges: false`: reset either way, so nothing to carry.
+        NudgesReset,
+    }
+
+    /// How the incoming manuscript changes the target chapter.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum ProseChange {
+        Unchanged,
+        FirstParagraphRewritten,
+        LastParagraphRewritten,
+        /// One word changed in the first and last paragraphs: no fingerprint corroborates, but
+        /// most of the prose is the same.
+        LightEdit,
+        /// Same title, all prose new: only the title links old and new.
+        Rewritten,
+        /// New title and new prose: only the position links old and new.
+        RetitledRewritten,
+    }
+
+    #[test]
+    fn replace_source_carries_chapter_state_silently_only_with_prose_evidence_property() {
+        const TITLES: [&str; 4] = ["The Harbor", "The Bridge", "The Ford", "The Tower"];
+        const TARGET: usize = 2;
+        const FOOTER: &str = "This chapter belongs to the serial edition published weekly by \
+            the harbor press, reprinted with corrections, and distributed to subscribers along \
+            the coast with the compliments of the editors and the printers who set it by hand.";
+        fn paragraph(title: &str, p: usize, edited: bool) -> String {
+            format!(
+                "{title} paragraph {p} follows the keeper {p} along the {} shore while the tide {} \
+                 the stones near the old customs house.",
+                if edited { "eastern" } else { "western" },
+                [
+                    "turns", "climbs", "covers", "leaves", "floods", "drains", "breaks", "rests"
+                ][p]
+            )
+        }
+        fn rewritten(p: usize) -> String {
+            format!(
+                "Rewritten story {p}: a lantern maker counts gulls at dusk, sells copper wicks, \
+                 and argues with the miller about the price of oil in winter number {p}."
+            )
+        }
+        fn chapter(id: u32, title: &str, paragraphs: Vec<String>, footer: bool) -> LiteraryNode {
+            let mut blocks: Vec<Block> = paragraphs
+                .into_iter()
+                .map(|t| Block::paragraph(vec![Inline::Text(t)]))
+                .collect();
+            if footer {
+                blocks.push(Block::paragraph(vec![Inline::Text(FOOTER.into())]));
+            }
+            LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: title.into(),
+                blocks,
+                children: Vec::new(),
+            }
+        }
+        fn book(footer: bool, change: Option<ProseChange>) -> Work {
+            let tree = TITLES
+                .iter()
+                .enumerate()
+                .map(|(i, title)| {
+                    let change = if i == TARGET { change } else { None };
+                    let mut title = (*title).to_string();
+                    let paragraphs = (0..8)
+                        .map(|p| match change {
+                            Some(ProseChange::Rewritten | ProseChange::RetitledRewritten) => {
+                                rewritten(p)
+                            }
+                            Some(ProseChange::FirstParagraphRewritten) if p == 0 => rewritten(p),
+                            Some(ProseChange::LastParagraphRewritten) if p == 7 => rewritten(p),
+                            Some(ProseChange::LightEdit) => paragraph(&title, p, p == 0 || p == 7),
+                            _ => paragraph(&title, p, false),
+                        })
+                        .collect();
+                    if change == Some(ProseChange::RetitledRewritten) {
+                        title = "The Lantern Maker".into();
+                    }
+                    chapter(i as u32 + 1, &title, paragraphs, footer)
+                })
+                .collect();
+            Work {
+                metadata: WorkMetadata {
+                    title: "Coast Serial".into(),
+                    ..Default::default()
+                },
+                tree,
+                next_node_id: Some(TITLES.len() as u32 + 1),
+                ..Default::default()
+            }
+        }
+
+        let reg = payload_registry();
+        let target_old = NodeId(TARGET as u32 + 1);
+        let drop_cap = AssetId("initials/D.svg".into());
+        let changes = [
+            ProseChange::Unchanged,
+            ProseChange::FirstParagraphRewritten,
+            ProseChange::LastParagraphRewritten,
+            ProseChange::LightEdit,
+            ProseChange::Rewritten,
+            ProseChange::RetitledRewritten,
+        ];
+        let states = [
+            CarriedState::Nothing,
+            CarriedState::Excluded,
+            CarriedState::DropCap,
+            CarriedState::Nudges,
+            CarriedState::NudgesReset,
+        ];
+        for footer in [false, true] {
+            for change in changes {
+                for state in states {
+                    let case = format!("footer={footer} change={change:?} state={state:?}");
+                    let mut project = Project::from_work(book(footer, None));
+                    project
+                        .custom_assets
+                        .insert("initials/D.svg", "image/svg+xml", svg_bytes(7));
+                    let vol = &mut project.volumes[0];
+                    match state {
+                        CarriedState::Nothing => {}
+                        CarriedState::Excluded => vol.node_ids.retain(|id| *id != target_old),
+                        CarriedState::DropCap => {
+                            vol.layout.chapter_overrides.insert(
+                                target_old,
+                                ChapterOverride {
+                                    leading_delta_pt: 0.0,
+                                    tracking_em: 0.0,
+                                    drop_cap_asset: Some(drop_cap.clone()),
+                                },
+                            );
+                        }
+                        CarriedState::Nudges | CarriedState::NudgesReset => {
+                            vol.layout.chapter_overrides.insert(
+                                target_old,
+                                ChapterOverride {
+                                    leading_delta_pt: 0.5,
+                                    tracking_em: 0.02,
+                                    drop_cap_asset: None,
+                                },
+                            );
+                        }
+                    }
+                    project.validate().expect("valid project");
+                    let opts = ReplaceManuscriptStageOptions {
+                        preserve_nudges: state == CarriedState::Nudges,
+                        ..Default::default()
+                    };
+                    let stateful =
+                        !matches!(state, CarriedState::Nothing | CarriedState::NudgesReset);
+                    let evidence_backed = matches!(
+                        change,
+                        ProseChange::Unchanged
+                            | ProseChange::FirstParagraphRewritten
+                            | ProseChange::LastParagraphRewritten
+                            | ProseChange::LightEdit
+                    );
+                    let expected_row = (stateful && !evidence_backed).then_some(
+                        if change == ProseChange::Rewritten {
+                            ReplaceMatchEvidence::TitleOnly
+                        } else {
+                            ReplaceMatchEvidence::PositionalOnly
+                        },
+                    );
+
+                    let mut sess = session_from_project(&project);
+                    let before = sess.project().unwrap().clone();
+                    let incoming = encode_work(&book(footer, Some(change)));
+                    let staged = sess
+                        .stage_replace_manuscript(
+                            &reg,
+                            Some("coast.md"),
+                            incoming.clone(),
+                            opts.clone(),
+                        )
+                        .unwrap_or_else(|e| panic!("{case}: stage: {e}"));
+                    let rows: Vec<_> = staged
+                        .review_rows
+                        .iter()
+                        .filter(|r| r.kind == ReplaceMatchReviewKind::ChapterOverride)
+                        .collect();
+                    match expected_row {
+                        None => assert!(rows.is_empty(), "{case}: unexpected rows {rows:?}"),
+                        Some(evidence) => {
+                            assert_eq!(rows.len(), 1, "{case}: {rows:?}");
+                            assert_eq!(rows[0].evidence, evidence, "{case}");
+                            assert_eq!(rows[0].decision, ReplaceMatchDecision::Drop, "{case}");
+                            assert!(rows[0].old_context.is_some(), "{case}");
+                            assert!(rows[0].candidate_new_context.is_some(), "{case}");
+                        }
+                    }
+                    let row_id = rows.first().map(|r| r.row_id.clone());
+
+                    let mut decisions = vec![ReplaceMatchDecision::Drop];
+                    if row_id.is_some() {
+                        decisions.push(ReplaceMatchDecision::Keep);
+                    }
+                    for decision in decisions {
+                        let mut opts = opts.clone();
+                        if let Some(id) = &row_id {
+                            opts.match_overrides.insert(id.clone(), decision);
+                        }
+                        let stage = sess
+                            .stage_replace_manuscript(
+                                &reg,
+                                Some("coast.md"),
+                                incoming.clone(),
+                                opts,
+                            )
+                            .unwrap_or_else(|e| panic!("{case}: restage: {e}"));
+                        // Carried means: the old node identity survives onto the new prose.
+                        let carried = evidence_backed
+                            || !stateful && change == ProseChange::Rewritten
+                            || decision == ReplaceMatchDecision::Keep;
+                        apply_stage(&mut sess, &stage);
+                        let after = sess.project().unwrap();
+                        let work = after.work().unwrap();
+                        let leaves = work.reading_order_nodes();
+                        let target_new = leaves[TARGET].id;
+                        let case = format!("{case} decision={decision:?}");
+
+                        // The staged report equals the applied result.
+                        assert_eq!(
+                            stage.matched_chapters,
+                            if carried { 4 } else { 3 },
+                            "{case}"
+                        );
+                        assert_eq!(leaves.len(), stage.after_chapters, "{case}");
+                        let overrides: usize = after
+                            .volumes
+                            .iter()
+                            .map(|v| v.layout.chapter_overrides.len())
+                            .sum();
+                        assert_eq!(overrides, stage.chapter_overrides_migrated, "{case}");
+                        assert_eq!(target_new == target_old, carried, "{case}");
+                        let included = after.included_leaf_ids().contains(&target_new);
+                        let override_on_target =
+                            after.volumes[0].layout.chapter_overrides.get(&target_new);
+                        match state {
+                            CarriedState::Excluded => {
+                                assert_eq!(included, !carried, "{case}");
+                                assert_eq!(
+                                    stage.lost_user_renames_or_exclusions.is_empty(),
+                                    carried,
+                                    "{case}"
+                                );
+                            }
+                            CarriedState::DropCap => {
+                                assert!(included, "{case}");
+                                assert_eq!(
+                                    override_on_target.and_then(|o| o.drop_cap_asset.as_ref()),
+                                    carried.then_some(&drop_cap),
+                                    "{case}"
+                                );
+                            }
+                            CarriedState::Nudges => {
+                                assert_eq!(override_on_target.is_some(), carried, "{case}");
+                            }
+                            CarriedState::Nothing | CarriedState::NudgesReset => {
+                                assert!(included, "{case}");
+                                assert!(override_on_target.is_none(), "{case}");
+                            }
+                        }
+
+                        // One Undo restores everything.
+                        sess.undo().unwrap_or_else(|e| panic!("{case}: undo: {e}"));
+                        let undone = sess.project().unwrap();
+                        assert_eq!(
+                            serde_json::to_value(&undone.work().unwrap().tree).unwrap(),
+                            serde_json::to_value(&before.work().unwrap().tree).unwrap(),
+                            "{case}"
+                        );
+                        assert_eq!(undone.volumes, before.volumes, "{case}");
+                        assert_eq!(undone.image_overrides, before.image_overrides, "{case}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Wire name of a JSON-reachable command; the exhaustive match makes a new variant fail here
@@ -6814,5 +7102,185 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
                 }
             }
         }
+    });
+}
+
+/// An untitled chapter is numbered among chapters only: its ordinal is 1 + the number of earlier
+/// `Chapter` nodes in reading order, whatever front matter, back matter, or containers sit
+/// between them. The structure tree, chapter reader, EPUB navigation, and Typst source all show
+/// the label core derives, so no surface counts differently.
+#[test]
+fn untitled_chapter_ordinal_counts_only_earlier_chapters_on_every_surface_property() {
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::work::localized_untitled_label;
+    use quire_core::testkit::{SeededRng, run_seeded};
+    use std::io::Read;
+
+    fn gen_nodes(rng: &mut SeededRng, next: &mut u32, depth: usize, out: &mut Vec<LiteraryNode>) {
+        let count = 1 + rng.range(if depth == 0 { 7 } else { 3 });
+        for _ in 0..count {
+            let id = NodeId(*next);
+            *next += 1;
+            let roll = rng.range(10);
+            let kind = match roll {
+                0 => NodeKind::FrontMatter,
+                1 => NodeKind::BackMatter,
+                2 if depth == 0 => NodeKind::Part,
+                3 if depth == 0 => *rng.choose(&[NodeKind::Book, NodeKind::Volume]),
+                _ => NodeKind::Chapter,
+            };
+            let title = if rng.bool_pct(50) {
+                String::new()
+            } else {
+                format!("Named {}", id.0)
+            };
+            let mut node = LiteraryNode {
+                id,
+                kind,
+                title,
+                blocks: Vec::new(),
+                children: Vec::new(),
+            };
+            if matches!(kind, NodeKind::Part | NodeKind::Book | NodeKind::Volume) {
+                gen_nodes(rng, next, depth + 1, &mut node.children);
+            } else {
+                node.blocks = vec![Block::paragraph(vec![Inline::Text(format!(
+                    "Prose of node {}.",
+                    id.0
+                ))])];
+            }
+            out.push(node);
+        }
+    }
+
+    fn expected_chapter_labels(
+        nodes: &[LiteraryNode],
+        lang: Option<&str>,
+        chapters_seen: &mut usize,
+        out: &mut Vec<(NodeId, String)>,
+    ) {
+        for node in nodes {
+            if node.kind == NodeKind::Chapter {
+                *chapters_seen += 1;
+                if node.title.trim().is_empty() {
+                    out.push((
+                        node.id,
+                        localized_untitled_label(lang, NodeKind::Chapter, *chapters_seen),
+                    ));
+                }
+            }
+            expected_chapter_labels(&node.children, lang, chapters_seen, out);
+        }
+    }
+
+    fn tree_display_titles(
+        nodes: &[quire_core::session::NodeSummary],
+        out: &mut std::collections::HashMap<NodeId, Option<String>>,
+    ) {
+        for n in nodes {
+            out.insert(n.id, n.display_title.clone());
+            tree_display_titles(&n.children, out);
+        }
+    }
+
+    fn zip_text(bytes: &[u8], wanted: impl Fn(&str) -> bool) -> String {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+        let mut text = String::new();
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            if file.name().is_ok_and(|name| wanted(&name)) {
+                file.read_to_string(&mut text).unwrap();
+            }
+        }
+        text
+    }
+
+    /// Each label appears in `text`, in reading order, as a whole label (not a prefix of a
+    /// longer number).
+    fn assert_labels_in_order(text: &str, labels: &[(NodeId, String)], surface: &str) {
+        let mut from = 0;
+        for (id, label) in labels {
+            let hit = text[from..]
+                .match_indices(label.as_str())
+                .map(|(i, _)| from + i)
+                .find(|&i| {
+                    !text[i + label.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit())
+                })
+                .unwrap_or_else(|| {
+                    panic!("{surface}: {label} for node {} not found in order", id.0)
+                });
+            from = hit + label.len();
+        }
+    }
+
+    run_seeded("untitled-chapter-ordinals", 24, |_seed, rng| {
+        let mut tree = Vec::new();
+        let mut next = 1u32;
+        gen_nodes(rng, &mut next, 0, &mut tree);
+        let lang = rng
+            .choose(&[None, Some("en"), Some("pt-BR"), Some("de")])
+            .map(str::to_string);
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Ordinals".into(),
+                language: lang.clone(),
+                ..Default::default()
+            },
+            tree,
+            next_node_id: Some(next),
+            ..Default::default()
+        };
+        let mut expected = Vec::new();
+        expected_chapter_labels(&work.tree, work.effective_language(), &mut 0, &mut expected);
+
+        // Core derivation.
+        let resolved = work.resolved_titles();
+        for (id, label) in &expected {
+            assert_eq!(
+                resolved.get(id),
+                Some(label),
+                "resolved_titles node {}",
+                id.0
+            );
+        }
+
+        let mut sess = common::make_session(work.clone(), false).unwrap();
+
+        // Structure tree and chapter reader.
+        let report = sess.inspect_structure(0, 1000).unwrap();
+        let mut shown = std::collections::HashMap::new();
+        tree_display_titles(&report.tree, &mut shown);
+        for (id, label) in &expected {
+            assert_eq!(
+                shown.get(id),
+                Some(&Some(label.clone())),
+                "tree node {}",
+                id.0
+            );
+            let view = sess.read_chapter(*id, 0, 10).unwrap();
+            assert_eq!(
+                view.display_title.as_ref(),
+                Some(label),
+                "read_chapter node {}",
+                id.0
+            );
+        }
+
+        // EPUB navigation and the Typst source.
+        let epub = sess
+            .export_manuscript(&ExportManuscriptArgs::new(ExportManuscriptFormat::Epub))
+            .expect("export epub");
+        let nav = zip_text(&epub.bytes, |name| name.ends_with("nav.xhtml"));
+        assert_labels_in_order(&nav, &expected, "epub nav");
+        let bundle = sess
+            .export_manuscript(&ExportManuscriptArgs::new(
+                ExportManuscriptFormat::TypstBundle,
+            ))
+            .expect("export typst bundle");
+        let typst = zip_text(&bundle.bytes, |name| name.ends_with(".typ"));
+        assert_labels_in_order(&typst, &expected, "typst source");
     });
 }

@@ -164,6 +164,8 @@ export function buildSampleEpub(opts?: {
   paragraphsPerChapter?: number;
   includeBoilerplate?: boolean;
   includeSceneBreaks?: boolean;
+  /** Extra paragraph at the start of chapter 1, e.g. text with characters no bundled font has. */
+  openingParagraph?: string;
 }): Buffer {
   const title = opts?.title ?? (opts?.rtl ? 'The Right-Bound Codex' : 'The Bindery Chronicles');
   const author = opts?.author ?? 'Clara Vellum';
@@ -222,6 +224,7 @@ export function buildSampleEpub(opts?: {
     manifestItems.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
     spineItems.push(`<itemref idref="${id}"/>`);
 
+    const opening = i === 0 && opts?.openingParagraph ? `<p>${opts.openingParagraph}</p>\n  ` : '';
     const intro =
       i === 0
         ? `<p>This opening line contains teh deliberate typo and "straight quotes" -- ready for editing...</p>
@@ -235,7 +238,7 @@ export function buildSampleEpub(opts?: {
 <head><title>Chapter ${i + 1}: Folio ${i + 1}</title></head>
 <body>
   <h1>Chapter ${i + 1}: Folio ${i + 1}</h1>
-  ${intro}
+  ${opening}${intro}
   ${paragraphBlock(i, Math.min(2, paras))}
   ${sceneBreakHtml}${paras > 2 ? paragraphBlock(i, paras - 2) : ''}
 </body>
@@ -281,6 +284,18 @@ export function buildSampleEpub(opts?: {
 
   entries.push({ name: 'OEBPS/content.opf', data: Buffer.from(opf, 'utf8') });
   return buildZip(entries);
+}
+
+/**
+ * An EPUB the importer rejects: `not_zip` is plain bytes; `no_container` is a ZIP without
+ * `META-INF/container.xml`.
+ */
+export function buildBrokenEpub(kind: 'not_zip' | 'no_container'): Buffer {
+  if (kind === 'not_zip') return Buffer.from('this is not a zip archive', 'utf8');
+  return buildZip([
+    { name: 'mimetype', data: Buffer.from('application/epub+zip', 'ascii') },
+    { name: 'OEBPS/chap1.xhtml', data: Buffer.from('<html/>', 'utf8') },
+  ]);
 }
 
 function escapePdfLiteral(text: string): string {

@@ -9,7 +9,9 @@ import type {
   ReplaceManuscriptStageReport,
   ReplaceMatchDecision,
   ReplaceMatchReviewRow,
+  StructurePolicy,
 } from '@/client/types';
+import { structurePolicyOptions } from '@/features/panels/inspectorWarnings';
 import { useI18n, type I18nContextValue } from '@/i18n';
 import { MANUSCRIPT_ACCEPT } from '@/state/store/helpers';
 import {
@@ -120,6 +122,8 @@ export function ReplaceSourceBody({
     [t],
   );
 
+  const policyOptions = useMemo(() => structurePolicyOptions(t), [t]);
+
   const importWarningLines = useMemo(
     () => (report ? localizeReplaceImportWarnings(report, i18n) : []),
     [report, i18n],
@@ -143,10 +147,16 @@ export function ReplaceSourceBody({
       ? t('replaceSource.reviewKind.chapter')
       : t('replaceSource.reviewKind.figure');
 
-  const reviewEvidenceLabel = (row: ReplaceMatchReviewRow): string =>
-    row.evidence === 'positional_only'
-      ? t('replaceSource.reviewEvidence.positional')
-      : t('replaceSource.reviewEvidence.ambiguous');
+  const reviewEvidenceLabel = (row: ReplaceMatchReviewRow): string => {
+    switch (row.evidence) {
+      case 'positional_only':
+        return t('replaceSource.reviewEvidence.positional');
+      case 'ambiguous_candidate':
+        return t('replaceSource.reviewEvidence.ambiguous');
+      case 'title_only':
+        return t('replaceSource.reviewEvidence.titleOnly');
+    }
+  };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -266,6 +276,15 @@ export function ReplaceSourceBody({
                   chrome_asset_policy: val as ChromeAssetPolicy,
                 })
               }
+            />
+            <QSelect<StructurePolicy>
+              label={t('import.structurePolicyLabel')}
+              title={t('import.structurePolicyTip')}
+              value={options.structure_policy}
+              options={policyOptions}
+              disabled={disabled}
+              testId="replace-opt-structure-policy"
+              onChange={(structure_policy) => onOptionsChange({ ...options, structure_policy })}
             />
           </div>
         </div>

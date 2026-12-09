@@ -163,16 +163,13 @@ const RAW_HEAD: u16 = 1 << 4;
 /// Can only live in the body; inside an open `<title>` or `<style>` of an unclosed `<head>` it
 /// ends the head.
 const BODY_ONLY: u16 = 1 << 5;
-/// Text-bearing block that ends where a sibling block begins. Inside a table cell, caption, or
-/// list item it only separates its text with a space.
-const RUN_BLOCK: u16 = 1 << 6;
 /// Ends an unclosed `<table>` when it starts outside the table's cells.
-const TABLE_BREAK: u16 = 1 << 7;
+const TABLE_BREAK: u16 = 1 << 6;
 /// Inside a note definition its content is a line of its own.
-const NOTE_BLOCK: u16 = 1 << 8;
+const NOTE_BLOCK: u16 = 1 << 7;
 
 const BOX: u16 = CONTAINER | ALIGN | BODY_ONLY | NOTE_BLOCK;
-const HEADING: u16 = ALIGN | BODY_ONLY | RUN_BLOCK | TABLE_BREAK | NOTE_BLOCK;
+const HEADING: u16 = ALIGN | BODY_ONLY | TABLE_BREAK | NOTE_BLOCK;
 
 struct Spec {
     name: &'static str,
@@ -215,7 +212,7 @@ static TAGS: [Spec; T::Other as usize] = [
     row("audio", T::Audio, Skipped, 0, C::Nothing, E::Cell),
     row("b", T::B, Inline, 0, C::Nothing, E::Phrase),
     row("base", T::Base, Void, HEAD, C::Nothing, E::Cell),
-    row("blockquote", T::Blockquote, Block, ALIGN | BODY_ONLY | RUN_BLOCK | TABLE_BREAK | NOTE_BLOCK, C::TextBlock, E::Free),
+    row("blockquote", T::Blockquote, Block, ALIGN | BODY_ONLY | TABLE_BREAK | NOTE_BLOCK, C::TextBlock, E::Free),
     row("body", T::Body, Block, ALIGN | BODY_ONLY, C::Nothing, E::Free),
     row("br", T::Br, Void, 0, C::Nothing, E::Cell),
     row("button", T::Button, Skipped, 0, C::Nothing, E::Cell),
@@ -225,7 +222,7 @@ static TAGS: [Spec; T::Other as usize] = [
     row("colgroup", T::Colgroup, TablePart, 0, C::RowGroup, E::Table),
     row("dd", T::Dd, ListPart, NOTE_BLOCK, C::DefItem, E::DefList),
     row("desc", T::Desc, Inline, 0, C::Nothing, E::Phrase),
-    row("div", T::Div, Block, BOX | RUN_BLOCK, C::Para, E::Free),
+    row("div", T::Div, Block, BOX, C::Para, E::Free),
     row("dl", T::Dl, ListPart, BODY_ONLY | TABLE_BREAK, C::Nothing, E::Cell),
     row("dt", T::Dt, ListPart, NOTE_BLOCK, C::DefItem, E::DefList),
     row("em", T::Em, Inline, 0, C::Nothing, E::Phrase),
@@ -257,7 +254,7 @@ static TAGS: [Spec; T::Other as usize] = [
     row("noscript", T::Noscript, Skipped, HEAD | RAW_HEAD, C::Nothing, E::Cell),
     row("object", T::Object, Skipped, 0, C::Nothing, E::Cell),
     row("ol", T::Ol, ListPart, BODY_ONLY | TABLE_BREAK, C::TextBlock, E::Cell),
-    row("p", T::P, Block, ALIGN | BODY_ONLY | RUN_BLOCK | TABLE_BREAK | NOTE_BLOCK, C::TextBlock, E::Phrase),
+    row("p", T::P, Block, ALIGN | BODY_ONLY | TABLE_BREAK | NOTE_BLOCK, C::TextBlock, E::Phrase),
     row("param", T::Param, Void, 0, C::Nothing, E::Cell),
     row("pre", T::Pre, Block, BODY_ONLY | TABLE_BREAK | NOTE_BLOCK, C::Nothing, E::Cell),
     row("rb", T::Rb, Inline, 0, C::Nothing, E::Phrase),
@@ -406,7 +403,8 @@ impl Tag {
     }
 
     /// Neither phrasing nor pruned: its start tag ends an open `<ruby>`, which holds phrasing
-    /// content only, and its end tag ends the paragraph open where it stands.
+    /// content only, and its end tag ends the paragraph open where it stands. Inside a table
+    /// cell, caption, or list item, whose text is one run, its start and end separate words.
     pub(super) fn is_block_level(self) -> bool {
         !self.is_phrasing() && self.kind() != TagKind::Skipped
     }
@@ -438,10 +436,6 @@ impl Tag {
 
     pub(super) fn is_body_content(self) -> bool {
         self.has(BODY_ONLY)
-    }
-
-    pub(super) fn is_inline_container_block(self) -> bool {
-        self.has(RUN_BLOCK)
     }
 
     pub(super) fn breaks_unclosed_table(self) -> bool {
@@ -718,4 +712,17 @@ pub(super) fn explicit_section_kind(dom: &Dom, n: NodeId) -> Option<NodeKind> {
             "chapter" => Some(NodeKind::Chapter),
             _ => None,
         })
+}
+
+/// A `<nav>` of the navigation document that reading systems use: the contents, landmarks, or
+/// page list.
+pub(super) fn is_reading_system_nav(dom: &Dom, n: NodeId) -> bool {
+    dom.tag(n) == Tag::Nav
+        && dom
+            .attrs(n)
+            .find(|(k, _)| *k == "epub:type" || k.ends_with(":type"))
+            .is_some_and(|(_, v)| {
+                v.split_whitespace()
+                    .any(|tok| matches!(&*ascii_lowercase(tok), "toc" | "landmarks" | "page-list"))
+            })
 }

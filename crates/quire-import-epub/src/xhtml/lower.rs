@@ -17,6 +17,14 @@
 //!   blockquote, table, `<pre>`, or `<dl>` outside its cells, at a heading inside them, at
 //!   visible text in a block container between its rows, and at a TOC anchor outside its cells.
 //! - Nested blockquotes flatten into one, which ends at the first `</blockquote>`.
+//! - A `<pre>` in the flow becomes a blockquote of its paragraphs, as a fenced code block does
+//!   in the Markdown importer; inside a blockquote its paragraphs join that one.
+//!
+//! Under a preserving CSS `white-space` (`<pre>`, `pre-wrap`, `pre-line`), a newline ends the
+//! line: a blank line ends the paragraph (a heading, cell, caption, or list item takes a line
+//! break instead), and a single newline is a line break. Newlines are held until the next
+//! visible text, so newlines at the start or end of an element add nothing, and a block
+//! boundary drops them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,25 +39,29 @@ use quire_core::importer::postprocess::{
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::{Block, Inline, OrderedListStyle, TextDirection};
 
-use crate::css::OriginId;
+use crate::css::{OriginId, WhiteSpace};
 
 use super::align::{
     AlignEntry, AlignSource, AncestorStack, ComplexCssRuleCache,
-    collect_relevant_ancestor_class_ids, resolve_element_align,
+    collect_relevant_ancestor_class_ids, resolve_element_align, resolve_element_white_space,
 };
 use super::dom::{Dom, NodeId, ROOT};
 use super::figures::{ImageImporter, ImageSource, attach_figure_caption};
 use super::footnotes::{
     CrossFileFootnotes, FootnoteDef, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, ScannedDoc,
-    index_footnotes, is_external_href, looks_like_plain_footnote_marker, strip_leading_note_marker,
+    is_external_href, looks_like_plain_footnote_marker, strip_leading_note_marker,
 };
 use super::head::{Head, MAX_HTML_TITLE_BYTES, element_dir, push_bounded_utf8};
 use super::ruby::{Mode as RubyMode, Role as RubyRole, RubyText, is_ruby_root, role as ruby_role};
 use super::sections::{BlockPosition, DocumentEnd, SectionInput, Sections};
 use super::tags::{
-    Tag, TagKind, explicit_section_kind, has_cover_token, mark, pg_boilerplate_title,
+    Tag, TagKind, explicit_section_kind, has_cover_token, is_reading_system_nav, mark,
+    pg_boilerplate_title,
 };
-use super::{BlockAlignOrigin, ParsedSection, TextStyle, push_styled_text};
+use super::white_space::{
+    PendingLine, line_has_content, normalize_newlines, normalize_preformatted, shape_line,
+};
+use super::{BlockAlignOrigin, ParsedSection, TextStyle, push_styled_inlines, push_styled_text};
 
 /// What an element hands down to its children.
 #[derive(Clone, Copy, Default)]
@@ -70,6 +82,9 @@ struct Ctx {
     html_notes: bool,
     /// Inside a ruby annotation, where its text goes.
     ruby: Option<RubyMode>,
+    white_space: WhiteSpace,
+    /// Inside a `<pre>`, whose paragraphs are never read as scene breaks.
+    in_pre: bool,
 }
 
 /// The kind of the open text block.
@@ -89,6 +104,8 @@ struct TextBlock {
     /// Images met in a heading before its text. They go out ahead of the heading.
     pre_images: Vec<Block>,
     post_images: Vec<Block>,
+    /// Preserved indentation opens the first line, which cleaning keeps.
+    keeps_indent: bool,
 }
 
 impl TextBlock {
@@ -111,6 +128,31 @@ struct Slot {
     has_visible: bool,
     had_leading_image: bool,
     literal: bool,
+    /// Preserved indentation opens the first line, which cleaning keeps.
+    keeps_indent: bool,
+}
+
+impl Slot {
+    /// The run, trimmed at its edges. Preserved indentation that opens it stays.
+    fn cleaned(self) -> Vec<Inline> {
+        clean_run(self.inlines, self.keeps_indent)
+    }
+}
+
+fn clean_run(inlines: Vec<Inline>, keeps_indent: bool) -> Vec<Inline> {
+    if keeps_indent {
+        normalize_preformatted(inlines)
+    } else {
+        normalize_inlines(inlines)
+    }
+}
+
+/// Text that opens with preserved indentation is about to join `run`: when nothing visible
+/// precedes it, the indentation opens the run's first line, and cleaning keeps it.
+fn note_opening_indent(keeps_indent: &mut bool, run: &[Inline], opens_indented: bool) {
+    if opens_indented && !has_visible_inlines(run) {
+        *keeps_indent = true;
+    }
 }
 
 /// Blocks that go out beside a list or table: before it while none of its items or cells has
@@ -206,7 +248,7 @@ struct Table {
     foreign_depth: usize,
     /// Text found between rows or cells, kept out of both.
     stray: Vec<Inline>,
-    caption: Option<(Vec<Inline>, Option<AlignSource>)>,
+    caption: Option<(Slot, Option<AlignSource>)>,
     beside: Beside,
 }
 
@@ -340,7 +382,7 @@ impl Scope<'_> {
                 return Some(&mut cell.inlines);
             }
             if let Some((caption, _)) = t.caption.as_mut() {
-                return Some(caption);
+                return Some(&mut caption.inlines);
             }
         }
         self.list
@@ -384,6 +426,8 @@ struct CopySource {
     classes: Vec<u32>,
     /// The archive entry a copied link points at, once the first copy of it resolved it.
     link: Option<Option<usize>>,
+    /// The `white-space` the original sets, `None` when it inherits.
+    white_space: Option<WhiteSpace>,
 }
 
 /// Note references across the document and the spine.
@@ -431,13 +475,18 @@ struct Lowerer<'x, 'a> {
     other_file_targets: HashMap<NodeId, String>,
     is_cover_page: bool,
     is_lightbox_wrapper: bool,
+    /// Newlines and indentation of preserved text that wait for the next visible text.
+    pending_line: PendingLine,
+    /// `<pre>` elements whose lines went into the flow.
+    preformatted_blocks: usize,
+    skipped_navs: usize,
 }
 
 /// Lowers the body of `dom` into sections.
 pub(super) fn lower_document(
     dom: &Dom,
     doc: DocumentInput<'_, '_>,
-) -> Result<Vec<ParsedSection>, ImportError> {
+) -> Result<(Vec<ParsedSection>, LoweredCounts), ImportError> {
     let DocumentInput {
         input,
         images,
@@ -490,10 +539,32 @@ pub(super) fn lower_document(
         other_file_targets: HashMap::new(),
         is_cover_page: quire_core::importer::postprocess::path_has_cover_token(input.source_path),
         is_lightbox_wrapper: input.source_path.to_ascii_lowercase().contains(".wrap-"),
+        pending_line: PendingLine::default(),
+        preformatted_blocks: 0,
+        skipped_navs: 0,
     };
     lw.scan_note_files()?;
     lw.children(ROOT, Lowered::All, Ctx::default(), &mut Scope::default())?;
-    lw.finish()
+    let missing_split_anchors = input.fragment_splits.map_or(0, |splits| {
+        let ids: HashSet<&str> = dom.elements().filter_map(|n| dom.attr(n, "id")).collect();
+        splits.keys().filter(|id| !ids.contains(**id)).count()
+    });
+    let counts = LoweredCounts {
+        preformatted_blocks: lw.preformatted_blocks,
+        skipped_navs: lw.skipped_navs,
+        missing_split_anchors,
+    };
+    Ok((lw.finish()?, counts))
+}
+
+/// What lowering left out or flattened, for the book-level summaries.
+pub(super) struct LoweredCounts {
+    /// `<pre>` elements whose lines went into the flow.
+    pub(super) preformatted_blocks: usize,
+    /// Reading-system `<nav>` lists left out (`SectionInput::skip_reading_system_navs`).
+    pub(super) skipped_navs: usize,
+    /// TOC fragment splits whose id no element of the document carries.
+    pub(super) missing_split_anchors: usize,
 }
 
 /// What an element's start effects leave for its children and its end.
@@ -508,6 +579,18 @@ struct Entered {
     caption_role: bool,
     pushed_ancestor: bool,
     wrappers: Wrappers,
+    pre: Option<Pre>,
+}
+
+/// Where an open `<pre>` puts its lines, and what was there before it.
+#[derive(Clone, Copy)]
+enum Pre {
+    /// Into the open cell, caption, or list item run, or between the cells of a table as stray
+    /// text. Its lines stay line breaks of that run, so it is not a flattened block.
+    Joined,
+    /// Into paragraphs of a blockquote that held `len` blocks. `owns_quote`: the `<pre>` opened
+    /// that blockquote, so its end closes it.
+    Flow { owns_quote: bool, len: usize },
 }
 
 /// Section wrappers an element opened, which its end closes.
@@ -585,6 +668,10 @@ impl Lowerer<'_, '_> {
         if dom.pruned(n) {
             return Ok(None);
         }
+        if self.input.skip_reading_system_navs && is_reading_system_nav(dom, n) {
+            self.skipped_navs += 1;
+            return Ok(None);
+        }
         let mut inner = ctx;
         self.mark_section(n, tag, sc);
         if self.skip_consumed_note(n, tag, ctx) {
@@ -608,8 +695,9 @@ impl Lowerer<'_, '_> {
         {
             self.close_table_caption(sc)?;
         }
-        if tag.is_inline_container_block() {
-            self.separate_inline_container_block(sc)?;
+        if tag.is_block_level() {
+            self.pending_line = PendingLine::default();
+            self.separate_block_in_run(tag, sc)?;
         }
         let pushed_ancestor = self.resolve_ctx(n, tag, ctx, &mut inner);
         // A block container ends the open paragraph.
@@ -618,6 +706,11 @@ impl Lowerer<'_, '_> {
         }
         let annotation = self.enter_ruby(n, ctx, &mut inner, &mut owned, sc)?;
         let (lowered, nested_table) = self.open_element(n, tag, ctx, &mut inner, &mut owned, sc)?;
+        let pre = if tag == Tag::Pre {
+            Some(self.enter_pre(sc)?)
+        } else {
+            None
+        };
         Ok(Some(Entered {
             owned,
             inner,
@@ -627,6 +720,7 @@ impl Lowerer<'_, '_> {
             caption_role,
             pushed_ancestor,
             wrappers,
+            pre,
         }))
     }
 
@@ -643,6 +737,9 @@ impl Lowerer<'_, '_> {
         if let Owned::Ruby(ruby) = owned {
             self.finish_ruby(ruby, sc)?;
             owned = Owned::None;
+        }
+        if let Some(pre) = open.pre {
+            self.leave_pre(pre)?;
         }
         if let Owned::Title(title) = &owned {
             self.out.end_quire_chapter_title(title);
@@ -710,7 +807,7 @@ impl Lowerer<'_, '_> {
                 self.close_table_caption(sc)?;
                 self.close_table_row(sc)?;
                 if let Some(t) = sc.table() {
-                    t.caption = Some((Vec::new(), inner.align));
+                    t.caption = Some((Slot::default(), inner.align));
                 }
             }
             Tag::Thead | Tag::Tbody | Tag::Tfoot | Tag::Tr if sc.table_at_depth_one() => {
@@ -800,8 +897,9 @@ impl Lowerer<'_, '_> {
                 self.close_table_stray(sc)?;
             }
         }
-        if tag.is_inline_container_block() {
-            self.separate_inline_container_block(sc)?;
+        if tag.is_block_level() {
+            self.pending_line = PendingLine::default();
+            self.separate_block_in_run(tag, sc)?;
         }
         let depth_one = sc.table_at_depth_one();
         let no_table = !sc.has_table();
@@ -864,6 +962,10 @@ impl Lowerer<'_, '_> {
             Tag::Dt | Tag::Dd if !sc.has_table() && !sc.in_item() => self.flush_text_block()?,
             Tag::Hr if !sc.has_table() => self.push_scene_break(sc)?,
             Tag::Img | Tag::Image => self.push_image(n, ctx, sc)?,
+            _ if tag.is_block_level() => {
+                self.pending_line = PendingLine::default();
+                self.separate_block_in_run(tag, sc)?;
+            }
             _ => {}
         }
         Ok(())
@@ -880,6 +982,97 @@ impl Lowerer<'_, '_> {
         if let (Some(open), Some(mode)) = (sc.ruby.as_deref_mut(), ctx.ruby) {
             return open.text.push_text(txt, mode, self.budget);
         }
+        if ctx.white_space != WhiteSpace::Collapse {
+            return self.preserved_text(txt, ctx, sc);
+        }
+        self.run_text(txt, true, ctx, sc)
+    }
+
+    /// Text under a preserving `white-space`, one line piece at a time.
+    fn preserved_text(
+        &mut self,
+        txt: &str,
+        ctx: Ctx,
+        sc: &mut Scope<'_>,
+    ) -> Result<(), ImportError> {
+        self.budget.add_text_words(txt)?;
+        let txt = normalize_newlines(txt);
+        let mut pieces = txt.split('\n').peekable();
+        let mut first = true;
+        while let Some(piece) = pieces.next() {
+            if !std::mem::take(&mut first) {
+                self.pending_line.newline();
+            }
+            let line_start = self.at_line_start(sc);
+            let budget = &mut *self.budget;
+            let line = shape_line(
+                piece,
+                ctx.white_space,
+                line_start,
+                pieces.peek().is_none(),
+                &mut |extra| budget.add_text_bytes(extra),
+            )?;
+            if quire_core::model::has_visible_text(&line.text) {
+                self.pending_line.indent += line.indent;
+                self.run_text(&line.text, false, ctx, sc)?;
+            } else if line_start {
+                self.pending_line.indent += line.indent;
+            } else if !line.text.is_empty() {
+                self.run_text(&line.text, false, ctx, sc)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the next text starts a line: newlines wait, or the run it joins has nothing on
+    /// its current line yet.
+    fn at_line_start(&mut self, sc: &mut Scope<'_>) -> bool {
+        if self.pending_line.newlines > 0 {
+            return true;
+        }
+        if let Some(run) = sc.run() {
+            return !line_has_content(run);
+        }
+        sc.has_table() || self.text.run.is_none() || !line_has_content(&self.text.inlines)
+    }
+
+    /// Puts the newlines that wait before visible text into the run it joins, and returns the
+    /// indentation that opens its line. Newlines with nothing before them on the line add
+    /// nothing.
+    fn take_pending_line(&mut self, sc: &mut Scope<'_>) -> Result<String, ImportError> {
+        let pending = std::mem::take(&mut self.pending_line);
+        if pending.newlines > 0 {
+            if let Some(run) = sc.run() {
+                if line_has_content(run) {
+                    push_line_break_inline(run, self.budget)?;
+                }
+            } else if !sc.has_table()
+                && self.text.run.is_some()
+                && line_has_content(&self.text.inlines)
+            {
+                if pending.newlines >= 2
+                    && let Some(Run::Para { literal }) = self.text.run
+                {
+                    let align = self.text.align;
+                    self.flush_text_block()?;
+                    self.begin_para(align, literal);
+                } else {
+                    push_line_break_inline(&mut self.text.inlines, self.budget)?;
+                }
+            }
+        }
+        Ok(pending.indent_text())
+    }
+
+    /// Text that reaches the open run. `collapse` is false for preserved text, which arrives
+    /// already shaped.
+    fn run_text(
+        &mut self,
+        txt: &str,
+        collapse: bool,
+        ctx: Ctx,
+        sc: &mut Scope<'_>,
+    ) -> Result<(), ImportError> {
         let visible = quire_core::model::has_visible_text(txt);
         if let Some(t) = sc.table()
             && !t.in_cell_or_caption()
@@ -898,15 +1091,41 @@ impl Lowerer<'_, '_> {
             // Visible prose in a block container after the rows of an unclosed table ends it.
             self.flush_table(sc)?;
         }
+        if !sc.has_table() && self.text.run.is_none() && sc.run().is_none() {
+            if !visible {
+                return Ok(());
+            }
+            self.begin_para(ctx.block_align, ctx.in_pre);
+        }
+        let opens_indented = !collapse && visible && self.pending_line.indent > 0;
+        let shaped: String;
+        let txt = if visible && !self.pending_line.is_empty() {
+            let mut line = self.take_pending_line(sc)?;
+            line.push_str(txt);
+            shaped = line;
+            shaped.as_str()
+        } else {
+            txt
+        };
+        let budget = &mut *self.budget;
+        let push = |run: &mut Vec<Inline>, budget: &mut ImportContentBudget| {
+            if collapse {
+                push_styled_text(run, txt, ctx.style, budget)
+            } else {
+                push_styled_inlines(run, txt.to_string(), ctx.style, budget)
+            }
+        };
         if let Some(t) = sc.table() {
             if let Some(cell) = t.cell.as_mut() {
                 if visible {
                     t.beside.saw_text(cell);
                 }
-                return push_styled_text(&mut cell.inlines, txt, ctx.style, self.budget);
+                note_opening_indent(&mut cell.keeps_indent, &cell.inlines, opens_indented);
+                return push(&mut cell.inlines, budget);
             }
             if let Some((caption, _)) = t.caption.as_mut() {
-                return push_styled_text(caption, txt, ctx.style, self.budget);
+                note_opening_indent(&mut caption.keeps_indent, &caption.inlines, opens_indented);
+                return push(&mut caption.inlines, budget);
             }
         }
         if let Some(list) = sc.list()
@@ -915,21 +1134,18 @@ impl Lowerer<'_, '_> {
             if visible {
                 list.beside.saw_text(item);
             }
-            return push_styled_text(&mut item.inlines, txt, ctx.style, self.budget);
+            note_opening_indent(&mut item.keeps_indent, &item.inlines, opens_indented);
+            return push(&mut item.inlines, budget);
         }
         if sc.has_table() {
             return Ok(());
         }
-        if self.text.run.is_none() {
-            if !visible {
-                return Ok(());
-            }
-            self.begin_para(ctx.block_align, false);
-        }
         if visible {
             self.text.has_visible = true;
         }
-        push_styled_text(&mut self.text.inlines, txt, ctx.style, self.budget)
+        let text = &mut self.text;
+        note_opening_indent(&mut text.keeps_indent, &text.inlines, opens_indented);
+        push(&mut text.inlines, budget)
     }
 
     /// Records what `<body>` and a leading `<section>` say about the section they open.
@@ -1096,6 +1312,17 @@ impl Lowerer<'_, '_> {
         if self.budget.take_complex_css_warning() {
             self.push_complex_css_budget_warning();
         }
+        let own_white_space = match dom.copy_of(n) {
+            Some(original) => self.copy_source(original).white_space,
+            None => resolve_element_white_space(
+                dom,
+                n,
+                self.input.manifest_css_rules,
+                self.head.local_css.as_ref(),
+            ),
+        };
+        inner.white_space = own_white_space.unwrap_or(ctx.white_space);
+        inner.in_pre |= tag == Tag::Pre;
         inner.align = match align_entry {
             None | Some(AlignEntry::Inherit) => base_align,
             Some(AlignEntry::Clear) => None,
@@ -1162,6 +1389,12 @@ impl Lowerer<'_, '_> {
                     Vec::new()
                 },
                 link: None,
+                white_space: resolve_element_white_space(
+                    dom,
+                    original,
+                    input.manifest_css_rules,
+                    head.local_css.as_ref(),
+                ),
             })
     }
 
@@ -1244,37 +1477,74 @@ impl Lowerer<'_, '_> {
         self.text.align = align;
     }
 
-    /// Inside a cell, caption, or list item, a nested paragraph, heading, or division only
-    /// separates its text from its neighbours with a space.
-    fn separate_inline_container_block(&mut self, sc: &mut Scope<'_>) -> Result<(), ImportError> {
-        let Some(run) = sc.run() else {
-            return Ok(());
+    /// Inside a cell, caption, or list item, or inside a paragraph or heading that a block does
+    /// not end (`<h2>Part<div>One</div></h2>`), a nested block only separates its text from its
+    /// neighbours: with a space, or with a newline around a `<pre>`, whose lines stay lines.
+    fn separate_block_in_run(&mut self, tag: Tag, sc: &mut Scope<'_>) -> Result<(), ImportError> {
+        let in_table = sc.has_table();
+        let run = match sc.run() {
+            Some(run) => run,
+            None if !in_table && self.text.run.is_some() => &mut self.text.inlines,
+            None => return Ok(()),
         };
-        if !run.is_empty() && !ends_with_space_or_break(run) {
+        if tag == Tag::Pre {
+            if line_has_content(run) {
+                self.pending_line.newline();
+            }
+        } else if !run.is_empty() && !ends_with_space_or_break(run) {
             push_styled_text(run, " ", TextStyle::default(), self.budget)?;
         }
         Ok(())
     }
 
+    /// Opens a `<pre>`: its lines join the open run, or else become paragraphs of a blockquote.
+    fn enter_pre(&mut self, sc: &mut Scope<'_>) -> Result<Pre, ImportError> {
+        if sc.run().is_some() || sc.has_table() {
+            return Ok(Pre::Joined);
+        }
+        self.flush_text_block()?;
+        let owns_quote = self.quote.is_none();
+        let len = self.quote.get_or_insert_with(Quote::default).blocks.len();
+        Ok(Pre::Flow { owns_quote, len })
+    }
+
+    /// Closes a `<pre>` and counts it when its lines became blockquote paragraphs.
+    fn leave_pre(&mut self, pre: Pre) -> Result<(), ImportError> {
+        let flattened = match pre {
+            Pre::Joined => false,
+            Pre::Flow { owns_quote, len } => {
+                self.flush_text_block()?;
+                let grew = self.quote.as_ref().is_some_and(|q| q.blocks.len() > len);
+                if owns_quote {
+                    self.close_quote()?;
+                }
+                grew
+            }
+        };
+        self.preformatted_blocks += usize::from(flattened);
+        Ok(())
+    }
+
     fn push_line_break(&mut self, sc: &mut Scope<'_>) -> Result<(), ImportError> {
+        if self.pending_line.newlines > 0 {
+            self.take_pending_line(sc)?;
+        }
+        self.pending_line = PendingLine::default();
         if let Some(t) = sc.table() {
             if let Some(run) = t
                 .cell
                 .as_mut()
                 .map(|c| &mut c.inlines)
-                .or(t.caption.as_mut().map(|c| &mut c.0))
+                .or(t.caption.as_mut().map(|c| &mut c.0.inlines))
             {
-                self.budget.add_inlines(1)?;
-                run.push(Inline::LineBreak);
+                push_line_break_inline(run, self.budget)?;
             } else if !t.stray.is_empty() && !ends_with_space_or_break(&t.stray) {
                 push_styled_text(&mut t.stray, " ", TextStyle::default(), self.budget)?;
             }
         } else if let Some(run) = sc.run() {
-            self.budget.add_inlines(1)?;
-            run.push(Inline::LineBreak);
+            push_line_break_inline(run, self.budget)?;
         } else if self.text.run.is_some() {
-            self.budget.add_inlines(1)?;
-            self.text.inlines.push(Inline::LineBreak);
+            push_line_break_inline(&mut self.text.inlines, self.budget)?;
         }
         Ok(())
     }
@@ -1415,7 +1685,7 @@ impl Lowerer<'_, '_> {
                 }
             }
             Some(Run::Para { literal }) => {
-                let cleaned = normalize_inlines(text.inlines);
+                let cleaned = clean_run(text.inlines, literal || text.keeps_indent);
                 if has_visible_inlines(&cleaned) {
                     self.budget.add_blocks(1)?;
                     let mut plain = String::new();
@@ -1473,8 +1743,9 @@ impl Lowerer<'_, '_> {
         let Some(item) = list.item.take() else {
             return Ok(());
         };
-        let mut cleaned = normalize_inlines(item.inlines);
-        if !item.literal {
+        let literal = item.literal;
+        let mut cleaned = item.cleaned();
+        if !literal {
             strip_leading_list_bullet(&mut cleaned);
         }
         if has_visible_inlines(&cleaned) {
@@ -1538,7 +1809,7 @@ impl Lowerer<'_, '_> {
         let Some((caption, align_src)) = t.caption.take() else {
             return Ok(());
         };
-        let cleaned = normalize_inlines(caption);
+        let cleaned = caption.cleaned();
         if has_visible_inlines(&cleaned) {
             self.budget.add_blocks(1)?;
             let blk = Block::aligned_paragraph(cleaned, align_src.map(|s| s.align));
@@ -1574,7 +1845,7 @@ impl Lowerer<'_, '_> {
         };
         if let Some(cell) = t.cell.take() {
             self.budget.add_inlines(1)?;
-            let cleaned = normalize_inlines(cell.inlines);
+            let cleaned = cell.cleaned();
             t.row.push(if has_visible_inlines(&cleaned) {
                 cleaned
             } else {
@@ -1948,17 +2219,28 @@ impl Lowerer<'_, '_> {
         let Some(cross) = self.notes.cross.as_deref_mut() else {
             return Ok(());
         };
-        if !cross.scanned_paths.insert(target_path.to_string()) {
+        if !cross.scanned_paths.insert(target_path.to_string())
+            || cross.adopt_cached_file(target_path)
+        {
             return Ok(());
         }
-        let Some(target_xhtml) = self.images.read_archive_xhtml(target_path, self.warnings)? else {
+        // A document the TOC scan built and the cache could not keep was charged then.
+        let charged = cross.was_charged_early(target_path);
+        let Some(target_xhtml) =
+            self.images
+                .read_archive_xhtml(target_path, charged, self.warnings)?
+        else {
             return Ok(());
         };
-        let target_dir = target_path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let built = super::dom::build(&target_xhtml, target_path, self.budget)?;
+        let mut spare = ImportContentBudget::new();
+        let budget = if charged {
+            &mut spare
+        } else {
+            &mut *self.budget
+        };
+        let doc = ScannedDoc::build(&target_xhtml, target_path, budget)?;
         drop(target_xhtml);
-        let index = index_footnotes(&built.dom, target_path, target_dir, self.budget)?;
-        cross.store_scanned_file(target_path.to_string(), ScannedDoc { built, index });
+        cross.store_scanned_file(target_path.to_string(), doc);
         Ok(())
     }
 
@@ -2221,6 +2503,19 @@ fn inline_list_style_type(dom: &Dom, n: NodeId) -> Option<OrderedListStyle> {
         }
     }
     None
+}
+
+/// Ends the line of `run`. A space at the end of the line goes, as a reader drops it.
+fn push_line_break_inline(
+    run: &mut Vec<Inline>,
+    budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
+    if let Some(Inline::Text(last)) = run.last_mut() {
+        last.truncate(last.trim_end_matches(' ').len());
+    }
+    budget.add_inlines(1)?;
+    run.push(Inline::LineBreak);
+    Ok(())
 }
 
 fn ends_with_space_or_break(inlines: &[Inline]) -> bool {

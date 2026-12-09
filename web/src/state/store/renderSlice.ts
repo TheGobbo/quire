@@ -1,5 +1,6 @@
-import type { QuireClient } from '@/client/types';
-import { activeImageWarnings, collectEngineWarnings } from '@/features/panels/inspectorWarnings';
+import type { BookDiagnostics } from '@/client/generated/core';
+import type { ImposedOutput, QuireClient } from '@/client/types';
+import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
   cacheCompiledVolume,
@@ -10,6 +11,8 @@ import {
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
+  ExportPreflightState,
+  HeldExportImposed,
   StoreGet,
   StoreInternals,
   StoreSet,
@@ -198,6 +201,150 @@ export function createRenderSlice(
     set({ volumeSettings: h.withQueuedOptimistic(volId, settings) });
   };
 
+  /**
+   * Returns the active volume's diagnostics from a compile that matches the current project
+   * state, compiling first when there is none. Every change that invalidates a compile clears
+   * `diagnostics`, so diagnostics present once queued patches have flushed are current. Runs inside
+   * the caller's `runAction`; returns null when `stillCurrent` turns false.
+   */
+  const compileIfStale = async (
+    client: QuireClient,
+    volId: number,
+    stillCurrent: () => boolean,
+  ): Promise<BookDiagnostics | null> => {
+    const existing = get().diagnostics;
+    if (existing) return existing;
+    const out = await compileVolume(client, volId, stillCurrent);
+    return out?.diagnostics ?? null;
+  };
+
+  /** Compiles the volume and stores its diagnostics and reading PDF; null once no longer current. */
+  const compileVolume = async (client: QuireClient, volId: number, stillCurrent: () => boolean) => {
+    const out = await client.compileBook(volId);
+    if (!stillCurrent()) return null;
+    cacheCompiledVolume(
+      rt.compiledByVol,
+      volId,
+      {
+        diagnostics: out.diagnostics,
+        compiledPdfBytes: out.pdfBytes,
+        activeSpreadPage: get().activeSpreadPage,
+      },
+      get().memoryProfile,
+      get().isPdfProject,
+    );
+    set({ diagnostics: out.diagnostics, compiledPdfBytes: out.pdfBytes, imposedOutput: null });
+    await refreshCompiledVolumeSettings(client, volId, stillCurrent);
+    return stillCurrent() ? out : null;
+  };
+
+  /**
+   * A change that lands while an export compiles or imposes makes its result stale; the export
+   * tries again this many times before it gives up.
+   */
+  const MAX_EXPORT_COMPILE_ROUNDS = 3;
+
+  /**
+   * Leaves current diagnostics in the store before an export decides on its preflight, compiling
+   * with the usual pending state when they are missing or a change made them stale.
+   */
+  const ensureExportCompile = async (volId: number, stillCurrent: () => boolean) => {
+    for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
+      await h.waitForPendingPatches();
+      if (!stillCurrent()) return false;
+      if (get().diagnostics) return true;
+      set({ compileState: 'compiling' });
+      const compiled = await h.runAction(
+        (client) => compileIfStale(client, volId, stillCurrent),
+        deps.i18n.t('busy.compile', { id: volId }),
+        'structural',
+      );
+      if (!compiled) {
+        if (stillCurrent()) set({ compileState: 'error' });
+        return false;
+      }
+      set({ compileState: 'ready' });
+    }
+    return false;
+  };
+
+  /** True when the current state has warnings the export preflight lists for `kind`. */
+  const exportHasWarnings = (kind: 'reading' | 'imposed') => {
+    const s = get();
+    const isImposed = kind === 'imposed';
+    const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
+    const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
+    const imgWarns = activeImageWarnings(
+      s.diagnostics,
+      s.images,
+      s.volumeSettings?.artwork_diagnostics,
+      s.isPdfProject,
+      volumeNodeIds,
+    );
+    const engineWarns = collectCountedEngineWarnings(
+      {
+        diagnostics: s.diagnostics,
+        volumeSettings: isImposed ? s.volumeSettings : null,
+        imposedOutput: isImposed ? s.imposedOutput : null,
+      },
+      deps.i18n,
+    );
+    return (
+      (s.diagnostics?.short_trailing_pages.length ?? 0) > 0 ||
+      (s.diagnostics?.widows_and_orphans.length ?? 0) > 0 ||
+      imgWarns.length > 0 ||
+      engineWarns.length > 0
+    );
+  };
+
+  /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
+  const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
+    if (get().ribbonTab !== 'impose') {
+      get().switchCanvasView('imposed');
+    } else {
+      get().setCanvasView('imposed');
+    }
+    const s = get();
+    const fname = slugFile(
+      s.volumeSettings?.title ?? s.structure?.title ?? 'book',
+      imposedFilenameSuffix(volId, s.volumeSettings?.imposition),
+    );
+    deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
+    h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
+  };
+
+  /**
+   * The imposed output an Imposed PDF export decided its preflight from, while the download may
+   * reuse it: nothing replaced it and no re-impose is queued.
+   */
+  const reusableExportImposed = (held: HeldExportImposed | undefined): ImposedOutput | null => {
+    if (
+      !held ||
+      !h.isStillActive(held.gen, held.volId) ||
+      get().imposedOutput !== held.output ||
+      rt.imposeTimer !== null ||
+      rt.pendingReimpose
+    ) {
+      return null;
+    }
+    return held.output;
+  };
+
+  /** Downloads an export whose preflight passed or was confirmed. */
+  const downloadExport = async ({ kind, imposed: held }: ExportPreflightState) => {
+    if (kind === 'reading') {
+      if (!get().capabilities.can_typeset) return;
+      await get().downloadReadingPdf();
+      return;
+    }
+    const imposed = reusableExportImposed(held);
+    if (imposed) {
+      deliverImposedPdf(imposed, get().activeVolumeId);
+    } else {
+      await get().imposeActiveVolume(true);
+    }
+  };
+
   const actions: RenderSliceActions = {
     loadPreviewWindow: async (
       pageOffset: number,
@@ -317,16 +464,7 @@ export function createRenderSlice(
       set({ compileState: 'imposing' });
       const res = await h.runAction(
         async (client) => {
-          if (!get().diagnostics) {
-            const compiled = await client.compileBook(volId);
-            if (!current()) return null;
-            set({
-              diagnostics: compiled.diagnostics,
-              compiledPdfBytes: compiled.pdfBytes,
-            });
-            await refreshCompiledVolumeSettings(client, volId, current);
-            if (!current()) return null;
-          }
+          if (!(await compileIfStale(client, volId, current))) return null;
           const imposed = await client.imposePdf(volId);
           if (!current()) return null;
           const settings = get().volumeSettings;
@@ -354,22 +492,14 @@ export function createRenderSlice(
           // Switch to Sheets when requested directly (download or while still on the Impose tab / PDF),
           // without yanking the user back if they switched away to Typeset or Edit mid-impose.
           const after = get();
-          if (download && after.ribbonTab !== 'impose') {
-            get().switchCanvasView('imposed');
+          if (download) {
+            deliverImposedPdf(imposed, volId);
           } else if (
             after.ribbonTab === 'impose' ||
             after.canvasView === 'imposed' ||
             after.isPdfProject
           ) {
             get().setCanvasView('imposed');
-          }
-          if (download) {
-            const fname = slugFile(
-              settings?.title ?? after.structure?.title ?? 'book',
-              imposedFilenameSuffix(volId, settings?.imposition),
-            );
-            deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
-            h.pushToast('ok', deps.i18n.t('toast.downloaded', { filename: fname }));
           }
           return imposed;
         },
@@ -386,17 +516,9 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       await h.runAction(
         async (client) => {
-          if (!get().diagnostics) {
-            const compiled = await client.compileBook(volId);
-            if (!h.isStillActive(gen, volId)) return;
-            set({
-              diagnostics: compiled.diagnostics,
-              compiledPdfBytes: compiled.pdfBytes,
-              compileState: 'ready',
-            });
-            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
-            if (!h.isStillActive(gen, volId)) return;
-          }
+          const compiles = get().diagnostics === null;
+          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId)))) return;
+          if (compiles) set({ compileState: 'ready' });
           const imposed = await client.imposePdf(volId, signatureIndex);
           if (!h.isStillActive(gen, volId)) return;
           const s = get();
@@ -421,17 +543,9 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       await h.runAction(
         async (client) => {
-          if (!get().diagnostics) {
-            const compiled = await client.compileBook(volId);
-            if (!h.isStillActive(gen, volId)) return;
-            set({
-              diagnostics: compiled.diagnostics,
-              compiledPdfBytes: compiled.pdfBytes,
-              compileState: 'ready',
-            });
-            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
-            if (!h.isStillActive(gen, volId)) return;
-          }
+          const compiles = get().diagnostics === null;
+          if (!(await compileIfStale(client, volId, () => h.isStillActive(gen, volId)))) return;
+          if (compiles) set({ compileState: 'ready' });
           const zipBytes = await client.exportAllSignaturesZip(volId);
           if (!h.isStillActive(gen, volId)) return;
           const s = get();
@@ -497,19 +611,7 @@ export function createRenderSlice(
       if (!bytes) {
         set({ compileState: 'compiling' });
         const compiled = await h.runAction(
-          async (client) => {
-            const out = await client.compileBook(volId);
-            if (!h.isStillActive(gen, volId)) return null;
-            set({
-              diagnostics: out.diagnostics,
-              compiledPdfBytes: out.pdfBytes,
-              imposedOutput: null,
-              compileState: 'ready',
-            });
-            await refreshCompiledVolumeSettings(client, volId, () => h.isStillActive(gen, volId));
-            if (!h.isStillActive(gen, volId)) return null;
-            return out;
-          },
+          (client) => compileVolume(client, volId, () => h.isStillActive(gen, volId)),
           deps.i18n.t('busy.compile', { id: volId }),
           'structural',
         );
@@ -517,6 +619,7 @@ export function createRenderSlice(
           if (h.isStillActive(gen, volId)) set({ compileState: 'error' });
           return;
         }
+        set({ compileState: 'ready' });
         bytes = compiled.pdfBytes;
       }
       if (!h.isStillActive(gen, volId)) return;
@@ -578,52 +681,42 @@ export function createRenderSlice(
       }
     },
 
-    requestExportPdf: (kind: 'reading' | 'imposed') => {
-      const s = get();
-      if (kind === 'reading' && !s.capabilities.can_typeset) return;
-      const isImposed = kind === 'imposed';
-      const activeVol = s.structure?.volumes.find((v) => v.volume_id === s.activeVolumeId);
-      const volumeNodeIds = activeVol?.node_ids?.length ? new Set(activeVol.node_ids) : null;
-      const imgWarns = activeImageWarnings(
-        s.diagnostics,
-        s.images,
-        s.volumeSettings?.artwork_diagnostics,
-        s.isPdfProject,
-        volumeNodeIds,
-      );
-      const engineWarns = collectEngineWarnings(
-        {
-          diagnostics: s.diagnostics,
-          volumeSettings: isImposed ? s.volumeSettings : null,
-          imposedOutput: isImposed ? s.imposedOutput : null,
-        },
-        deps.i18n,
-      );
-      const hasWarnings =
-        (s.diagnostics?.short_trailing_pages.length ?? 0) > 0 ||
-        (s.diagnostics?.widows_and_orphans.length ?? 0) > 0 ||
-        imgWarns.length > 0 ||
-        engineWarns.length > 0;
-      if (hasWarnings) {
-        set({ exportPreflight: { kind } });
+    requestExportPdf: async (kind: 'reading' | 'imposed') => {
+      if (kind === 'reading' && !get().capabilities.can_typeset) return;
+      const reqSeq = ++rt.exportRequestSeq;
+      // The export is of the book and volume open when it was asked for; a change while the
+      // queued patches flush ends it.
+      const gen = get().projectGen;
+      const volId = get().activeVolumeId;
+      const current = () => h.isStillActive(gen, volId) && reqSeq === rt.exportRequestSeq;
+      await h.waitForPendingPatches();
+      if (!current()) return;
+      // The preflight decides from a compile of the state being exported, never from a missing
+      // or stale one.
+      for (let round = 0; round < MAX_EXPORT_COMPILE_ROUNDS; round += 1) {
+        if (!(await ensureExportCompile(volId, current))) return;
+        const preflight: ExportPreflightState = { kind };
+        if (kind === 'imposed') {
+          // Imposed warnings (scaled pages, page range) come from imposing the current compile.
+          const imposed = await get().imposeActiveVolume(false);
+          if (!imposed || !current()) return;
+          // A change during the impose cleared the compile or replaced the sheets: decide again.
+          if (!get().diagnostics || get().imposedOutput !== imposed) continue;
+          preflight.imposed = { output: imposed, gen, volId };
+        }
+        if (exportHasWarnings(kind)) {
+          set({ exportPreflight: preflight });
+        } else {
+          await downloadExport(preflight);
+        }
         return;
-      }
-      if (kind === 'reading') {
-        void get().downloadReadingPdf();
-      } else {
-        void get().imposeActiveVolume(true);
       }
     },
 
     confirmExportPreflight: async () => {
-      const kind = get().exportPreflight?.kind;
+      const preflight = get().exportPreflight;
       set({ exportPreflight: null });
-      if (kind === 'reading') {
-        if (!get().capabilities.can_typeset) return;
-        await get().downloadReadingPdf();
-      } else if (kind === 'imposed') {
-        await get().imposeActiveVolume(true);
-      }
+      if (preflight) await downloadExport(preflight);
     },
 
     cancelExportPreflight: () => set({ exportPreflight: null }),

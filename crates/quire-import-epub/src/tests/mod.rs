@@ -4,6 +4,7 @@ mod footnotes_encoding;
 mod structure;
 mod tables_figures;
 mod tag_soup;
+mod toc_shapes;
 
 use std::io::Cursor;
 
@@ -119,6 +120,20 @@ pub(super) fn import_document_blocks(xhtml: &str) -> Vec<Block> {
         ]))
         .expect("document import");
     work.tree.into_iter().flat_map(|n| n.blocks).collect()
+}
+
+/// The import's warnings besides the structure summary that every import emits.
+pub(super) fn warnings_besides_summary(work: &Work) -> Vec<&str> {
+    work.structured_import_warnings
+        .iter()
+        .filter(|w| {
+            !matches!(
+                w.detail,
+                Some(quire_core::diagnostics::WarningDetail::ImportStructureSummary { .. })
+            )
+        })
+        .map(|w| w.message.as_str())
+        .collect()
 }
 
 pub(super) fn table_cells(block: &Block) -> Vec<Vec<String>> {

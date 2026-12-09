@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  combineChoicesChanged,
+  combineInputFor,
   deriveCombineTitle,
+  initialCombineChoices,
   naturalSortFiles,
   validateCombineSelection,
 } from './CombineImportBody';
@@ -53,5 +56,33 @@ describe('CombineImportBody helpers', () => {
     });
     expect(tooBig.canSubmit).toBe(false);
     expect(tooBig.tooLargeBytes).toBe(true);
+  });
+
+  it('sends Auto by default and the structure policy the user picks', () => {
+    const files = [fakeFile('book_one.md'), fakeFile('book_two.md')];
+    const initial = initialCombineChoices(files);
+    expect(combineInputFor(initial)).toEqual({
+      mode: 'auto',
+      structure_policy: 'auto',
+      title: 'book one',
+    });
+    expect(
+      combineInputFor({ ...initial, structurePolicy: 'h2_chapters', title: '  ' }),
+    ).toEqual({ mode: 'auto', structure_policy: 'h2_chapters', title: undefined });
+  });
+
+  it('counts a changed structure policy as unsaved, like the other choices', () => {
+    const files = [fakeFile('a.md'), fakeFile('b.md')];
+    const initial = initialCombineChoices(files);
+    expect(combineChoicesChanged(initialCombineChoices(files), initial)).toBe(false);
+    expect(combineChoicesChanged({ ...initial, structurePolicy: 'h1_chapters' }, initial)).toBe(
+      true,
+    );
+    expect(combineChoicesChanged({ ...initial, mode: 'flat' }, initial)).toBe(true);
+    expect(combineChoicesChanged({ ...initial, title: 'Other' }, initial)).toBe(true);
+    expect(combineChoicesChanged({ ...initial, files: [files[1]!, files[0]!] }, initial)).toBe(
+      true,
+    );
+    expect(combineChoicesChanged({ ...initial, files: [files[0]!] }, initial)).toBe(true);
   });
 });

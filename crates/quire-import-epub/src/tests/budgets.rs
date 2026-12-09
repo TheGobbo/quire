@@ -1,9 +1,12 @@
 use super::*;
 use crate::opf::{
-    MAX_CONTAINER_TITLE_BYTES, MAX_EPUB_MANIFEST_ITEMS, MAX_EPUB_SPINE_ITEMS, MAX_TOC_CONTAINERS,
-    parse_epub3_nav, parse_ncx,
+    MAX_CONTAINER_TITLE_BYTES, MAX_EPUB_MANIFEST_ITEMS, MAX_EPUB_SPINE_ITEMS, parse_epub3_nav,
+    parse_ncx,
 };
+use crate::toc_structure::{Anchor, Place, Role, TocInput, TocNode, resolve as resolve_toc};
 use quire_core::importer::{budget, zip_io};
+use quire_core::model::NodeKind;
+use quire_core::policy::{MAX_CONTAINER_DEPTH, MAX_TOC_CONTAINERS, MAX_TOC_GROUP_LABELS};
 
 #[test]
 fn epub_importer_rejects_excessive_blocks_immediately() {
@@ -278,7 +281,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
     let epub_cached = make_epub(&rules_cached, &body_cached);
     let work_cached = EpubImporter.import(&epub_cached).expect("import succeeds");
     assert!(
-        work_cached.import_warnings.is_empty(),
+        warnings_besides_summary(&work_cached).is_empty(),
         "cached subject-class siblings must not exhaust budget: {:?}",
         work_cached.import_warnings
     );
@@ -702,7 +705,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             ]))
             .expect("html class + local style import succeeds");
         assert!(
-            work.import_warnings.is_empty(),
+            warnings_besides_summary(&work).is_empty(),
             "non-complex <style> blocks must not re-tokenise <html class> or trip budget: {:?}",
             work.import_warnings
         );
@@ -735,8 +738,9 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
                 ("OEBPS/ok.xhtml", ok),
             ]))
             .expect("missing-spine warning cap import succeeds");
+        // The structure summary is a book-level summary, outside the per-item cap.
         assert_eq!(
-            work.import_warnings.len(),
+            warnings_besides_summary(&work).len(),
             budget::MAX_IMPORT_WARNINGS + 1,
             "expected MAX_IMPORT_WARNINGS + 1 omission notice, got {}",
             work.import_warnings.len()
@@ -930,7 +934,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
         );
 
         // C1: BTreeMap-backed tag.class lookup handles thousands of distinct tags on one class.
-        let mut rules = css::CssAlignRules::default();
+        let mut rules = css::CssRules::default();
         let mut alloc = css::OriginAllocator::new();
         for i in 0..4_000 {
             rules.insert_tag_class(
@@ -1022,7 +1026,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
             ]))
             .expect("late <head> inside <body> is ignored cleanly");
         assert!(
-            work_body.import_warnings.is_empty(),
+            warnings_besides_summary(&work_body).is_empty(),
             "late <head> inside <body> must not run style rehashes: {:?}",
             work_body.import_warnings
         );
@@ -1368,12 +1372,13 @@ fn xml_element_budget_ncx_whitespace_collapse_and_bounded_stack_mismatches() {
 }
 
 #[test]
-fn epub3_nav_container_arena_caps_count_and_title_bytes() {
+fn epub3_nav_group_labels_and_toc_containers_stay_within_their_caps() {
     let mut nav = String::from(
         r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol>"#,
     );
     let long_title = format!("{}Z", "é".repeat(300));
-    for i in 0..(MAX_TOC_CONTAINERS + 200) {
+    let groups = MAX_TOC_GROUP_LABELS + 200;
+    for i in 0..groups {
         nav.push_str(&format!(
             "<li><span epub:type=\"part\">P{i} {long_title}</span><ol><li><a href=\"c{i}.xhtml\">C{i}</a></li></ol></li>"
         ));
@@ -1382,19 +1387,97 @@ fn epub3_nav_container_arena_caps_count_and_title_bytes() {
 
     let mut content_budget = budget::ImportContentBudget::new();
     let toc = parse_epub3_nav(&nav, "OEBPS", &mut content_budget).expect("capped nav must parse");
-    assert_eq!(toc.containers.len(), MAX_TOC_CONTAINERS);
-    assert_eq!(toc.entries.len(), MAX_TOC_CONTAINERS + 200);
+    let labels: Vec<_> = toc.entries.iter().filter(|e| e.link.is_none()).collect();
+    assert_eq!(labels.len(), MAX_TOC_GROUP_LABELS);
+    assert_eq!(toc.labels_over_limit, groups - MAX_TOC_GROUP_LABELS);
     assert!(
-        toc.containers
+        labels
             .iter()
-            .all(|c| c.title.len() <= MAX_CONTAINER_TITLE_BYTES)
+            .all(|e| e.label.len() <= MAX_CONTAINER_TITLE_BYTES)
     );
-    assert_eq!(toc.entries[0].container_id, Some(0));
+    assert_eq!(toc.entries.len(), MAX_TOC_GROUP_LABELS + groups);
+    // Each link hangs under its group label until the labels run out.
+    assert_eq!(toc.entries[1].parent, Some(0));
+    assert_eq!(toc.entries.last().map(|e| e.parent), Some(None));
+
+    // The structure rules open at most `MAX_TOC_CONTAINERS` containers, however many groups.
+    let nodes: Vec<TocNode> = toc
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| TocNode {
+            parent: e.parent,
+            anchor: if e.link.is_some() {
+                Anchor::At {
+                    file: i,
+                    place: Place::Offset {
+                        offset: 0,
+                        prose_before: 0,
+                    },
+                }
+            } else {
+                Anchor::Label
+            },
+            nav_kind: e.nav_kind,
+            target_kind: None,
+            matter: false,
+        })
+        .collect();
+    let structure = resolve_toc(
+        &TocInput {
+            nodes: &nodes,
+            file_prose: &HashMap::new(),
+        },
+        quire_core::importer::StructurePolicy::Auto,
+    );
     assert_eq!(
-        toc.entries[MAX_TOC_CONTAINERS - 1].container_id,
-        Some(MAX_TOC_CONTAINERS - 1)
+        structure.containers.len(),
+        MAX_TOC_CONTAINERS.min(MAX_TOC_GROUP_LABELS)
     );
-    assert_eq!(toc.entries[MAX_TOC_CONTAINERS].container_id, None);
+    assert!(
+        structure
+            .roles
+            .iter()
+            .all(|r| !matches!(r, Role::InText | Role::Dangling | Role::Alias))
+    );
+    assert_eq!(
+        structure.entries_over_limit,
+        MAX_TOC_GROUP_LABELS.saturating_sub(MAX_TOC_CONTAINERS)
+    );
+
+    // Containers nested past `MAX_CONTAINER_DEPTH` become plain nodes, each one counted.
+    let extra = 3;
+    let mut nested: Vec<TocNode> = (0..MAX_CONTAINER_DEPTH + extra)
+        .map(|i| TocNode {
+            parent: i.checked_sub(1),
+            anchor: Anchor::Label,
+            nav_kind: Some(NodeKind::Part),
+            target_kind: None,
+            matter: false,
+        })
+        .collect();
+    nested.push(TocNode {
+        parent: Some(nested.len() - 1),
+        anchor: Anchor::At {
+            file: 0,
+            place: Place::Offset {
+                offset: 0,
+                prose_before: 0,
+            },
+        },
+        nav_kind: None,
+        target_kind: None,
+        matter: false,
+    });
+    let deep = resolve_toc(
+        &TocInput {
+            nodes: &nested,
+            file_prose: &HashMap::new(),
+        },
+        quire_core::importer::StructurePolicy::Auto,
+    );
+    assert_eq!(deep.containers.len(), MAX_CONTAINER_DEPTH);
+    assert_eq!(deep.entries_over_limit, extra);
 }
 
 #[test]
@@ -1620,5 +1703,219 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
             large < small * 24 + Duration::from_millis(15),
             "{name}: 8x the input took {large:?} against {small:?}"
         );
+    }
+}
+
+/// Preformatted whitespace expands to no-break spaces, two bytes per column a tab reaches, so a
+/// source under the text limit can store many times its size. Every expanded byte is charged
+/// before it is stored: a block whose expansion passes the limit fails with the content limit,
+/// at a line's start (indentation) and inside a line alike, and a small block still imports.
+#[test]
+fn preformatted_whitespace_expansion_is_charged_before_it_is_stored() {
+    let tabs = "\t".repeat(budget::MAX_IMPORT_TEXT_BYTES / 8 + 1);
+    for (lead, tail) in [("", "x"), ("x", "y")] {
+        let html = format!("<pre>{lead}{tabs}{tail}</pre>");
+        let err = EpubImporter
+            .import(&build_single_chapter_epub(&html, false))
+            .expect_err("the expansion passes the text limit");
+        assert!(matches!(err, ImportError::ContentLimit(_)), "{err:?}");
+    }
+    fn text(blocks: &[Block], out: &mut String) {
+        for b in blocks {
+            match b {
+                Block::Paragraph { content, .. } => content.iter().for_each(|i| i.plain_text(out)),
+                Block::BlockQuote(inner) => text(inner, out),
+                _ => {}
+            }
+        }
+    }
+    let mut kept = String::new();
+    text(&import_chapter_blocks("<pre>\tx\ty</pre>"), &mut kept);
+    assert_eq!(kept.matches('\u{a0}').count(), 8 + 6, "{kept:?}");
+}
+
+/// Finding the entry a TOC item hangs under costs the same however deep the TOC nests: reading
+/// an NCX whose many `content` elements sit under a deep chain of `navPoint`s without one, and
+/// resolving entries that come before every entry of the deep chain they nest in, which makes
+/// each hang beside the whole chain. Time grows linearly with both depth and breadth.
+#[test]
+fn toc_parent_lookup_time_grows_linearly_with_nesting_depth() {
+    use std::time::{Duration, Instant};
+
+    fn deep_empty_ncx(n: usize) {
+        let ncx = format!(
+            "<ncx><navMap>{}{}{}</navMap></ncx>",
+            "<navPoint>".repeat(n),
+            r#"<content src="ch1.xhtml"/>"#.repeat(n),
+            "</navPoint>".repeat(n)
+        );
+        let entries = parse_ncx(&ncx, "OEBPS", &mut budget::ImportContentBudget::new())
+            .expect("a deep NCX parses");
+        assert_eq!(entries.len(), n);
+        assert!(entries.iter().all(|e| e.parent.is_none()));
+    }
+
+    fn children_before_a_deep_chain(n: usize) {
+        let at = |file: usize, offset: u32| Anchor::At {
+            file,
+            place: Place::Offset {
+                offset,
+                prose_before: 0,
+            },
+        };
+        let node = |parent: Option<usize>, anchor: Anchor| TocNode {
+            parent,
+            anchor,
+            nav_kind: None,
+            target_kind: None,
+            matter: false,
+        };
+        let mut nodes: Vec<TocNode> = (0..n)
+            .map(|i| node(i.checked_sub(1), at(1, i as u32)))
+            .collect();
+        nodes.extend((0..n).map(|i| node(Some(n - 1), at(0, i as u32))));
+        let structure = resolve_toc(
+            &TocInput {
+                nodes: &nodes,
+                file_prose: &HashMap::new(),
+            },
+            quire_core::importer::StructurePolicy::Auto,
+        );
+        // Each child comes before the whole chain, so it hangs beside the chain's root.
+        assert_eq!(structure.depth_counts[0], n + 1);
+    }
+
+    /// A named input shape, built and imported at the given size.
+    type Shape = (&'static str, fn(usize));
+    let shapes: &[Shape] = &[
+        (
+            "contents under a deep chain of empty navPoints",
+            deep_empty_ncx,
+        ),
+        (
+            "children that come before a deep chain",
+            children_before_a_deep_chain,
+        ),
+    ];
+    const N: usize = 1_400;
+    let best_time = |shape: fn(usize), n: usize| {
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                shape(n);
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    for &(name, shape) in shapes {
+        let small = best_time(shape, N);
+        let large = best_time(shape, 8 * N);
+        // Linear work takes about eight times as long, quadratic work about sixty-four.
+        assert!(
+            large < small * 24 + Duration::from_millis(15),
+            "{name}: 8x the input took {large:?} against {small:?}"
+        );
+    }
+}
+
+/// Every archive entry an import reads is charged to the archive budget once, and every XML
+/// element once, whether a document was built before its spine turn (for the TOC structure or
+/// for a note reference into it) and whether the cache of such documents could keep it. The
+/// filler makes the note document larger than the whole cache.
+#[test]
+fn every_document_is_charged_once_whatever_the_early_build_cache_kept() {
+    use quire_core::importer::{ImportContext, StructurePolicy};
+
+    fn book(nested: bool, note_ref: bool, filler: &str) -> Vec<(String, Vec<u8>)> {
+        let link = if note_ref {
+            r#"<a epub:type="noteref" href="notes.xhtml#n1">1</a>"#
+        } else {
+            r#"<a epub:type="noteref" href="first.xhtml#xx">1</a>"#
+        };
+        let page = |body: String| {
+            format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body>{body}</body></html>"#
+            )
+        };
+        let first = page(format!("<h1>First</h1><p>Text{link}.</p>"));
+        let notes = page(format!(
+            r#"<section id="s1"><h1>One</h1><p>{filler}</p></section><section id="s2"><h1>Two</h1><aside epub:type="footnote" id="n1"><p>Note.</p></aside></section>"#
+        ));
+        let point = |label: &str, src: &str, close: bool| {
+            let end = if close { "</navPoint>" } else { "" };
+            format!(
+                r#"<navPoint><navLabel><text>{label}</text></navLabel><content src="{src}"/>{end}"#
+            )
+        };
+        // Nesting moves a closing tag, so both shapes have the same bytes and elements.
+        let ncx = format!(
+            "<ncx><navMap>{}{}{}{}{}</navMap></ncx>",
+            point("First", "first.xhtml", true),
+            point("Notes", "notes.xhtml", !nested),
+            point("One", "notes.xhtml#s1", true),
+            point("Two", "notes.xhtml#s2", true),
+            if nested { "</navPoint>" } else { "" },
+        );
+        let opf = r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Charged</dc:title><dc:language>en</dc:language></metadata><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="a" href="first.xhtml" media-type="application/xhtml+xml"/><item id="b" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="a"/><itemref idref="b"/></spine></package>"#;
+        vec![
+            ("OEBPS/content.opf".into(), opf.as_bytes().to_vec()),
+            ("OEBPS/toc.ncx".into(), ncx.into_bytes()),
+            ("OEBPS/first.xhtml".into(), first.into_bytes()),
+            ("OEBPS/notes.xhtml".into(), notes.into_bytes()),
+        ]
+    }
+
+    fn xml_elements(budget: &budget::ImportContentBudget) -> usize {
+        let debug = format!("{budget:?}");
+        let rest = &debug[debug.find("xml_elements: ").expect("a counted field") + 14..];
+        rest[..rest.find(',').unwrap()].parse().unwrap()
+    }
+
+    let large = "w".repeat(quire_core::policy::MAX_CACHED_NOTE_DOM_BYTES + 1024);
+    let mut elements = None;
+    for filler in ["w", large.as_str()] {
+        for nested in [false, true] {
+            for note_ref in [false, true] {
+                let entries = book(nested, note_ref, filler);
+                let refs: Vec<(&str, &[u8])> = entries
+                    .iter()
+                    .map(|(p, b)| (p.as_str(), b.as_slice()))
+                    .collect();
+                let epub = build_epub(&refs);
+                let mut content_budget = budget::ImportContentBudget::new();
+                let mut zip_budget = zip_io::ZipBudget::new();
+                let mut warnings = budget::ImportWarningLog::new();
+                let work = EpubImporter
+                    .import_with_context(
+                        &epub,
+                        &mut ImportContext {
+                            filename: None,
+                            structure_policy: StructurePolicy::Auto,
+                            content_budget: &mut content_budget,
+                            zip_budget: &mut zip_budget,
+                            warnings: &mut warnings,
+                        },
+                    )
+                    .expect("the book imports");
+                let ctx = format!(
+                    "large={} nested={nested} note_ref={note_ref}",
+                    filler.len() > 1
+                );
+                assert!(work.tree.len() >= 2, "{ctx}");
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&epub)).unwrap();
+                let read: usize = (0..archive.len())
+                    .map(|i| archive.by_index(i).unwrap().size() as usize)
+                    .sum();
+                let charged = zip_io::ZipBudget::new().remaining_total - zip_budget.remaining_total;
+                assert_eq!(charged, read, "archive bytes, {ctx}");
+                let counted = xml_elements(&content_budget);
+                assert_eq!(
+                    *elements.get_or_insert(counted),
+                    counted,
+                    "XML elements, {ctx}"
+                );
+            }
+        }
     }
 }

@@ -343,7 +343,7 @@ fn epub_importer_detects_rtl_misdeclared_lang_vertical_css_and_parses_ruby() {
     let pl_work = EpubImporter.import(&pl_bytes).expect("import Polish EPUB");
     assert_eq!(pl_work.detected_language, None);
     assert_eq!(pl_work.effective_language(), Some("pl"));
-    assert!(pl_work.import_warnings.is_empty());
+    assert!(warnings_besides_summary(&pl_work).is_empty());
 
     // 4. A2a-1-03 & A2a-1-04: `<meta name="primary-writing-mode" content="vertical-rl"/>`
     //    detected cleanly, and unrecognized `page-progression-direction` surfaces a warning.
@@ -919,20 +919,34 @@ fn consumed_cross_file_endnotes_keep_part_divider_in_same_file_and_drop_endnotes
     let work = EpubImporter
         .import(&buf.into_inner())
         .expect("import part + endnotes epub");
-    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    // The TOC nests both chapters under the part its target declares (`epub:type="part"`).
+    let titles: Vec<(&str, Vec<&str>)> = work
+        .tree
+        .iter()
+        .map(|n| {
+            (
+                n.title.as_str(),
+                n.children.iter().map(|c| c.title.as_str()).collect(),
+            )
+        })
+        .collect();
     assert_eq!(
         titles,
-        vec!["Chapter One", "Part Two", "Chapter Two", "Chapter Three"],
+        vec![
+            ("Chapter One", vec![]),
+            ("Part Two", vec!["Chapter Two", "Chapter Three"])
+        ],
         "Part Two divider must be preserved and consumed Endnotes shell dropped: {:?}",
         work.tree
     );
+    let chapter_two = &work.tree[1].children[0];
     assert!(
-        !work.tree[2]
+        !chapter_two
             .blocks
             .iter()
             .any(|b| b.plain_text().contains("Endnotes")),
         "orphan Endnotes heading must not merge into Chapter Two: {:?}",
-        work.tree[2].blocks
+        chapter_two.blocks
     );
 }
 

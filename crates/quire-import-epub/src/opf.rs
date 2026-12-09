@@ -19,6 +19,7 @@ use quire_core::importer::zip_io::{
     read_zip_string, resolve_href,
 };
 use quire_core::model::{NodeKind, PageDirection, SourceWritingMode, WorkMetadata};
+use quire_core::policy::MAX_TOC_GROUP_LABELS;
 
 use crate::xhtml::push_entity_ref;
 
@@ -85,43 +86,47 @@ pub(crate) struct OpfData {
     pub(crate) primary_writing_mode: Option<SourceWritingMode>,
     pub(crate) toc_id: Option<String>,
     pub(crate) nav_path: Option<String>,
+    /// Spine `<itemref>`s marked `linear="no"`. They import in reading order like any other.
+    pub(crate) non_linear_spine_items: usize,
 }
 
-/// Maximum nested container depth reconstructed from EPUB 3 `<nav>` hierarchies (`W4E-05`).
-pub(crate) const MAX_CONTAINER_DEPTH: usize = 8;
-/// Maximum UTF-8 bytes retained for an EPUB 3 `<nav>` container title (`H-1`).
+/// Maximum UTF-8 bytes retained for an EPUB 3 `<nav>` group label or a container title.
 pub(crate) const MAX_CONTAINER_TITLE_BYTES: usize = 512;
-/// Maximum container nodes retained in the EPUB 3 `<nav>` container arena (`H-1`).
-pub(crate) const MAX_TOC_CONTAINERS: usize = 4_096;
 
-/// Indexed ancestor container stored once in [`OpfToc::containers`] (`OD-10`, `H-1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TocContainerNode {
-    pub(crate) parent: Option<usize>,
-    pub(crate) kind: NodeKind,
-    pub(crate) title: String,
-}
-
-/// Parsed OPF TOC entries paired with the indexed EPUB 3 `<nav>` container arena (`H-1`).
+/// The table of contents in reading order. Every entry's parent comes before it.
 #[derive(Debug, Default)]
 pub(crate) struct OpfToc {
     pub(crate) entries: Vec<TocEntry>,
-    pub(crate) containers: Vec<TocContainerNode>,
+    /// Group labels left out past [`MAX_TOC_GROUP_LABELS`].
+    pub(crate) labels_over_limit: usize,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TocEntry {
     pub(crate) label: String,
+    /// Where the entry points; `None` for a nav group label (`<li><span>`) that links nowhere.
+    pub(crate) link: Option<TocLink>,
+    /// The entry this one nests under, from NCX `navPoint` or nav `<li>` nesting.
+    pub(crate) parent: Option<usize>,
+    /// The kind a nav `epub:type` declares on the entry's `<a>` or `<span>`.
+    pub(crate) nav_kind: Option<NodeKind>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TocLink {
     pub(crate) file_path: String,
+    /// The `#id` part, `None` when the link names the whole file.
     pub(crate) fragment: Option<String>,
-    pub(crate) container_id: Option<usize>,
-    pub(crate) self_container_id: Option<usize>,
-    /// 1-based nesting depth inside the NCX `<navPoint>` or EPUB 3 `<nav>` `<li>` tree (`R4-13`).
-    pub(crate) toc_depth: usize,
+}
+
+impl TocLink {
+    pub(crate) fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref().filter(|f| !f.is_empty())
+    }
 }
 
 /// Truncates `s` to at most `max_bytes` on a UTF-8 char boundary, trimming trailing whitespace.
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s.trim_end();
     }
@@ -130,42 +135,6 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     s[..end].trim_end()
-}
-
-/// Computes the nesting depth of `container_id` in `containers`, capped at [`MAX_CONTAINER_DEPTH`].
-fn container_depth(containers: &[TocContainerNode], container_id: Option<usize>) -> usize {
-    let mut depth = 0usize;
-    let mut cur = container_id;
-    while let Some(id) = cur {
-        depth += 1;
-        if depth >= MAX_CONTAINER_DEPTH {
-            break;
-        }
-        cur = containers.get(id).and_then(|n| n.parent);
-    }
-    depth
-}
-
-/// Fills `out` with the root-to-leaf ancestor container IDs for `container_id`, strictly bounded
-/// by [`MAX_CONTAINER_DEPTH`].
-pub(crate) fn fill_container_chain(
-    containers: &[TocContainerNode],
-    container_id: Option<usize>,
-    out: &mut Vec<usize>,
-) {
-    out.clear();
-    let mut cur = container_id;
-    while let Some(id) = cur {
-        if out.len() >= MAX_CONTAINER_DEPTH {
-            break;
-        }
-        let Some(node) = containers.get(id) else {
-            break;
-        };
-        out.push(id);
-        cur = node.parent;
-    }
-    out.reverse();
 }
 
 pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
@@ -285,6 +254,7 @@ pub(crate) fn parse_opf(
     let mut primary_writing_mode = None;
     let mut toc_id = None;
     let mut nav_path = None;
+    let mut non_linear_spine_items = 0usize;
 
     let mut in_metadata = false;
     let mut current_meta_tag: Option<String> = None;
@@ -334,6 +304,9 @@ pub(crate) fn parse_opf(
                                     "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
                                 )));
                             }
+                            if attr_value(&e, "linear").is_some_and(|v| v.trim() == "no") {
+                                non_linear_spine_items += 1;
+                            }
                             spine.push(idref);
                         }
                     }
@@ -373,6 +346,9 @@ pub(crate) fn parse_opf(
                                 return Err(ImportError::ContentLimit(format!(
                                     "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
                                 )));
+                            }
+                            if attr_value(&e, "linear").is_some_and(|v| v.trim() == "no") {
+                                non_linear_spine_items += 1;
                             }
                             spine.push(idref);
                         }
@@ -445,6 +421,7 @@ pub(crate) fn parse_opf(
         primary_writing_mode,
         toc_id,
         nav_path,
+        non_linear_spine_items,
     })
 }
 
@@ -606,7 +583,7 @@ pub(crate) fn load_toc<R: Read + std::io::Seek>(
         if !entries.is_empty() {
             return Ok(OpfToc {
                 entries,
-                containers: Vec::new(),
+                labels_over_limit: 0,
             });
         }
     }
@@ -620,6 +597,58 @@ pub(crate) fn load_toc<R: Read + std::io::Seek>(
     Ok(OpfToc::default())
 }
 
+/// The open NCX `navPoint`s or nav `<li>`s, innermost last. Each frame keeps the entry it made
+/// and the nearest entry an enclosing frame had made when it opened, so finding the entry a new
+/// item hangs under never walks the open frames, however deep the TOC nests.
+#[derive(Default)]
+struct OpenItems {
+    /// `(made, enclosing)` per open item.
+    frames: Vec<(Option<usize>, Option<usize>)>,
+}
+
+impl OpenItems {
+    fn open(&mut self) {
+        let enclosing = self.innermost_entry();
+        self.frames.push((None, enclosing));
+    }
+
+    fn close(&mut self) {
+        self.frames.pop();
+    }
+
+    fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The entry an entry of the innermost item hangs under: the innermost enclosing item that
+    /// made one. An enclosing item makes its entry only outside the items it holds, so the value
+    /// kept when the innermost item opened is still current.
+    fn parent(&self) -> Option<usize> {
+        self.frames.last().and_then(|&(_, enclosing)| enclosing)
+    }
+
+    /// The innermost entry any open item made.
+    fn innermost_entry(&self) -> Option<usize> {
+        self.frames
+            .last()
+            .and_then(|&(made, enclosing)| made.or(enclosing))
+    }
+
+    /// Whether the innermost item is open and has made no entry yet.
+    fn awaits_entry(&self) -> bool {
+        self.frames.last().is_some_and(|(made, _)| made.is_none())
+    }
+
+    /// Records `entry` as the innermost item's own, unless it already made one.
+    fn record(&mut self, entry: Option<usize>) {
+        if let Some((made, _)) = self.frames.last_mut()
+            && made.is_none()
+        {
+            *made = entry;
+        }
+    }
+}
+
 pub(crate) fn parse_ncx(
     xml: &str,
     ncx_dir: &str,
@@ -630,8 +659,24 @@ pub(crate) fn parse_ncx(
 
     let mut in_nav_map = false;
     let mut in_text = false;
-    let mut nav_point_depth = 0usize;
+    // One frame per open `navPoint`: the entry its first `content` made.
+    let mut nav_points = OpenItems::default();
     let mut cur_label = String::new();
+
+    let push_content = |e: &BytesStart<'_>,
+                        entries: &mut Vec<TocEntry>,
+                        nav_points: &mut OpenItems,
+                        label: &str,
+                        content_budget: &mut ImportContentBudget|
+     -> Result<(), ImportError> {
+        let Some(src) = attr_value(e, "src") else {
+            return Ok(());
+        };
+        let parent = nav_points.parent();
+        let pushed = push_toc_link(entries, ncx_dir, label, &src, parent, None, content_budget)?;
+        nav_points.record(pushed);
+        Ok(())
+    };
 
     loop {
         match reader.read_event() {
@@ -641,37 +686,28 @@ pub(crate) fn parse_ncx(
                 match local_name(name.as_ref()) {
                     "navMap" => in_nav_map = true,
                     "navPoint" if in_nav_map => {
-                        nav_point_depth = nav_point_depth.saturating_add(1);
+                        nav_points.open();
                         cur_label.clear();
                     }
                     "text" if in_nav_map => in_text = true,
-                    "content" if in_nav_map => {
-                        if let Some(src) = attr_value(&e, "src") {
-                            push_toc_href(
-                                &mut entries,
-                                ncx_dir,
-                                cur_label.trim_end(),
-                                &src,
-                                nav_point_depth.max(1),
-                                content_budget,
-                            )?;
-                        }
-                    }
+                    "content" if in_nav_map => push_content(
+                        &e,
+                        &mut entries,
+                        &mut nav_points,
+                        cur_label.trim_end(),
+                        content_budget,
+                    )?,
                     _ => {}
                 }
             }
             Ok(Event::Empty(e)) => {
                 content_budget.add_xml_element()?;
-                if in_nav_map
-                    && local_name(e.name().as_ref()) == "content"
-                    && let Some(src) = attr_value(&e, "src")
-                {
-                    push_toc_href(
+                if in_nav_map && local_name(e.name().as_ref()) == "content" {
+                    push_content(
+                        &e,
                         &mut entries,
-                        ncx_dir,
+                        &mut nav_points,
                         cur_label.trim_end(),
-                        &src,
-                        nav_point_depth.max(1),
                         content_budget,
                     )?;
                 }
@@ -694,7 +730,7 @@ pub(crate) fn parse_ncx(
                 match local_name(name.as_ref()) {
                     "navMap" => break,
                     "navPoint" if in_nav_map => {
-                        nav_point_depth = nav_point_depth.saturating_sub(1);
+                        nav_points.close();
                     }
                     "text" => in_text = false,
                     _ => {}
@@ -707,27 +743,30 @@ pub(crate) fn parse_ncx(
     Ok(entries)
 }
 
+/// Reads the `epub:type="toc"` list of an EPUB 3 navigation document. Each `<li>` makes at most
+/// one entry from its first link, or, when it has no link, from a `<span>` whose `epub:type`
+/// declares a kind: a group label that links nowhere. The children of an untyped `<span>`
+/// label hang under the enclosing entry. Lists deeper than `MAX_NAV_DEPTH` hang under the
+/// deepest kept item.
 pub(crate) fn parse_epub3_nav(
     xml: &str,
     nav_dir: &str,
     content_budget: &mut ImportContentBudget,
 ) -> Result<OpfToc, ImportError> {
     const MAX_NAV_DEPTH: usize = 64;
-    struct NavLiFrame {
-        container_id: Option<usize>,
-        has_anchor: bool,
-    }
 
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
     let mut entries = Vec::new();
-    let mut containers: Vec<TocContainerNode> = Vec::new();
+    let mut group_labels = 0usize;
+    let mut labels_over_limit = 0usize;
 
     let mut in_toc_nav = false;
     let mut cur_href: Option<String> = None;
     let mut cur_anchor_kind: Option<NodeKind> = None;
     let mut cur_label = String::new();
-    let mut li_stack: Vec<NavLiFrame> = Vec::new();
+    // One frame per open `<li>`: the entry it made.
+    let mut li_stack = OpenItems::default();
     let mut li_overflow = 0usize;
     let mut span_depth = 0usize;
     let mut span_kind: Option<NodeKind> = None;
@@ -750,21 +789,16 @@ pub(crate) fn parse_epub3_nav(
                 } else if in_toc_nav {
                     match tag {
                         "li" => {
-                            if li_stack.len() >= MAX_NAV_DEPTH {
+                            if li_stack.depth() >= MAX_NAV_DEPTH {
                                 li_overflow += 1;
                             } else {
-                                li_stack.push(NavLiFrame {
-                                    container_id: None,
-                                    has_anchor: false,
-                                });
+                                li_stack.open();
                             }
                         }
                         "span" if cur_href.is_none() && li_overflow == 0 => {
                             if span_depth > 0 {
                                 span_depth += 1;
-                            } else if let Some(top) = li_stack.last()
-                                && !top.has_anchor
-                                && top.container_id.is_none()
+                            } else if li_stack.awaits_entry()
                                 && let Some(kind) = parse_nav_container_kind(&e)
                             {
                                 span_depth = 1;
@@ -772,19 +806,18 @@ pub(crate) fn parse_epub3_nav(
                                 span_label.clear();
                             }
                         }
-                        "a" if cur_href.is_none() && span_depth == 0 => {
+                        "a" if cur_href.is_none() => {
+                            // A link inside a group label makes the item a link, and the
+                            // label's declared kind goes with it.
+                            let label_kind = (span_depth > 0).then(|| span_kind.take()).flatten();
+                            span_depth = 0;
                             cur_href = attr_value(&e, "href");
                             cur_anchor_kind = if li_overflow == 0 {
-                                parse_nav_container_kind(&e)
+                                parse_nav_container_kind(&e).or(label_kind)
                             } else {
                                 None
                             };
                             cur_label.clear();
-                            if li_overflow == 0
-                                && let Some(top) = li_stack.last_mut()
-                            {
-                                top.has_anchor = true;
-                            }
                         }
                         _ => {}
                     }
@@ -827,83 +860,51 @@ pub(crate) fn parse_epub3_nav(
                 } else if tag == "a"
                     && let Some(href) = cur_href.take()
                 {
-                    let ancestor_end = if li_overflow == 0 {
-                        li_stack.len().saturating_sub(1)
+                    // Past `MAX_NAV_DEPTH` the item hangs under the deepest kept item.
+                    let parent = if li_overflow == 0 {
+                        li_stack.parent()
                     } else {
-                        li_stack.len()
+                        li_stack.innermost_entry()
                     };
-                    let parent_container_id = li_stack[..ancestor_end]
-                        .iter()
-                        .rev()
-                        .find_map(|frame| frame.container_id);
-                    let parent_depth = container_depth(&containers, parent_container_id);
-                    let label = cur_label.trim_end();
-                    let mut self_container_id = None;
-                    if let Some(kind) = cur_anchor_kind.take()
-                        && !label.is_empty()
-                        && li_overflow == 0
-                        && parent_depth < MAX_CONTAINER_DEPTH
-                        && containers.len() < MAX_TOC_CONTAINERS
-                        && let Some(top) = li_stack.last_mut()
-                        && top.container_id.is_none()
-                    {
-                        let title = truncate_utf8_bytes(label, MAX_CONTAINER_TITLE_BYTES);
-                        if !title.is_empty() {
-                            content_budget.add_toc_entry(title.len().max(1))?;
-                            let id = containers.len();
-                            containers.push(TocContainerNode {
-                                parent: parent_container_id,
-                                kind,
-                                title: title.to_string(),
-                            });
-                            top.container_id = Some(id);
-                            self_container_id = Some(id);
-                        }
-                    }
-                    push_toc_href_with_containers(
+                    let nav_kind = cur_anchor_kind.take();
+                    let pushed = push_toc_link(
                         &mut entries,
                         nav_dir,
-                        label,
+                        cur_label.trim_end(),
                         &href,
-                        parent_container_id,
-                        self_container_id,
-                        (li_stack.len() + li_overflow).max(1),
+                        parent,
+                        nav_kind,
                         content_budget,
                     )?;
+                    if li_overflow == 0 {
+                        li_stack.record(pushed);
+                    }
                 } else if tag == "span" && span_depth > 0 {
                     span_depth -= 1;
                     if span_depth == 0 {
                         let title = truncate_utf8_bytes(&span_label, MAX_CONTAINER_TITLE_BYTES);
-                        let ancestor_end = li_stack.len().saturating_sub(1);
-                        let parent_container_id = li_stack[..ancestor_end]
-                            .iter()
-                            .rev()
-                            .find_map(|frame| frame.container_id);
-                        let parent_depth = container_depth(&containers, parent_container_id);
-                        if !title.is_empty()
-                            && li_overflow == 0
-                            && parent_depth < MAX_CONTAINER_DEPTH
-                            && containers.len() < MAX_TOC_CONTAINERS
-                            && let Some(kind) = span_kind.take()
-                            && let Some(top) = li_stack.last_mut()
-                            && !top.has_anchor
-                            && top.container_id.is_none()
-                        {
-                            content_budget.add_toc_entry(title.len().max(1))?;
-                            let id = containers.len();
-                            containers.push(TocContainerNode {
-                                parent: parent_container_id,
-                                kind,
-                                title: title.to_string(),
-                            });
-                            top.container_id = Some(id);
+                        let parent = li_stack.parent();
+                        if !title.is_empty() && li_stack.awaits_entry() {
+                            if group_labels >= MAX_TOC_GROUP_LABELS {
+                                labels_over_limit += 1;
+                            } else {
+                                content_budget.add_toc_entry(title.len().max(1))?;
+                                group_labels += 1;
+                                li_stack.record(Some(entries.len()));
+                                entries.push(TocEntry {
+                                    label: title.to_string(),
+                                    link: None,
+                                    parent,
+                                    nav_kind: span_kind.take(),
+                                });
+                            }
                         }
                     }
                 } else if tag == "li" && in_toc_nav {
                     if li_overflow > 0 {
                         li_overflow -= 1;
                     } else {
-                        li_stack.pop();
+                        li_stack.close();
                     }
                 }
             }
@@ -911,30 +912,9 @@ pub(crate) fn parse_epub3_nav(
             _ => {}
         }
     }
-    let mut referenced = vec![false; containers.len()];
-    for entry in &entries {
-        let mut cur = entry.container_id;
-        let mut hops = 0usize;
-        while let Some(id) = cur {
-            if hops >= MAX_CONTAINER_DEPTH || id >= referenced.len() || referenced[id] {
-                break;
-            }
-            referenced[id] = true;
-            cur = containers[id].parent;
-            hops += 1;
-        }
-    }
-    for entry in &mut entries {
-        if entry
-            .self_container_id
-            .is_some_and(|id| !referenced.get(id).copied().unwrap_or(false))
-        {
-            entry.self_container_id = None;
-        }
-    }
     Ok(OpfToc {
         entries,
-        containers,
+        labels_over_limit,
     })
 }
 
@@ -954,37 +934,16 @@ fn parse_nav_container_kind(e: &BytesStart<'_>) -> Option<NodeKind> {
     None
 }
 
-fn push_toc_href(
+/// Appends the entry for one TOC link and returns its index, or `None` when the path is unusable.
+fn push_toc_link(
     entries: &mut Vec<TocEntry>,
     base_dir: &str,
     collapsed_label: &str,
     raw_href: &str,
-    toc_depth: usize,
+    parent: Option<usize>,
+    nav_kind: Option<NodeKind>,
     content_budget: &mut ImportContentBudget,
-) -> Result<(), ImportError> {
-    push_toc_href_with_containers(
-        entries,
-        base_dir,
-        collapsed_label,
-        raw_href,
-        None,
-        None,
-        toc_depth,
-        content_budget,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_toc_href_with_containers(
-    entries: &mut Vec<TocEntry>,
-    base_dir: &str,
-    collapsed_label: &str,
-    raw_href: &str,
-    container_id: Option<usize>,
-    self_container_id: Option<usize>,
-    toc_depth: usize,
-    content_budget: &mut ImportContentBudget,
-) -> Result<(), ImportError> {
+) -> Result<Option<usize>, ImportError> {
     // Charge every TOC target unconditionally (including `base_dir` and fragment-only `#` at
     // archive root) before decoding or resolving paths so empty-path or deep-dir floods stay bounded.
     content_budget.add_toc_entry(
@@ -1001,20 +960,22 @@ fn push_toc_href_with_containers(
     };
     let raw_frag_len = frag.map_or(0, str::len);
     if file_part.len() > MAX_EPUB_PATH_BYTES * 4 || raw_frag_len > MAX_EPUB_PATH_BYTES * 4 {
-        return Ok(());
+        return Ok(None);
     }
     let file_path = resolve_href(base_dir, file_part);
-    if !file_path.is_empty() && file_path.len() <= MAX_EPUB_PATH_BYTES {
-        entries.push(TocEntry {
-            label: collapsed_label.to_string(),
+    if file_path.is_empty() || file_path.len() > MAX_EPUB_PATH_BYTES {
+        return Ok(None);
+    }
+    entries.push(TocEntry {
+        label: collapsed_label.to_string(),
+        link: Some(TocLink {
             file_path,
             fragment: frag.map(str::to_string),
-            container_id,
-            self_container_id,
-            toc_depth,
-        });
-    }
-    Ok(())
+        }),
+        parent,
+        nav_kind,
+    });
+    Ok(Some(entries.len() - 1))
 }
 
 /// Returns the value of a namespaced `epub:type` (or `*:type`) attribute without matching bare HTML `type`.

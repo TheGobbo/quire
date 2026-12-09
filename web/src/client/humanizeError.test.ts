@@ -242,8 +242,56 @@ describe('humanizeError', () => {
       }
     }
     expectLocalized(new QuireError('source import failed: unrecognized rust detail', 'import_failed'), (t) =>
-      t('errors.importFailed', { cause: t('errors.inspectDetails') }),
+      t('errors.importFailed', { cause: t('errors.importCauseUnreadable') }),
     );
+  });
+
+  it('names the cause of every import failure without pointing back to Details', () => {
+    // The Diagnostics log shows this text under the toast's Details link, so it must state the
+    // cause itself in every locale. Covers every reason an import error can carry, and none.
+    const importReasons: Array<ErrorReason | undefined> = [
+      undefined,
+      'not_zip',
+      'corrupt_container',
+      'malformed_markup',
+      'no_content',
+      'content_limit',
+      'import_size_limit',
+      'missing_package',
+      'drm',
+      'empty_file',
+      'unsupported_format',
+      'invalid_text_encoding',
+      'html_tag_soup',
+      'quire_as_source',
+      'docm_unsupported',
+      'doc_legacy_unsupported',
+      'odt_unsupported',
+      'docx_not_enabled',
+      'docx_is_epub',
+      'invalid_docx',
+      'pdf_invalid',
+      'pdf_encrypted',
+      'pdf_empty',
+      'pdf_too_large',
+    ];
+    const codes = ['import_failed', 'invalid_input', 'pdf_import_failed'] as const;
+    for (const code of codes) {
+      for (const reason of importReasons) {
+        // The sniffer's `invalid_input` rejections always carry a reason.
+        if (code === 'invalid_input' && !reason) continue;
+        const err = new QuireError('engine detail', code, reason ? { reason } : {});
+        const enMessage = humanizeError(err, en.t).message;
+        for (const { code: locale, tr } of ALL) {
+          const res = humanizeError(err, tr.t);
+          const label = `${locale}:${code}:${reason ?? 'none'}`;
+          expect(res.localized, label).toBe(true);
+          expect(res.message, label).not.toBe(tr.t('errors.unknown'));
+          expect(res.message, label).not.toContain(tr.t('diagnostics.toastDetails'));
+          if (locale !== 'en') expect(res.message, label).not.toBe(enMessage);
+        }
+      }
+    }
   });
 
   it('names rejected source formats and combine limits from their typed reason', () => {
@@ -407,8 +455,9 @@ describe('humanizeError', () => {
         impose_failed: 'errors.imposeFailed',
       } as const)[code];
       expectLocalized(new QuireError('reworded', code), (t) =>
-        t(key, { cause: t('errors.inspectDetails') }),
+        t(key, { cause: t('errors.causeInEngineMessage') }),
       );
+      expect(humanizeError(new QuireError('reworded', code), en.t).rawIsCause).toBe(true);
     }
   });
 
@@ -481,8 +530,13 @@ describe('humanizeError', () => {
       { kind: 'epub_legacy_encoding', path: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_duplicate_spine_item', idref: 'ch1' },
       { kind: 'epub_missing_spine_file', path: 'OEBPS/missing.xhtml' },
+      { kind: 'epub_unknown_spine_idref', idref: 'ghost-cover' },
       { kind: 'epub_language_mismatch', opf_lang: 'en', xhtml_lang: 'fr' },
       { kind: 'epub_rtl_direction_conflict' },
+      { kind: 'epub_structure_policy_ignored' },
+      { kind: 'epub_structure_policy_without_toc' },
+      { kind: 'html_structure_policy_ignored' },
+      { kind: 'epub_navigation_lists_skipped' },
       { kind: 'epub_title_truncated', original_len: 1200, max_len: 500 },
       { kind: 'epub_unrecognized_direction', value: 'btt' },
       { kind: 'epub_unrecognized_writing_mode', value: 'sideways-lr' },
@@ -496,6 +550,8 @@ describe('humanizeError', () => {
       { kind: 'markdown_nested_lists_flattened', count: 3 },
       { kind: 'markdown_code_blocks_flattened', count: 1 },
       { kind: 'markdown_code_blocks_flattened', count: 2 },
+      { kind: 'import_preformatted_blocks_flattened', count: 1 },
+      { kind: 'import_preformatted_blocks_flattened', count: 2 },
       { kind: 'markdown_strikethrough_flattened', count: 1 },
       { kind: 'markdown_strikethrough_flattened', count: 5 },
       { kind: 'markdown_unresolved_footnote', label: 'note-1' },
@@ -543,6 +599,27 @@ describe('humanizeError', () => {
         split_rule: 'html_headings',
         part_count: 0,
         chapter_count: 4,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'epub',
+        split_rule: 'epub_toc_parts_and_chapters',
+        part_count: 2,
+        chapter_count: 30,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'epub',
+        split_rule: 'epub_toc_chapters',
+        part_count: 0,
+        chapter_count: 24,
+      },
+      {
+        kind: 'import_structure_summary',
+        format: 'epub',
+        split_rule: 'epub_spine_files',
+        part_count: 0,
+        chapter_count: 3,
       },
       { kind: 'import_untitled_headings', untitled_chapters: 1, untitled_parts: 0 },
       { kind: 'import_untitled_headings', untitled_chapters: 4, untitled_parts: 0 },

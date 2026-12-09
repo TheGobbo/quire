@@ -7,8 +7,8 @@ use quire_core::importer::postprocess::collapse_ws;
 use quire_core::model::{SourceWritingMode, TextDirection};
 
 use crate::css::{
-    CssAlignRules, OriginAllocator, css_declares_vertical_rl, css_rule_limit_warning,
-    parse_css_align_rules, parse_inline_style_direction,
+    CssRules, OriginAllocator, css_declares_vertical_rl, css_rule_limit_warning, parse_css_rules,
+    parse_inline_style_direction,
 };
 use crate::opf::inspect_writing_mode_meta_attrs;
 
@@ -26,7 +26,7 @@ pub(super) struct Head {
     /// Raw `<title>` text, at most `MAX_HTML_TITLE_BYTES`.
     pub(super) title: String,
     /// Rules from the head's `<style>` elements, layered over the manifest stylesheets.
-    pub(super) local_css: Option<CssAlignRules>,
+    pub(super) local_css: Option<CssRules>,
 }
 
 /// Reads `dir`, `lang`, and vertical writing from every `<html>` and `<body>` element, and
@@ -35,7 +35,7 @@ pub(super) struct Head {
 pub(super) fn read_head(
     dom: &Dom,
     source_path: &str,
-    manifest_css: &CssAlignRules,
+    manifest_css: &CssRules,
     origin_alloc: &mut OriginAllocator,
     budget: &mut ImportContentBudget,
     warnings: &mut ImportWarningLog,
@@ -92,7 +92,7 @@ fn find_heads(dom: &Dom, n: NodeId, depth: usize, out: &mut Vec<(NodeId, usize)>
 struct HeadReader<'a, 'b> {
     dom: &'a Dom,
     source_path: &'a str,
-    manifest_css: &'a CssAlignRules,
+    manifest_css: &'a CssRules,
     origin_alloc: &'b mut OriginAllocator,
     budget: &'b mut ImportContentBudget,
     warnings: &'b mut ImportWarningLog,
@@ -169,9 +169,9 @@ impl HeadReader<'_, '_> {
         let rules = self
             .head
             .local_css
-            .get_or_insert_with(|| CssAlignRules::new_local_overlay(manifest_css));
+            .get_or_insert_with(|| CssRules::new_local_overlay(manifest_css));
         let prev_revision = rules.complex_revision;
-        parse_css_align_rules(css, rules, Some(manifest_css), self.origin_alloc);
+        parse_css_rules(css, rules, Some(manifest_css), self.origin_alloc);
         if rules.take_rule_cap_reached() && self.budget.note_css_rule_cap_reached() {
             self.warnings
                 .push_structured_summary(css_rule_limit_warning(self.source_path));

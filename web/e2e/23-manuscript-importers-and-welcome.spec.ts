@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './test';
-import { buildSamplePdf } from './fixtures';
+import { buildBrokenEpub, buildSamplePdf } from './fixtures';
 import { importPdfFromWelcome, openStudio } from './helpers';
 
 interface AuditReport {
@@ -315,6 +315,33 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
     const badSoup = '<html><body><div><p><b><i>Cross-nested</div></b></i></body></html>';
     await importManuscript(page, 'messy.html', 'text/html', badSoup);
     await expect(page.getByTestId('toast-stack')).toContainText('HTML5');
+  });
+
+  test('a failed EPUB import names its cause in Diagnostics, never a pointer back to Details', async ({
+    page,
+    runtimeErrors,
+  }) => {
+    runtimeErrors.allow(/status of 400|status of 422/);
+    await openStudio(page);
+    const cases = [
+      { file: 'not-a-zip.epub', kind: 'not_zip', cause: 'not a valid ZIP/EPUB archive' },
+      { file: 'no-container.epub', kind: 'no_container', cause: 'damaged or unreadable' },
+    ] as const;
+    for (const { file, kind, cause } of cases) {
+      await importManuscript(page, file, 'application/epub+zip', buildBrokenEpub(kind));
+      const toast = page.getByTestId('toast-danger').last();
+      await expect(toast).toContainText(cause, { timeout: 30_000 });
+      await toast.getByTestId('toast-action-danger').click();
+      const entry = page.getByTestId('settings-problem-log').locator(':scope > div').first();
+      await expect(entry).toContainText(file);
+      await expect(entry.locator('strong')).toContainText(cause);
+      await expect(entry).not.toContainText('Choose Details');
+      // The engine's own words stay one click away.
+      await expect(entry.locator('details')).not.toHaveAttribute('open', '');
+      await expect(entry.locator('summary')).toHaveText('Engine message');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('settings-dialog')).toBeHidden();
+    }
   });
 
   test('gates Copy Import Report off for Pre-Typeset PDF projects', async ({ page }) => {

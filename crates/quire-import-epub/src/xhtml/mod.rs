@@ -7,6 +7,8 @@ mod lower;
 mod ruby;
 mod sections;
 mod tags;
+mod toc_scan;
+mod white_space;
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +23,7 @@ use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
 };
 
-use crate::css::{CssAlignRules, OriginAllocator, OriginId};
+use crate::css::{CssRules, OriginAllocator, OriginId};
 
 use figures::ImageImporter;
 use footnotes::{ScannedDoc, index_footnotes};
@@ -31,12 +33,21 @@ use sections::SectionInput;
 pub(crate) use align::ComplexCssRuleCache;
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 pub(crate) use footnotes::CrossFileFootnotes;
+pub(crate) use toc_scan::{ScannedAnchors, scan_toc_anchors};
 
 /// A spine document's source: its decoded text, which is dropped once its tree is built, or
 /// the tree that a cross-file note scan built ahead of the document's turn.
 pub(crate) enum SpineDoc {
     Text(String),
     Scanned(Box<ScannedDoc>),
+}
+
+impl SpineDoc {
+    /// Builds a document whose build an earlier turn already charged, under a spare budget.
+    pub(crate) fn build_spare(xhtml: &str, path: &str) -> Result<Self, ImportError> {
+        let doc = ScannedDoc::build(xhtml, path, &mut ImportContentBudget::new())?;
+        Ok(Self::Scanned(Box::new(doc)))
+    }
 }
 
 /// The inline formatting that encloses a text run.
@@ -55,6 +66,12 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) has_vertical_style: bool,
     pub(crate) title: Option<String>,
     pub(crate) authors: Vec<String>,
+    /// `<pre>` elements whose lines went into the flow, for the book-level summary warning.
+    pub(crate) preformatted_blocks: usize,
+    /// Reading-system `<nav>` lists left out of the navigation document.
+    pub(crate) skipped_navs: usize,
+    /// TOC fragment splits whose anchor the document lacks; the TOC entries dangle.
+    pub(crate) missing_split_anchors: usize,
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -245,17 +262,28 @@ pub(crate) fn finalize_pending_nodes_with_alignment(
     heading_lead_images
 }
 
+/// What the TOC decided for one spine document.
+#[derive(Default)]
+pub(crate) struct SectionToc<'b> {
+    /// The title of the document's first section, before any heading names it.
+    pub(crate) default_title: &'b str,
+    /// The fragment ids that start a new section, with their titles.
+    pub(crate) fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
+    /// A TOC entry that splits points at the whole document.
+    pub(crate) has_unfragmented_toc: bool,
+    /// Content before the first split continues the previous chapter.
+    pub(crate) allow_leading_continuation: bool,
+    pub(crate) skip_reading_system_navs: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<'b, 'a>(
     doc: SpineDoc,
     source_path: &'b str,
     file_dir: &'b str,
-    default_title: &'b str,
-    fragment_splits: Option<&'b HashMap<&'b str, &'b str>>,
-    has_unfragmented_toc: bool,
-    allow_leading_continuation: bool,
+    toc: SectionToc<'b>,
     isolate_preface_container: bool,
-    manifest_css_rules: &'b CssAlignRules,
+    manifest_css_rules: &'b CssRules,
     origin_alloc: &'b mut OriginAllocator,
     shared_css_cache: &'b mut ComplexCssRuleCache,
     book_is_rtl: bool,
@@ -295,15 +323,16 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     let input = SectionInput {
         source_path,
         file_dir,
-        default_title,
-        fragment_splits,
-        has_unfragmented_toc,
-        allow_leading_continuation,
+        default_title: toc.default_title,
+        fragment_splits: toc.fragment_splits,
+        has_unfragmented_toc: toc.has_unfragmented_toc,
+        allow_leading_continuation: toc.allow_leading_continuation,
         isolate_preface_container,
+        skip_reading_system_navs: toc.skip_reading_system_navs,
         manifest_css_rules,
         book_is_rtl,
     };
-    let sections = lower_document(
+    let (sections, counts) = lower_document(
         &dom,
         DocumentInput {
             input: &input,
@@ -326,6 +355,9 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         },
     )?;
     let mut meta = head.meta;
+    meta.preformatted_blocks = counts.preformatted_blocks;
+    meta.skipped_navs = counts.skipped_navs;
+    meta.missing_split_anchors = counts.missing_split_anchors;
     let title = collapse_ws(&head.title);
     if !title.is_empty() {
         meta.title = Some(title);
@@ -370,6 +402,13 @@ fn push_styled_inlines(
     } else if style.em {
         content_budget.add_inlines(2)?;
         inlines.push(Inline::Emphasis(vec![Inline::Text(text)]));
+    } else if matches!(inlines.last(), Some(Inline::LineBreak)) && text.starts_with(' ') {
+        // A space at the start of a line goes, as a reader drops it.
+        let text = text.trim_start_matches(' ');
+        if !text.is_empty() {
+            content_budget.add_inlines(1)?;
+            inlines.push(Inline::Text(text.to_string()));
+        }
     } else if let Some(Inline::Text(prev)) = inlines.last_mut() {
         if !(prev.ends_with(' ') && text.starts_with(' ')) {
             prev.push_str(&text);
@@ -420,17 +459,17 @@ mod tests {
         let xhtml = format!(
             r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body>{body}</body></html>"#
         );
-        let css_rules = CssAlignRules::default();
+        let css_rules = CssRules::default();
         let mut origin_alloc = OriginAllocator::new();
         let mut shared_css_cache = ComplexCssRuleCache::default();
         let (sections, _) = parse_xhtml_sections(
             SpineDoc::Text(xhtml),
             "OEBPS/ch1.xhtml",
             "OEBPS",
-            "Chapter 1",
-            None,
-            false,
-            false,
+            SectionToc {
+                default_title: "Chapter 1",
+                ..SectionToc::default()
+            },
             false,
             &css_rules,
             &mut origin_alloc,

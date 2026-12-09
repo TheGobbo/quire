@@ -1,6 +1,8 @@
 mod css;
 mod opf;
 mod standalone_html;
+mod toc_plan;
+mod toc_structure;
 mod xhtml;
 
 use std::collections::{HashMap, HashSet};
@@ -14,25 +16,23 @@ use quire_core::importer::postprocess::{
     classify_node, is_toc_title, split_single_file_heading_chapters,
 };
 use quire_core::importer::zip_io::{
-    ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir, read_zip_into,
-    read_zip_string,
+    ZipBudget, ZipIndex, decode_xml_bytes, file_stem, is_xhtml_media_type, parent_dir,
+    read_zip_into, read_zip_string,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer};
+use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, is_rtl_language, primary_lang_subtag,
 };
-use quire_core::policy::{MAX_TITLE_CHARS, truncate_title};
+use quire_core::policy::{MAX_CONTAINER_DEPTH, MAX_TITLE_CHARS, truncate_title};
 
 pub use standalone_html::HtmlImporter;
 
 use css::{OriginAllocator, scan_css_styles};
-use opf::{
-    MAX_CONTAINER_DEPTH, TocContainerNode, TocEntry, check_drm_encryption, fill_container_chain,
-    load_toc, parse_container_opf_path, parse_opf,
-};
+use opf::{check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
+use toc_plan::{ContainerNode, fill_container_chain, plan_toc, scan_toc_files, spine_file_indices};
 use xhtml::{
-    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SpineDoc,
+    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc, SpineDoc,
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
     upgrade_lightbox_thumbnails,
 };
@@ -61,6 +61,7 @@ impl Importer for EpubImporter {
     ) -> Result<Work, ImportError> {
         let mut archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let structure_policy = ctx.structure_policy;
         let import_warnings = &mut *ctx.warnings;
         let zip_index = ZipIndex::build(&archive, import_warnings)?;
         let budget = &mut *ctx.zip_budget;
@@ -108,79 +109,20 @@ impl Importer for EpubImporter {
             content_budget,
             import_warnings,
         )?;
-        let toc_containers = toc.containers;
-        let mut toc_by_file: HashMap<String, Vec<TocEntry>> = HashMap::new();
-        for entry in toc.entries {
-            toc_by_file
-                .entry(entry.file_path.clone())
-                .or_default()
-                .push(entry);
-        }
-        let xhtml_spine_count = opf
-            .spine
-            .iter()
-            .filter_map(|idref| opf.manifest.get(idref))
-            .filter(|item| is_xhtml_media_type(&item.media_type))
-            .count();
-
-        struct FileTocIndex<'a> {
-            frag_splits: HashMap<&'a str, &'a str>,
-            frag_containers: HashMap<&'a str, (Option<usize>, Option<usize>)>,
-            has_unfragmented_toc: bool,
-            default_title: &'a str,
-            default_container_id: Option<usize>,
-            default_self_container_id: Option<usize>,
-        }
-        let toc_index_by_file: HashMap<&str, FileTocIndex<'_>> = toc_by_file
-            .iter()
-            .map(|(path, entries)| {
-                let mut frag_splits: HashMap<&str, &str> = HashMap::new();
-                let mut frag_containers: HashMap<&str, (Option<usize>, Option<usize>)> =
-                    HashMap::new();
-                let mut has_unfragmented_toc = false;
-                let mut unfragmented_entry: Option<&TocEntry> = None;
-                let mut min_bare_depth: Option<usize> = None;
-                for e in entries {
-                    if e.fragment.as_deref().is_none_or(str::is_empty) {
-                        has_unfragmented_toc = true;
-                        min_bare_depth =
-                            Some(min_bare_depth.map_or(e.toc_depth, |cur| cur.min(e.toc_depth)));
-                        if unfragmented_entry.is_none() {
-                            unfragmented_entry = Some(e);
-                        }
-                    }
-                }
-                // Preserve sibling/same-level TOC fragment splits even when the file ALSO has a
-                // bare entry (`a.xhtml`, `a.xhtml#c2`, `a.xhtml#c3`, `R4-13`), while still ignoring
-                // strictly deeper nested subsection anchors (`ch0.xhtml` > `#s1`, `#s2`) in
-                // multi-file EPUBs.
-                for e in entries {
-                    if let Some(f) = e.fragment.as_deref().filter(|f| !f.is_empty()) {
-                        let is_nested_subsection_under_bare = xhtml_spine_count > 1
-                            && min_bare_depth.is_some_and(|d| e.toc_depth > d);
-                        if !is_nested_subsection_under_bare {
-                            frag_splits.insert(f, e.label.as_str());
-                            frag_containers.insert(f, (e.container_id, e.self_container_id));
-                        }
-                    }
-                }
-                let primary = unfragmented_entry.or_else(|| entries.first());
-                let default_title = primary.map_or("", |e| e.label.as_str());
-                let default_container_id = primary.and_then(|e| e.container_id);
-                let default_self_container_id = primary.and_then(|e| e.self_container_id);
-                (
-                    path.as_str(),
-                    FileTocIndex {
-                        frag_splits,
-                        frag_containers,
-                        has_unfragmented_toc,
-                        default_title,
-                        default_container_id,
-                        default_self_container_id,
-                    },
-                )
-            })
-            .collect();
+        let mut cross_file_footnotes = CrossFileFootnotes::default();
+        let spine_files = spine_file_indices(&opf, &zip_index);
+        let scans = scan_toc_files(
+            &toc.entries,
+            &spine_files,
+            &mut archive,
+            &zip_index,
+            budget,
+            content_budget,
+            &mut cross_file_footnotes,
+            import_warnings,
+        )?;
+        let toc_plan = plan_toc(&toc.entries, &spine_files, &scans, structure_policy);
+        drop(scans);
 
         let mut work = Work {
             metadata: opf.metadata,
@@ -231,9 +173,12 @@ impl Importer for EpubImporter {
         let mut seen_titles: HashSet<String> = HashSet::new();
         let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
         let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
-        let mut cross_file_footnotes = CrossFileFootnotes::default();
         let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
+        let mut preformatted_blocks = 0usize;
+        let mut nav_lists_skipped = 0usize;
+        // Fragment entries the TOC model could not check, found missing while lowering.
+        let mut missing_split_anchors = 0usize;
 
         for idref in &opf.spine {
             let Some(item) = opf.manifest.get(idref) else {
@@ -247,10 +192,13 @@ impl Importer for EpubImporter {
                     });
                     continue;
                 }
-                return Err(ImportError::InvalidStructure(format!(
-                    "spine references unknown manifest idref '{}'",
-                    short_path(idref)
-                )));
+                // The book still imports when other spine items have content; with none left,
+                // the empty-tree check below fails the import.
+                content_budget.add_spine_work(idref.len().max(1))?;
+                import_warnings.push_structured_with(|| {
+                    StructuredWarning::epub_unknown_spine_idref(short_path(idref).into_owned())
+                });
+                continue;
             };
             if !seen_spine_idrefs.insert(idref.as_str()) {
                 import_warnings.push_structured_with(|| {
@@ -278,42 +226,61 @@ impl Importer for EpubImporter {
                     });
                     continue;
                 }
-                if let Err(err) =
-                    read_zip_into(&mut archive, &zip_index, &item.path, &mut raw_buf, budget)
-                {
+                // A document built before its turn that the cache could not keep was charged
+                // then; building it again charges nothing.
+                let charged = cross_file_footnotes.take_charged_early(&item.path);
+                let mut spare = ZipBudget::new();
+                let zip_budget = if charged { &mut spare } else { &mut *budget };
+                if let Err(err) = read_zip_into(
+                    &mut archive,
+                    &zip_index,
+                    &item.path,
+                    &mut raw_buf,
+                    zip_budget,
+                ) {
                     if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) {
                         return Err(ImportError::Drm);
                     }
                     return Err(err);
                 }
-                SpineDoc::Text(decode_xml_bytes(&raw_buf, &item.path, import_warnings))
+                let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
+                if charged {
+                    SpineDoc::build_spare(&xhtml, &item.path)?
+                } else {
+                    SpineDoc::Text(xhtml)
+                }
             };
             let file_dir = parent_dir(&item.path);
-            let file_toc = toc_index_by_file.get(item.path.as_str());
+            let file_toc = toc_plan.files.get(item.path.as_str());
+            let is_nav_document = opf.nav_path.as_deref() == Some(item.path.as_str());
+            // A navigation document that no TOC entry points into holds only what surrounds
+            // its lists; one that the TOC points into is the book body too.
+            let nav_is_front_matter = is_nav_document && file_toc.is_none();
 
-            let has_unfragmented_toc = file_toc.is_some_and(|idx| idx.has_unfragmented_toc);
-            let use_fragment_splits = file_toc.is_some_and(|idx| !idx.frag_splits.is_empty());
-            let allow_leading_continuation = use_fragment_splits
+            let has_unfragmented_toc = file_toc.is_some_and(|f| f.has_unfragmented_toc);
+            let use_fragment_splits = file_toc.is_some_and(|f| !f.frag_splits.is_empty());
+            // A file the TOC points into, but not at its start, continues the chapter before it.
+            let allow_leading_continuation = file_toc.is_some()
                 && !has_unfragmented_toc
                 && pending_nodes
                     .last()
                     .is_some_and(|n| n.kind == NodeKind::Chapter);
-            let default_title = file_toc.map_or("", |idx| idx.default_title);
 
             let (sections, doc_meta) = match parse_xhtml_sections(
                 doc,
                 &item.path,
                 &file_dir,
-                default_title,
-                if use_fragment_splits {
-                    file_toc.map(|idx| &idx.frag_splits)
-                } else {
-                    None
+                SectionToc {
+                    default_title: file_toc.map_or("", |f| f.default_title),
+                    fragment_splits: file_toc
+                        .map(|f| &f.frag_splits)
+                        .filter(|_| use_fragment_splits),
+                    has_unfragmented_toc,
+                    allow_leading_continuation,
+                    skip_reading_system_navs: is_nav_document,
                 },
-                has_unfragmented_toc,
-                allow_leading_continuation,
                 false,
-                &css_styles.align_rules,
+                &css_styles.rules,
                 &mut origin_alloc,
                 &mut shared_css_cache,
                 opf_is_rtl,
@@ -343,6 +310,9 @@ impl Importer for EpubImporter {
             if doc_meta.has_vertical_style {
                 any_vertical_css = true;
             }
+            preformatted_blocks += doc_meta.preformatted_blocks;
+            nav_lists_skipped += doc_meta.skipped_navs;
+            missing_split_anchors += doc_meta.missing_split_anchors;
             let has_prose_blocks = sections.iter().any(|s| {
                 s.blocks
                     .iter()
@@ -367,7 +337,7 @@ impl Importer for EpubImporter {
 
             let sections_len = sections.len();
             for (sec_idx, sec) in sections.into_iter().enumerate() {
-                if sec.blocks.is_empty() && sec.title.is_empty() {
+                if sec.blocks.is_empty() && (sec.title.is_empty() || is_nav_document) {
                     continue;
                 }
                 if sec.is_lightbox_wrapper
@@ -401,39 +371,26 @@ impl Importer for EpubImporter {
                     prev.align_origins.extend(sec.align_origins);
                     continue;
                 }
-                let (container_id, self_container_id) = if use_fragment_splits {
-                    if let Some(&(frag_c, frag_sc)) = sec
-                        .matched_fragment
-                        .as_deref()
-                        .and_then(|frag| file_toc.and_then(|idx| idx.frag_containers.get(frag)))
-                    {
-                        active_container_id = frag_sc.or(frag_c);
-                        (frag_c, frag_sc)
-                    } else if sec_idx == 0
-                        && let Some(idx) = file_toc
-                    {
-                        if idx.has_unfragmented_toc || sections_len == 1 {
-                            let c = idx.default_container_id;
-                            let sc = idx.default_self_container_id;
-                            active_container_id = sc.or(c);
-                            (c, sc)
-                        } else if idx.default_container_id.is_some() {
-                            let c = idx.default_container_id;
-                            active_container_id = c;
-                            (c, None)
-                        } else {
-                            (active_container_id, None)
-                        }
-                    } else {
-                        (active_container_id, None)
-                    }
-                } else if let Some(idx) = file_toc
-                    && sec_idx == 0
+                let (container_id, self_container_id) = if let Some(&(frag_c, frag_sc)) = sec
+                    .matched_fragment
+                    .as_deref()
+                    .and_then(|frag| file_toc.and_then(|f| f.frag_containers.get(frag)))
                 {
-                    let c = idx.default_container_id;
-                    let sc = idx.default_self_container_id;
+                    active_container_id = frag_sc.or(frag_c);
+                    (frag_c, frag_sc)
+                } else if sec_idx == 0
+                    && let Some(f) = file_toc.filter(|f| f.starts_nodes())
+                    && (f.has_unfragmented_toc || !use_fragment_splits || sections_len == 1)
+                {
+                    let c = f.default_container_id;
+                    let sc = f.default_self_container_id;
                     active_container_id = sc.or(c);
                     (c, sc)
+                } else if sec_idx == 0
+                    && let Some(c) = file_toc.and_then(|f| f.default_container_id)
+                {
+                    active_container_id = Some(c);
+                    (Some(c), None)
                 } else {
                     (active_container_id, None)
                 };
@@ -452,7 +409,7 @@ impl Importer for EpubImporter {
                     Some(explicit_kind)
                 } else if sec.is_lightbox_wrapper || sec.is_endnotes_section {
                     Some(NodeKind::BackMatter)
-                } else if sec.is_explicit_frontmatter {
+                } else if sec.is_explicit_frontmatter || nav_is_front_matter {
                     Some(NodeKind::FrontMatter)
                 } else if sec.title.is_empty()
                     && let Some(explicit_kind) = sec.explicit_node_kind
@@ -469,7 +426,10 @@ impl Importer for EpubImporter {
                     (sec.title, kind)
                 } else {
                     let inferred_kind = if let Some(sc_id) = self_container_id {
-                        toc_containers.get(sc_id).map_or(NodeKind::Part, |c| c.kind)
+                        toc_plan
+                            .containers
+                            .get(sc_id)
+                            .map_or(NodeKind::Part, |c| c.kind)
                     } else {
                         structural_kind
                             .unwrap_or_else(|| classify_node(&item.path, "", is_first_node))
@@ -577,26 +537,62 @@ impl Importer for EpubImporter {
         // Single-file EPUB fallback: when the entire book landed inside a single Chapter node
         // (no TOC fragment splits and no Quire chapter title / nav containers) with multiple
         // `<h2>` (or `<h1>`) chapter headings, split it cleanly into separate LiteraryNodes.
-        if !any_quire_chapter_title && !has_nav_containers {
+        // Headings the TOC kept in-text stay in-text.
+        let nodes_before_heading_split = work.tree.len();
+        if !any_quire_chapter_title && !has_nav_containers && !toc_plan.keeps_in_text_headings() {
             split_single_file_heading_chapters(&mut work, &heading_lead_images);
         }
+        let split_at_headings = work.tree.len() != nodes_before_heading_split;
         ImportContentBudget::check_node_total(work.tree.len())?;
 
         // Upgrade inline thumbnails wrapped in `<a href="wrapper.xhtml"><img src="thumb"/></a>`
         // to their higher-resolution counterpart inside the lightbox wrapper page.
         upgrade_lightbox_thumbnails(&mut work, &linked_image_targets, &lightbox_full_images);
 
-        // OD-10 Option A: reconstruct nested container nodes (`Book`/`Volume`/`Part`) declared via
-        // EPUB 3 `<nav>` `<li><span [epub:type="..."]>...</span><ol>` when present.
+        // Nest the nodes in the containers the TOC opened (`Book`, `Volume`, `Part`, ...).
         if has_nav_containers {
             let flat = std::mem::take(&mut work.tree);
-            work.tree = reconstruct_nav_container_tree(
+            work.tree = reconstruct_container_tree(
                 flat,
                 node_containers,
-                &toc_containers,
+                &toc_plan.containers,
                 content_budget,
             )?;
         }
+
+        let decision = toc_plan.decision(
+            &work.tree,
+            split_at_headings,
+            untitled_chapter_count,
+            TocResolution {
+                dangling_entries: missing_split_anchors,
+                nav_lists_skipped,
+                non_linear_items: opf.non_linear_spine_items,
+                entries_over_limit: toc.labels_over_limit,
+                ..TocResolution::default()
+            },
+        );
+        // The decision records the policy that ran: `Auto` when `SingleChapter` was asked for,
+        // or when there was no contents list to read. The notice names the reason the decision
+        // records: without a contents list the spine files or headings set the chapters.
+        if decision.policy != structure_policy {
+            import_warnings.push_structured_summary(if toc_plan.has_structure() {
+                StructuredWarning::epub_structure_policy_ignored()
+            } else {
+                StructuredWarning::epub_structure_policy_without_toc()
+            });
+        }
+        if nav_lists_skipped > 0 {
+            import_warnings
+                .push_structured_summary(StructuredWarning::epub_navigation_lists_skipped());
+        }
+        import_warnings.push_structured_summary(StructuredWarning::import_structure_summary(
+            SourceFormat::Epub,
+            decision.split_rule,
+            decision.part_count,
+            decision.chapter_count,
+        ));
+        work.structure_decision = Some(Box::new(decision));
 
         if any_vertical_css {
             work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
@@ -620,6 +616,12 @@ impl Importer for EpubImporter {
             || opf.page_progression_direction == Some(PageDirection::Ltr)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
+        }
+
+        if preformatted_blocks > 0 {
+            import_warnings.push_structured_summary(
+                StructuredWarning::import_preformatted_blocks_flattened(preformatted_blocks),
+            );
         }
 
         if untitled_chapter_count > 0 {
@@ -655,14 +657,14 @@ impl Importer for EpubImporter {
     }
 }
 
-/// Reconstructs nested container nodes (`Book`/`Volume`/`Part`/etc.) from EPUB 3 `<nav>`
-/// `<li><span [epub:type="..."]>Title</span><ol>...</ol></li>` and linked container intros
-/// `<li><a href="..." epub:type="...">Title</a><ol>...</ol></li>` hierarchies (`OD-10` Option A),
-/// billing container nodes against `content_budget` and reassigning sequential pre-order `NodeId`s.
-fn reconstruct_nav_container_tree(
+/// Nests the flat nodes in the containers the TOC opened: each node names its enclosing
+/// container, and a node that is a container's own content (`self_container_id`) becomes that
+/// container. Bills container nodes against `content_budget` and reassigns
+/// sequential pre-order `NodeId`s.
+fn reconstruct_container_tree(
     flat_nodes: Vec<LiteraryNode>,
     node_containers: Vec<(Option<usize>, Option<usize>)>,
-    toc_containers: &[TocContainerNode],
+    toc_containers: &[ContainerNode],
     content_budget: &mut ImportContentBudget,
 ) -> Result<Vec<LiteraryNode>, ImportError> {
     fn close_to_depth(

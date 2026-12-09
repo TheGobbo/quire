@@ -124,7 +124,7 @@ export function ImpositionTab() {
             title={t('tip.imposeDownload')}
             disabled={disabled || working}
             testId="ribbon-impose-download"
-            onClick={() => requestExportPdf('imposed')}
+            onClick={() => void requestExportPdf('imposed')}
           >
             {t('impose.downloadImposed')}
           </QButton>

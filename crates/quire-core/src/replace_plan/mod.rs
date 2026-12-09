@@ -76,6 +76,8 @@ pub enum ReplaceMatchReviewKind {
 pub enum ReplaceMatchEvidence {
     PositionalOnly,
     AmbiguousCandidate,
+    /// Same unique title, but most of the prose differs.
+    TitleOnly,
 }
 
 /// One uncorroborated positional or ambiguous candidate surfaced for explicit user review.

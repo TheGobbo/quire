@@ -45,6 +45,18 @@ pub(crate) struct ScannedDoc {
 }
 
 impl ScannedDoc {
+    /// Builds `xhtml` and indexes its notes, charging `budget`.
+    pub(super) fn build(
+        xhtml: &str,
+        path: &str,
+        budget: &mut ImportContentBudget,
+    ) -> Result<Self, ImportError> {
+        let built = super::dom::build(xhtml, path, budget)?;
+        let file_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let index = index_footnotes(&built.dom, path, file_dir, budget)?;
+        Ok(Self { built, index })
+    }
+
     /// The heap bytes the tree and the note index hold.
     fn heap_bytes(&self) -> usize {
         let index = &self.index;
@@ -60,8 +72,10 @@ impl ScannedDoc {
 
 /// Spine-wide cross-file footnote/endnote resolution cache.
 /// Builds a note file before lowering the first document that cites it, and keeps the built
-/// document (up to `MAX_CACHED_NOTE_DOM_BYTES` in total) for when the spine reaches that file,
-/// so neither `ZipBudget` nor `MAX_IMPORT_XML_ELEMENTS` is charged twice.
+/// document (up to `MAX_CACHED_NOTE_DOM_BYTES` in total) for when the spine reaches that file.
+/// A document built early is charged to `ZipBudget` and the content budget then; when the cache
+/// cannot keep it, a later build of the same document uses spare budgets, so every document is
+/// charged once whatever the cache kept.
 #[derive(Default)]
 pub(crate) struct CrossFileFootnotes {
     /// Footnote definitions keyed by normalized archive path, then fragment ID.
@@ -72,6 +86,8 @@ pub(crate) struct CrossFileFootnotes {
     pub(super) parsed_paths: HashSet<String>,
     cached_files: HashMap<String, (usize, ScannedDoc)>,
     cached_bytes: usize,
+    /// Normalized archive paths built and charged before their spine turn, until that turn.
+    charged_early: HashSet<String>,
     /// Fragment IDs already consumed by a cross-file noteref, keyed by normalized archive path.
     pub(super) consumed: HashMap<String, HashSet<String>>,
 }
@@ -80,11 +96,23 @@ impl CrossFileFootnotes {
     pub(crate) fn take_cached_file(&mut self, path: &str) -> Option<ScannedDoc> {
         let (bytes, doc) = self.cached_files.remove(path)?;
         self.cached_bytes = self.cached_bytes.saturating_sub(bytes);
+        self.charged_early.remove(path);
         Some(doc)
+    }
+
+    /// Whether `path` was built and charged before its spine turn, and the cache did not keep
+    /// it. Ends that state: a later spine turn of the same path is charged as usual.
+    pub(crate) fn take_charged_early(&mut self, path: &str) -> bool {
+        self.charged_early.remove(path)
+    }
+
+    pub(super) fn was_charged_early(&self, path: &str) -> bool {
+        self.charged_early.contains(path)
     }
 
     pub(super) fn store_scanned_file(&mut self, path: String, doc: ScannedDoc) {
         self.scanned_paths.insert(path.clone());
+        self.charged_early.insert(path.clone());
         if !doc.index.defs.is_empty() {
             self.defs_by_file
                 .insert(path.clone(), doc.index.defs.clone());
@@ -94,6 +122,34 @@ impl CrossFileFootnotes {
             self.cached_bytes += bytes;
             self.cached_files.insert(path, (bytes, doc));
         }
+    }
+
+    /// Keeps a document built before its spine turn for another reason (the TOC structure
+    /// scan), under the same byte bound, without reading its notes yet.
+    /// Returns whether it kept the document.
+    pub(super) fn cache_built_file(&mut self, path: String, doc: ScannedDoc) -> bool {
+        self.charged_early.insert(path.clone());
+        let bytes = doc.heap_bytes();
+        if self.cached_files.contains_key(&path)
+            || self.cached_bytes.saturating_add(bytes) > MAX_CACHED_NOTE_DOM_BYTES
+        {
+            return false;
+        }
+        self.cached_bytes += bytes;
+        self.cached_files.insert(path, (bytes, doc));
+        true
+    }
+
+    /// Reads the notes of a document already cached, so a note scan never builds it again.
+    pub(super) fn adopt_cached_file(&mut self, path: &str) -> bool {
+        let Some((_, doc)) = self.cached_files.get(path) else {
+            return false;
+        };
+        if !doc.index.defs.is_empty() && !self.defs_by_file.contains_key(path) {
+            self.defs_by_file
+                .insert(path.to_string(), doc.index.defs.clone());
+        }
+        true
     }
 
     pub(super) fn record_parsed_file_defs(

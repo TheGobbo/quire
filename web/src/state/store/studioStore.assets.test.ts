@@ -77,8 +77,14 @@ describe('createStudioStore (assets, fonts & images)', () => {
     await store.getState().registerCraftAsset('pages', 'page-lowres', makeFile('p2.png', [2]));
     expect(store.getState().toasts.at(-1)?.message).toContain('Replaced');
 
-    // Before a compile, export preflight counts the artwork warning.
-    store.getState().requestExportPdf('reading');
+    // Export compiles the uncompiled book first; the preflight lists the artwork warning it reports.
+    const compileCalls = vi.mocked(mockClient.compileBook).mock.calls.length;
+    vi.mocked(mockClient.compileBook).mockResolvedValueOnce({
+      diagnostics: { ...compiledDiagnostics, image_warnings: [lowTitle] },
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    });
+    await store.getState().requestExportPdf('reading');
+    expect(mockClient.compileBook).toHaveBeenCalledTimes(compileCalls + 1);
     expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
     store.setState({ exportPreflight: null });
 

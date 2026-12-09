@@ -877,7 +877,7 @@ fn closed_vs_unclosed_tables_stray_blocks_cell_paragraphs_and_bidi_marks() {
         "<table><tr><td><caption>inner cap</caption>a</td><td>b</td></tr></table>",
     );
     assert_eq!(inner_cap.len(), 1, "{inner_cap:?}");
-    assert_eq!(table_cells(&inner_cap[0]), vec![vec!["inner capa", "b"]]);
+    assert_eq!(table_cells(&inner_cap[0]), vec![vec!["inner cap a", "b"]]);
 
     // L-5: Styled trailing whitespace before a block boundary inside a cell adds no doubled space.
     let styled_cell = import_chapter_blocks("<table><tr><td><em>x </em><p>y</p></td></tr></table>");
@@ -980,4 +980,104 @@ fn unclosed_table_ends_with_its_container_or_at_the_next_table() {
     assert_eq!(table_cells(&tables[0]), [["x"]]);
     assert_eq!(table_cells(&tables[1]), [["y"]]);
     assert_eq!(tables[2].plain_text(), "after");
+}
+
+/// Every block, list, definition-list, and table boundary inside a cell, caption, or list item
+/// separates the words on either side, so minified markup never glues them; pretty-printed
+/// markup, whose whitespace already separated them, reads exactly the same.
+#[test]
+fn block_boundaries_in_cells_captions_and_items_separate_words() {
+    // Two words, each in its own block, as one minified fragment.
+    let shapes = [
+        "<ul><li>w1</li><li>w2</li></ul>",
+        "<ol><li>w1</li><li>w2</li></ol>",
+        "<dl><dt>w1</dt><dd>w2</dd></dl>",
+        "<table><tr><td>w1</td><td>w2</td></tr></table>",
+        "<table><tr><td>w1</td></tr><tr><td>w2</td></tr></table>",
+        "<table><caption>w1</caption><tr><td>w2</td></tr></table>",
+        "<p>w1</p><p>w2</p>",
+        "<div>w1</div><div>w2</div>",
+        "<h3>w1</h3>w2",
+        "w1<hr/>w2",
+        "w1<pre>w2</pre>",
+        "<blockquote>w1</blockquote>w2",
+        "<section>w1</section><section>w2</section>",
+        "<figure><figcaption>w1</figcaption></figure>w2",
+        "<address>w1</address><aside>w2</aside>",
+        "<em>w1</em><div><strong>w2</strong></div>",
+    ];
+    // Containers whose text is one run, and how to read that run back.
+    type ReadRun = fn(&[Block]) -> String;
+    let containers: [(&str, ReadRun); 3] = [
+        ("<table><tr><td>{}</td></tr></table>", |b| {
+            table_cells(&b[0]).concat().concat()
+        }),
+        (
+            "<table><caption>{}</caption><tr><td>cell</td></tr></table>",
+            |b| b[0].plain_text(),
+        ),
+        // A nested list or a block that ends the list splits the item into blocks or items
+        // of its own, which is a separation too.
+        ("<ul><li>{}</li></ul>", |blocks| {
+            let mut parts = Vec::new();
+            for block in blocks {
+                match block {
+                    Block::List { items, .. } => {
+                        for item in items {
+                            let mut text = String::new();
+                            for inline in item {
+                                inline.plain_text(&mut text);
+                            }
+                            parts.push(text);
+                        }
+                    }
+                    other => parts.push(other.plain_text()),
+                }
+            }
+            parts.join(" ")
+        }),
+    ];
+    // Indents every tag but the inline ones, inside which whitespace is content.
+    let pretty = |minified: &str| {
+        let mut out = String::new();
+        for (i, part) in minified.split('<').enumerate() {
+            let inline = ["em>", "/em>", "strong>", "/strong>"]
+                .iter()
+                .any(|t| part.starts_with(t));
+            if i > 0 {
+                out.push_str(if inline { "<" } else { "\n  <" });
+            }
+            match part.split_once('>') {
+                Some((tag, rest)) if !inline => {
+                    out.push_str(tag);
+                    out.push_str(">\n  ");
+                    out.push_str(rest);
+                }
+                _ => out.push_str(part),
+            }
+        }
+        out
+    };
+    for shape in shapes {
+        for (container, read) in containers {
+            if container.contains("<li>") && shape.contains("<table") {
+                // A table ends the list it sits in; that is a block boundary of the flow.
+                continue;
+            }
+            let minified = container.replace("{}", shape);
+            let blocks = import_chapter_blocks(&minified);
+            let text = read(&blocks);
+            let words: Vec<&str> = text.split_whitespace().collect();
+            assert_eq!(
+                words,
+                ["w1", "w2"],
+                "{minified} read {text:?} from {blocks:?}"
+            );
+            assert!(!text.contains("  "), "{minified} doubled a space: {text:?}");
+            if !shape.contains("<pre>") {
+                let pretty_blocks = import_chapter_blocks(&pretty(&minified));
+                assert_eq!(read(&pretty_blocks), text, "{}", pretty(&minified));
+            }
+        }
+    }
 }

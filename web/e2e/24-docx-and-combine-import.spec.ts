@@ -151,6 +151,16 @@ function buildSampleDocx(title: string, chapters: Array<[string, string]>): Buff
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+/** Desktop, small desktop, and phone sheet: every viewport the combine dialog is audited at. */
+const AUDIT_VIEWPORTS = [
+  { width: 1366, height: 768 },
+  { width: 1024, height: 768 },
+  { width: 390, height: 844 },
+] as const;
+
+/** One level 1 heading over two level 2 headings: Auto makes a part, Level 1 one chapter. */
+const PART_ONE_MD = '# First\n\n## Opening\n\nOne.\n\n## Closing\n\nTwo.\n';
+
 test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', () => {
   test('imports .docx from Welcome Screen, shows .docx in Format Guide, and compiles cleanly', async ({
     page,
@@ -198,7 +208,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await page.getByTestId('input-import-epub').setInputFiles([
       { name: 'part-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
       { name: 'part-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Second\n\nTwo.\n') },
-      { name: 'part-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# First\n\nOne.\n') },
+      { name: 'part-1.md', mimeType: 'text/markdown', buffer: Buffer.from(PART_ONE_MD) },
     ]);
 
     const dialog = page.getByTestId('combine-import-dialog');
@@ -237,15 +247,13 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
       await page.evaluate(
         () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
       );
-      for (const vp of [
-        { width: 1366, height: 768 },
-        { width: 390, height: 844 },
-      ]) {
+      for (const vp of AUDIT_VIEWPORTS) {
         await page.setViewportSize(vp);
         await expect(dialog).toBeVisible();
         if (shotsDir) {
-          const kind = vp.width <= 640 ? 'phone' : 'desktop';
-          await page.screenshot({ path: `${shotsDir}/combine-en-${kind}-${theme}.png` });
+          await page.screenshot({
+            path: `${shotsDir}/combine-en-${vp.width}x${vp.height}-${theme}.png`,
+          });
         }
         const report = await auditLayout(page);
         expect(report.clippedControls, `${theme} clipped @ ${vp.width}x${vp.height}`).toEqual([]);
@@ -270,28 +278,37 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await page.getByTestId('input-import-epub').setInputFiles([
       { name: 'teil-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
       { name: 'teil-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Zwei\n\nZwei.\n') },
-      { name: 'teil-1.md', mimeType: 'text/markdown', buffer: Buffer.from('# Eins\n\nEins.\n') },
+      { name: 'teil-1.md', mimeType: 'text/markdown', buffer: Buffer.from(PART_ONE_MD) },
     ]);
     await expect(dialog).toBeVisible();
     await page.getByTestId('combine-natural-sort').click();
-    for (const vp of [
-      { width: 1366, height: 768 },
-      { width: 390, height: 844 },
-    ]) {
-      await page.setViewportSize(vp);
-      await expect(dialog).toBeVisible();
-      if (shotsDir) {
-        const kind = vp.width <= 640 ? 'phone' : 'desktop';
-        await page.screenshot({ path: `${shotsDir}/combine-de-${kind}-light.png` });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    for (const theme of ['light', 'dark'] as const) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      );
+      for (const vp of AUDIT_VIEWPORTS) {
+        await page.setViewportSize(vp);
+        await expect(dialog).toBeVisible();
+        if (shotsDir) {
+          await page.screenshot({
+            path: `${shotsDir}/combine-de-${vp.width}x${vp.height}-${theme}.png`,
+          });
+        }
+        const at = `${theme} @ ${vp.width}x${vp.height}`;
+        const reportDe = await auditLayout(page);
+        expect(reportDe.clippedControls, `de clipped ${at}`).toEqual([]);
+        expect(reportDe.horizontalOverflows, `de overflow ${at}`).toEqual([]);
+        expect(reportDe.contrastIssues, `de contrast ${at}`).toEqual([]);
+        expect(reportDe.overlappingControls, `de overlaps ${at}`).toEqual([]);
+        expect(reportDe.occludedControls, `de occluded ${at}`).toEqual([]);
+        expect(reportDe.runtimeErrors, `de errors ${at}`).toEqual([]);
       }
-      const reportDe = await auditLayout(page);
-      expect(reportDe.clippedControls, `de clipped @ ${vp.width}x${vp.height}`).toEqual([]);
-      expect(reportDe.horizontalOverflows, `de overflow @ ${vp.width}x${vp.height}`).toEqual([]);
-      expect(reportDe.contrastIssues, `de contrast @ ${vp.width}x${vp.height}`).toEqual([]);
-      expect(reportDe.overlappingControls, `de overlaps @ ${vp.width}x${vp.height}`).toEqual([]);
-      expect(reportDe.occludedControls, `de occluded @ ${vp.width}x${vp.height}`).toEqual([]);
-      expect(reportDe.runtimeErrors, `de errors @ ${vp.width}x${vp.height}`).toEqual([]);
     }
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     // Return to English desktop Light, set custom series title, combine & open!
     await page.evaluate(() => {
@@ -300,12 +317,32 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     });
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.getByTestId('combine-title-input').fill('Three Part Saga');
+    // Auto wraps part 1 as a part over its two level 2 chapters; Level 1 chapters keeps it one
+    // chapter. The dialog still reads German here: the locale switch above applies on next load.
+    const policySelect = page.getByTestId('combine-structure-policy-select');
+    await expect(policySelect).toContainText('Automatisch');
+    await policySelect.click();
+    await page.getByRole('option', { name: 'Kapitel auf Ebene 1', exact: true }).click();
+    await expect(policySelect).toContainText('Kapitel auf Ebene 1');
     await page.getByTestId('combine-submit').click();
 
     await expect(dialog).toHaveCount(0, { timeout: 30_000 });
     await expect(page.getByTestId('project-title')).toHaveText('Three Part Saga', {
       timeout: 30_000,
     });
+    // Auto would give four chapters (part 1 as a part over two); Level 1 chapters gives three.
+    await expect(page.getByTestId('toast-stack')).toContainText(
+      '„Three Part Saga“ importiert (3 Kapitel)',
+    );
+    // The phone-size passes above can leave the navigator closed; open it to read the tree.
+    if (!(await page.getByTestId('left-pane').isVisible())) {
+      await page.getByTestId('toggle-left-pane').click();
+    }
+    const treeNode = (title: RegExp) =>
+      page.getByTestId('literary-tree').locator('[data-testid^="tree-node-"]', { hasText: title });
+    await expect(treeNode(/^First/)).toHaveCount(1);
+    await expect(treeNode(/^Opening/)).toHaveCount(0);
+    await expect(treeNode(/^Closing/)).toHaveCount(0);
   });
 
   test('combines 9 loose files (> 8 Stored-ZIP batch threshold on HTTP) and appends a manuscript via ribbon-input-append', async ({

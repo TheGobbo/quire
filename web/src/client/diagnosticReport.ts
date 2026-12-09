@@ -1,3 +1,4 @@
+import { isInformationalWarning, toStructuredList } from '@/client/humanizeError';
 import type { RuntimeInfo, SourceFormat, StructureReport } from '@/client/types';
 
 /** One failed operation recorded during this Studio session (kept in memory only). */
@@ -11,6 +12,8 @@ export interface ProblemEntry {
   message: string;
   /** The unmodified engine / transport message. */
   raw: string;
+  /** True when only `raw` names the cause, so the log shows it expanded. */
+  rawIsCause?: boolean;
 }
 
 export interface DiagnosticReportInput {
@@ -110,6 +113,29 @@ function formatCompactTraces(traces: unknown): string[] {
  * Plain-text report a person can copy or save locally. Built on demand from data already in
  * this browser tab and never sent anywhere by Quire itself.
  */
+type ReportWarningSource = Pick<
+  StructureReport,
+  'import_warnings' | 'structured_import_warnings' | 'warnings' | 'structured_warnings'
+>;
+
+/**
+ * A book's import and structure messages, split by `isInformationalWarning` into the warnings
+ * every warning count uses and the notes (such as the structure summary) that no count includes.
+ */
+export function splitStructureWarnings(structure: ReportWarningSource): {
+  warnings: string[];
+  notes: string[];
+} {
+  const all = [
+    ...toStructuredList(structure.structured_import_warnings, structure.import_warnings),
+    ...toStructuredList(structure.structured_warnings, structure.warnings),
+  ];
+  return {
+    warnings: all.filter((w) => !isInformationalWarning(w)).map((w) => w.message),
+    notes: all.filter((w) => isInformationalWarning(w)).map((w) => w.message),
+  };
+}
+
 export function buildDiagnosticReport(input: DiagnosticReportInput): string {
   const { runtime, structure, problems, traces, now, userAgent, locale } = input;
   const lines: string[] = [];
@@ -132,9 +158,13 @@ export function buildDiagnosticReport(input: DiagnosticReportInput): string {
         `Book: "${structure.title}"${fmtTag} · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
       );
     }
-    const warnings = [...(structure.import_warnings ?? []), ...(structure.warnings ?? [])];
+    const { warnings, notes } = splitStructureWarnings(structure);
     lines.push(`Import and structure warnings (${warnings.length}):`);
     for (const w of warnings) lines.push(`- ${w}`);
+    if (notes.length > 0) {
+      lines.push(`Import notes (${notes.length}):`);
+      for (const n of notes) lines.push(`- ${n}`);
+    }
   } else {
     lines.push('Book: none loaded');
   }
@@ -176,9 +206,7 @@ export function buildGithubIssueDiagnostics(input: DiagnosticReportInput): strin
         `Book: ${sourceFormatReportTag(structure.source_format)} · ${structure.chapter_count} chapters · ${structure.total_words} words · ${structure.volumes.length} volume(s)`,
       );
     }
-    const warningCount =
-      (structure.import_warnings?.length ?? 0) + (structure.warnings?.length ?? 0);
-    lines.push(`Import and structure warnings: ${warningCount}`);
+    lines.push(`Import and structure warnings: ${splitStructureWarnings(structure).warnings.length}`);
   } else {
     lines.push('Book: none loaded');
   }

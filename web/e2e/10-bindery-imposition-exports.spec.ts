@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './test';
-import { buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
+import { buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
   expectValidPdfBuffer,
   expectValidSignaturesZip,
@@ -712,4 +712,63 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(foldMarks).toHaveAttribute('data-linked', '');
     await expect(foldMarks.locator('line').first()).toHaveAttribute('stroke', 'var(--q-guide-nonprint)');
   });
+});
+
+// U+E000 is a private-use code point: no bundled or system text font draws it, in either runtime.
+const MISSING_GLYPH_EPUB = buildSampleEpub({
+  title: 'Missing Mark Codex',
+  chapters: 2,
+  paragraphsPerChapter: 4,
+  openingParagraph: 'A private mark \uE000 that no bundled font can draw.',
+});
+
+test.describe('Export preflight decides from a compile of the current state', () => {
+  const EXPORTS = {
+    reading: { tab: 'ribbon-tab-file', button: 'ribbon-export-reading-pdf' },
+    imposed: { tab: 'ribbon-tab-impose', button: 'ribbon-impose-download' },
+  } as const;
+
+  for (const kind of ['reading', 'imposed'] as const) {
+    test(`${kind} PDF export lists missing glyphs with no compile and after a setting change`, async ({
+      page,
+    }) => {
+      await openStudio(page, { width: 1280, height: 800 });
+      await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
+      let downloads = 0;
+      page.on('download', () => {
+        downloads += 1;
+      });
+      const preflight = page.getByTestId('export-preflight-dialog');
+      const requestExport = async () => {
+        await page.getByTestId(EXPORTS[kind].tab).click();
+        await page.getByTestId(EXPORTS[kind].button).click();
+      };
+
+      // Cold: Compile was never pressed, so the export compiles before it decides.
+      await expect
+        .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().compileState))
+        .not.toBe('ready');
+      await requestExport();
+      await expect(preflight).toBeVisible({ timeout: 60_000 });
+      await expect(preflight).toContainText('U+E000');
+      await page.keyboard.press('Escape');
+      await expect(preflight).toBeHidden();
+
+      // Stale: a setting change after that compile makes the export compile again.
+      await page.getByTestId('ribbon-tab-typeset').click();
+      const fontSize = page.getByTestId('input-font-size');
+      await fontSize.fill('12.5');
+      await fontSize.press('Enter');
+      await requestExport();
+      await expect(preflight).toBeVisible({ timeout: 60_000 });
+      await expect(preflight).toContainText('U+E000');
+      expect(downloads, 'no download starts before the preflight is answered').toBe(0);
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByTestId('preflight-download-anyway').click(),
+      ]);
+      expectValidPdfBuffer(await readDownloadBuffer(download));
+    });
+  }
 });

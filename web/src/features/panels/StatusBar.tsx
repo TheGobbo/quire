@@ -5,7 +5,11 @@ import { useOversizeInfo } from '@/features/canvas/OversizeGuidance';
 import { parseDraftKey } from '@/features/canvas/readingSync';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, usePhoneLayout } from '@/ui';
-import { activeImageWarnings, collectEngineWarnings } from './inspectorWarnings';
+import {
+  activeImageWarnings,
+  collectCountedEngineWarnings,
+  statusWarningTally,
+} from './inspectorWarnings';
 
 export function StatusBar() {
   const i18n = useI18n();
@@ -96,15 +100,12 @@ export function StatusBar() {
     isPdfProject,
     activeVolumeNodeIds,
   ).length;
-  const engineWarnCount = collectEngineWarnings(
+  const engineWarnCount = collectCountedEngineWarnings(
     { structure, volumeSettings, diagnostics, imposedOutput },
     i18n,
   ).length;
-  const warningCount = engineWarnCount + imageWarnCount;
-  const warningTipParts: string[] = [];
-  if (engineWarnCount > 0) warningTipParts.push(tp('status.layoutWarnings', engineWarnCount));
-  if (imageWarnCount > 0) warningTipParts.push(tp('preflight.imageDpiBadge', imageWarnCount));
-  const warningTip = warningTipParts.length > 0 ? warningTipParts.join(' · ') : undefined;
+  const warningTally = statusWarningTally(engineWarnCount, imageWarnCount, tp);
+  const warningCount = warningTally.total;
   const draftKeys = Object.keys(textDrafts);
   const textDraftCount = draftKeys.length;
   const activeChapterNodeId = activeChapter?.node_id ?? null;
@@ -322,16 +323,10 @@ export function StatusBar() {
             type="button"
             className={styles.statusWarnings}
             data-testid="status-warnings"
-            data-q-tip={warningTip}
-            onClick={() => {
-              const sections: ('warnings' | 'images')[] = [];
-              if (engineWarnCount > 0) sections.push('warnings');
-              if (imageWarnCount > 0) sections.push('images');
-              openInspector({
-                sections,
-                reveal: engineWarnCount > 0 ? 'warnings' : 'images',
-              });
-            }}
+            data-q-tip={warningTally.tip}
+            onClick={() =>
+              openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
+            }
           >
             <TriangleAlert size={14} aria-hidden="true" />
             {tp('status.warnings', warningCount)}

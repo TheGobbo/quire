@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::importer::{PreambleDecision, StructureDecision, StructurePolicy};
+use crate::importer::{PreambleDecision, StructureDecision, StructurePolicy, TocResolution};
 use crate::warning_classify::{
     ImportSplitRule, StructuredWarning, TypstFontSkipReason, WarningCode, WarningDetail,
 };
@@ -178,6 +178,7 @@ lenient_compounds!(
     [usize; 6],
     StructuredWarning,
     StructureDecision,
+    TocResolution,
     WarningDetail
 );
 
@@ -256,6 +257,7 @@ impl Compound for StructureDecision {
             dropped_empty_subheadings: usize,
             dropped_empty_sections: usize,
             preamble: PreambleDecision = PreambleDecision::None,
+            toc: TocResolution,
         );
         let (
             Some(policy),
@@ -294,6 +296,30 @@ impl Compound for StructureDecision {
             dropped_empty_subheadings,
             dropped_empty_sections: dropped_empty_sections.unwrap_or(0),
             preamble,
+            toc,
+        }))
+    }
+}
+
+impl Compound for TocResolution {
+    fn from_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<Option<Self>, A::Error> {
+        lenient_fields!(map;
+            in_text_entries: usize,
+            alias_entries: usize,
+            dangling_entries: usize,
+            nav_lists_skipped: usize,
+            non_linear_items: usize,
+            entries_over_limit: usize,
+            lone_chapter_unwrapped: bool,
+        );
+        Ok(Some(TocResolution {
+            in_text_entries: in_text_entries.unwrap_or(0),
+            alias_entries: alias_entries.unwrap_or(0),
+            dangling_entries: dangling_entries.unwrap_or(0),
+            nav_lists_skipped: nav_lists_skipped.unwrap_or(0),
+            non_linear_items: non_linear_items.unwrap_or(0),
+            entries_over_limit: entries_over_limit.unwrap_or(0),
+            lone_chapter_unwrapped: lone_chapter_unwrapped.unwrap_or(false),
         }))
     }
 }
@@ -356,6 +382,9 @@ impl Compound for WarningDetail {
             Some("epub_missing_spine_file") => {
                 path.map(|path| WarningDetail::EpubMissingSpineFile { path })
             }
+            Some("epub_unknown_spine_idref") => {
+                idref.map(|idref| WarningDetail::EpubUnknownSpineIdref { idref })
+            }
             Some("epub_language_mismatch") => {
                 opf_lang.zip(xhtml_lang).map(|(opf_lang, xhtml_lang)| {
                     WarningDetail::EpubLanguageMismatch {
@@ -365,6 +394,18 @@ impl Compound for WarningDetail {
                 })
             }
             Some("epub_rtl_direction_conflict") => Some(WarningDetail::EpubRtlDirectionConflict),
+            Some("epub_structure_policy_ignored") => {
+                Some(WarningDetail::EpubStructurePolicyIgnored)
+            }
+            Some("epub_structure_policy_without_toc") => {
+                Some(WarningDetail::EpubStructurePolicyWithoutToc)
+            }
+            Some("html_structure_policy_ignored") => {
+                Some(WarningDetail::HtmlStructurePolicyIgnored)
+            }
+            Some("epub_navigation_lists_skipped") => {
+                Some(WarningDetail::EpubNavigationListsSkipped)
+            }
             Some("epub_title_truncated") => {
                 original_len.zip(max_len).map(|(original_len, max_len)| {
                     WarningDetail::EpubTitleTruncated {
@@ -399,6 +440,9 @@ impl Compound for WarningDetail {
             }
             Some("markdown_code_blocks_flattened") => {
                 count.map(|count| WarningDetail::MarkdownCodeBlocksFlattened { count })
+            }
+            Some("import_preformatted_blocks_flattened") => {
+                count.map(|count| WarningDetail::ImportPreformattedBlocksFlattened { count })
             }
             Some("markdown_strikethrough_flattened") => {
                 count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })

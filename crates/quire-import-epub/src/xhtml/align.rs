@@ -1,4 +1,5 @@
-//! Element alignment from CSS and HTML attributes, with cached complex-CSS rule evaluation.
+//! Element alignment from CSS and HTML attributes, with cached complex-CSS rule evaluation, and
+//! element `white-space` from CSS.
 //!
 //! Invariants maintained across spine documents:
 //! - **Shared vs local rule cache:** When a chapter's `<head><style>` adds no complex rules,
@@ -22,8 +23,9 @@ use super::BlockAlignOrigin;
 use super::dom::{Dom, NodeId};
 use super::tags::Tag;
 use crate::css::{
-    CssAlignRules, CssAlignValue, CssComplexRule, InternedSimpleSelector, MAX_CSS_TAG_BYTES,
-    OriginId, parse_css_align_value, parse_inline_style_text_align_decl,
+    CssAlignValue, CssComplexRule, CssRules, InternedSimpleSelector, MAX_CSS_TAG_BYTES, OriginId,
+    WhiteSpace, WhiteSpaceRule, parse_css_align_value, parse_inline_style_text_align_decl,
+    parse_white_space_decl,
 };
 
 /// Maximum number of stylesheet-referenced distinct classes tracked on a single element.
@@ -42,7 +44,9 @@ fn normalize_tracked_tag(tag: &str) -> &str {
     }
 }
 
-type RuleCandidate = ((bool, u16, u16, u32), CssAlignValue, OriginId);
+/// CSS cascade rank of a rule: `(important, classes, tags, source order)`.
+type CascadeKey = (bool, u16, u16, u32);
+type RuleCandidate = (CascadeKey, CssAlignValue, OriginId);
 type StackHash = (u64, u64);
 
 /// Reusable complex-CSS rule evaluation caches (shared across spine files when no per-document
@@ -96,8 +100,8 @@ fn hash_frame(prev: StackHash, tag: &str, class_ids: &[u32]) -> StackHash {
 /// active stylesheets (manifest plus optional per-document `<style>` overlay) without cloning rules.
 fn collect_sheet_class_ids(
     raw: &str,
-    sheets: &[&CssAlignRules],
-    map_of: impl Fn(&CssAlignRules) -> &BTreeMap<String, u32>,
+    sheets: &[&CssRules],
+    map_of: impl Fn(&CssRules) -> &BTreeMap<String, u32>,
 ) -> Vec<u32> {
     if sheets.iter().all(|s| map_of(s).is_empty()) {
         return Vec::new();
@@ -120,8 +124,8 @@ fn collect_sheet_class_ids(
 
 pub(super) fn collect_relevant_ancestor_class_ids(
     raw: &str,
-    manifest: &CssAlignRules,
-    local: Option<&CssAlignRules>,
+    manifest: &CssRules,
+    local: Option<&CssRules>,
 ) -> Vec<u32> {
     let sheets_buf = [manifest, local.unwrap_or(manifest)];
     let sheets = if local.is_some() {
@@ -132,7 +136,7 @@ pub(super) fn collect_relevant_ancestor_class_ids(
     collect_sheet_class_ids(raw, sheets, |s| &s.complex_ancestor_class_ids)
 }
 
-fn collect_relevant_class_refs<'a>(raw: &'a str, css_rules: &CssAlignRules) -> Vec<&'a str> {
+fn collect_relevant_class_refs<'a>(raw: &'a str, css_rules: &CssRules) -> Vec<&'a str> {
     if !css_rules.has_simple_rules() {
         return Vec::new();
     }
@@ -367,7 +371,7 @@ impl AncestorStack {
         &mut self,
         indices: &[usize],
         tag: &str,
-        css_rules: &CssAlignRules,
+        css_rules: &CssRules,
         budget: &mut ImportContentBudget,
         best: &mut Option<RuleCandidate>,
     ) -> bool {
@@ -396,7 +400,7 @@ impl AncestorStack {
     fn best_ancestor_only_rule(
         &mut self,
         tag: &str,
-        sheets: &[&CssAlignRules],
+        sheets: &[&CssRules],
         shared_cache: Option<&mut ComplexCssRuleCache>,
         budget: &mut ImportContentBudget,
     ) -> Option<RuleCandidate> {
@@ -468,7 +472,7 @@ impl AncestorStack {
         &mut self,
         tag: &str,
         elem_subject_ids: Vec<u32>,
-        sheets: &[&CssAlignRules],
+        sheets: &[&CssRules],
         shared_cache: Option<&mut ComplexCssRuleCache>,
         budget: &mut ImportContentBudget,
     ) -> Option<RuleCandidate> {
@@ -626,8 +630,8 @@ pub(super) fn resolve_element_align(
     dom: &Dom,
     n: NodeId,
     ancestors: &mut AncestorStack,
-    manifest_css: &CssAlignRules,
-    local_css: Option<&CssAlignRules>,
+    manifest_css: &CssRules,
+    local_css: Option<&CssRules>,
     shared_css_cache: &mut ComplexCssRuleCache,
     budget: &mut ImportContentBudget,
     is_rtl: bool,
@@ -670,8 +674,8 @@ pub(super) fn resolve_element_align(
         }
     }
 
-    let sheets_buf: [&CssAlignRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
-    let sheets: &[&CssAlignRules] = if local_css.is_some() {
+    let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
+    let sheets: &[&CssRules] = if local_css.is_some() {
         &sheets_buf[..2]
     } else {
         &sheets_buf[..1]
@@ -775,6 +779,60 @@ pub(super) fn resolve_element_align(
     }
 
     AlignEntry::Inherit
+}
+
+/// The `white-space` that element `n` sets for its content, or `None` when it inherits. The
+/// cascade is the one `resolve_element_align` applies: inline `!important`, stylesheet
+/// `!important`, inline, stylesheet by specificity then order, and last `<pre>`, which the
+/// user-agent stylesheet makes `pre`.
+pub(super) fn resolve_element_white_space(
+    dom: &Dom,
+    n: NodeId,
+    manifest_css: &CssRules,
+    local_css: Option<&CssRules>,
+) -> Option<WhiteSpace> {
+    let inline_decl = dom.attr(n, "style").and_then(parse_white_space_decl);
+    let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
+    let sheets: &[&CssRules] = if local_css.is_some() {
+        &sheets_buf[..2]
+    } else {
+        &sheets_buf[..1]
+    };
+    let mut best: Option<(CascadeKey, Option<WhiteSpace>)> = None;
+    if sheets.iter().any(|s| !s.white_space.is_empty()) {
+        let tag = super::tags::ascii_lowercase(dom.name(n));
+        let mut consider = |rule: Option<&WhiteSpaceRule>, classes: u16, tags: u16| {
+            if let Some(&(order, important, val)) = rule {
+                let key = (important, classes, tags, order);
+                if best.as_ref().is_none_or(|(prev, _)| key >= *prev) {
+                    best = Some((key, val));
+                }
+            }
+        };
+        for &css_rules in sheets {
+            let rules = &css_rules.white_space;
+            consider(rules.tags.get(&*tag), 0, 1);
+            if let Some(raw_attr) = dom.attr(n, "class") {
+                for cls in raw_attr.split_whitespace() {
+                    consider(rules.classes.get(cls), 1, 0);
+                    consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
+                }
+            }
+        }
+    }
+    if let Some((val, true)) = inline_decl {
+        return val;
+    }
+    if let Some(((true, ..), val)) = best {
+        return val;
+    }
+    if let Some((val, false)) = inline_decl {
+        return val;
+    }
+    if let Some((_, val)) = best {
+        return val;
+    }
+    (dom.tag(n) == Tag::Pre).then_some(WhiteSpace::Preserve)
 }
 
 pub(super) fn sync_origins(blocks: &[Block], origins: &mut Vec<BlockAlignOrigin>) {

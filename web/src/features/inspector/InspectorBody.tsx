@@ -10,6 +10,7 @@ import {
   activeImageWarnings,
   buildImportReport,
   collectEngineWarnings,
+  countedWarnings,
   imageRoleLabel,
   imageWarningHint,
   type InspectorWarning,
@@ -334,6 +335,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       ),
     [structure, volumeSettings, diagnostics, imposedOutput, extraWarnings, i18n],
   );
+  // The section lists every notice; only counted warnings set its badge and the clean state.
+  const warnCount = useMemo(() => countedWarnings(allWarnings).length, [allWarnings]);
 
   const chapterOverrides = useMemo(
     () => volumeSettings?.layout.chapter_overrides ?? {},
@@ -571,7 +574,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     shortTrailing.length === 0 &&
     widows.length === 0 &&
     imageWarnings.length === 0 &&
-    allWarnings.length === 0;
+    warnCount === 0;
 
   const hasCriticalImages = imageWarnings.some((i) => i.severity === 'critical');
   const creepAuto = volumeSettings?.imposition.creep_mode === 'auto';
@@ -977,11 +980,11 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           title={t('inspector.tab.warnings')}
           ariaLabel={headAria(
             t('inspector.tab.warnings'),
-            allWarnings.length > 0 || isCompiled || isPdfProject ? allWarnings.length : null,
+            warnCount > 0 || isCompiled || isPdfProject ? warnCount : null,
           )}
           open={openSet.has('warnings')}
           onToggle={() => toggleInspectorSection('warnings')}
-          countSlot={renderCountBadge(allWarnings.length, 'warn', isCompiled || isPdfProject)}
+          countSlot={renderCountBadge(warnCount, 'warn', isCompiled || isPdfProject)}
           headRef={(el) => {
             headRefs.current.warnings = el;
           }}
@@ -1018,9 +1021,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               </QButton>
             </div>
           )}
-          {allWarnings.length === 0 ? (
-            <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>
-          ) : (
+          {warnCount === 0 && <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>}
+          {allWarnings.length > 0 && (
             <CappedSectionList
               items={allWarnings}
               resetKey={resetKey}

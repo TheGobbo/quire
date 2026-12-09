@@ -668,8 +668,9 @@ mod tests {
         assert_eq!(struct_v1.tree[1].title, "Chapter Two");
 
         // 3. Apply with `preserve_nudges: false` + an added Epilogue (4 -> 5): nudges reset to 0.0
-        //    while drop cap, splits, and newly added chapter all work together!
-        let v2_plus_md = b"# Chapter One\n\nRevised opening prose.\n\n# Chapter Two\n\nRevised second chapter.\n\n# Chapter Three\n\nRevised third prose.\n\n# Chapter Four\n\nRevised fourth prose.\n\n# Epilogue\n\nAdded ending.\n";
+        //    while drop cap, splits, and newly added chapter all work together. Chapter Two keeps
+        //    most of its prose, so its unique title alone is enough to carry the drop cap.
+        let v2_plus_md = b"# Chapter One\n\nRevised opening prose.\n\n# Chapter Two\n\nSecond prose v1, revised.\n\n# Chapter Three\n\nRevised third prose.\n\n# Chapter Four\n\nRevised fourth prose.\n\n# Epilogue\n\nAdded ending.\n";
         let stage_reset = session
             .stage_replace_manuscript(
                 &reg,
@@ -2094,7 +2095,11 @@ mod tests {
         let mut copyright = chapter(1, "Copyright", "All rights reserved.");
         copyright.kind = NodeKind::FrontMatter;
         let ch1 = chapter(2, "Chapter 1", "Opening v1.");
-        let ch2 = chapter(3, "Chapter 2", "Middle v1.");
+        let ch2 = chapter(
+            3,
+            "Chapter 2",
+            "The middle chapter takes the road north, v1.",
+        );
         let work_v1 = Work {
             metadata: WorkMetadata {
                 title: "Single Vol Inclusion Book".into(),
@@ -2114,7 +2119,11 @@ mod tests {
         let mut copyright_v2 = chapter(1, "Copyright", "All rights reserved v2.");
         copyright_v2.kind = NodeKind::FrontMatter;
         let ch1_v2 = chapter(2, "Chapter 1", "Opening v2.");
-        let ch2_v2 = chapter(3, "Chapter 2", "Middle v2.");
+        let ch2_v2 = chapter(
+            3,
+            "Chapter 2",
+            "The middle chapter takes the road north, v2.",
+        );
         let ch3_v2 = chapter(4, "Chapter 3", "Brand new v2.");
         let work_v2 = Work {
             metadata: WorkMetadata {
@@ -2679,6 +2688,15 @@ mod tests {
                     blocks.push(Block::paragraph(vec![Inline::Text((*text).to_string())]));
                 }
             }
+            // A shared closing paragraph longer than the closing fingerprint window matches the
+            // chapter on prose evidence, so each case exercises figure matching alone.
+            blocks.push(Block::paragraph(vec![Inline::Text(
+                "Survey notes: every plate in this chapter was drawn on site along the river, \
+                 engraved during the winter after the expedition returned, and printed from the \
+                 original copper once the surveyors had checked each bridge, ford, and harbor \
+                 against their field books."
+                    .into(),
+            )]));
             let mut assets = AssetStore::default();
             assets.insert("OEBPS/red.svg", "image/svg+xml", RED_SVG.to_vec());
             Work {

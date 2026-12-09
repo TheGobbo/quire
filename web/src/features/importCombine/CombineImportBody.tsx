@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronUp, Upload, X } from '@/ui/icons';
 import { useId, useMemo, useRef } from 'react';
 import { formatByteLimit } from '@/client/humanizeError';
-import type { CombineMode, ImportBounds } from '@/client/types';
+import type { CombineInput, CombineMode, ImportBounds, StructurePolicy } from '@/client/types';
+import { structurePolicyOptions } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import {
   type CombineFileBadge,
@@ -26,6 +27,47 @@ export function deriveCombineTitle(firstFilename: string | undefined): string {
   const dot = base.lastIndexOf('.');
   const stem = dot > 0 ? base.slice(0, dot) : base;
   return stem.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** What the user has chosen in the combine dialog so far. */
+export interface CombineChoices {
+  files: File[];
+  title: string;
+  mode: CombineMode;
+  structurePolicy: StructurePolicy;
+}
+
+/** The choices a freshly opened dialog starts from: the dropped files, in drop order. */
+export function initialCombineChoices(files: readonly File[]): CombineChoices {
+  return {
+    files: [...files],
+    title: deriveCombineTitle(files[0]?.name),
+    mode: 'auto',
+    structurePolicy: 'auto',
+  };
+}
+
+/** Whether closing the dialog would throw away something the user changed. */
+export function combineChoicesChanged(next: CombineChoices, initial: CombineChoices): boolean {
+  if (
+    next.title !== initial.title ||
+    next.mode !== initial.mode ||
+    next.structurePolicy !== initial.structurePolicy ||
+    next.files.length !== initial.files.length
+  ) {
+    return true;
+  }
+  return next.files.some((file, i) => file !== initial.files[i]);
+}
+
+/** The combine request for the chosen options. A blank title lets the core derive one. */
+export function combineInputFor(choices: CombineChoices): CombineInput {
+  const title = choices.title.trim();
+  return {
+    mode: choices.mode,
+    structure_policy: choices.structurePolicy,
+    title: title.length > 0 ? title : undefined,
+  };
 }
 
 export function naturalSortFiles(files: readonly File[], locale: string): File[] {
@@ -97,6 +139,8 @@ export interface CombineImportBodyProps {
   onTitleChange: (next: string) => void;
   mode: CombineMode;
   onModeChange: (next: CombineMode) => void;
+  structurePolicy: StructurePolicy;
+  onStructurePolicyChange: (next: StructurePolicy) => void;
   importBounds: ImportBounds;
   disabled?: boolean;
 }
@@ -112,6 +156,8 @@ export function CombineImportBody({
   onTitleChange,
   mode,
   onModeChange,
+  structurePolicy,
+  onStructurePolicyChange,
   importBounds,
   disabled = false,
 }: CombineImportBodyProps) {
@@ -134,6 +180,8 @@ export function CombineImportBody({
     ],
     [t],
   );
+
+  const policyOptions = useMemo(() => structurePolicyOptions(t), [t]);
 
   const moveItem = (idx: number, delta: -1 | 1) => {
     const target = idx + delta;
@@ -321,6 +369,20 @@ export function CombineImportBody({
         </div>
       </div>
       <p className={styles.hint}>{t(modeHintKey)}</p>
+      <div className={styles.fieldsGrid}>
+        <div className={styles.field}>
+          <span className={styles.fieldLabel}>{t('import.structurePolicyLabel')}</span>
+          <QSelect<StructurePolicy>
+            value={structurePolicy}
+            options={policyOptions}
+            disabled={disabled}
+            ariaLabel={t('import.structurePolicyLabel')}
+            title={t('import.structurePolicyTip')}
+            testId="combine-structure-policy-select"
+            onChange={onStructurePolicyChange}
+          />
+        </div>
+      </div>
     </div>
   );
 }

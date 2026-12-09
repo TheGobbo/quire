@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { toStructuredList } from '@/client/humanizeError';
 import type { ChapterView, ImageDiagnostic, StructureDecision, WarningCode } from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
@@ -16,7 +17,7 @@ import {
   imageWarningHint,
   inferInitialLetter,
   structureDecisionRows,
-  toStructuredList,
+  structurePolicyOptions,
   warningActionsFor,
 } from './inspectorWarnings';
 
@@ -639,6 +640,28 @@ describe('inspectorWarnings', () => {
       t('structure.kind.chapter'),
     );
 
+    const epub: StructureDecision = {
+      ...decision,
+      split_rule: 'epub_toc_chapters',
+      toc: {
+        in_text_entries: 617,
+        alias_entries: 0,
+        dangling_entries: 2,
+        nav_lists_skipped: 1,
+        non_linear_items: 0,
+        entries_over_limit: 4,
+        lone_chapter_unwrapped: false,
+      },
+    };
+    expect(structureDecisionRows(epub, enI18n)).toEqual([
+      { label: t('inspector.structureRule'), value: t('import.splitRule.epub_toc_chapters') },
+      { label: t('inspector.structureChapters'), value: '3' },
+      { label: t('inspector.structureTocInText'), value: '617' },
+      { label: t('inspector.structureTocDangling'), value: '2' },
+      { label: t('inspector.structureNavListsSkipped'), value: '1' },
+      { label: t('inspector.structureTocOverLimit'), value: '4' },
+    ]);
+
     const mockStructure = {
       title: 'Field Notes',
       source_format: 'markdown' as const,
@@ -661,6 +684,29 @@ describe('inspectorWarnings', () => {
       const report = buildImportReport(mockStructure, loc);
       expect(report).toContain(loc.t('inspector.structureDecision'));
       expect(report).not.toContain('—');
+    }
+  });
+
+  it('offers every structure policy once, Auto first, in all 5 locales', () => {
+    const values = structurePolicyOptions(t).map((o) => o.value);
+    expect(values).toEqual([
+      'auto',
+      'h1_parts_h2_chapters',
+      'h1_chapters',
+      'h2_chapters',
+      'single_chapter',
+    ]);
+    for (const i18n of [enI18n, ptI18n, esI18n, frI18n, deI18n]) {
+      const labels = [
+        ...structurePolicyOptions(i18n.t).map((o) => o.label),
+        i18n.t('import.structurePolicyLabel'),
+        i18n.t('import.structurePolicyTip'),
+      ];
+      expect(new Set(labels).size).toBe(labels.length);
+      for (const label of labels) {
+        expect(label).not.toMatch(/^(import|combine)\./);
+        expect(label).not.toContain('—');
+      }
     }
   });
 });

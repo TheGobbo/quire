@@ -4,6 +4,7 @@ import type {
   ReplaceManuscriptStageReport,
   ReplaceMatchDecision,
 } from '@/client/types';
+import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout, useSingleFlightDryRun } from '@/ui';
@@ -58,6 +59,9 @@ export function ReplaceSourceDialog() {
   const [readingFile, setReadingFile] = useState(false);
   const [applying, setApplying] = useState(false);
   const [staleNotice, setStaleNotice] = useState(false);
+  // A picked manuscript not yet applied, with its review decisions, is the dialog's draft.
+  const [dirty, setDirty, isDirty] = useDirtyState();
+  const dirtyGuard = useDirtyGuard(dirty, () => setDirty(false), isDirty);
 
   const fileSeqRef = useRef(0);
   const stageSeqRef = useRef(0);
@@ -153,6 +157,7 @@ export function ReplaceSourceDialog() {
     discardActiveStage();
     setReadingFile(false);
     setHeldFile(null);
+    setDirty(false);
     setStaleNotice(false);
     const cleared = withoutMatchOverrides(optionsRef.current);
     optionsRef.current = cleared;
@@ -182,6 +187,7 @@ export function ReplaceSourceDialog() {
         setReadingFile(false);
         setOptions(nextOptions);
         setHeldFile(held);
+        setDirty(true);
         queueStage(held, nextOptions);
       })
       .catch(() => {
@@ -246,6 +252,7 @@ export function ReplaceSourceDialog() {
       }
       resetDryRun();
       setHeldFile(null);
+      setDirty(false);
       setStaleNotice(false);
       const cleared = withoutMatchOverrides(optionsRef.current);
       optionsRef.current = cleared;
@@ -269,6 +276,7 @@ export function ReplaceSourceDialog() {
       title={t('replaceSource.title')}
       size={isPhone ? 'xl' : 'md'}
       testId="replace-source-dialog"
+      dirtyGuard={applying ? undefined : dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton

@@ -555,3 +555,60 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
     });
   });
 }
+
+interface GuardAudit {
+  contrastIssues: unknown[];
+  clippedControls: unknown[];
+  occludedControls: unknown[];
+  horizontalOverflows: unknown[];
+}
+
+/** Unsaved-input guards and the export preflight fit and keep contrast in every locale. */
+for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
+  test.describe(`Locale: ${locale} unsaved-input guards and export preflight`, () => {
+    test.use({ locale });
+
+    test('the guard bar and the export preflight pass the layout audit', async ({ page }) => {
+      const audit = async (where: string) => {
+        const report = await page.evaluate(
+          () =>
+            (window as unknown as { __quireAgent: { auditLayout: () => GuardAudit } }).__quireAgent.auditLayout(),
+        );
+        expect(report.contrastIssues, `${locale} ${where}: contrast`).toEqual([]);
+        expect(report.clippedControls, `${locale} ${where}: clipped`).toEqual([]);
+        expect(report.occludedControls, `${locale} ${where}: occluded`).toEqual([]);
+        expect(report.horizontalOverflows, `${locale} ${where}: overflow`).toEqual([]);
+      };
+      await page.setViewportSize({ width: 1366, height: 768 });
+      await page.goto('/studio');
+      await page.getByTestId('welcome-tutorial-book').click();
+      await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
+      await page.getByTestId('tour-exit').click();
+
+      for (const size of [
+        { width: 1366, height: 768 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(size);
+        const at = `${size.width}x${size.height}`;
+        await page.getByTestId('ribbon-tab-file').click();
+        await page.getByTestId('ribbon-style-presets').click();
+        const preset = page.getByTestId('preset-dialog');
+        await page.getByTestId('preset-export-description').fill('Draft');
+        await page.keyboard.press('Escape');
+        await expect(preset.getByTestId('dialog-dirty-guard')).toBeVisible();
+        await audit(`Style Presets guard ${at}`);
+        await preset.getByTestId('dialog-dirty-discard').click();
+        await expect(preset).toBeHidden();
+
+        await page.getByTestId('ribbon-tab-impose').click();
+        await page.getByTestId('ribbon-impose-download').click();
+        const preflight = page.getByTestId('export-preflight-dialog');
+        await expect(preflight).toBeVisible({ timeout: 60_000 });
+        await audit(`export preflight ${at}`);
+        await page.keyboard.press('Escape');
+        await expect(preflight).toBeHidden();
+      }
+    });
+  });
+}

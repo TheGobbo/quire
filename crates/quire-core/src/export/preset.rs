@@ -514,6 +514,8 @@ pub struct PresetExported {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct PresetApplied {
     pub preset_name: String,
+    /// Volumes whose settings changed. Empty when the preset already matched, in which case the
+    /// apply leaves history and `state_version` untouched.
     pub volumes_updated: Vec<u32>,
     pub direction_applied: bool,
     pub pdf_imposition_only: bool,
@@ -1169,6 +1171,9 @@ pub(crate) fn prepare_preset_application(
         structured_warnings.push(StructuredWarning::preset_warnings_omitted(omitted_warnings));
     }
 
+    // Report only volumes whose settings differ; an empty list means the apply is a no-op.
+    volumes_updated.retain(|id| project.volume(*id) != next_volumes.iter().find(|v| v.id == *id));
+
     let preset_name = if preset.name.trim().is_empty() {
         "Craft Preset".to_string()
     } else {
@@ -1701,6 +1706,100 @@ mod tests {
         );
         assert_eq!(view.imposition.page_direction, PageDirection::Rtl);
         assert_eq!(view.imposition.page_range.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn applying_the_current_settings_as_a_preset_keeps_history_and_state_version() {
+        let pdf_session = || {
+            let pdf_bytes = crate::impose::generate_calibration_sheet_pdf(
+                &crate::impose::ImpositionSpec::default(),
+            )
+            .expect("calibration pdf");
+            let mut session = QuireSession::new();
+            session
+                .import_pdf(Some("press.pdf"), pdf_bytes)
+                .expect("import pdf");
+            session
+        };
+        let literary_session = || {
+            let mut project = make_two_volume_project();
+            for vol in &mut project.volumes {
+                vol.layout.trim_width_mm = 140.0;
+                vol.layout.text_direction = TextDirection::Rtl;
+                vol.layout.page_direction = PageDirection::Rtl;
+                vol.imposition.page_direction = PageDirection::Rtl;
+                vol.imposition.format = ImpositionFormat::Quarto;
+                vol.paper_caliper_mm = 0.12;
+            }
+            session_from_project(&project)
+        };
+        let sessions: [(&str, &dyn Fn() -> QuireSession); 2] =
+            [("literary", &literary_session), ("pdf", &pdf_session)];
+
+        for (label, make_session) in sessions {
+            for target in [None, Some(1), Some(2)] {
+                for include_direction in [false, true] {
+                    for apply_direction in [false, true] {
+                        let mut session = make_session();
+                        if target.is_some_and(|id| session.get_volume_settings(id).is_err()) {
+                            continue;
+                        }
+                        let case = format!(
+                            "{label} target={target:?} include_direction={include_direction} apply_direction={apply_direction}"
+                        );
+                        // One undone edit leaves a redo entry that a no-op must not clear.
+                        session
+                            .set_imposition(
+                                1,
+                                crate::session::ImpositionPatch {
+                                    creep_mm: Some(0.3),
+                                    ..Default::default()
+                                },
+                            )
+                            .expect("seed edit");
+                        session.undo().expect("undo seed edit");
+
+                        let exported = session
+                            .export_preset(&ExportPresetArgs {
+                                volume_id: target,
+                                name: None,
+                                description: None,
+                                include_direction,
+                            })
+                            .expect("export current settings");
+                        let before_settings: Vec<_> = [1, 2]
+                            .into_iter()
+                            .filter_map(|id| session.get_volume_settings(id).ok())
+                            .map(|v| serde_json::to_string(&v).unwrap())
+                            .collect();
+                        let undo_before = session.undo_depth();
+                        let redo_before = session.redo_depth();
+                        let version_before = session.state_version();
+
+                        let applied = session
+                            .apply_preset(&ApplyPresetArgs {
+                                preset_json: exported.preset_json,
+                                volume_id: target,
+                                apply_direction,
+                            })
+                            .unwrap_or_else(|e| panic!("{case}: apply failed: {e}"));
+
+                        assert!(applied.volumes_updated.is_empty(), "{case}");
+                        assert_eq!(applied.state_version, version_before, "{case}");
+                        assert_eq!(session.state_version(), version_before, "{case}");
+                        assert_eq!(session.undo_depth(), undo_before, "{case}");
+                        assert_eq!(session.redo_depth(), redo_before, "{case}");
+                        assert_eq!(redo_before, 1, "{case}");
+                        let after_settings: Vec<_> = [1, 2]
+                            .into_iter()
+                            .filter_map(|id| session.get_volume_settings(id).ok())
+                            .map(|v| serde_json::to_string(&v).unwrap())
+                            .collect();
+                        assert_eq!(after_settings, before_settings, "{case}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

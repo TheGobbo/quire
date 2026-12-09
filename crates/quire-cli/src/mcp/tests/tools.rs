@@ -2039,6 +2039,207 @@ fn mcp_preview_chapter_inline_svg_skips_file_store_writes() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// Every literary importer either applies a chosen structure policy (its structure decision
+/// records that policy) or reports exactly one typed notice that it did not. None drops it
+/// silently, and a combined import keeps each file's notice.
+#[test]
+fn every_importer_applies_or_reports_the_structure_policy() {
+    use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat, docx, epub};
+    use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
+    use quire_core::importer::zip_io::ZipBudget;
+    use quire_core::importer::{
+        CombineOptions, ImportContext, Importer, MarkdownImporter, SniffedSource, StructurePolicy,
+    };
+    use quire_core::model::Project;
+    use quire_core::session::QuireSession;
+
+    const POLICIES: [StructurePolicy; 5] = [
+        StructurePolicy::Auto,
+        StructurePolicy::H1PartsH2Chapters,
+        StructurePolicy::H1Chapters,
+        StructurePolicy::H2Chapters,
+        StructurePolicy::SingleChapter,
+    ];
+    let md = "# Part One\n\n## Opening\n\nAlpha text.\n\n## Middle\n\nBeta text.\n\n\
+              # Part Two\n\n## Close\n\nGamma text.\n";
+    let html = "<!DOCTYPE html><html><head><title>Book</title></head><body>\
+                <h1>Part One</h1><h2>Opening</h2><p>Alpha text.</p><h2>Middle</h2>\
+                <p>Beta text.</p><h1>Part Two</h1><h2>Close</h2><p>Gamma text.</p>\
+                </body></html>";
+    let project = Project::from_work(MarkdownImporter.import(md.as_bytes()).unwrap());
+    let epub_bytes = epub::export_epub(
+        &project,
+        &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+    )
+    .unwrap()
+    .bytes;
+    let docx_bytes = docx::export_docx(
+        &project,
+        &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+    )
+    .unwrap()
+    .bytes;
+    // The same EPUB with no contents list: its package names no navigation document.
+    let untocked_epub = {
+        use std::io::{Read, Write};
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&epub_bytes)).unwrap();
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(&mut out);
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            if name.ends_with(".opf") {
+                let opf = String::from_utf8(data).unwrap();
+                assert!(opf.contains(r#" properties="nav""#));
+                data = opf.replace(r#" properties="nav""#, "").into_bytes();
+            }
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(&data).unwrap();
+        }
+        zw.finish().unwrap();
+        out.into_inner()
+    };
+    let sources: [(&str, &[u8]); 6] = [
+        ("book.md", md.as_bytes()),
+        ("book.txt", md.as_bytes()),
+        ("book.html", html.as_bytes()),
+        ("book.epub", &epub_bytes),
+        ("untocked.epub", &untocked_epub),
+        ("book.docx", &docx_bytes),
+    ];
+
+    let is_not_applied = |w: &StructuredWarning| {
+        matches!(
+            w.detail,
+            Some(
+                WarningDetail::EpubStructurePolicyIgnored
+                    | WarningDetail::EpubStructurePolicyWithoutToc
+                    | WarningDetail::HtmlStructurePolicyIgnored
+            )
+        )
+    };
+
+    let registry = crate::mcp::tools::full_importer_registry();
+    let mut formats_seen = Vec::new();
+    for (filename, bytes) in sources {
+        let Ok(SniffedSource::Literary(importer)) = registry.sniff(Some(filename), bytes) else {
+            panic!("{filename} must sniff as a literary source");
+        };
+        formats_seen.push(importer.format_id());
+        for policy in POLICIES {
+            let mut content_budget = ImportContentBudget::new();
+            let mut zip_budget = ZipBudget::new();
+            let mut warnings = ImportWarningLog::new();
+            let mut ctx = ImportContext {
+                filename: Some(filename),
+                structure_policy: policy,
+                content_budget: &mut content_budget,
+                zip_budget: &mut zip_budget,
+                warnings: &mut warnings,
+            };
+            let work = importer
+                .import_with_context(bytes, &mut ctx)
+                .unwrap_or_else(|e| panic!("{filename} with {policy:?}: {e}"));
+            let notices: Vec<WarningDetail> = warnings
+                .into_structured_vec()
+                .into_iter()
+                .filter(is_not_applied)
+                .filter_map(|w| w.detail)
+                .collect();
+            let not_applied = notices.len();
+            // An EPUB notice names what set the chapters, which the decision records too.
+            let split_rule = work.structure_decision.as_ref().map(|d| d.split_rule);
+            for notice in &notices {
+                let toc_rule = matches!(
+                    split_rule,
+                    Some(
+                        ImportSplitRule::EpubTocChapters | ImportSplitRule::EpubTocPartsAndChapters
+                    )
+                );
+                match notice {
+                    WarningDetail::EpubStructurePolicyIgnored => assert!(
+                        toc_rule,
+                        "{filename} with {policy:?}: the notice says the contents list set the \
+                         chapters, the decision records {split_rule:?}"
+                    ),
+                    WarningDetail::EpubStructurePolicyWithoutToc => assert!(
+                        !toc_rule,
+                        "{filename} with {policy:?}: the notice says there is no contents \
+                         list, the decision records {split_rule:?}"
+                    ),
+                    _ => {}
+                }
+            }
+            let recorded = work.structure_decision.as_ref().map(|d| d.policy);
+            let applied = recorded == Some(policy);
+            if policy == StructurePolicy::Auto {
+                assert_eq!(
+                    not_applied, 0,
+                    "{filename}: Auto never reports a skipped policy"
+                );
+                assert!(
+                    recorded.is_none_or(|p| p == StructurePolicy::Auto),
+                    "{filename}: Auto records Auto, got {recorded:?}"
+                );
+            } else if applied {
+                assert_eq!(
+                    not_applied, 0,
+                    "{filename} with {policy:?}: an applied policy reports nothing"
+                );
+            } else {
+                assert_eq!(
+                    not_applied, 1,
+                    "{filename} with {policy:?}: a policy not applied reports exactly one notice \
+                     (decision recorded {recorded:?})"
+                );
+                assert!(
+                    recorded.is_none_or(|p| p == StructurePolicy::Auto),
+                    "{filename} with {policy:?}: a skipped policy records the Auto rule that ran"
+                );
+            }
+
+            // Combined with a Markdown file that applies every policy, the source keeps its own
+            // notice, attributed to it.
+            let report = QuireSession::new()
+                .import_manuscripts_with_registry(
+                    &registry,
+                    vec![
+                        (filename.to_string(), bytes.to_vec()),
+                        ("tail.md".to_string(), md.as_bytes().to_vec()),
+                    ],
+                    CombineOptions {
+                        structure_policy: policy,
+                        ..CombineOptions::default()
+                    },
+                )
+                .unwrap_or_else(|e| panic!("combine {filename} with {policy:?}: {e}"));
+            let combined: Vec<_> = report
+                .structured_import_warnings
+                .iter()
+                .filter(|w| is_not_applied(w))
+                .collect();
+            assert_eq!(
+                combined.len(),
+                not_applied,
+                "combine {filename} with {policy:?} keeps exactly the file's own notice"
+            );
+            assert!(
+                combined
+                    .iter()
+                    .all(|w| w.source_file.as_deref() == Some(filename)),
+                "combine {filename} with {policy:?} attributes the notice to its file"
+            );
+        }
+    }
+    formats_seen.sort_unstable();
+    assert_eq!(formats_seen, ["docx", "epub", "epub", "html", "md", "txt"]);
+}
+
 #[test]
 fn mcp_structure_policy_decision_and_merge_split_round_trip() {
     use super::encode_base64;

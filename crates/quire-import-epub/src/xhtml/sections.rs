@@ -14,7 +14,7 @@ use quire_core::importer::postprocess::{collapse_ws, looks_like_section_heading}
 use quire_core::importer::zip_io::file_stem;
 use quire_core::model::{Block, NodeKind};
 
-use crate::css::CssAlignRules;
+use crate::css::CssRules;
 
 use super::align::sync_origins;
 use super::{BlockAlignOrigin, ParsedSection};
@@ -28,7 +28,10 @@ pub(crate) struct SectionInput<'b> {
     pub(crate) has_unfragmented_toc: bool,
     pub(crate) allow_leading_continuation: bool,
     pub(crate) isolate_preface_container: bool,
-    pub(crate) manifest_css_rules: &'b CssAlignRules,
+    /// The navigation document in the reading order: its contents, landmarks, and page-list
+    /// `<nav>`s are left out, as Quire prints its own contents.
+    pub(crate) skip_reading_system_navs: bool,
+    pub(crate) manifest_css_rules: &'b CssRules,
     pub(crate) book_is_rtl: bool,
 }
 
@@ -615,9 +618,10 @@ impl Sections {
                 used_html_title_fallback = true;
             }
         }
-        // A file where no TOC fragment anchor matched is a standalone section, not a
-        // continuation of the previous chapter.
-        if self.is_continuation && !self.matched_any_fragment {
+        // A file that splits at TOC fragments, none of which matched, is a standalone section,
+        // not a continuation of the previous chapter. A file the TOC only points into with
+        // in-text entries has no splits and continues as a whole.
+        if self.is_continuation && !self.matched_any_fragment && input.fragment_splits.is_some() {
             self.is_continuation = false;
             if self.title.is_empty() && !input.default_title.is_empty() {
                 self.title = input.default_title.to_string();

@@ -516,7 +516,7 @@ export function CommandPalette() {
         hint: t('palette.cmd.downloadSheets.hint'),
         keywords: 'download print imposed sheets pdf export',
         requiresBook: true,
-        run: () => requestExportPdf('imposed'),
+        run: () => void requestExportPdf('imposed'),
       },
 
       // Edit & Illustrations
@@ -645,7 +645,7 @@ export function CommandPalette() {
         keywords: 'reading pdf export download single page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => requestExportPdf('reading'),
+        run: () => void requestExportPdf('reading'),
       },
       {
         id: 'export-manuscript',

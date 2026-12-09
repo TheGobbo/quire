@@ -716,6 +716,76 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(splits).toBeHidden();
   });
 
+  test('Style Presets and Replace Source ask before dropping typed or picked input on every exit', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(page, 'drafts.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+    await page.getByTestId('ribbon-tab-file').click();
+
+    /** Each exit a person can take from a dialog; every one must reach the guard. */
+    const exits: Array<[string, (dialog: Locator) => Promise<void>]> = [
+      ['footer Cancel', (dialog) => dialog.getByRole('button', { name: 'Cancel' }).click()],
+      ['header dismiss', (dialog) => dismissButton(dialog).click()],
+      ['Escape', () => page.keyboard.press('Escape')],
+      ['backdrop', (dialog) => clickBackdrop(page, dialog)],
+    ];
+    const expectEveryExitAsks = async (dialog: Locator, draftKept: () => Promise<void>) => {
+      for (const [name, exit] of exits) {
+        await exit(dialog);
+        await expect(dialog.getByTestId('dialog-dirty-guard'), name).toBeVisible();
+        await dialog.getByTestId('dialog-dirty-keep').click();
+        await expect(dialog, name).toBeVisible();
+        await draftKept();
+      }
+      await page.keyboard.press('Escape');
+      await discardFromGuard(dialog);
+    };
+
+    // Style Presets: the typed name and description are the export draft.
+    const preset = page.getByTestId('preset-dialog');
+    const name = page.getByTestId('preset-export-name');
+    const description = page.getByTestId('preset-export-description');
+    await page.getByTestId('ribbon-style-presets').click();
+    await expect(preset).toBeVisible();
+    const openedName = await name.inputValue();
+    await page.keyboard.press('Escape');
+    await expect(preset, 'an untouched form closes at once').toBeHidden();
+    await page.getByTestId('ribbon-style-presets').click();
+    await name.fill('House Octavo');
+    await description.fill('Draft description');
+    await expectEveryExitAsks(preset, async () => {
+      await expect(name).toHaveValue('House Octavo');
+      await expect(description).toHaveValue('Draft description');
+    });
+    await page.getByTestId('ribbon-style-presets').click();
+    await expect(name).toHaveValue(openedName);
+    await expect(description).toHaveValue('');
+    await preset.getByRole('button', { name: 'Cancel' }).click();
+    await expect(preset).toBeHidden();
+
+    // Replace Source: a picked manuscript, staged but not applied, is the draft.
+    const replace = page.getByTestId('replace-source-dialog');
+    await page.getByTestId('ribbon-replace-source').click();
+    await expect(replace).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(replace, 'an untouched form closes at once').toBeHidden();
+    await page.getByTestId('ribbon-replace-source').click();
+    await page.getByTestId('replace-source-input').setInputFiles({
+      name: 'revised.epub',
+      mimeType: 'application/epub+zip',
+      buffer: SAMPLE_EPUB,
+    });
+    await expect(page.getByTestId('replace-source-preview')).toBeVisible({ timeout: 20_000 });
+    await expectEveryExitAsks(replace, async () => {
+      await expect(replace).toContainText('revised.epub');
+    });
+    await page.getByTestId('ribbon-replace-source').click();
+    await expect(replace).not.toContainText('revised.epub');
+    await page.keyboard.press('Escape');
+    await expect(replace).toBeHidden();
+  });
+
   test('Enter in the title field saves Rename Node and Group Nodes, and does nothing while the form cannot save', async ({
     page,
   }) => {

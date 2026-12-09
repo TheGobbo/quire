@@ -1,0 +1,245 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { BookDiagnostics } from '@/client/generated/core';
+import { createStudioStore } from './createStudioStore';
+import { BASE_SIGNATURE_PLAN } from './testFixtures';
+import { createMockClient, makeEpubReport, makeFile } from './testHarness';
+import type { StudioStore } from './types';
+
+type ExportKind = 'reading' | 'imposed';
+
+/**
+ * A mock engine whose every mutation bumps a content version. Each compile reports that version
+ * as its page count and always carries a missing-glyph warning, so the preflight must open and
+ * its diagnostics show which state they were compiled from.
+ */
+function versionedEngine() {
+  const engine = { version: 0 };
+  const diagnosticsFor = (version: number): BookDiagnostics => ({
+    total_pages: 100 + version,
+    blank_verso_pages: [],
+    estimated_spine_mm: 1.2,
+    signature_plan: BASE_SIGNATURE_PLAN,
+    chapters: [],
+    short_trailing_pages: [],
+    widows_and_orphans: [],
+    image_warnings: [],
+    warnings: [],
+    structured_warnings: [
+      {
+        code: 'missing_glyphs',
+        message: 'Missing glyphs',
+        detail: { kind: 'missing_glyphs', distinct_count: 1, samples: '한' },
+      },
+    ],
+  });
+  const base = createMockClient();
+  const bump =
+    <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
+      const out = await fn(...args);
+      engine.version += 1;
+      return out;
+    };
+  const client = createMockClient({
+    compileBook: vi.fn(async () => ({
+      diagnostics: diagnosticsFor(engine.version),
+      pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+    })),
+    setTypography: vi.fn(bump(base.setTypography)),
+    setImposition: vi.fn(bump(base.setImposition)),
+    editBlock: vi.fn(bump(base.editBlock)),
+    setPhysicalSplits: vi.fn(bump(base.setPhysicalSplits)),
+  });
+  return { engine, client };
+}
+
+type CompileState = 'none' | 'fresh' | 'stale';
+
+/** Changes that invalidate a compile, each as the user's store action. */
+const CHANGES: Record<string, (s: StudioStore) => Promise<unknown>> = {
+  setting: (s) => s.updateTypography({ font_size_pt: 12.5 }),
+  'unflushed setting': async (s) => {
+    // Not awaited: the export must wait for the queued patch, not decide before it lands.
+    void s.updateTypography({ font_size_pt: 13 });
+  },
+  'text edit': (s) => s.editBlock(1, 0, 'Edited paragraph.'),
+  split: (s) => s.setPhysicalSplits([{ title: 'Vol 1', node_ids: [1, 2] }]),
+};
+
+const CASES: Array<{ kind: ExportKind; state: CompileState; change?: string; label: string }> = [];
+for (const kind of ['reading', 'imposed'] as const) {
+  CASES.push(
+    { kind, state: 'none', label: 'never compiled' },
+    { kind, state: 'fresh', label: 'freshly compiled' },
+  );
+  for (const change of Object.keys(CHANGES)) {
+    CASES.push({ kind, state: 'stale', change, label: `compiled, then ${change}` });
+  }
+}
+
+describe('export preflight decides from a compile of the current state', () => {
+  it.each(CASES)('$kind export, $label', async ({ kind, state, change }) => {
+    const { engine, client } = versionedEngine();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    if (state !== 'none') await store.getState().compileActiveVolume();
+    if (change) await CHANGES[change](store.getState());
+
+    // Every time the preflight opens or a download starts, the diagnostics on screen must come
+    // from the engine's current content version.
+    const decisions: Array<{ what: string; pages: number | undefined; version: number }> = [];
+    const unsubscribe = store.subscribe((next, prev) => {
+      if (next.exportPreflight && !prev.exportPreflight) {
+        decisions.push({
+          what: 'preflight',
+          pages: next.diagnostics?.total_pages,
+          version: engine.version,
+        });
+      }
+    });
+    triggerDownload.mockImplementation(() => {
+      decisions.push({
+        what: 'download',
+        pages: store.getState().diagnostics?.total_pages,
+        version: engine.version,
+      });
+    });
+
+    await store.getState().requestExportPdf(kind);
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().exportPreflight?.kind).toBe(kind);
+    await store.getState().confirmExportPreflight();
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+
+    expect(decisions.map((d) => d.what)).toEqual(['preflight', 'download']);
+    for (const d of decisions) expect(d.pages).toBe(100 + d.version);
+    unsubscribe();
+    handle.dispose();
+  });
+
+  it('reuses the imposed sheets the preflight decided from instead of imposing twice', async () => {
+    const { client } = versionedEngine();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().requestExportPdf('imposed');
+    expect(client.imposePdf).toHaveBeenCalledTimes(1);
+    await store.getState().confirmExportPreflight();
+    expect(client.imposePdf).toHaveBeenCalledTimes(1);
+    expect(triggerDownload).toHaveBeenCalledTimes(1);
+    handle.dispose();
+  });
+
+  it('does not export or open the preflight when the compile fails', async () => {
+    const { client } = versionedEngine();
+    vi.mocked(client.compileBook).mockRejectedValueOnce(new Error('Typst failed'));
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().requestExportPdf('reading');
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(triggerDownload).not.toHaveBeenCalled();
+    expect(store.getState().compileState).toBe('error');
+    expect(store.getState().lastError).toBe('Typst failed');
+    handle.dispose();
+  });
+
+  it('ends when the book or volume changes while queued patches flush', async () => {
+    const volume = (id: number) => ({
+      ...makeEpubReport().volumes[0],
+      volume_id: id,
+      title: `Book ${id}`,
+      first_node: id,
+      last_node: id,
+      node_ids: [id],
+    });
+    const report = makeEpubReport({ volumes: [volume(1), volume(2)] });
+    const { client } = versionedEngine();
+    vi.mocked(client.importManuscript).mockResolvedValue(report);
+    vi.mocked(client.inspectStructure).mockResolvedValue(report);
+    let releasePatch = () => {};
+    const patchHeld = new Promise<void>((resolve) => {
+      releasePatch = resolve;
+    });
+    const setTypography = client.setTypography;
+    vi.mocked(client.setTypography).mockImplementationOnce(async (...args) => {
+      await patchHeld;
+      return setTypography(...args);
+    });
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().activeVolumeId).toBe(1);
+
+    void store.getState().updateTypography({ font_size_pt: 12.5 });
+    const exporting = store.getState().requestExportPdf('reading');
+    await store.getState().selectVolume(2);
+    releasePatch();
+    await exporting;
+
+    expect(store.getState().exportPreflight).toBeNull();
+    expect(triggerDownload).not.toHaveBeenCalled();
+    handle.dispose();
+  });
+});
+
+/** Every way an Imposed PDF preflight closes, as the user's store action. */
+const PREFLIGHT_EXITS: Record<string, (s: StudioStore) => Promise<unknown>> = {
+  cancel: async (s) => s.cancelExportPreflight(),
+  confirm: (s) => s.confirmExportPreflight(),
+  'close book': (s) => s.closeProject(),
+  'open another book': (s) =>
+    s.importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04])),
+};
+
+describe('an Imposed PDF preflight holds the sheets it decided from only while it is open', () => {
+  it.each(Object.keys(PREFLIGHT_EXITS))('releases them on %s', async (exit) => {
+    const { client } = versionedEngine();
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    await store.getState().requestExportPdf('imposed');
+    const held = store.getState().exportPreflight?.imposed?.output;
+    expect(held).toBeDefined();
+    expect(held).toBe(store.getState().imposedOutput);
+
+    await PREFLIGHT_EXITS[exit](store.getState());
+    expect(store.getState().exportPreflight).toBeNull();
+    handle.dispose();
+  });
+});

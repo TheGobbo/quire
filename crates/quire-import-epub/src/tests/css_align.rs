@@ -686,6 +686,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
         .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
+        .filter(|d| !matches!(d, WarningDetail::ImportStructureSummary { .. }))
         .collect();
     assert_eq!(
         details,
@@ -702,6 +703,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
         .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
+        .filter(|d| !matches!(d, WarningDetail::ImportStructureSummary { .. }))
         .collect();
     assert_eq!(
         local_details,
@@ -748,6 +750,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
         .structured_import_warnings
         .into_iter()
         .filter_map(|w| w.detail)
+        .filter(|d| !matches!(d, WarningDetail::ImportStructureSummary { .. }))
         .collect();
     assert_eq!(
         capped,
@@ -767,7 +770,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
         r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Caps</title></head><body><div class="c0"><p>First</p></div><div class="c1023"><p>Last</p></div></body></html>"#,
     );
     assert!(
-        quiet.import_warnings.is_empty(),
+        warnings_besides_summary(&quiet).is_empty(),
         "{:?}",
         quiet.import_warnings
     );
@@ -857,4 +860,290 @@ fn opener_blockquote_keeps_start_edge_stripping_after_duplicate_heading_removal(
     );
     assert_eq!(align_of(blocks, "Body paragraph 1."), None);
     assert_eq!(align_of(blocks, "Body paragraph 6."), None);
+}
+
+/// The preformatted-blocks summary count, 0 without one; at most one summary is emitted.
+fn preformatted_count(work: &Work) -> usize {
+    use quire_core::diagnostics::WarningDetail;
+    let counts: Vec<usize> = work
+        .structured_import_warnings
+        .iter()
+        .filter_map(|w| match w.detail {
+            Some(WarningDetail::ImportPreformattedBlocksFlattened { count }) => Some(count),
+            _ => None,
+        })
+        .collect();
+    assert!(counts.len() <= 1, "{counts:?}");
+    counts.first().copied().unwrap_or(0)
+}
+
+/// The preformatted-blocks summary counts the blockquotes `<pre>` became, and nothing else: a
+/// `<pre>` that joins a list item or cell becomes line breaks there.
+fn assert_preformatted_count_matches_blockquotes(work: &Work, ctx: &str) {
+    let quotes = work
+        .tree
+        .iter()
+        .flat_map(|n| &n.blocks)
+        .filter(|b| matches!(b, Block::BlockQuote(_)))
+        .count();
+    assert_eq!(preformatted_count(work), quotes, "{ctx}");
+}
+
+/// The lines of a run of inlines: its plain text split at each line break.
+fn run_lines(inlines: &[Inline]) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for inline in inlines {
+        match inline {
+            Inline::LineBreak => lines.push(String::new()),
+            other => other.plain_text(lines.last_mut().unwrap()),
+        }
+    }
+    lines
+}
+
+/// Text under a preserving `white-space`, from any source that sets it, keeps every line it
+/// holds: in the flow a blank line (empty or whitespace-only) ends a paragraph and a newline
+/// breaks the line; a cell or list item keeps each line as a line; newlines at the edges of an
+/// element add nothing; no word is lost or glued to a neighbour; each `<pre>` stays its own
+/// blockquote and is counted once in one summary warning, which counts nothing else. Where the
+/// mode keeps spaces, every
+/// line keeps its indentation, the first line too.
+#[test]
+fn preserved_white_space_keeps_every_line_from_every_source() {
+    const CSS: &str = ".keep { white-space: pre-line; } p.wrap { white-space: break-spaces; } \
+        section { white-space: pre-wrap; } .loose { white-space: normal; }";
+    let shapes: [&[&[&str]]; 3] = [
+        &[&["A."], &["B."], &["C."]],
+        &[&["one", "two"], &["three"]],
+        &[&["solo line"]],
+    ];
+    // How a source wraps the text, whether the blocks land in a blockquote, and whether its
+    // mode keeps spaces.
+    let flow_sources: [(&str, bool, bool); 8] = [
+        (r#"<p style="white-space: pre-wrap">{}</p>"#, false, true),
+        (r#"<p class="keep">{}</p>"#, false, false),
+        (r#"<p class="wrap">{}</p>"#, false, true),
+        (r#"<section>{}</section>"#, false, true),
+        (
+            r#"<div style="white-space: pre-line"><span>{}</span></div>"#,
+            false,
+            false,
+        ),
+        (
+            r#"<div class="keep"><p><em>{}</em></p></div>"#,
+            false,
+            false,
+        ),
+        ("<pre>{}</pre>", true, true),
+        ("<blockquote><pre>{}</pre></blockquote>", true, true),
+    ];
+    let run_sources: [(&str, bool); 9] = [
+        ("<ul><li><pre>{}</pre></li></ul>", true),
+        (
+            "<table><tr><td>lead<pre>{}</pre>tail</td></tr></table>",
+            true,
+        ),
+        ("<table><tr><td><pre>{}</pre></td></tr></table>", true),
+        (
+            r#"<ul><li style="white-space: pre-line">{}</li></ul>"#,
+            false,
+        ),
+        (
+            r#"<ul><li style="white-space: pre-wrap">{}</li></ul>"#,
+            true,
+        ),
+        (
+            r#"<table><tr><td style="white-space: pre-wrap">{}</td></tr></table>"#,
+            true,
+        ),
+        (
+            r#"<table><tr><td style="white-space: pre-line">{}</td></tr></table>"#,
+            false,
+        ),
+        (
+            r#"<table><caption style="white-space: pre-wrap">{}</caption><tr><td>x</td></tr></table>"#,
+            true,
+        ),
+        (
+            r#"<table><caption style="white-space: pre-line">{}</caption><tr><td>x</td></tr></table>"#,
+            false,
+        ),
+    ];
+    // The lines of the first cell, list item, or caption of a run source.
+    let run_of = |source: &str, blocks: &[Block]| -> Vec<Inline> {
+        match blocks {
+            [Block::Table { rows, .. }] => rows[0][0].clone(),
+            [Block::Paragraph { content, .. }, Block::Table { .. }]
+                if source.contains("<caption") =>
+            {
+                content.clone()
+            }
+            [Block::List { items, .. }] => items[0].clone(),
+            other => panic!("{source}: {other:?}"),
+        }
+    };
+    let blank_lines = ["\n\n", "\n \t\n", "\n\n\n"];
+    let edges = ["", "\n", "\n\n"];
+    for shape in shapes {
+        let expected_paras: Vec<Vec<String>> = shape
+            .iter()
+            .map(|p| p.iter().map(|l| l.to_string()).collect())
+            .collect();
+        let all_lines: Vec<String> = expected_paras.iter().flatten().cloned().collect();
+        for blank in blank_lines {
+            for edge in edges {
+                let body = shape
+                    .iter()
+                    .map(|p| p.join("\n"))
+                    .collect::<Vec<_>>()
+                    .join(blank);
+                let text = format!("{edge}{body}{edge}");
+                let chapter = |inner: String| {
+                    format!(
+                        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>W</title></head><body><h1>W</h1>{inner}</body></html>"#
+                    )
+                };
+                for (source, quoted, _) in flow_sources {
+                    let work = import_styled_chapter(CSS, &chapter(source.replace("{}", &text)));
+                    let blocks: Vec<Block> =
+                        work.tree.iter().flat_map(|n| n.blocks.clone()).collect();
+                    let paras: Vec<Vec<String>> = match (quoted, blocks.as_slice()) {
+                        (true, [Block::BlockQuote(inner)]) => inner
+                            .iter()
+                            .map(|b| match b {
+                                Block::Paragraph { content, .. } => run_lines(content),
+                                other => panic!("{source}: {other:?}"),
+                            })
+                            .collect(),
+                        (false, _) => blocks
+                            .iter()
+                            .map(|b| match b {
+                                Block::Paragraph { content, .. } => run_lines(content),
+                                other => panic!("{source}: {other:?}"),
+                            })
+                            .collect(),
+                        _ => panic!("{source}: expected one blockquote, got {blocks:?}"),
+                    };
+                    assert_eq!(paras, expected_paras, "{source} with {text:?}");
+                    assert_eq!(preformatted_count(&work), usize::from(quoted), "{source}");
+                    assert_preformatted_count_matches_blockquotes(&work, source);
+                }
+                for (source, _) in run_sources {
+                    let work = import_styled_chapter(CSS, &chapter(source.replace("{}", &text)));
+                    assert_preformatted_count_matches_blockquotes(&work, source);
+                    let blocks: Vec<Block> = work.tree.into_iter().flat_map(|n| n.blocks).collect();
+                    let run = run_of(source, &blocks);
+                    let mut expected = all_lines.clone();
+                    if source.contains("lead") {
+                        expected.insert(0, "lead".into());
+                        expected.push("tail".into());
+                    }
+                    assert_eq!(run_lines(&run), expected, "{source} with {text:?}");
+                }
+            }
+        }
+    }
+
+    // Indentation opens the first line of every paragraph, as it opens the lines after it.
+    let indented = "  first\n    second\n\n  third";
+    let chapter = |inner: String| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>W</title></head><body><h1>W</h1>{inner}</body></html>"#
+        )
+    };
+    let indent = |keeps: bool, n: usize, word: &str| {
+        let pad = if keeps {
+            "\u{a0}".repeat(n)
+        } else {
+            String::new()
+        };
+        format!("{pad}{word}")
+    };
+    for (source, quoted, keeps) in flow_sources {
+        let work = import_styled_chapter(CSS, &chapter(source.replace("{}", indented)));
+        assert_preformatted_count_matches_blockquotes(&work, source);
+        let blocks: Vec<Block> = work.tree.iter().flat_map(|n| n.blocks.clone()).collect();
+        let paras = match (quoted, blocks.as_slice()) {
+            (true, [Block::BlockQuote(inner)]) => inner.clone(),
+            (false, _) => blocks,
+            _ => panic!("{source}: {blocks:?}"),
+        };
+        let lines: Vec<Vec<String>> = paras
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { content, .. } => run_lines(content),
+                other => panic!("{source}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                vec![indent(keeps, 2, "first"), indent(keeps, 4, "second")],
+                vec![indent(keeps, 2, "third")],
+            ],
+            "{source}"
+        );
+    }
+    for (source, keeps) in run_sources {
+        let work = import_styled_chapter(CSS, &chapter(source.replace("{}", indented)));
+        assert_preformatted_count_matches_blockquotes(&work, source);
+        let blocks: Vec<Block> = work.tree.iter().flat_map(|n| n.blocks.clone()).collect();
+        let mut expected = vec![
+            indent(keeps, 2, "first"),
+            indent(keeps, 4, "second"),
+            indent(keeps, 2, "third"),
+        ];
+        if source.contains("lead") {
+            expected.insert(0, "lead".into());
+            expected.push("tail".into());
+        }
+        assert_eq!(run_lines(&run_of(source, &blocks)), expected, "{source}");
+    }
+
+    // Adjacent `<pre>` blocks stay apart, and the summary counts both.
+    let work = import_styled_chapter(
+        CSS,
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>W</title></head><body><pre>one
+two</pre><pre>A2
+B2</pre></body></html>"#,
+    );
+    let blocks: Vec<Block> = work.tree.iter().flat_map(|n| n.blocks.clone()).collect();
+    assert_eq!(block_texts(&blocks), vec!["one two", "A2 B2"], "{blocks:?}");
+    assert_eq!(preformatted_count(&work), 2);
+    assert_preformatted_count_matches_blockquotes(&work, "adjacent <pre>");
+
+    // A collapsing rule inside a preserving element collapses again; `pre` keeps indentation
+    // as no-break spaces, while `pre-line` drops it.
+    let work = import_styled_chapter(
+        CSS,
+        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>W</title></head><body><section><p class="loose">x
+y
+
+z</p></section><pre>def f():
+    return 1</pre><p class="keep">a
+    b</p></body></html>"#,
+    );
+    let blocks: Vec<Block> = work.tree.iter().flat_map(|n| n.blocks.clone()).collect();
+    let lines: Vec<Vec<String>> = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph { content, .. } => run_lines(content),
+            Block::BlockQuote(inner) => inner
+                .iter()
+                .flat_map(|p| match p {
+                    Block::Paragraph { content, .. } => run_lines(content),
+                    other => panic!("{other:?}"),
+                })
+                .collect(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            vec!["x y z".to_string()],
+            vec!["def f():".into(), "\u{a0}\u{a0}\u{a0}\u{a0}return 1".into()],
+            vec!["a".into(), "b".into()],
+        ]
+    );
 }

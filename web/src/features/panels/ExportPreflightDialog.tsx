@@ -6,7 +6,7 @@ import { QBadge, QButton, QDialog } from '@/ui';
 import styles from '@/components/studio.module.css';
 import {
   activeImageWarnings,
-  collectEngineWarnings,
+  collectCountedEngineWarnings,
   dpiSeverityLabel,
   imageRoleLabel,
 } from './inspectorWarnings';
@@ -58,7 +58,7 @@ export function ExportPreflightDialog() {
     isPdfProject,
     volumeNodeIds,
   );
-  const engineWarnings = collectEngineWarnings(
+  const engineWarnings = collectCountedEngineWarnings(
     {
       diagnostics,
       volumeSettings: isImposed ? volumeSettings : null,

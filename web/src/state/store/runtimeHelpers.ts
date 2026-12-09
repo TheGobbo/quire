@@ -225,7 +225,7 @@ export function createRuntimeHelpers(
     console.warn(`[quire] ${context ?? 'operation'} failed: ${raw}`);
     set((s) => {
       const next = [
-        { id: rt.problemSeq++, at: now, context, message, raw },
+        { id: rt.problemSeq++, at: now, context, message, raw, rawIsCause: human.rawIsCause },
         ...s.problemLog,
       ].slice(0, MAX_PROBLEMS);
       writeStoredProblems(deps.sessionStorage, next);

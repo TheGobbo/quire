@@ -72,6 +72,36 @@ pub struct StructureDecision {
     pub dropped_empty_sections: usize,
     #[serde(default)]
     pub preamble: PreambleDecision,
+    /// How an EPUB table of contents resolved, when anything needs telling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub toc: Option<TocResolution>,
+}
+
+/// What an EPUB table of contents decided beyond the node counts, so the user can see why an
+/// entry did not become a node (`DA-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TocResolution {
+    /// Entries kept as headings inside the chapter they fall in.
+    pub in_text_entries: usize,
+    /// Entries that point where an earlier entry points.
+    pub alias_entries: usize,
+    /// Entries whose file or fragment is missing.
+    pub dangling_entries: usize,
+    /// Contents, landmarks, and page-list `<nav>`s left out of the navigation document.
+    pub nav_lists_skipped: usize,
+    /// Reading-order items marked `linear="no"`, imported in place.
+    pub non_linear_items: usize,
+    /// Entries a contents-list limit changed: group labels left out past
+    /// `MAX_TOC_GROUP_LABELS`, and entries kept as plain nodes past `MAX_TOC_CONTAINERS` or
+    /// `MAX_CONTAINER_DEPTH`.
+    #[serde(default)]
+    pub entries_over_limit: usize,
+    /// The contents list gave one body chapter that kept its own entries as in-text headings,
+    /// so that chapter was read as a wrapper and its entries became the chapters.
+    #[serde(default)]
+    pub lone_chapter_unwrapped: bool,
 }
 
 /// Format-agnostic outline item fed by Markdown, DOCX, and Plain Text parsers into [`build_outline_tree`].
@@ -450,6 +480,7 @@ impl<'a> TreeBuilder<'a> {
                 dropped_empty_subheadings: 0,
                 dropped_empty_sections,
                 preamble: PreambleDecision::None,
+                toc: None,
             },
         }
     }

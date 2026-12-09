@@ -1710,6 +1710,25 @@ impl QuireSession {
                 let fonts = &self.fonts;
                 prepare_preset_application(project, args, |fam| fonts.has_family(fam))?
             };
+            let warnings: Vec<String> = prepared
+                .structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
+
+            // A preset equal to the current settings changes nothing, so it must keep the undo
+            // and redo stacks and the state version, like every other settings tool.
+            if prepared.volumes_updated.is_empty() {
+                return Ok(PresetApplied {
+                    preset_name: prepared.preset_name,
+                    volumes_updated: Vec::new(),
+                    direction_applied: prepared.direction_applied,
+                    pdf_imposition_only: prepared.pdf_imposition_only,
+                    state_version: self.state_version,
+                    warnings,
+                    structured_warnings: prepared.structured_warnings,
+                });
+            }
 
             let image_overrides_snap = self.project()?.image_overrides.clone();
             let old_volumes = {
@@ -1735,11 +1754,6 @@ impl QuireSession {
             self.invalidate_compiled_all();
             let _ = self.push_snapshot(snap);
 
-            let warnings: Vec<String> = prepared
-                .structured_warnings
-                .iter()
-                .map(|w| w.message.clone())
-                .collect();
             Ok(PresetApplied {
                 preset_name: prepared.preset_name,
                 volumes_updated: prepared.volumes_updated,

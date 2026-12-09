@@ -84,6 +84,9 @@ pub enum ImportSplitRule {
     DocxPartsAndChapters,
     DocxH1Chapters,
     DocxH2Chapters,
+    EpubTocPartsAndChapters,
+    EpubTocChapters,
+    EpubSpineFiles,
 }
 
 /// Structured payload attached to a [`StructuredWarning`] so adapters and the Studio UI can
@@ -246,11 +249,18 @@ pub enum WarningDetail {
     EpubMissingSpineFile {
         path: String,
     },
+    EpubUnknownSpineIdref {
+        idref: String,
+    },
     EpubLanguageMismatch {
         opf_lang: String,
         xhtml_lang: String,
     },
     EpubRtlDirectionConflict,
+    EpubStructurePolicyIgnored,
+    EpubStructurePolicyWithoutToc,
+    HtmlStructurePolicyIgnored,
+    EpubNavigationListsSkipped,
     EpubTitleTruncated {
         original_len: usize,
         max_len: usize,
@@ -284,6 +294,9 @@ pub enum WarningDetail {
         count: usize,
     },
     MarkdownCodeBlocksFlattened {
+        count: usize,
+    },
+    ImportPreformattedBlocksFlattened {
         count: usize,
     },
     MarkdownStrikethroughFlattened {
@@ -638,6 +651,14 @@ impl StructuredWarning {
         )
     }
 
+    pub fn epub_unknown_spine_idref(idref: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("spine item '{idref}' is not in the OPF manifest and was skipped"),
+            Some(WarningDetail::EpubUnknownSpineIdref { idref }),
+        )
+    }
+
     pub fn epub_remote_spine_item_omitted(idref: String, url: String) -> Self {
         Self::new(
             WarningCode::General,
@@ -667,6 +688,40 @@ impl StructuredWarning {
             WarningCode::General,
             "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content; Quire defaults to RTL text and right-bound pages".into(),
             Some(WarningDetail::EpubRtlDirectionConflict),
+        )
+    }
+
+    pub fn epub_structure_policy_ignored() -> Self {
+        Self::new(
+            WarningCode::General,
+            "the single-chapter rule does not apply to EPUB; the table of contents set the chapters".into(),
+            Some(WarningDetail::EpubStructurePolicyIgnored),
+        )
+    }
+
+    pub fn epub_structure_policy_without_toc() -> Self {
+        Self::new(
+            WarningCode::General,
+            "the EPUB has no usable table of contents, so the chosen structure rule was not applied"
+                .into(),
+            Some(WarningDetail::EpubStructurePolicyWithoutToc),
+        )
+    }
+
+    pub fn html_structure_policy_ignored() -> Self {
+        Self::new(
+            WarningCode::General,
+            "the chosen structure rule does not apply to HTML; the automatic rule set the chapters"
+                .into(),
+            Some(WarningDetail::HtmlStructurePolicyIgnored),
+        )
+    }
+
+    pub fn epub_navigation_lists_skipped() -> Self {
+        Self::new(
+            WarningCode::General,
+            "the contents lists in the EPUB navigation document were left out of the text".into(),
+            Some(WarningDetail::EpubNavigationListsSkipped),
         )
     }
 
@@ -739,6 +794,14 @@ impl StructuredWarning {
             WarningCode::General,
             format!("{count} fenced code block(s) imported as blockquotes"),
             Some(WarningDetail::MarkdownCodeBlocksFlattened { count }),
+        )
+    }
+
+    pub fn import_preformatted_blocks_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!("{count} preformatted block(s) imported as blockquotes"),
+            Some(WarningDetail::ImportPreformattedBlocksFlattened { count }),
         )
     }
 
@@ -1123,6 +1186,9 @@ impl StructuredWarning {
             ImportSplitRule::DocxPartsAndChapters => "Heading 1 Parts, Heading 2 Chapters",
             ImportSplitRule::DocxH1Chapters => "Heading 1 chapters",
             ImportSplitRule::DocxH2Chapters => "Heading 2 chapters",
+            ImportSplitRule::EpubTocPartsAndChapters => "contents parts and chapters",
+            ImportSplitRule::EpubTocChapters => "contents chapters",
+            ImportSplitRule::EpubSpineFiles => "one chapter per file",
         };
         let message = if part_count > 0 {
             format!(
@@ -2295,11 +2361,18 @@ mod tests {
             WarningDetail::EpubMissingSpineFile {
                 path: "missing.xhtml".into(),
             },
+            WarningDetail::EpubUnknownSpineIdref {
+                idref: "ghost".into(),
+            },
             WarningDetail::EpubLanguageMismatch {
                 opf_lang: "en".into(),
                 xhtml_lang: "fr".into(),
             },
             WarningDetail::EpubRtlDirectionConflict,
+            WarningDetail::EpubStructurePolicyIgnored,
+            WarningDetail::EpubStructurePolicyWithoutToc,
+            WarningDetail::HtmlStructurePolicyIgnored,
+            WarningDetail::EpubNavigationListsSkipped,
             WarningDetail::EpubTitleTruncated {
                 original_len: 600,
                 max_len: 500,
@@ -2327,6 +2400,7 @@ mod tests {
             WarningDetail::MarkdownLinksStripped { count: 4 },
             WarningDetail::MarkdownNestedListsFlattened { count: 2 },
             WarningDetail::MarkdownCodeBlocksFlattened { count: 1 },
+            WarningDetail::ImportPreformattedBlocksFlattened { count: 2 },
             WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
             WarningDetail::MarkdownUnresolvedFootnote {
                 label: "fn1".into(),

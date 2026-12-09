@@ -194,12 +194,14 @@ pub(super) struct ImageImporter<'b, 'a> {
 }
 
 impl ImageImporter<'_, '_> {
-    /// Reads and decodes a sibling XHTML/HTML archive member strictly within `zip_budget`
-    /// for cross-file endnote resolution (`P5-05`). Returns `Ok(None)` for non-ZIP imports,
-    /// missing entries, or non-XHTML/HTML media types.
+    /// Reads and decodes a sibling XHTML/HTML archive member strictly within `zip_budget` for
+    /// cross-file note resolution. `charged`: an earlier read charged its bytes, so this one
+    /// does not. Returns `Ok(None)` for non-ZIP imports, missing entries, or non-XHTML/HTML
+    /// media types.
     pub(super) fn read_archive_xhtml(
         &mut self,
         normalized_path: &str,
+        charged: bool,
         import_warnings: &mut ImportWarningLog,
     ) -> Result<Option<String>, ImportError> {
         let ImageSource::Zip {
@@ -228,7 +230,13 @@ impl ImageImporter<'_, '_> {
             return Ok(None);
         }
         let mut raw = Vec::new();
-        read_zip_into(archive, zip_index, normalized_path, &mut raw, zip_budget)?;
+        let mut spare = ZipBudget::new();
+        let budget = if charged {
+            &mut spare
+        } else {
+            &mut **zip_budget
+        };
+        read_zip_into(archive, zip_index, normalized_path, &mut raw, budget)?;
         Ok(Some(decode_xml_bytes(
             &raw,
             normalized_path,

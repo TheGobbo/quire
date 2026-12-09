@@ -279,12 +279,12 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().activeSpreadPage).toBe(9);
 
     // Export preflight never silently suppresses future warnings after a one-time "Download Anyway".
-    store.getState().requestExportPdf('reading');
+    await store.getState().requestExportPdf('reading');
     expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
     await store.getState().confirmExportPreflight();
     expect(triggerDownload).toHaveBeenCalledTimes(1);
 
-    store.getState().requestExportPdf('reading');
+    await store.getState().requestExportPdf('reading');
     expect(store.getState().exportPreflight).toEqual({ kind: 'reading' });
     store.getState().cancelExportPreflight();
 
@@ -299,8 +299,8 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     volWarningsByVol.set(1, ['Page range excludes pages beyond the end of the book']);
     await store.getState().selectVolume(2);
     await store.getState().selectVolume(1);
-    store.getState().requestExportPdf('imposed');
-    expect(store.getState().exportPreflight).toEqual({ kind: 'imposed' });
+    await store.getState().requestExportPdf('imposed');
+    expect(store.getState().exportPreflight?.kind).toBe('imposed');
     store.getState().cancelExportPreflight();
     volWarningsByVol.clear();
 

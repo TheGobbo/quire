@@ -2,6 +2,8 @@ import {
   formatImportSplitRule,
   formatSourceFormatLabel,
   formatStructuredWarning,
+  isInformationalWarning,
+  toStructuredList,
   type WarningI18n,
 } from '@/client/humanizeError';
 import type {
@@ -15,7 +17,6 @@ import type {
   StructureDecision,
   StructurePolicy,
   StructureReport,
-  StructuredWarning,
   VolumeSettingsView,
   WarningCode,
   WarningDetail,
@@ -192,16 +193,6 @@ export function warningActionsFor(
   }
 }
 
-export function toStructuredList(
-  structured: StructuredWarning[] | undefined,
-  fallbackStrings: string[] | undefined,
-): InspectorWarning[] {
-  if (structured && structured.length > 0) {
-    return structured;
-  }
-  return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
-}
-
 export interface EngineWarningSources {
   structure?: Pick<
     StructureReport,
@@ -271,6 +262,54 @@ export function collectEngineWarnings(
   });
 }
 
+/** The warnings that count toward any warning total: `warnings` without informational notices. */
+export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
+  return warnings.filter((w) => !isInformationalWarning(w));
+}
+
+/**
+ * The engine warnings that count: `collectEngineWarnings` without informational notices
+ * (`isInformationalWarning`). Every warning count, warning tip, export gate, and Inspector
+ * open-or-reveal choice reads this, so they agree; the Craft Inspector still lists the notices.
+ */
+export function collectCountedEngineWarnings(
+  sources: EngineWarningSources,
+  i18n: WarningI18n,
+): InspectorWarning[] {
+  return countedWarnings(collectEngineWarnings(sources, i18n));
+}
+
+export interface StatusWarningTally {
+  total: number;
+  tip: string | undefined;
+  sections: ('warnings' | 'images')[];
+  reveal: 'warnings' | 'images';
+}
+
+/** The Status Bar warning pill: its total, hover tip, and the Inspector sections it opens. */
+export function statusWarningTally(
+  engineCount: number,
+  imageCount: number,
+  tp: WarningI18n['tp'],
+): StatusWarningTally {
+  const tipParts: string[] = [];
+  const sections: ('warnings' | 'images')[] = [];
+  if (engineCount > 0) {
+    tipParts.push(tp('status.layoutWarnings', engineCount));
+    sections.push('warnings');
+  }
+  if (imageCount > 0) {
+    tipParts.push(tp('preflight.imageDpiBadge', imageCount));
+    sections.push('images');
+  }
+  return {
+    total: engineCount + imageCount,
+    tip: tipParts.length > 0 ? tipParts.join(' · ') : undefined,
+    sections,
+    reveal: engineCount > 0 ? 'warnings' : 'images',
+  };
+}
+
 export interface StructureDecisionRow {
   label: string;
   value: string;
@@ -282,6 +321,23 @@ const STRUCTURE_POLICY_KEYS = {
   h2_chapters: 'import.structurePolicy.h2_chapters',
   single_chapter: 'import.structurePolicy.single_chapter',
 } as const satisfies Record<Exclude<StructurePolicy, 'auto'>, string>;
+
+/**
+ * Picker options for the import structure policy, `auto` first. The labels are the ones the
+ * Craft Inspector shows for the policy a book was imported with, so a choice reads the same in
+ * the dialog and in the decision readout.
+ */
+export function structurePolicyOptions(
+  t: WarningI18n['t'],
+): { value: StructurePolicy; label: string }[] {
+  return [
+    { value: 'auto', label: t('combine.mode.auto') },
+    ...(Object.keys(STRUCTURE_POLICY_KEYS) as Exclude<StructurePolicy, 'auto'>[]).map((value) => ({
+      value,
+      label: t(STRUCTURE_POLICY_KEYS[value]),
+    })),
+  ];
+}
 
 const PREAMBLE_KEYS = {
   front_matter: 'structure.kind.front_matter',
@@ -335,6 +391,20 @@ export function structureDecisionRows(
   }
   if (decision.preamble !== 'none') {
     rows.push({ label: t('inspector.structurePreamble'), value: t(PREAMBLE_KEYS[decision.preamble]) });
+  }
+  const toc = decision.toc;
+  if (toc) {
+    const tocRows = [
+      ['inspector.structureTocInText', toc.in_text_entries],
+      ['inspector.structureTocAliases', toc.alias_entries],
+      ['inspector.structureTocDangling', toc.dangling_entries],
+      ['inspector.structureNavListsSkipped', toc.nav_lists_skipped],
+      ['inspector.structureNonLinear', toc.non_linear_items],
+      ['inspector.structureTocOverLimit', toc.entries_over_limit],
+    ] as const;
+    for (const [key, count] of tocRows) {
+      if (count > 0) rows.push({ label: t(key), value: fmt(count) });
+    }
   }
   return rows;
 }

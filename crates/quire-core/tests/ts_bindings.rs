@@ -39,7 +39,7 @@ use quire_core::images::{
 };
 use quire_core::importer::{
     AppendOptions, CombineMode, CombineOptions, PreambleDecision, StructureDecision,
-    StructurePolicy,
+    StructurePolicy, TocResolution,
 };
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
@@ -103,6 +103,7 @@ fn render_core_ts() -> String {
     export_decl::<CombineMode>(&cfg, &mut out);
     export_decl::<StructurePolicy>(&cfg, &mut out);
     export_decl::<PreambleDecision>(&cfg, &mut out);
+    export_decl::<TocResolution>(&cfg, &mut out);
     export_decl::<StructureDecision>(&cfg, &mut out);
     export_decl::<CombineOptions>(&cfg, &mut out);
     export_decl::<AppendOptions>(&cfg, &mut out);

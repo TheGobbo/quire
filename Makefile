@@ -5,6 +5,9 @@ CARGO_PROFILE_FLAG := $(if $(filter 1 true yes,$(DEV)),,--release)
 BIN := target/$(if $(filter 1 true yes,$(DEV)),debug,release)/quire
 ARGS ?=
 VERSION ?=
+# Incremental caches grow target/ by tens of GB across repeated agent and check runs.
+# Set CARGO_INCREMENTAL=1 to opt back in for local edit-compile loops.
+export CARGO_INCREMENTAL ?= 0
 
 .PHONY: help list install wasm front back native build all dev serve serve-web dev-web ts-bindings check check-rust check-web e2e e2e-smoke e2e-record report release
 

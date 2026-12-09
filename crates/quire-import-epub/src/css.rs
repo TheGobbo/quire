@@ -1,8 +1,10 @@
-//! CSS `text-align` and `direction` parsing for manifest stylesheets and chapter `<style>` blocks.
+//! CSS `text-align`, `white-space`, and `direction` parsing for manifest stylesheets and chapter
+//! `<style>` blocks.
 //!
-//! The output is `CssAlignRules`: simple `.class` and `tag.class` tables, plus complex rules
-//! (multi-class, descendant, child) whose class names are interned to `u32` IDs. Matching and
-//! its caches live in `xhtml/align.rs`, which relies on two contracts kept here:
+//! The output is `CssRules`. For `text-align`: simple `.class` and `tag.class` tables, plus
+//! complex rules (multi-class, descendant, child) whose class names are interned to `u32` IDs.
+//! For `white-space`: `tag`, `.class`, and `tag.class` tables only (`WhiteSpaceRules`). Matching
+//! and its caches live in `xhtml/align.rs`, which relies on two contracts kept here:
 //! - `complex_revision` changes whenever the complex rule set changes, so a chapter `<style>`
 //!   that adds none leaves the import-wide match cache valid.
 //! - Each table is capped (`MAX_SIMPLE_ALIGN_RULES`, `MAX_COMPLEX_ALIGN_RULES`). A rule dropped
@@ -30,6 +32,37 @@ pub(crate) enum CssAlignValue {
     End,
     Justify,
     Inherit,
+}
+
+/// CSS `white-space`, reduced to what the importer keeps of a text run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WhiteSpace {
+    /// `normal`, `nowrap`: every whitespace run collapses to one space.
+    #[default]
+    Collapse,
+    /// `pre-line`: newlines stay, other whitespace collapses.
+    PreserveBreaks,
+    /// `pre`, `pre-wrap`, `break-spaces`: newlines and spaces stay.
+    Preserve,
+}
+
+/// `(cascade_order, important, value)`, where a `None` value is `inherit`.
+pub(crate) type WhiteSpaceRule = (u32, bool, Option<WhiteSpace>);
+
+/// Stylesheet `white-space` rules. Only compound selectors without combinators are read:
+/// `pre`, `.verse`, `p.verse`.
+#[derive(Debug, Default)]
+pub(crate) struct WhiteSpaceRules {
+    pub(crate) tags: BTreeMap<String, WhiteSpaceRule>,
+    pub(crate) classes: BTreeMap<String, WhiteSpaceRule>,
+    /// `class` -> (`tag` -> rule), as `CssRules::tag_classes`.
+    pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, WhiteSpaceRule>>,
+}
+
+impl WhiteSpaceRules {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.classes.is_empty() && self.tag_classes.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +210,7 @@ const MAX_CSS_CLASS_BYTES: usize = 128;
 pub(crate) type SimpleAlignRule = (u32, bool, CssAlignValue, OriginId);
 
 #[derive(Debug, Default)]
-pub(crate) struct CssAlignRules {
+pub(crate) struct CssRules {
     next_order: u32,
     next_class_id: u32,
     simple_rule_count: usize,
@@ -207,10 +240,11 @@ pub(crate) struct CssAlignRules {
     pub(crate) complex_by_subject_class: BTreeMap<u32, Vec<usize>>,
     /// Complex rules whose subject has no class, indexed by `required_ancestor_classes[0]`.
     pub(crate) complex_by_ancestor_class: BTreeMap<u32, Vec<usize>>,
+    pub(crate) white_space: WhiteSpaceRules,
 }
 
-impl CssAlignRules {
-    pub(crate) fn new_local_overlay(manifest: &CssAlignRules) -> Self {
+impl CssRules {
+    pub(crate) fn new_local_overlay(manifest: &CssRules) -> Self {
         Self {
             next_order: manifest.next_order,
             // Reserve the high bit so local interned class IDs never collide with manifest IDs.
@@ -248,7 +282,7 @@ impl CssAlignRules {
         cls: String,
         val: CssAlignValue,
         important: bool,
-        manifest: Option<&CssAlignRules>,
+        manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
         self.next_order = self.next_order.saturating_add(1);
@@ -281,7 +315,7 @@ impl CssAlignRules {
         cls: String,
         val: CssAlignValue,
         important: bool,
-        manifest: Option<&CssAlignRules>,
+        manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
         self.next_order = self.next_order.saturating_add(1);
@@ -309,13 +343,48 @@ impl CssAlignRules {
             .insert(tag, (self.next_order, important, val, origin_id));
     }
 
+    /// Adds a `white-space` rule for `tag`, `.class`, or `tag.class`. A later rule for the same
+    /// selector replaces an earlier one unless only the earlier one is `!important`.
+    fn insert_white_space(
+        &mut self,
+        tag: Option<String>,
+        class: Option<String>,
+        val: Option<WhiteSpace>,
+        important: bool,
+    ) {
+        self.next_order = self.next_order.saturating_add(1);
+        let rule = (self.next_order, important, val);
+        let rules = &mut self.white_space;
+        let slot = match (tag, class) {
+            (Some(tag), None) => rules.tags.entry(tag),
+            (None, Some(cls)) => rules.classes.entry(cls),
+            (Some(tag), Some(cls)) => rules.tag_classes.entry(cls).or_default().entry(tag),
+            (None, None) => return,
+        };
+        match slot {
+            std::collections::btree_map::Entry::Occupied(mut existing) => {
+                if important || !existing.get().1 {
+                    existing.insert(rule);
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(vacant) => {
+                if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
+                    self.rule_cap_reached = true;
+                    return;
+                }
+                self.simple_rule_count += 1;
+                vacant.insert(rule);
+            }
+        }
+    }
+
     pub(crate) fn insert_complex(
         &mut self,
         ancestors: Vec<(CssSimpleSelector, CssCombinator)>,
         subject: CssSimpleSelector,
         val: CssAlignValue,
         important: bool,
-        manifest: Option<&CssAlignRules>,
+        manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
         self.next_order = self.next_order.saturating_add(1);
@@ -430,7 +499,7 @@ impl CssAlignRules {
 #[derive(Debug, Default)]
 pub(crate) struct CssStyleSummary {
     pub(crate) has_vertical_rl: bool,
-    pub(crate) align_rules: CssAlignRules,
+    pub(crate) rules: CssRules,
 }
 
 pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
@@ -458,10 +527,8 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
             if !summary.has_vertical_rl && css_declares_vertical_rl(&css) {
                 summary.has_vertical_rl = true;
             }
-            parse_css_align_rules(&css, &mut summary.align_rules, None, origins);
-            if summary.align_rules.take_rule_cap_reached()
-                && content_budget.note_css_rule_cap_reached()
-            {
+            parse_css_rules(&css, &mut summary.rules, None, origins);
+            if summary.rules.take_rule_cap_reached() && content_budget.note_css_rule_cap_reached() {
                 warnings.push_structured_summary(css_rule_limit_warning(path));
             }
         }
@@ -474,7 +541,8 @@ pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
     StructuredWarning::epub_css_rule_limit_reached(short_path(source_path).into_owned())
 }
 
-pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
+/// The first token of a declaration value, lowercased, and whether it is `!important`.
+fn decl_value_token(raw: &str) -> (String, bool) {
     let lowered_full = raw.trim().to_ascii_lowercase();
     let (val_part, important) = match lowered_full.split_once('!') {
         Some((v, rest)) => (
@@ -483,8 +551,34 @@ pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
         ),
         None => (lowered_full.as_str(), false),
     };
-    let first_tok = val_part.split_whitespace().next().unwrap_or("");
-    let val = match first_tok {
+    let first_tok = val_part.split_whitespace().next().unwrap_or("").to_string();
+    (first_tok, important)
+}
+
+/// The winning declaration of `prop` in a declaration list: a later one replaces an earlier
+/// one unless only the earlier one is `!important`.
+fn find_decl<T>(
+    declarations: &str,
+    prop: &str,
+    parse: impl Fn(&str) -> Option<(T, bool)>,
+) -> Option<(T, bool)> {
+    let stripped = strip_css_comments(declarations);
+    let mut found: Option<(T, bool)> = None;
+    for decl in stripped.split(';') {
+        if let Some((name, val)) = decl.split_once(':')
+            && name.trim().eq_ignore_ascii_case(prop)
+            && let Some((parsed, imp)) = parse(val)
+            && found.as_ref().is_none_or(|(_, prev_imp)| imp || !prev_imp)
+        {
+            found = Some((parsed, imp));
+        }
+    }
+    found
+}
+
+pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
+    let (first_tok, important) = decl_value_token(raw);
+    let val = match first_tok.as_str() {
         "left" | "-webkit-left" | "-moz-left" => CssAlignValue::Left,
         "center" | "-webkit-center" | "-moz-center" => CssAlignValue::Center,
         "right" | "-webkit-right" | "-moz-right" => CssAlignValue::Right,
@@ -501,18 +595,23 @@ pub(crate) fn parse_css_align_value(raw: &str) -> Option<CssAlignValue> {
 }
 
 pub(crate) fn parse_inline_style_text_align_decl(style: &str) -> Option<(CssAlignValue, bool)> {
-    let stripped = strip_css_comments(style);
-    let mut found: Option<(CssAlignValue, bool)> = None;
-    for decl in stripped.split(';') {
-        if let Some((prop, val)) = decl.split_once(':')
-            && prop.trim().eq_ignore_ascii_case("text-align")
-            && let Some((parsed, imp)) = parse_css_align_decl(val)
-            && found.is_none_or(|(_, prev_imp)| imp || !prev_imp)
-        {
-            found = Some((parsed, imp));
-        }
-    }
-    found
+    find_decl(style, "text-align", parse_css_align_decl)
+}
+
+/// The `white-space` a declaration list sets, with its `!important` flag. A `None` value is
+/// `inherit` (or `unset`, the same for an inherited property).
+pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<WhiteSpace>, bool)> {
+    find_decl(declarations, "white-space", |raw| {
+        let (first_tok, important) = decl_value_token(raw);
+        let val = match first_tok.as_str() {
+            "normal" | "nowrap" | "initial" => Some(WhiteSpace::Collapse),
+            "pre-line" => Some(WhiteSpace::PreserveBreaks),
+            "pre" | "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
+            "inherit" | "unset" => None,
+            _ => return None,
+        };
+        Some((val, important))
+    })
 }
 
 /// Parses CSS inline `style="direction: rtl | ltr"` respecting `!important` cascade precedence.
@@ -547,14 +646,17 @@ pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection>
 }
 
 /// Extracts `.class`, `tag.class`, multi-class, and descendant/child `text-align` rules (such as
-/// `.poem p` or `div.poem > p`) from top-level CSS rules.
-/// Skips `@`-rules (`@media`, `@page`, `@font-face`), pseudo/attribute/sibling/ID selectors, and
-/// tag-only selectors with no class anywhere (`body`, `p`, `div p`). Single dominant start-edge
-/// selectors (>50% of paragraphs) are stripped book-wide during post-processing.
-pub(crate) fn parse_css_align_rules(
+/// `.poem p` or `div.poem > p`), and `tag`, `.class`, and `tag.class` `white-space` rules, from
+/// top-level CSS rules.
+/// Skips `@`-rules (`@media`, `@page`, `@font-face`) and pseudo/attribute/sibling/ID selectors.
+/// For `text-align` it also skips selectors with no class anywhere (`body`, `p`, `div p`), so
+/// global rules never override Quire's book typography; `white-space` decides what text a run
+/// holds, so `pre { white-space: pre-wrap }` counts. Single dominant start-edge selectors (>50%
+/// of paragraphs) are stripped book-wide during post-processing.
+pub(crate) fn parse_css_rules(
     css: &str,
-    out: &mut CssAlignRules,
-    manifest: Option<&CssAlignRules>,
+    out: &mut CssRules,
+    manifest: Option<&CssRules>,
     origins: &mut OriginAllocator,
 ) {
     let stripped = strip_css_comments(css);
@@ -640,14 +742,31 @@ pub(crate) fn parse_css_align_rules(
         }
         let body_end = i - 1;
         let body = &stripped[body_start..body_end];
-        let Some((align_val, important)) = parse_inline_style_text_align_decl(body) else {
+        let align = parse_inline_style_text_align_decl(body);
+        let white_space = parse_white_space_decl(body);
+        if align.is_none() && white_space.is_none() {
             continue;
-        };
+        }
 
         for raw_sel in split_selector_list(selector_list) {
-            let Some((ancestors, subject)) = parse_align_selector(raw_sel) else {
+            let Some((ancestors, subject)) = parse_selector(raw_sel) else {
                 continue;
             };
+            if let Some((ws, important)) = white_space
+                && ancestors.is_empty()
+                && subject.classes.len() <= 1
+            {
+                let class = subject.classes.first().cloned();
+                out.insert_white_space(subject.tag.clone(), class, ws, important);
+            }
+            let Some((align_val, important)) = align else {
+                continue;
+            };
+            // Global tag-only rules (`body`, `p`, `div p`, `body > p`) never override Quire's
+            // book typography.
+            if subject.classes.is_empty() && ancestors.iter().all(|(a, _)| a.classes.is_empty()) {
+                continue;
+            }
             if ancestors.is_empty() && subject.classes.len() == 1 {
                 let cls = subject.classes.into_iter().next().unwrap();
                 match subject.tag {
@@ -871,7 +990,7 @@ fn parse_simple_selector_at(sel: &str, pos: &mut usize) -> Option<CssSimpleSelec
     })
 }
 
-fn parse_align_selector(
+fn parse_selector(
     raw: &str,
 ) -> Option<(Vec<(CssSimpleSelector, CssCombinator)>, CssSimpleSelector)> {
     let sel = raw.trim();
@@ -917,11 +1036,6 @@ fn parse_align_selector(
     }
 
     if segments.is_empty() || combinators.len() + 1 != segments.len() {
-        return None;
-    }
-    // Require at least one class selector somewhere in the chain so global tag-only rules
-    // (`body`, `p`, `div p`, `body > p`) never override Quire's book typography.
-    if !segments.iter().any(|s| !s.classes.is_empty()) {
         return None;
     }
     let subject = segments.pop()?;

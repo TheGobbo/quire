@@ -9,7 +9,9 @@ use quire_core::importer::postprocess::{classify_node, split_single_file_heading
 use quire_core::importer::zip_io::{
     decode_html_text_bytes, has_zip_magic, is_decodable_text_bytes, sanitized_filename_stem,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer, looks_like_html_bytes};
+use quire_core::importer::{
+    ImportContext, ImportError, Importer, StructurePolicy, looks_like_html_bytes,
+};
 use quire_core::model::{
     AssetId, NodeKind, PageDirection, SourceFormat, SourceWritingMode, TextDirection, Work,
     WorkMetadata, is_rtl_language,
@@ -17,11 +19,11 @@ use quire_core::model::{
 use quire_core::pdf::is_pdf_bytes;
 use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 
-use crate::css::{CssAlignRules, OriginAllocator};
+use crate::css::{CssRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, SpineDoc, finalize_pending_nodes_with_alignment,
-    parse_xhtml_sections, strip_duplicate_leading_headings,
+    ComplexCssRuleCache, ImageSource, PendingNode, SectionToc, SpineDoc,
+    finalize_pending_nodes_with_alignment, parse_xhtml_sections, strip_duplicate_leading_headings,
 };
 
 const MAX_ECHOED_TAG_CHARS: usize = 32;
@@ -70,7 +72,7 @@ impl Importer for HtmlImporter {
         // Reject broken HTML5 tag soup and non-HTML text clearly before parsing.
         validate_clean_html_structure(&html, &source_label)?;
 
-        let manifest_css_rules = CssAlignRules::default();
+        let manifest_css_rules = CssRules::default();
         let mut origin_alloc = OriginAllocator::new();
         let mut shared_css_cache = ComplexCssRuleCache::default();
         let mut assets = quire_core::model::AssetStore::default();
@@ -83,10 +85,7 @@ impl Importer for HtmlImporter {
             SpineDoc::Text(html),
             &source_label,
             "",
-            "",
-            None,
-            false,
-            false,
+            SectionToc::default(),
             true,
             &manifest_css_rules,
             &mut origin_alloc,
@@ -199,6 +198,20 @@ impl Importer for HtmlImporter {
             ctx.warnings.push_structured_summary(
                 StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
             );
+        }
+        if doc_meta.preformatted_blocks > 0 {
+            ctx.warnings.push_structured_summary(
+                StructuredWarning::import_preformatted_blocks_flattened(
+                    doc_meta.preformatted_blocks,
+                ),
+            );
+        }
+
+        // HTML splits by its own heading rule and keeps no structure decision, so a chosen
+        // policy is reported instead of dropped.
+        if ctx.structure_policy != StructurePolicy::Auto {
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::html_structure_policy_ignored());
         }
 
         let reading_nodes = work.reading_order_nodes();
@@ -438,7 +451,7 @@ mod tests {
         let mut warnings = ImportWarningLog::new();
         let mut ctx = ImportContext {
             filename,
-            structure_policy: quire_core::importer::StructurePolicy::Auto,
+            structure_policy: StructurePolicy::Auto,
             content_budget: &mut content_budget,
             zip_budget: &mut zip_budget,
             warnings: &mut warnings,

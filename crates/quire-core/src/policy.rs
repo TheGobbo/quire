@@ -33,6 +33,30 @@ pub const MAX_FOOTNOTE_DEFS: usize = 10_000;
 /// 32 MiB keeps about 16 MiB of source text, and at least 12 MiB at the worst ratio.
 pub const MAX_CACHED_NOTE_DOM_BYTES: usize = 32 * 1024 * 1024;
 
+/// EPUB 3 navigation group labels (a typed `<li><span>` without a link) kept as contents
+/// entries. Labels past it are left out, their children hang under the enclosing entry, and the
+/// structure decision counts them.
+///
+/// Calibration: no book of the 82-book EPUB corpus has a typed group label; a real book labels
+/// at most a few dozen parts or volumes. 4,096 keeps two orders of magnitude over that while
+/// bounding label memory at 2 MiB of titles.
+pub const MAX_TOC_GROUP_LABELS: usize = 4_096;
+
+/// Containers (parts, volumes, books) the EPUB contents list may open. Entries past it become
+/// plain nodes, and the structure decision counts them.
+///
+/// Calibration: the corpus maximum is 7 parts in one book; long serials grouped by arc reach a
+/// few hundred. 4,096 keeps over ten times that while bounding the container table.
+pub const MAX_TOC_CONTAINERS: usize = 4_096;
+
+/// Deepest container nesting the EPUB contents list may build (a volume holding books holding
+/// parts is 3). Deeper entries become plain nodes, and the structure decision counts them.
+///
+/// Calibration: the corpus nests containers one level deep at most; an omnibus of volumes,
+/// books, and parts nests three. 8 keeps more than twice that while bounding the open-container
+/// stack the tree builder keeps per node.
+pub const MAX_CONTAINER_DEPTH: usize = 8;
+
 /// Formatting elements (`em`, `strong`, a link, ...) with the same name that an EPUB XHTML
 /// tree remembers to reopen after a block boundary closes them.
 ///

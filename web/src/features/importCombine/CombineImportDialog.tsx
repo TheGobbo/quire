@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import type { CombineInput, CombineMode, ImportBounds } from '@/client/types';
+import type { CombineInput, CombineMode, ImportBounds, StructurePolicy } from '@/client/types';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
@@ -7,18 +7,13 @@ import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import styles from './CombineImport.module.css';
 import {
+  type CombineChoices,
   CombineImportBody,
-  deriveCombineTitle,
+  combineChoicesChanged,
+  combineInputFor,
+  initialCombineChoices,
   validateCombineSelection,
 } from './CombineImportBody';
-
-function sameFileOrder(a: readonly File[], b: readonly File[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
 
 interface CombineImportModalProps {
   initialFiles: readonly File[];
@@ -38,26 +33,21 @@ function CombineImportModal({
   const { t, tp, formatNumber } = useI18n();
   const isPhone = usePhoneLayout();
 
-  const initialTitle = useMemo(() => deriveCombineTitle(initialFiles[0]?.name), [initialFiles]);
-  const [files, setFilesState] = useState<File[]>(() => [...initialFiles]);
-  const [title, setTitleState] = useState<string>(() => initialTitle);
-  const [mode, setModeState] = useState<CombineMode>('auto');
+  const initial = useMemo(() => initialCombineChoices(initialFiles), [initialFiles]);
+  const [files, setFilesState] = useState<File[]>(() => initial.files);
+  const [title, setTitleState] = useState<string>(() => initial.title);
+  const [mode, setModeState] = useState<CombineMode>(initial.mode);
+  const [structurePolicy, setStructurePolicyState] = useState<StructurePolicy>(
+    initial.structurePolicy,
+  );
   const [submitting, setSubmitting] = useState(false);
   const [dirty, setDirty, isDirty] = useDirtyState();
 
-  const liveRef = useRef<{ files: File[]; title: string; mode: CombineMode }>({
-    files: [...initialFiles],
-    title: initialTitle,
-    mode: 'auto',
-  });
+  const liveRef = useRef<CombineChoices>(initial);
 
-  const syncDirty = (next: { files: File[]; title: string; mode: CombineMode }) => {
+  const syncDirty = (next: CombineChoices) => {
     liveRef.current = next;
-    setDirty(
-      next.title !== initialTitle ||
-        next.mode !== 'auto' ||
-        !sameFileOrder(next.files, initialFiles),
-    );
+    setDirty(combineChoicesChanged(next, initial));
   };
 
   const setFiles = (next: File[]) => {
@@ -73,6 +63,11 @@ function CombineImportModal({
   const setMode = (next: CombineMode) => {
     setModeState(next);
     syncDirty({ ...liveRef.current, mode: next });
+  };
+
+  const setStructurePolicy = (next: StructurePolicy) => {
+    setStructurePolicyState(next);
+    syncDirty({ ...liveRef.current, structurePolicy: next });
   };
 
   const dirtyGuard = useDirtyGuard(dirty, () => setDirty(false), isDirty);
@@ -92,11 +87,10 @@ function CombineImportModal({
     if (!validation.canSubmit || submitting) return;
     setSubmitting(true);
     try {
-      const trimmedTitle = title.trim();
-      const ok = await importManuscripts(files, {
-        mode,
-        title: trimmedTitle.length > 0 ? trimmedTitle : undefined,
-      });
+      const ok = await importManuscripts(
+        files,
+        combineInputFor({ files, title, mode, structurePolicy }),
+      );
       if (ok) {
         setDirty(false);
         closeCombineImport();
@@ -152,6 +146,8 @@ function CombineImportModal({
         onTitleChange={setTitle}
         mode={mode}
         onModeChange={setMode}
+        structurePolicy={structurePolicy}
+        onStructurePolicyChange={setStructurePolicy}
         importBounds={importBounds}
         disabled={submitting}
       />

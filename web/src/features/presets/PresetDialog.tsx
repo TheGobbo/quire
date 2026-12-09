@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { PresetApplied } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { useDirtyForm, useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import { Check, Download } from '@/ui/icons';
@@ -16,6 +17,11 @@ import {
   type PresetExportFormState,
   type PresetParseResult,
 } from './PresetBody';
+
+/** The typed name and description are the export form's draft; pickers are cheap to redo. */
+function exportTextDiffers(values: PresetExportFormState, initial: PresetExportFormState) {
+  return values.name !== initial.name || values.description !== initial.description;
+}
 
 export function PresetDialog() {
   const { t } = useI18n();
@@ -52,12 +58,23 @@ export function PresetDialog() {
   );
 
   const [mode, setMode] = useState<PresetDialogMode>('export');
-  const [exportState, setExportState] = useState<PresetExportFormState>(() => ({
-    name: structure?.title ?? '',
-    description: '',
-    volumeId: initialVolumeId,
-    includeDirection: false,
-  }));
+  const exportForm = useDirtyForm<PresetExportFormState>(
+    {
+      name: structure?.title ?? '',
+      description: '',
+      volumeId: initialVolumeId,
+      includeDirection: false,
+    },
+    exportTextDiffers,
+  );
+  const exportState = exportForm.values;
+  // A loaded preset not yet applied is the apply form's draft.
+  const [applyDirty, setApplyDirty, isApplyDirty] = useDirtyState();
+  const dirtyGuard = useDirtyGuard(
+    exportForm.dirty || applyDirty,
+    () => setApplyDirty(false),
+    () => exportForm.isDirty() || isApplyDirty(),
+  );
   const [applyState, setApplyState] = useState<PresetApplyFormState>(() => ({
     filename: '',
     rawJson: '',
@@ -111,6 +128,7 @@ export function PresetDialog() {
         applyDirection: false,
       }));
       setParsedPreset({ ok: false, reason: 'too_large' });
+      setApplyDirty(false);
       return;
     }
     void file
@@ -125,6 +143,7 @@ export function PresetDialog() {
           applyDirection: false,
         }));
         setParsedPreset(parsed);
+        setApplyDirty(parsed.ok);
       })
       .catch(() => {
         if (seq !== fileReadSeqRef.current) return;
@@ -135,6 +154,7 @@ export function PresetDialog() {
           applyDirection: false,
         }));
         setParsedPreset({ ok: false, reason: 'invalid_json' });
+        setApplyDirty(false);
       });
   };
 
@@ -163,6 +183,7 @@ export function PresetDialog() {
       );
       const res = await applyPreset(currentApplyState.rawJson, opts);
       if (!res) return;
+      setApplyDirty(false);
       const hasNotes = res.structured_warnings.length > 0 || res.warnings.length > 0;
       if (hasNotes) {
         setAppliedEntry({ gen: submitGen, report: res });
@@ -186,6 +207,7 @@ export function PresetDialog() {
       title={t('preset.title')}
       size={isPhone ? 'xl' : 'md'}
       testId="preset-dialog"
+      dirtyGuard={submitting ? undefined : dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
           <QButton
@@ -236,7 +258,7 @@ export function PresetDialog() {
         canTypeset={canTypeset}
         volumes={volumes}
         exportState={currentExportState}
-        onExportChange={setExportState}
+        onExportChange={(next) => exportForm.update(() => next)}
         applyState={currentApplyState}
         onApplyChange={(next) => {
           setApplyState(next);

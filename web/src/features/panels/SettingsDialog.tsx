@@ -4,6 +4,7 @@ import {
   buildDiagnosticReport,
   buildGithubIssueDiagnostics,
   type DiagnosticReportInput,
+  splitStructureWarnings,
 } from '@/client/diagnosticReport';
 import type { MemoryProfile, RuntimeInfo } from '@/client/types';
 import {
@@ -263,8 +264,7 @@ export function SettingsDialog() {
     };
   }, [settingsOpen, runtime, structure, problemLog, compileState, getTraces]);
 
-  const importWarningCount =
-    (structure?.import_warnings?.length ?? 0) + (structure?.warnings?.length ?? 0);
+  const importWarningCount = structure ? splitStructureWarnings(structure).warnings.length : 0;
 
   const buildReportInput = (traces: unknown): DiagnosticReportInput => ({
     runtime,
@@ -776,7 +776,7 @@ export function SettingsDialog() {
                     {p.context ? ` · ${p.context}` : ''}
                   </span>
                   <strong>{p.message}</strong>
-                  <details>
+                  <details open={p.rawIsCause}>
                     <summary>{t('settings.diagnosticsEngineText')}</summary>
                     <pre className={`${styles.codeBlock} ${styles.codeBlockWrap}`}>{p.raw}</pre>
                   </details>

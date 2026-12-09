@@ -13,7 +13,7 @@ pub use combine::{
     open_combine_bundle_zip,
 };
 pub use markdown::MarkdownImporter;
-pub use outline::{PreambleDecision, StructureDecision, StructurePolicy};
+pub use outline::{PreambleDecision, StructureDecision, StructurePolicy, TocResolution};
 pub use plaintext::PlainTextImporter;
 
 use thiserror::Error;

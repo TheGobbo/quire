@@ -22,6 +22,8 @@ export interface HumanError {
   raw: string;
   /** True when `message` is already a complete, localized user-facing sentence. */
   localized?: boolean;
+  /** True when only `raw` names the cause, so Settings -> Diagnostics shows it expanded. */
+  rawIsCause?: boolean;
   oversize?: OversizeErrorDetails;
 }
 
@@ -244,11 +246,20 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   }
   if (id !== undefined && code === 'volume_not_found') return t('errors.volumeNotFound', { id });
   if (id !== undefined && code === 'empty_volume') return t('errors.emptyVolume', { id });
+  // Every import failure the core leaves without a reason is a damaged file or an import limit.
   if (code === 'import_failed') {
-    return t('errors.importFailed', { cause: t('errors.inspectDetails') });
+    return t('errors.importFailed', { cause: t('errors.importCauseUnreadable') });
   }
   const stage = code && STAGE_FALLBACKS[code];
-  if (stage) return t(stage, { cause: t('errors.inspectDetails') });
+  if (stage) {
+    return {
+      kind: 'generic',
+      raw: err.message,
+      localized: true,
+      rawIsCause: true,
+      message: t(stage, { cause: t('errors.causeInEngineMessage') }),
+    };
+  }
   const plain = code && CODE_MESSAGES[code];
   return plain ? t(plain) : null;
 }
@@ -348,6 +359,12 @@ export function formatImportSplitRule(rule: ImportSplitRule, t: Translate): stri
       return t('import.splitRule.docx_h1_chapters');
     case 'docx_h2_chapters':
       return t('import.splitRule.docx_h2_chapters');
+    case 'epub_toc_parts_and_chapters':
+      return t('import.splitRule.epub_toc_parts_and_chapters');
+    case 'epub_toc_chapters':
+      return t('import.splitRule.epub_toc_chapters');
+    case 'epub_spine_files':
+      return t('import.splitRule.epub_spine_files');
   }
   const _exhaustive: never = rule;
   return String(_exhaustive);
@@ -564,6 +581,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.epubDuplicateSpineItem', { idref: detail.idref });
     case 'epub_missing_spine_file':
       return t('warn.epubMissingSpineFile', { path: detail.path });
+    case 'epub_unknown_spine_idref':
+      return t('warn.epubUnknownSpineIdref', { idref: detail.idref });
     case 'epub_language_mismatch':
       return t('warn.epubLanguageMismatch', {
         opf: detail.opf_lang,
@@ -571,6 +590,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       });
     case 'epub_rtl_direction_conflict':
       return t('warn.epubRtlDirectionConflict');
+    case 'epub_structure_policy_ignored':
+      return t('warn.epubStructurePolicyIgnored');
+    case 'epub_structure_policy_without_toc':
+      return t('warn.epubStructurePolicyWithoutToc');
+    case 'html_structure_policy_ignored':
+      return t('warn.htmlStructurePolicyIgnored');
+    case 'epub_navigation_lists_skipped':
+      return t('warn.epubNavigationListsSkipped');
     case 'epub_title_truncated':
       return t('warn.epubTitleTruncated', {
         original: fi(detail.original_len),
@@ -594,6 +621,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return tp('warn.markdownNestedListsFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_code_blocks_flattened':
       return tp('warn.markdownCodeBlocksFlattened', detail.count, { count: fi(detail.count) });
+    case 'import_preformatted_blocks_flattened':
+      return tp('warn.importPreformattedBlocksFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_strikethrough_flattened':
       return tp('warn.markdownStrikethroughFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_unresolved_footnote':
@@ -834,6 +863,30 @@ export function formatStructuredWarning(
     return i18n.t('warn.withSourceFile', { file: warn.source_file, message: body });
   }
   return body;
+}
+
+/** The typed warnings when the core sent them, else the plain strings as `general` warnings. */
+export function toStructuredList(
+  structured: StructuredWarning[] | undefined,
+  fallbackStrings: string[] | undefined,
+): StructuredWarning[] {
+  if (structured && structured.length > 0) {
+    return structured;
+  }
+  return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
+}
+
+const INFORMATIONAL_WARNING_KINDS: ReadonlySet<WarningDetail['kind']> = new Set([
+  'import_structure_summary',
+]);
+
+/**
+ * True for a core notice that only describes what an import did and asks nothing of the user.
+ * Such notices stay listed in the Craft Inspector, but no surface counts them as warnings: not a
+ * warning count or tip, not the export gate, and not the choice of Inspector section to open.
+ */
+export function isInformationalWarning(warn: Pick<StructuredWarning, 'detail'>): boolean {
+  return warn.detail != null && INFORMATIONAL_WARNING_KINDS.has(warn.detail.kind);
 }
 
 /**

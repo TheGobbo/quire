@@ -238,7 +238,7 @@ export function FileTab({ importRefs }: { importRefs: FileImportRefs }) {
           title={!canTypeset && hasProject ? t('tip.readingPdfDisabledPdf') : t('tip.readingPdf')}
           disabled={!hasProject || !canTypeset}
           testId="ribbon-export-reading-pdf"
-          onClick={() => requestExportPdf('reading')}
+          onClick={() => void requestExportPdf('reading')}
         >
           {t('file.exportReadingPdf')}
         </QButton>

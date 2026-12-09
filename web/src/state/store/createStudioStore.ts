@@ -108,6 +108,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     pendingDiscard: null,
     imposeTimer: null,
     imposeSeq: 0,
+    exportRequestSeq: 0,
     previewReqSeq: 0,
     previewDebounceTimer: null,
     previewInFlight: false,

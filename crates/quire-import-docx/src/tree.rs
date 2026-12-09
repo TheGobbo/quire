@@ -478,6 +478,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             dropped_empty_subheadings: 0,
             dropped_empty_sections: 0,
             preamble: PreambleDecision::None,
+            toc: None,
         },
     };
     let mut list_counters = HashMap::new();

@@ -1,6 +1,6 @@
 import { CropMarks, Creep, Layers, Printer, RotateCcw, SheetFold } from '@/ui/icons';
 import { useState } from 'react';
-import { formatStructuredWarning } from '@/client/humanizeError';
+import { formatStructuredWarning, toStructuredList } from '@/client/humanizeError';
 import type {
   CreepMode,
   DuplexMode,
@@ -18,7 +18,6 @@ import type {
   SourceRotation,
   StructuredWarning,
 } from '@/client/types';
-import { toStructuredList } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';

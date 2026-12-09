@@ -570,7 +570,11 @@ fn emitted_import_warnings_carry_their_typed_details() {
     use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 
     let details = |warnings: &[StructuredWarning]| -> Vec<WarningDetail> {
-        warnings.iter().filter_map(|w| w.detail.clone()).collect()
+        warnings
+            .iter()
+            .filter_map(|w| w.detail.clone())
+            .filter(|d| !matches!(d, WarningDetail::ImportStructureSummary { .. }))
+            .collect()
     };
     let chapter = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch</title></head><body><p>Body</p></body></html>"#;
 
@@ -794,11 +798,11 @@ fn epub_definition_list_separates_dt_and_dd_blocks_and_tolerates_trailing_bytes(
 }
 
 #[test]
-fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() {
+fn untitled_sections_get_numbers_sibling_fragments_split_and_consumed_endnotes_drop() {
     use quire_core::model::NodeKind;
 
-    // R4-07: Pandoc EPUB with `<title>ch001.xhtml</title>` and empty `<h1></h1>` produces
-    // numbered `"Chapter N"` titles + import warning and never titles chapters after filenames.
+    // A Pandoc EPUB with `<title>ch001.xhtml</title>` and an empty `<h1></h1>` gets numbered
+    // `"Chapter N"` titles and an import warning, never titles taken from file names.
     let untitled_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Untitled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch001.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch002.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
     let c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch001.xhtml</title></head><body><h1></h1><p>Emma Woodhouse.</p></body></html>"#;
     let c2 = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>ch002.xhtml</title></head><body><h1></h1><p>Mr Knightley.</p></body></html>"#;
@@ -825,8 +829,8 @@ fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() 
         untitled_work.import_warnings
     );
 
-    // R4-13: multi-file EPUB where one spine file has a bare TOC entry AND sibling fragment
-    // entries splits at sibling fragments while still suppressing strictly nested subsections.
+    // Sibling TOC entries split their file at their fragments; an entry nested under a chapter
+    // in the chapter's own file stays an in-text heading.
     let frag_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Fragments</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="z" href="zed.xhtml" media-type="application/xhtml+xml"/><item id="b" href="book.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="z"/><itemref idref="b"/></spine></package>"#;
     let frag_nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="zed.xhtml">Zed</a><ol><li><a href="zed.xhtml#sub">Nested Sub</a></li></ol></li><li><a href="book.xhtml">Alpha</a></li><li><a href="book.xhtml#beta">Beta</a></li><li><a href="book.xhtml#gamma">Gamma</a></li></ol></nav></body></html>"#;
     let zed = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Zed</title></head><body><h1>Zed</h1><p>Zed body.</p><h2 id="sub">Nested Sub</h2><p>Sub body.</p></body></html>"#;
@@ -843,8 +847,8 @@ fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() 
     let frag_titles: Vec<&str> = frag_work.tree.iter().map(|n| n.title.as_str()).collect();
     assert_eq!(frag_titles, vec!["Zed", "Alpha", "Beta", "Gamma"]);
 
-    // R4-19: partially consumed multi-split endnotes container discards empty wrapper + fully
-    // consumed sub-chunk ("Notes One") and keeps unconsumed "Notes Two" as BackMatter.
+    // A partly consumed endnotes file split by the TOC drops its empty wrapper and the fully
+    // consumed chunk ("Notes One"), and keeps the unconsumed "Notes Two" as BackMatter.
     let partial_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Partial Endnotes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="n"/></spine></package>"#;
     let partial_nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Ch1</a></li><li><a href="notes.xhtml">Endnotes</a></li><li><a href="notes.xhtml#n1">Notes One</a></li><li><a href="notes.xhtml#n2">Notes Two</a></li></ol></nav></body></html>"#;
     let p_c1 = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch1</title></head><body><h1>Ch1</h1><p>Alpha<a epub:type="noteref" href="notes.xhtml#e1">1</a> beta<a epub:type="noteref" href="notes.xhtml#e2">2</a>.</p></body></html>"#;
@@ -875,28 +879,30 @@ fn wave5_r4_epub_untitled_chapters_sibling_toc_fragments_and_partial_endnotes() 
         vec!["Endnote3 text."]
     );
 
-    // F8: untitled EPUB frontmatter, backmatter, and Part sections preserve their structural
+    // Untitled EPUB frontmatter, backmatter, and Part sections preserve their structural
     // NodeKind and must NOT bump the `"Chapter N"` counter or get misclassified as chapters.
-    let f8_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>F8</dc:title><dc:language>en</dc:language></metadata><manifest><item id="fm" href="s01.xhtml" media-type="application/xhtml+xml"/><item id="pt" href="s02.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="s03.xhtml" media-type="application/xhtml+xml"/><item id="bm" href="s04.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="fm"/><itemref idref="pt"/><itemref idref="ch"/><itemref idref="bm"/></spine></package>"#;
-    let f8_fm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s01.xhtml</title></head><body epub:type="frontmatter"><p>Dedication text.</p></body></html>"#;
-    let f8_pt = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s02.xhtml</title></head><body epub:type="part"><h1></h1><p>Part intro.</p></body></html>"#;
-    let f8_ch = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>s03.xhtml</title></head><body><h1></h1><p>Chapter body.</p></body></html>"#;
-    let f8_bm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s04.xhtml</title></head><body epub:type="backmatter"><p>Printed in Linux.</p></body></html>"#;
-    let f8_epub = build_epub(&[
-        ("OEBPS/content.opf", f8_opf),
-        ("OEBPS/s01.xhtml", f8_fm),
-        ("OEBPS/s02.xhtml", f8_pt),
-        ("OEBPS/s03.xhtml", f8_ch),
-        ("OEBPS/s04.xhtml", f8_bm),
+    let kinds_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Kinds</dc:title><dc:language>en</dc:language></metadata><manifest><item id="fm" href="s01.xhtml" media-type="application/xhtml+xml"/><item id="pt" href="s02.xhtml" media-type="application/xhtml+xml"/><item id="ch" href="s03.xhtml" media-type="application/xhtml+xml"/><item id="bm" href="s04.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="fm"/><itemref idref="pt"/><itemref idref="ch"/><itemref idref="bm"/></spine></package>"#;
+    let kinds_fm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s01.xhtml</title></head><body epub:type="frontmatter"><p>Dedication text.</p></body></html>"#;
+    let kinds_pt = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s02.xhtml</title></head><body epub:type="part"><h1></h1><p>Part intro.</p></body></html>"#;
+    let kinds_ch = br#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>s03.xhtml</title></head><body><h1></h1><p>Chapter body.</p></body></html>"#;
+    let kinds_bm = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>s04.xhtml</title></head><body epub:type="backmatter"><p>Printed in Linux.</p></body></html>"#;
+    let kinds_epub = build_epub(&[
+        ("OEBPS/content.opf", kinds_opf),
+        ("OEBPS/s01.xhtml", kinds_fm),
+        ("OEBPS/s02.xhtml", kinds_pt),
+        ("OEBPS/s03.xhtml", kinds_ch),
+        ("OEBPS/s04.xhtml", kinds_bm),
     ]);
-    let f8_work = EpubImporter.import(&f8_epub).expect("import F8 epub");
-    let f8_summary: Vec<(NodeKind, &str)> = f8_work
+    let kinds_work = EpubImporter
+        .import(&kinds_epub)
+        .expect("import untitled kinds epub");
+    let kinds_summary: Vec<(NodeKind, &str)> = kinds_work
         .tree
         .iter()
         .map(|n| (n.kind, n.title.as_str()))
         .collect();
     assert_eq!(
-        f8_summary,
+        kinds_summary,
         vec![
             (NodeKind::FrontMatter, "s01"),
             (NodeKind::Part, "s02"),
@@ -970,4 +976,76 @@ fn formatting_a_block_boundary_closed_carries_into_the_next_block() {
     // The end of a phrase never ends the block it sits in.
     let blocks = import_chapter_blocks("<span><div>a</span>b</div><p>c</p>");
     assert_eq!(block_texts(&blocks), ["ab", "c"]);
+}
+
+/// A spine item whose idref the manifest does not list is skipped with one typed warning, at
+/// any position and whether linear or not, and the rest of the book imports in order. With no
+/// readable item left, the import fails for lack of content.
+#[test]
+fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let chapters = [("c1", "One"), ("c2", "Two"), ("c3", "Three")];
+    let manifest: String = chapters
+        .iter()
+        .map(|(id, _)| {
+            format!(r#"<item id="{id}" href="{id}.xhtml" media-type="application/xhtml+xml"/>"#)
+        })
+        .collect();
+    let import = |spine: &[&str]| {
+        let itemrefs: String = spine.iter().map(|r| format!("<itemref {r}/>")).collect();
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Ghosts</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{itemrefs}</spine></package>"#
+        );
+        let docs: Vec<(String, String)> = chapters
+            .iter()
+            .map(|(id, title)| {
+                (
+                    format!("OEBPS/{id}.xhtml"),
+                    format!(
+                        r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{title}</title></head><body><h1>{title}</h1><p>Text of {title}.</p></body></html>"#
+                    ),
+                )
+            })
+            .collect();
+        let mut entries: Vec<(&str, &[u8])> = vec![("OEBPS/content.opf", opf.as_bytes())];
+        entries.extend(docs.iter().map(|(p, d)| (p.as_str(), d.as_bytes())));
+        EpubImporter.import(&build_epub(&entries))
+    };
+    let real = [r#"idref="c1""#, r#"idref="c2""#, r#"idref="c3""#];
+    let ghosts = [r#"idref="ghost-a""#, r#"idref="ghost-b" linear="no""#];
+    for ghost in ghosts {
+        for at in 0..=real.len() {
+            for extra in [false, true] {
+                let mut spine: Vec<&str> = real.to_vec();
+                spine.insert(at, ghost);
+                if extra {
+                    spine.insert(0, r#"idref="ghost-c""#);
+                }
+                let work = import(&spine).unwrap_or_else(|e| panic!("{spine:?}: {e}"));
+                let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+                assert_eq!(titles, ["One", "Two", "Three"], "{spine:?}");
+                let mut skipped: Vec<String> = work
+                    .structured_import_warnings
+                    .iter()
+                    .filter_map(|w| match &w.detail {
+                        Some(WarningDetail::EpubUnknownSpineIdref { idref }) => Some(idref.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                skipped.sort();
+                let mut expected: Vec<String> = spine
+                    .iter()
+                    .filter(|r| r.contains("ghost"))
+                    .map(|r| r.split('"').nth(1).unwrap().to_string())
+                    .collect();
+                expected.sort();
+                assert_eq!(skipped, expected, "{spine:?}");
+            }
+        }
+    }
+    assert!(matches!(
+        import(&ghosts),
+        Err(quire_core::importer::ImportError::NoContent(_))
+    ));
 }

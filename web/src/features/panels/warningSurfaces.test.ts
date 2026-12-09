@@ -1,0 +1,184 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildGithubIssueDiagnostics, splitStructureWarnings } from '@/client/diagnosticReport';
+import { isInformationalWarning } from '@/client/humanizeError';
+import type { StructuredWarning, WarningCode } from '@/client/types';
+import { defaultTranslator } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import { createMockClient, makeFile } from '@/state/store/testHarness';
+import {
+  collectCountedEngineWarnings,
+  collectEngineWarnings,
+  countedWarnings,
+  statusWarningTally,
+} from './inspectorWarnings';
+
+const EVERY_CODE: Record<WarningCode, true> = {
+  trim_marks_suppressed: true,
+  pages_scaled_down: true,
+  inner_gutter_narrow: true,
+  outer_margins_narrow: true,
+  missing_glyphs: true,
+  creep_excessive: true,
+  page_range_applied: true,
+  page_range_invalid: true,
+  custom_signatures_mismatch: true,
+  leading_blanks_verso_start: true,
+  sheet_orientation_mismatch: true,
+  spine_thick: true,
+  collation_marks_dense: true,
+  vertical_writing_fallback: true,
+  static_index_pages: true,
+  line_overflow: true,
+  source_pdf_damaged: true,
+  mixed_page_sizes: true,
+  dropped_content: true,
+  general: true,
+};
+
+/** Every code without detail, plus the typed import notices that sit next to the summary. */
+const CASES: StructuredWarning[] = [
+  ...(Object.keys(EVERY_CODE) as WarningCode[]).map((code) => ({
+    code,
+    message: `sample ${code} notice`,
+  })),
+  {
+    code: 'general',
+    message: 'Markdown imported as 2 chapters.',
+    detail: {
+      kind: 'import_structure_summary',
+      format: 'markdown',
+      split_rule: 'markdown_h1_chapters',
+      part_count: 0,
+      chapter_count: 2,
+    },
+  },
+  {
+    code: 'general',
+    message: 'EPUB imported as 2 parts and 9 chapters.',
+    detail: {
+      kind: 'import_structure_summary',
+      format: 'epub',
+      split_rule: 'epub_toc_parts_and_chapters',
+      part_count: 2,
+      chapter_count: 9,
+    },
+  },
+  {
+    code: 'general',
+    message: 'no headings',
+    detail: { kind: 'import_no_headings_single_chapter', format: 'markdown' },
+  },
+  {
+    code: 'general',
+    message: 'untitled',
+    detail: { kind: 'import_untitled_headings', untitled_chapters: 2, untitled_parts: 0 },
+  },
+  {
+    code: 'general',
+    message: 'nav lists',
+    detail: { kind: 'epub_navigation_lists_skipped' },
+  },
+  {
+    code: 'general',
+    message: 'html policy',
+    detail: { kind: 'html_structure_policy_ignored' },
+  },
+  {
+    code: 'general',
+    message: 'links',
+    detail: { kind: 'markdown_links_stripped', count: 2 },
+  },
+];
+
+async function storeWithImportWarning(warn: StructuredWarning) {
+  const handle = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const { store } = handle;
+  await store.getState().connectClient();
+  await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  const structure = store.getState().structure!;
+  store.setState({
+    structure: {
+      ...structure,
+      structured_import_warnings: [warn],
+      import_warnings: [warn.message],
+      structured_warnings: [],
+      warnings: [],
+    },
+    images: [],
+    diagnostics: null,
+    imposedOutput: null,
+    inspectorHasOpened: false,
+  });
+  return handle;
+}
+
+describe('warning surfaces', () => {
+  const handles: { dispose: () => void }[] = [];
+  afterEach(() => {
+    for (const h of handles.splice(0)) h.dispose();
+  });
+
+  it('treats only the structure summary as informational', () => {
+    const informational = CASES.filter((w) => isInformationalWarning(w)).map((w) => w.detail?.kind);
+    expect(new Set(informational)).toEqual(new Set(['import_structure_summary']));
+  });
+
+  it.each(CASES.map((w) => [w.detail?.kind ?? w.code, w] as const))(
+    '%s: the Inspector lists it, and every count, tip, gate, and first-open choice follows the predicate',
+    async (_label, warn) => {
+      const { tp } = defaultTranslator;
+      const counted = !isInformationalWarning(warn);
+      const n = counted ? 1 : 0;
+      const handle = await storeWithImportWarning(warn);
+      handles.push(handle);
+      const { store } = handle;
+      const structure = store.getState().structure;
+
+      // The Craft Inspector lists every notice; its badge counts only counted ones.
+      const listed = collectEngineWarnings({ structure }, defaultTranslator);
+      expect(listed).toHaveLength(1);
+      expect(countedWarnings(listed)).toHaveLength(n);
+
+      // Status bar total, tip, and the sections its button opens.
+      const engine = collectCountedEngineWarnings({ structure }, defaultTranslator);
+      expect(engine).toHaveLength(n);
+      const tally = statusWarningTally(engine.length, 0, tp);
+      expect(tally.total).toBe(n);
+      expect(tally.tip).toBe(counted ? tp('status.layoutWarnings', 1) : undefined);
+      expect(tally.sections.includes('warnings')).toBe(counted);
+      const withImages = statusWarningTally(engine.length, 2, tp);
+      expect(withImages.total).toBe(n + 2);
+      expect(withImages.reveal).toBe(counted ? 'warnings' : 'images');
+
+      // Export preflight and the export gate read compile diagnostics through the same helper.
+      const asDiagnostic = { warnings: [warn.message], structured_warnings: [warn] };
+      expect(
+        collectCountedEngineWarnings({ diagnostics: asDiagnostic }, defaultTranslator),
+      ).toHaveLength(n);
+
+      // The first plain Inspector open picks the warnings section only for a counted warning.
+      store.getState().openInspector();
+      expect(store.getState().inspectorOpenSections.includes('warnings')).toBe(counted);
+      expect(store.getState().inspectorReveal?.section === 'warnings').toBe(counted);
+
+      // Diagnostic reports and the Settings count use the same split.
+      const split = splitStructureWarnings(structure!);
+      expect(split.warnings).toHaveLength(n);
+      expect(split.notes).toHaveLength(1 - n);
+      const issue = buildGithubIssueDiagnostics({
+        runtime: null,
+        structure,
+        problems: [],
+        traces: [],
+        now: new Date(0),
+        userAgent: 'test',
+      });
+      expect(issue).toContain(`Import and structure warnings: ${n}`);
+    },
+  );
+});
