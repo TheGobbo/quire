@@ -1,0 +1,181 @@
+import { createBrowserShelf } from '@/client/draftStore';
+import { createNativeShelf } from '@/client/shelf';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type ConnectionSliceActions = Pick<
+  StudioActions,
+  | 'connectClient'
+  | 'retryConnect'
+  | 'getTraces'
+  | 'shutdownLocalServer'
+>;
+
+/** Engine connection: boot, retry, crash and session-loss recovery, traces, and server shutdown. */
+export function createConnectionSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+  internals: StoreInternals,
+): ConnectionSliceActions {
+  /**
+   * Re-reads the asset listing after the engine was lost, so a font the host just quarantined
+   * shows its notice at once. One refresh at a time: if the refresh itself crashes the engine,
+   * the reset it triggers does not start another.
+   */
+  let assetRefreshAfterResetPending = false;
+  const refreshAssetsAfterReset = () => {
+    const client = get().client;
+    if (!client || assetRefreshAfterResetPending || rt.disposed) return;
+    assetRefreshAfterResetPending = true;
+    void client
+      .listLocalAssets()
+      .then((assets) => {
+        if (!rt.disposed && get().client === client) set({ localAssets: assets });
+      })
+      .catch(() => {
+        // Best effort: the listing refreshes again on the next asset action.
+      })
+      .finally(() => {
+        assetRefreshAfterResetPending = false;
+      });
+  };
+
+  const handleFatalWorkerReset = (rawError: string, code?: string) => {
+    const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+    internals.resetWorkspaceState('error');
+    h.reportProblem(rawError, 'WASM engine');
+    // Reloading the library respawns the engine, which settles the fonts in flight: a panic
+    // quarantines them, and a second out-of-memory abort with the same fonts does too.
+    if (code === 'wasm_panic' || code === 'wasm_oom') refreshAssetsAfterReset();
+    const isOom =
+      code === 'wasm_oom' ||
+      (code === undefined &&
+        !/WASM panic:/i.test(rawError) &&
+        /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i.test(
+          rawError,
+        ));
+
+    void h.refreshShelfState({ afterOom: isOom, preferredOomDocId: crashedDocId });
+  };
+
+  const handleSessionLost = (rawError: string) => {
+    const hadProject = get().structure !== null;
+    const crashedDocId = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
+    if (hadProject) {
+      internals.resetWorkspaceState('error');
+    }
+    h.reportProblem(rawError, 'Local Native server');
+    refreshAssetsAfterReset();
+    if (hadProject && get().client?.info.capabilities.draftRecovery) {
+      void h.refreshNativeRecoveryDraft(undefined, crashedDocId);
+    }
+  };
+
+  return {
+    connectClient: async (isCancelled?: () => boolean) => {
+      try {
+        const client = await deps.createClient(
+          (progress) => {
+            if (!isCancelled?.() && !rt.disposed) {
+              set({ bootProgress: progress });
+            }
+          },
+          (mode) => {
+            if (!isCancelled?.() && !rt.disposed) {
+              set({ detectedRuntimeMode: mode });
+            }
+          },
+        );
+        if (isCancelled?.() || rt.disposed) {
+          await client.dispose();
+          return;
+        }
+        rt.fatalUnsub?.();
+        rt.fatalUnsub = client.onFatalReset?.(handleFatalWorkerReset) ?? null;
+        rt.sessionLostUnsub?.();
+        rt.sessionLostUnsub = client.onSessionLost?.(handleSessionLost) ?? null;
+        set({
+          initError: null,
+          client,
+          detectedRuntimeMode: client.info.mode,
+          runtime: client.info,
+        });
+        deps.theme.attachNativeThemeCss(client.info.capabilities.customThemeCss);
+        await client.setMemoryProfile?.(get().memoryProfile).catch(() => {
+          // Best-effort sync of persisted memory preference.
+        });
+        const override = get().maxCompilePagesOverride;
+        if (override !== null) {
+          // The effective limit is whatever the engine accepted.
+          let accepted = false;
+          if (client.setMaxCompilePagesOverride) {
+            try {
+              await client.setMaxCompilePagesOverride(override);
+              accepted = true;
+            } catch (err) {
+              console.warn(
+                `[quire] compile-limit override refused: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+          if (!accepted && !isCancelled?.() && !rt.disposed) {
+            set({ maxCompilePagesOverride: null });
+          }
+        }
+
+        try {
+          const assets = await client.listLocalAssets();
+          if (!isCancelled?.() && !rt.disposed) set({ localAssets: assets });
+        } catch {
+          // Ignore if no fonts loaded yet.
+        }
+        rt.shelf = client.info.capabilities.bookshelf
+          ? createNativeShelf(client)
+          : createBrowserShelf(client, deps.browserDraftStore);
+        await h.refreshShelfState({ isCancelled });
+        if (client.info.capabilities.bookshelf && client.info.capabilities.draftRecovery) {
+          await h.refreshNativeRecoveryDraft(isCancelled);
+        }
+        if (!isCancelled?.() && !rt.disposed) set({ ready: true, bootProgress: null });
+      } catch (err) {
+        if (isCancelled?.() || rt.disposed) return;
+        set({ bootProgress: null, initError: err instanceof Error ? err.message : String(err) });
+      }
+    },
+
+    retryConnect: () => {
+      set({ initError: null, ready: false });
+      void get().connectClient();
+    },
+
+    // Reading traces must not go through runAction: that would clear `lastError`, which the
+    // Craft Inspector shows next to the traces for debugging.
+    getTraces: async (clear = false) => {
+      const client = get().client;
+      if (!client) return null;
+      try {
+        return await client.getTraces(clear);
+      } catch {
+        return null;
+      }
+    },
+
+    shutdownLocalServer: async () => {
+      await h.runAction(async (client) => {
+        if (!client.shutdownServer) return;
+        await client.shutdownServer();
+        set({ serverStopped: true });
+      });
+    },
+  };
+}

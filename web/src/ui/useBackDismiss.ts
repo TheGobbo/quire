@@ -88,16 +88,13 @@ function handlePopState(event: PopStateEvent) {
   if (ignoringProgrammaticPop > 0) {
     ignoringProgrammaticPop -= 1;
     consumedPopEvents.add(event);
-    // If a multi-layer close overlapped with an active or newly opened layer, keep the landed
-    // history entry aligned with the current top layer id.
+    // A layer can open while this traversal is in flight; its pushed entry may then sit past the
+    // landing point. The landed entry must belong to the top layer so the next Back dismisses it.
     const top = layerStack[layerStack.length - 1];
-    if (
-      top &&
-      top.hasHistoryEntry &&
-      isBackLayerState(window.history.state) &&
-      currentHistoryLayerId() !== top.id
-    ) {
-      replaceLayerState(top.id);
+    if (top && top.hasHistoryEntry && currentHistoryLayerId() !== top.id) {
+      top.hasHistoryEntry = isBackLayerState(window.history.state)
+        ? replaceLayerState(top.id)
+        : pushLayerState(top.id);
     }
     return;
   }

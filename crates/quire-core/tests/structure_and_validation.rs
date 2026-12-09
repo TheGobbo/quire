@@ -82,10 +82,33 @@ fn literary_grouping_nesting_ungroup_and_strict_rejection() {
         "reclassifying a container with children to chapter must fail"
     );
 
-    // No-op update does not consume an undo slot.
+    // An update that supplies no field is refused; one that matches the node's current state
+    // succeeds without consuming an undo slot.
     let before_undo = session.undo_depth();
-    session.update_node(NodeId(5), None, None, None).unwrap();
+    let before_version = session.state_version();
+    assert!(matches!(
+        session.update_node(NodeId(5), None, None, None),
+        Err(SessionError::InvalidInput(_))
+    ));
+    let current_title = session
+        .project()
+        .unwrap()
+        .work()
+        .unwrap()
+        .find_node(NodeId(5))
+        .unwrap()
+        .title
+        .clone();
+    session
+        .update_node(
+            NodeId(5),
+            Some(current_title),
+            Some(NodeKind::Chapter),
+            Some(false),
+        )
+        .unwrap();
     assert_eq!(session.undo_depth(), before_undo);
+    assert_eq!(session.state_version(), before_version);
 
     // Ungroup Part A restores Ch 1 and Ch 2 directly into Volume 1 in exact order.
     let restored = session.ungroup_literary(part_a).expect("ungroup part_a");
@@ -6271,8 +6294,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::PreviewChapter(_) => "preview_chapter",
         CoreCommand::CompileBook(_) => "compile_book",
         CoreCommand::ImposePdf(_) => "impose_pdf",
-        CoreCommand::SetMemoryProfile(_) => "set_memory_profile",
-        CoreCommand::SetCompileLimit(_) => "set_compile_limit",
+        CoreCommand::SetSessionLimits(_) => "set_session_limits",
         CoreCommand::GetTraces(_) => "get_traces",
         CoreCommand::CloseProject => "close_project",
         CoreCommand::ReplaceBookAsset(_)
@@ -6322,8 +6344,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"preview_chapter":{"volume_id":1,"node_id":2,"max_pages":4,"page_offset":0,"allow_unassigned":false,"format":"svg","page_kind":"added_page","added_page_id":"x"}}"#,
         r#"{"compile_book":{"volume_id":1}}"#,
         r#"{"impose_pdf":{"volume_id":1,"signature_index":2,"all_signatures_zip":false}}"#,
-        r#"{"set_memory_profile":{"profile":"low_memory"}}"#,
-        r#"{"set_compile_limit":{"max_pages":null}}"#,
+        r#"{"set_session_limits":{"memory_profile":"low_memory","max_compile_pages":null}}"#,
         r#"{"get_traces":{"clear":true}}"#,
         r#""close_project""#,
     ];
@@ -6348,7 +6369,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        27,
+        26,
         "every JSON command variant has a wire sample"
     );
 
@@ -6369,6 +6390,89 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
             "{raw} must be rejected"
         );
     }
+}
+
+/// `set_session_limits` is a patch: an absent field keeps its value, `null` resets the page cap,
+/// the reported limits always equal the session state, and a patch with any invalid field never
+/// reaches the session, so no half of it applies.
+#[test]
+fn session_limits_patch_reports_the_resulting_state_and_applies_whole_or_not_at_all() {
+    use quire_core::command::CoreOutput;
+    use quire_core::testkit::run_seeded;
+    use serde_json::{Value, json};
+
+    const PROFILES: [&str; 3] = ["low_memory", "balanced", "fast"];
+
+    run_seeded("session_limits_patch", 24, |seed, rng| {
+        let mut session = QuireSession::new();
+        let mut want_profile = session.memory_profile();
+        let mut want_pages = session.max_compile_pages_override();
+        for _ in 0..12 {
+            let mut patch = serde_json::Map::new();
+            if rng.bool_pct(50) {
+                let name = *rng.choose(&PROFILES);
+                patch.insert("memory_profile".into(), json!(name));
+                want_profile = serde_json::from_value(json!(name)).unwrap();
+            }
+            if rng.bool_pct(50) {
+                let pages = match rng.range(3) {
+                    0 => None,
+                    1 => Some(0),
+                    _ => Some(1 + rng.range(5_000)),
+                };
+                patch.insert("max_compile_pages".into(), json!(pages));
+                want_pages = pages;
+            }
+            let raw = json!({ "set_session_limits": Value::Object(patch.clone()) });
+            let cmd: CoreCommand = serde_json::from_value(raw).unwrap();
+            let Ok(CoreOutput::SessionLimitsSet(report)) = session.execute(cmd) else {
+                panic!("seed={seed:#x}: set_session_limits must report limits for {patch:?}");
+            };
+            let (words, pages) = session.effective_compile_limits_info();
+            assert_eq!(report.memory_profile, want_profile, "seed={seed:#x}");
+            assert_eq!(report.memory_profile, session.memory_profile());
+            assert_eq!(report.max_compile_pages, want_pages, "seed={seed:#x}");
+            assert_eq!(
+                report.max_compile_pages,
+                session.max_compile_pages_override()
+            );
+            assert_eq!(
+                report.effective_max_pages,
+                (pages != usize::MAX).then_some(pages)
+            );
+            assert_eq!(
+                report.effective_max_words,
+                (words != usize::MAX).then_some(words)
+            );
+            assert_eq!(
+                report.effective_max_pages.is_none(),
+                want_pages == Some(0),
+                "seed={seed:#x}: only a disabled cap reports no ceiling"
+            );
+        }
+
+        let before = (
+            session.memory_profile(),
+            session.max_compile_pages_override(),
+        );
+        for raw in [
+            json!({ "set_session_limits": { "memory_profile": "fast", "max_compile_pages": -1 } }),
+            json!({ "set_session_limits": { "memory_profile": "huge", "max_compile_pages": 10 } }),
+            json!({ "set_session_limits": { "memory_profile": "fast", "max_pages": 10 } }),
+        ] {
+            assert!(
+                serde_json::from_value::<CoreCommand>(raw.clone()).is_err(),
+                "seed={seed:#x}: {raw} must be rejected whole"
+            );
+        }
+        assert_eq!(
+            (
+                session.memory_profile(),
+                session.max_compile_pages_override()
+            ),
+            before
+        );
+    });
 }
 
 /// Seeded random walk over `CoreCommand` on an EPUB and a PDF project: a failed command leaves

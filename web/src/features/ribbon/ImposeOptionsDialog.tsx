@@ -931,7 +931,7 @@ export function ImposeOptionsDialog() {
     volumeSettings: s.volumeSettings,
     diagnostics: s.diagnostics,
     imposedOutput: s.imposedOutput,
-    imposeOptionsOpen: s.imposeOptionsOpen,
+    imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
     setImposeOptionsOpen: s.setImposeOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,

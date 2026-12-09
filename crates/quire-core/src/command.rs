@@ -439,28 +439,30 @@ pub struct GenerateCalibrationSheetArgs {
     pub volume_id: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct SetMemoryProfileArgs {
-    /// Memory vs. speed profile (`low_memory`, `balanced`, or `fast`).
-    #[cfg_attr(feature = "schemars", schemars(description = ""))]
-    pub profile: MemoryProfile,
-}
-
+/// Session limit patch: an absent field keeps its current value.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct SetCompileLimitArgs {
-    /// Estimated page ceiling override: `null` resets to profile default, `0` disables the ceiling (at user's own risk), or a positive integer raises the cap.
-    #[serde(default)]
+pub struct SetSessionLimitsArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_profile: Option<MemoryProfile>,
+    /// Estimated page ceiling override: `null` resets to the profile default, `0` disables the
+    /// ceiling at the user's own risk, and a positive integer raises the cap.
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Page cap: null resets default, 0 disables, positive sets cap.")
+        schemars(
+            with = "Option<usize>",
+            description = "Page cap: `null` resets to the profile default, `0` disables."
+        )
     )]
-    pub max_pages: Option<usize>,
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "number | null"))]
+    pub max_compile_pages: Option<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -477,14 +479,13 @@ pub struct GetTracesArgs {
     pub clear: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryProfileReport {
-    pub profile: MemoryProfile,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompileLimitReport {
-    pub max_pages: Option<usize>,
+/// Session limits after a `set_session_limits` command. The effective ceilings are `null` when
+/// the page cap is disabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SessionLimitsReport {
+    pub memory_profile: MemoryProfile,
+    pub max_compile_pages: Option<usize>,
     pub effective_max_pages: Option<usize>,
     pub effective_max_words: Option<usize>,
 }
@@ -542,8 +543,7 @@ pub enum CoreCommand {
     ExportTestPrint(ExportTestPrintArgs),
     #[serde(skip)]
     GenerateCalibrationSheet(GenerateCalibrationSheetArgs),
-    SetMemoryProfile(SetMemoryProfileArgs),
-    SetCompileLimit(SetCompileLimitArgs),
+    SetSessionLimits(SetSessionLimitsArgs),
     GetTraces(GetTracesArgs),
     CloseProject,
 }
@@ -648,8 +648,7 @@ pub enum CoreOutput {
     CalibrationSheetPdf {
         pdf_bytes: Vec<u8>,
     },
-    MemoryProfileSet(MemoryProfileReport),
-    CompileLimitSet(CompileLimitReport),
+    SessionLimitsSet(SessionLimitsReport),
     Traces(DiagnosticBundle),
     Closed,
 }
@@ -997,21 +996,9 @@ impl QuireSession {
                 let pdf_bytes = self.generate_calibration_sheet(args.volume_id)?;
                 Ok(CoreOutput::CalibrationSheetPdf { pdf_bytes })
             }
-            CoreCommand::SetMemoryProfile(args) => {
-                self.set_memory_profile(args.profile);
-                Ok(CoreOutput::MemoryProfileSet(MemoryProfileReport {
-                    profile: args.profile,
-                }))
-            }
-            CoreCommand::SetCompileLimit(args) => {
-                self.set_max_compile_pages_override(args.max_pages);
-                let (eff_words, eff_pages) = self.effective_compile_limits_info();
-                Ok(CoreOutput::CompileLimitSet(CompileLimitReport {
-                    max_pages: args.max_pages,
-                    effective_max_pages: (eff_pages != usize::MAX).then_some(eff_pages),
-                    effective_max_words: (eff_words != usize::MAX).then_some(eff_words),
-                }))
-            }
+            CoreCommand::SetSessionLimits(args) => Ok(CoreOutput::SessionLimitsSet(
+                self.set_session_limits(args.memory_profile, args.max_compile_pages),
+            )),
             CoreCommand::GetTraces(args) => {
                 let bundle = self.export_trace_report();
                 if args.clear {

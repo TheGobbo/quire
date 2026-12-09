@@ -43,6 +43,7 @@ import {
   type ReplaceManuscriptStageReport,
   type ReplaceReport,
   type ReplaceTextOptions,
+  type SetSessionLimitsArgs,
   type SmartTypographyOptions,
   type SplitPreviewReport,
   type StagedBatchFilePayload,
@@ -390,15 +391,14 @@ export class LocalHttpQuireClient implements QuireClient {
         capabilities: {},
         clientInfo: { name: 'quire-web-ui', version: this.info.version },
       });
-      if (this.memoryProfile !== 'balanced') {
-        await this.applySessionLimits({ memory_profile: this.memoryProfile }, false).catch(() => {
-          // A refused profile leaves the server default in place.
-        });
-      }
-      if (this.maxCompilePagesOverride !== null) {
-        const limits = { max_compile_pages: this.maxCompilePagesOverride };
+      if (this.memoryProfile !== 'balanced' || this.maxCompilePagesOverride !== null) {
+        const limits: SetSessionLimitsArgs = {
+          memory_profile: this.memoryProfile,
+          max_compile_pages: this.maxCompilePagesOverride,
+        };
         await this.applySessionLimits(limits, false).catch(() => {
-          // The server refused the override: fall back to its default.
+          // The server refused the limits as a whole and kept its defaults.
+          this.memoryProfile = 'balanced';
           this.maxCompilePagesOverride = null;
         });
       }
@@ -423,7 +423,7 @@ export class LocalHttpQuireClient implements QuireClient {
    * `initSessionPromise` (that promise is the caller and would never settle).
    */
   private async applySessionLimits(
-    limits: { memory_profile?: MemoryProfile; max_compile_pages?: number | null },
+    limits: SetSessionLimitsArgs,
     allowRetry = true,
   ): Promise<void> {
     if (allowRetry) await this.waitForSessionReady();
@@ -777,10 +777,16 @@ export class LocalHttpQuireClient implements QuireClient {
     return res.restored_children;
   }
 
-  async updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
+  async updateNode(
+    nodeId: number,
+    title?: string,
+    kind?: NodeKind,
+    excluded?: boolean,
+  ): Promise<void> {
     const args: Record<string, unknown> = { node_id: nodeId };
     if (title !== undefined) args.title = title;
     if (kind !== undefined) args.kind = kind;
+    if (excluded !== undefined) args.excluded = excluded;
     await this.callTool('update_node', args);
   }
 

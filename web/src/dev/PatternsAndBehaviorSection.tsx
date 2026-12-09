@@ -192,23 +192,25 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
     isDirty,
   );
 
-  // Live readout of real computed --q-toast-lift, --q-toast-max-w, and data-q-dialog-open.
+  // Live readout of real computed --q-toast-lift, the dialog toast dock, and data-q-dialog-open.
   useLayoutEffect(() => {
     const out = toastTelemetryRef.current;
     if (!out) return;
     const sync = () => {
       const stack = document.querySelector<HTMLElement>('[data-testid="toast-stack"]');
       if (!stack || stack.children.length === 0) {
-        out.textContent = 'toasts: 0 · lift: 0px · lane: auto';
+        out.textContent = 'toasts: 0 · lift: 0px · dock: none';
         return;
       }
       const visible = Array.from(stack.children).filter(
         (c) => getComputedStyle(c).display !== 'none',
       ).length;
       const lift = stack.style.getPropertyValue('--q-toast-lift').trim() || '0px';
-      const maxW = stack.style.getPropertyValue('--q-toast-max-w').trim() || 'auto';
+      const dock =
+        document.querySelector<HTMLElement>('[data-q-toast-dock]')?.style.getPropertyValue('--q-toast-dock').trim() ||
+        'none';
       const inDialog = stack.hasAttribute('data-q-dialog-open');
-      out.textContent = `toasts: ${visible}/${stack.children.length} visible · lift: ${lift} · lane: ${maxW}${inDialog ? ' · dialog' : ''}`;
+      out.textContent = `toasts: ${visible}/${stack.children.length} visible · lift: ${lift} · dock: ${dock}${inDialog ? ' · dialog' : ''}`;
     };
     sync();
     const observer = new MutationObserver(sync);
@@ -710,7 +712,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast }: PatternsAndBehavior
           </div>
 
           <span ref={toastTelemetryRef} className={styles.liveTelemetry} data-testid="ks-toast-telemetry">
-            toasts: 0 · lift: 0px · lane: auto
+            toasts: 0 · lift: 0px · dock: none
           </span>
 
           <div

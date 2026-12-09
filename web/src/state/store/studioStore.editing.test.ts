@@ -498,6 +498,116 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
+  it('sends a rename that also changes print exclusion as one node update', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    expect(await store.getState().updateNode(1, 'Renamed', 'part', true)).toBe(true);
+    expect(mockClient.updateNode).toHaveBeenCalledTimes(1);
+    expect(mockClient.updateNode).toHaveBeenLastCalledWith(1, 'Renamed', 'part', true);
+    expect(mockClient.setNodeExcluded).not.toHaveBeenCalled();
+
+    vi.mocked(mockClient.updateNode).mockRejectedValueOnce(new Error('cannot exclude'));
+    expect(await store.getState().updateNode(1, 'Other', undefined, true)).toBe(false);
+    expect(mockClient.updateNode).toHaveBeenCalledTimes(2);
+    expect(mockClient.setNodeExcluded).not.toHaveBeenCalled();
+
+    handle.dispose();
+  });
+
+  it('a nav pane Edit Review opened still closes with it after the window narrows and widens', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    store.getState().setLeftPaneOpen(false);
+    store.getState().setRightToolPanel('find');
+    expect(store.getState().leftPaneOpen).toBe(true);
+    expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
+
+    store.getState().fitLeftPaneToWidth(false);
+    store.getState().fitLeftPaneToWidth(true);
+    expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
+    store.getState().closeEditReview('close');
+    expect(store.getState().leftPaneOpen).toBe(false);
+
+    // A manual toggle hands the pane to the person: closing review leaves it open.
+    store.getState().setRightToolPanel('find');
+    store.getState().setLeftPaneOpen(false);
+    store.getState().setLeftPaneOpen(true);
+    store.getState().closeEditReview('close');
+    expect(store.getState().leftPaneOpen).toBe(true);
+
+    handle.dispose();
+  });
+
+  it('a rename that also changes print exclusion toasts and guards like the exclusion alone', async () => {
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    for (const exclude of [true, false]) {
+      vi.mocked(mockClient.setNodeExcluded).mockResolvedValueOnce(exclude);
+      expect(await store.getState().setNodeExcluded(1, exclude)).toBe(true);
+      const alone = store.getState().toasts.at(-1);
+      expect(await store.getState().updateNode(1, 'Renamed', undefined, exclude)).toBe(true);
+      const combined = store.getState().toasts.at(-1);
+      expect({ tone: combined?.tone, message: combined?.message }).toEqual({
+        tone: alone?.tone,
+        message: alone?.message,
+      });
+    }
+
+    // Either path refuses a second exclusion change on the node while one is in flight.
+    let finishExclusion!: () => void;
+    vi.mocked(mockClient.setNodeExcluded).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (finishExclusion = () => resolve(true))),
+    );
+    const pendingExclusion = store.getState().setNodeExcluded(1, true);
+    const callsBefore = vi.mocked(mockClient.updateNode).mock.calls.length;
+    expect(await store.getState().updateNode(1, 'Again', undefined, false)).toBe(false);
+    expect(mockClient.updateNode).toHaveBeenCalledTimes(callsBefore);
+    finishExclusion();
+    expect(await pendingExclusion).toBe(true);
+
+    let finishUpdate!: () => void;
+    vi.mocked(mockClient.updateNode).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishUpdate = resolve)),
+    );
+    const pendingUpdate = store.getState().updateNode(1, 'Again', undefined, true);
+    const exclusionCalls = vi.mocked(mockClient.setNodeExcluded).mock.calls.length;
+    expect(await store.getState().setNodeExcluded(1, false)).toBe(false);
+    expect(mockClient.setNodeExcluded).toHaveBeenCalledTimes(exclusionCalls);
+    finishUpdate();
+    expect(await pendingUpdate).toBe(true);
+    // The guard is released once the update settles.
+    expect(await store.getState().setNodeExcluded(1, false)).toBe(true);
+
+    handle.dispose();
+  });
+
   it('guards loadMoreBlocks against double-clicks and stale chapter switches', async () => {
     const makeWindow = (nodeId: number, total: number, offset: number, limit: number) => {
       const end = Math.min(total, offset + limit);
@@ -1016,7 +1126,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('records append_manuscript undo scope (W4D-07), preserves pendingCombineFiles across cancelled replace prompt (W4D-08), and invalidates savedUndoDepth on budget eviction (W4D-10)', async () => {
+  it('keeps drafts across append undo, keeps combine files across a cancelled replace prompt, and invalidates savedUndoDepth on budget eviction', async () => {
     let undoDepth = 0;
     const mockClient = createMockClient({
       inspectStructure: vi.fn(async () => makeEpubReport({ undo_depth: undoDepth })),
@@ -1048,7 +1158,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('base.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    // W4D-07: editBlock -> appendManuscript -> open text draft -> undo appendManuscript keeps
+    // editBlock -> appendManuscript -> open text draft -> undo appendManuscript keeps
     // undo scope alignment so unrelated text drafts stay intact and next undo knows edit_block.
     await store.getState().editBlock(1, 0, 'Saved edit');
     await store.getState().exportArchive();
@@ -1068,7 +1178,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     // Undid cleanly back to saved undo depth (1) -> clean again.
     expect(store.getState().hasUnsavedChanges).toBe(false);
 
-    // W4D-08: With unsaved work, submitting Combine opens replace confirmation WITHOUT clearing
+    // With unsaved work, submitting Combine opens replace confirmation WITHOUT clearing
     // pendingCombineFiles; cancelling preserves pendingCombineFiles, confirming clears it!
     await store.getState().editBlock(1, 0, 'Unsaved edit 2');
     expect(store.getState().hasUnsavedChanges).toBe(true);
@@ -1093,7 +1203,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().confirmPendingReplace();
     expect(store.getState().pendingCombineFiles).toBeNull();
 
-    // W4D-10: Budget eviction during undo (remaining_undo_depth !== prevUndoDepth - 1) must
+    // Budget eviction during undo (remaining_undo_depth !== prevUndoDepth - 1) must
     // invalidate savedUndoDepth so evicted unsaved edits are NEVER falsely marked clean!
     undoDepth = 1;
     await store.getState().importManuscript(makeFile('fresh.epub', [0x50, 0x4b, 0x03, 0x04]));
@@ -1125,7 +1235,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('invalidates savedUndoDepth when text-budget eviction holds depth steady (6 -> 6) on generic edits (M-2)', async () => {
+  it('invalidates savedUndoDepth when text-budget eviction holds depth steady (6 -> 6) on generic edits', async () => {
     let undoDepth = 0;
     let evictNextEdit = false;
     const mockClient = createMockClient({
@@ -1184,7 +1294,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('preserves pendingCombineFiles when combine fails after replace confirmation (L-9), awaits pending patches before append, and prunes orphan drafts after undo (L-10)', async () => {
+  it('keeps combine files when combine fails after replace confirmation, awaits pending patches before append, and prunes orphan drafts after undo', async () => {
     let undoDepth = 0;
     let hasAppendedNode = false;
     const events: string[] = [];
@@ -1261,7 +1371,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('base.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    // L-10 part 1: appendManuscript must wait for in-flight typography patches first.
+    // appendManuscript must wait for in-flight typography patches first.
     const typoPromise = store.getState().updateTypography({ font_size_pt: 13 }, false);
     const appendPromise = store.getState().appendManuscript(makeFile('extra.md', [35, 32, 65]));
     await Promise.resolve();
@@ -1272,7 +1382,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(appendOk).toBe(true);
     expect(events).toEqual(['typo:start', 'typo:done', 'append:start']);
 
-    // L-10 part 2: Undo of append_manuscript must prune textDrafts on removed node 99 while
+    // Undo of append_manuscript must prune textDrafts on removed node 99 while
     // keeping drafts on surviving node 1.
     store.getState().setTextDraft('1:0', 'Keep me');
     store.getState().setTextDraft('99:0', 'Orphan draft on appended chapter');
@@ -1280,7 +1390,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().textDrafts['99:0']).toBeUndefined();
     expect(store.getState().textDrafts['1:0']?.value).toBe('Keep me');
 
-    // L-9: Confirming replace for a failing combine import must keep pendingCombineFiles open.
+    // Confirming replace for a failing combine import must keep pendingCombineFiles open.
     const f1 = makeFile('01.md', [35, 32, 65]);
     const f2 = makeFile('02.md', [35, 32, 66]);
     store.getState().openCombineImport([f1, f2]);
@@ -1293,7 +1403,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('blocks Find & Replace and Smart Typography over conflicting drafts and flags stale draft saves (R2-03)', async () => {
+  it('blocks Find & Replace and Smart Typography over conflicting drafts and flags stale draft saves', async () => {
     let ch1Block0Text = 'Original teh text.';
     const readChapter = vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
       node_id: nodeId,
@@ -1432,7 +1542,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('refreshes textDraftBases from the freshly saved block so rapid typing during save never triggers a false conflict (R2A-10)', async () => {
+  it('refreshes textDraftBases from the freshly saved block so rapid typing during save never triggers a false conflict', async () => {
     let engineText = 'Initial paragraph.';
     let releaseRefresh: (() => void) | null = null;
     let pauseFirstRefresh = false;

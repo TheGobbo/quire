@@ -40,7 +40,7 @@ export function ReplaceSourceDialog() {
     applyReplaceManuscript,
     discardReplaceManuscript,
   } = useStudioShallow((s) => ({
-    open: s.replaceSourceOpen,
+    open: s.activeModal?.kind === 'replaceSource',
     projectGen: s.projectGen,
     structure: s.structure,
     canTypeset: s.capabilities.can_typeset,

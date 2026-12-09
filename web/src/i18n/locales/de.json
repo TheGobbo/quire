@@ -1039,6 +1039,7 @@
   "toast.action.auto_split_volumes": "Auto-Teilen",
   "toast.action.edit_block": "Textbearbeitung",
   "toast.action.edit_block_align": "Absatzausrichtung",
+  "toast.action.delete_block": "Block löschen",
   "toast.action.delete_blocks": "Blöcke löschen",
   "toast.action.replace_text": "Suchen & Ersetzen",
   "toast.action.apply_smart_typography": "Feintypografie",

@@ -10,8 +10,8 @@ use quire_core::command::{
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, SetCompileLimitArgs, SetImpositionArgs,
-    SetMemoryProfileArgs, SetTypographyArgs,
+    PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
+    SetSessionLimitsArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ImportSplitRule, OverflowSide,
@@ -326,8 +326,8 @@ fn render_core_ts() -> String {
     export_decl::<PreviewChapterArgs>(&cfg, &mut out);
     export_decl::<CompileBookArgs>(&cfg, &mut out);
     export_decl::<ImposePdfArgs>(&cfg, &mut out);
-    export_decl::<SetMemoryProfileArgs>(&cfg, &mut out);
-    export_decl::<SetCompileLimitArgs>(&cfg, &mut out);
+    export_decl::<SetSessionLimitsArgs>(&cfg, &mut out);
+    export_decl::<SessionLimitsReport>(&cfg, &mut out);
     export_decl::<GetTracesArgs>(&cfg, &mut out);
     export_decl::<CoreCommand>(&cfg, &mut out);
 

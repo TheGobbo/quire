@@ -138,7 +138,7 @@ export function SignaturesMapDialog() {
     downloadSignaturePdf: s.downloadSignaturePdf,
     downloadAllSignaturesZip: s.downloadAllSignaturesZip,
     updateImposition: s.updateImposition,
-    signaturesDialogOpen: s.signaturesDialogOpen,
+    signaturesDialogOpen: s.activeModal?.kind === 'signatures',
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
   }));
   const [zipExporting, setZipExporting] = useState(false);

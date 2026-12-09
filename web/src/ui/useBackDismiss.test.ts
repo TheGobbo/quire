@@ -14,7 +14,11 @@ interface FakeHistory {
   back: () => void;
 }
 
-function createFakeWindow() {
+/**
+ * `asyncTraversal` models Chromium applying a programmatic `history.go()` after the calling task:
+ * the target index is fixed at call time, and a `pushState` in between lands before it.
+ */
+function createFakeWindow({ asyncTraversal = false } = {}) {
   const listeners = new Map<string, Array<(event: PopStateEvent) => void>>();
 
   const dispatchPopState = () => {
@@ -51,6 +55,13 @@ function createFakeWindow() {
       this.goCalls.push(delta);
       const next = this.index + delta;
       if (next < 0 || next >= this.entries.length) return;
+      if (asyncTraversal) {
+        queueMicrotask(() => {
+          this.index = next;
+          dispatchPopState();
+        });
+        return;
+      }
       this.index = next;
       // Match Chromium async popstate delivery on programmatic history.go().
       queueMicrotask(() => {
@@ -191,6 +202,35 @@ describe('useBackDismiss (W3-01 & W3-04)', () => {
     expect(dismissed).toEqual(['c']);
     expect(history.index).toBe(0);
     expect(history.state).toBeNull();
+  });
+
+  it('keeps the top layer on the landed entry when it opens during an in-flight close traversal', async () => {
+    const { fakeWindow, history } = createFakeWindow({ asyncTraversal: true });
+    globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+    const { isBackLayerState, registerBackLayer } = await import('./useBackDismiss');
+
+    const dismissed: string[] = [];
+    const cleanupDrawer = registerBackLayer(() => dismissed.push('drawer'));
+    expect(history.index).toBe(1);
+
+    // The drawer closes; its history.go(-1) is issued but not yet applied when a dialog opens.
+    cleanupDrawer();
+    await Promise.resolve();
+    expect(history.goCalls).toEqual([-1]);
+    const cleanupDialog = registerBackLayer(() => dismissed.push('dialog'));
+    await flushMicrotasks();
+
+    // The traversal landed on the base entry; the dialog still owns the current entry.
+    expect(isBackLayerState(history.state)).toBe(true);
+    expect(history.index).toBe(1);
+
+    // Closing the dialog pops exactly its own entry and never walks past the app's base entry.
+    cleanupDialog();
+    await flushMicrotasks();
+    expect(history.goCalls).toEqual([-1, -1]);
+    expect(history.index).toBe(0);
+    expect(history.state).toBeNull();
+    expect(dismissed).toEqual([]);
   });
 
   it('re-pushes the history layer when Back is refused by a dirty dialog guard (W3-04)', async () => {

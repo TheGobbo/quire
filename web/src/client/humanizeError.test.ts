@@ -223,7 +223,7 @@ describe('humanizeError', () => {
     );
   });
 
-  it('completes the manuscript import sentence with the typed cause', () => {
+  it('completes the manuscript import sentence with the typed cause whatever code carries it', () => {
     const causes: Array<[ErrorReason, MessageKey]> = [
       ['not_zip', 'errors.importCauseNotZip'],
       ['corrupt_container', 'errors.importCauseCorruptContainer'],
@@ -235,9 +235,11 @@ describe('humanizeError', () => {
       ['drm', 'errors.importCauseDrm'],
     ];
     for (const [reason, cause] of causes) {
-      expectLocalized(new QuireError('source import failed: x', 'import_failed', { reason }), (t) =>
-        t('errors.importFailed', { cause: t(cause) }),
-      );
+      for (const code of ['import_failed', 'invalid_input'] as const) {
+        expectLocalized(new QuireError('source import failed: x', code, { reason }), (t) =>
+          t('errors.importFailed', { cause: t(cause) }),
+        );
+      }
     }
     expectLocalized(new QuireError('source import failed: unrecognized rust detail', 'import_failed'), (t) =>
       t('errors.importFailed', { cause: t('errors.inspectDetails') }),

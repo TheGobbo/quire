@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 
 use quire_core::command::{
     ConfigureImageArgs, EmptyArgs, GetTracesArgs, GetVolumeSettingsArgs, InspectImagesArgs,
-    InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs,
+    InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs, SetSessionLimitsArgs,
 };
 use quire_core::session::ApplyReplaceManuscriptArgs;
 
@@ -17,9 +17,9 @@ use super::args::{
     OutputPathMcpArgs, PreviewChapterMcpArgs, ProjectIdMcpArgs, RegisterFontMcpArgs,
     RegisterLocalAssetMcpArgs, RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs,
     ReplaceTextMcpArgs, SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs,
-    SetExplicitSplitsMcpArgs, SetImpositionMcpArgs, SetSessionLimitsMcpArgs, SetTypographyMcpArgs,
-    SmartTypographyMcpArgs, SplitAtHeadingMcpArgs, StageAssetBatchMcpArgs,
-    StageReplaceManuscriptMcpArgs, UpdateNodeMcpArgs,
+    SetExplicitSplitsMcpArgs, SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs,
+    SplitAtHeadingMcpArgs, StageAssetBatchMcpArgs, StageReplaceManuscriptMcpArgs,
+    UpdateNodeMcpArgs,
 };
 
 const HTTP_FORBIDDEN_PROPS: &[&str] = &["path", "output_path", "bundle_path"];
@@ -441,7 +441,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<UpdateNodeMcpArgs>(
             transport,
             "update_node",
-            "Set a node's title, kind, or print exclusion as one undo step.",
+            "Set at least one of a node's title, kind, or print exclusion as one undo step.",
             false,
         ),
         tool_def::<NodeRefMcpArgs>(
@@ -607,7 +607,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
             "Generate a duplex registration calibration sheet PDF.",
             true,
         ),
-        tool_def::<SetSessionLimitsMcpArgs>(
+        tool_def::<SetSessionLimitsArgs>(
             transport,
             "set_session_limits",
             "Set the memory profile and/or compile page cap; omit both to read them.",

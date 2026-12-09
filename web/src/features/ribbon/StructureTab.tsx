@@ -234,24 +234,18 @@ export function useStructureDialogController(): StructureDialogController {
       }
       const titleChanged = title !== was.title.trim();
       const kindChanged = renameKind !== was.kind;
-      if (titleChanged || kindChanged) {
-        const ok = await updateNode(
-          selectedNodeId,
-          titleChanged ? title : undefined,
-          kindChanged ? renameKind : undefined,
-        );
-        if (!ok) return;
-        rename.rebase({
-          ...was,
-          title: titleChanged ? title : was.title,
-          kind: kindChanged ? renameKind : was.kind,
-        });
-      }
-      if (!was.container && renameIncluded !== was.included) {
-        const ok = await setNodeExcluded(selectedNodeId, !renameIncluded);
-        if (!ok) return;
-      }
-      setRenameOpen(false);
+      const exclusionChanged = !was.container && renameIncluded !== was.included;
+      // One call per submit, so the edit is one undo step and applies whole or not at all.
+      const ok =
+        titleChanged || kindChanged
+          ? await updateNode(
+              selectedNodeId,
+              titleChanged ? title : undefined,
+              kindChanged ? renameKind : undefined,
+              exclusionChanged ? !renameIncluded : undefined,
+            )
+          : await setNodeExcluded(selectedNodeId, !renameIncluded);
+      if (ok) setRenameOpen(false);
     });
 
   const dialogs = (

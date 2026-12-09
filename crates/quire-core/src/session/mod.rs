@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use typst::Library;
 use typst::utils::LazyHash;
 
+use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, validate_and_decode_image_asset};
@@ -405,6 +406,28 @@ impl QuireSession {
     pub fn effective_compile_limits_info(&self) -> (usize, usize) {
         let (words, pages, _) = self.effective_compile_limits();
         (words, pages)
+    }
+
+    /// Applies a session limit patch (`None` keeps a field) and reports the resulting limits.
+    /// Both fields are already valid once parsed, so the patch applies whole or not at all.
+    pub fn set_session_limits(
+        &mut self,
+        memory_profile: Option<MemoryProfile>,
+        max_compile_pages: Option<Option<usize>>,
+    ) -> SessionLimitsReport {
+        if let Some(profile) = memory_profile {
+            self.set_memory_profile(profile);
+        }
+        if let Some(max_pages) = max_compile_pages {
+            self.set_max_compile_pages_override(max_pages);
+        }
+        let (words, pages) = self.effective_compile_limits_info();
+        SessionLimitsReport {
+            memory_profile: self.memory_profile,
+            max_compile_pages: self.max_compile_pages_override,
+            effective_max_pages: (pages != usize::MAX).then_some(pages),
+            effective_max_words: (words != usize::MAX).then_some(words),
+        }
     }
 
     fn effective_compile_limits(&self) -> (usize, usize, Option<usize>) {
@@ -1928,7 +1951,7 @@ mod tests {
     #[test]
     fn exclusion_only_update_keeps_no_node_text_in_history() {
         let work = Work {
-            tree: (1..=2)
+            tree: (1..=3)
                 .map(|i| LiteraryNode {
                     id: NodeId(i),
                     kind: NodeKind::Chapter,
@@ -1955,6 +1978,15 @@ mod tests {
             .unwrap();
         assert!(estimate_tree_snapshot_bytes(&session.undo_stack.back().unwrap().tree) > 0);
 
+        // A title that already matches leaves an exclusion-only step.
+        session
+            .update_node(NodeId(3), Some("Chapter 3".into()), None, Some(true))
+            .unwrap();
+        let step = session.undo_stack.back().unwrap();
+        assert_eq!(step.action, "set_node_excluded");
+        assert_eq!(estimate_tree_snapshot_bytes(&step.tree), 0);
+
+        session.undo().unwrap();
         session.undo().unwrap();
         session.undo().unwrap();
         let volumes = &session.project().unwrap().volumes;

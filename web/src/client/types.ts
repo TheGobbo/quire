@@ -199,6 +199,7 @@ export type {
   SampleLocationKind,
   SampleWindow,
   ScalingMode,
+  SetSessionLimitsArgs,
   SewingMarkStyle,
   SewingMarksMode,
   SewingMarksPatch,
@@ -508,7 +509,8 @@ export interface QuireClient {
     memberIds: number[],
   ): Promise<number>;
   ungroupLiterary(containerId: number): Promise<number>;
-  updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void>;
+  /** Sets any supplied title, kind, and print exclusion as one undo step. */
+  updateNode(nodeId: number, title?: string, kind?: NodeKind, excluded?: boolean): Promise<void>;
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult>;
   splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult>;
 

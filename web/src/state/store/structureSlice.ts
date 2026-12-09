@@ -320,11 +320,22 @@ export function createStructureSlice(
       );
     },
 
-    updateNode: async (nodeId: number, title?: string, kind?: NodeKind): Promise<boolean> => {
+    updateNode: async (
+      nodeId: number,
+      title?: string,
+      kind?: NodeKind,
+      excluded?: boolean,
+    ): Promise<boolean> => {
+      // An exclusion change shares setNodeExcluded's re-entry guard and its toast wording.
+      const togglesExclusion = excluded !== undefined;
+      if (togglesExclusion) {
+        if (rt.togglingExclude.has(nodeId)) return false;
+        rt.togglingExclude.add(nodeId);
+      }
       const ok = await h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
-          await client.updateNode(nodeId, title, kind);
+          await client.updateNode(nodeId, title, kind, excluded);
           if (gen !== get().projectGen) return false;
           set((s) => ({ renamedNodeCount: s.renamedNodeCount + 1 }));
           const refreshed = await internals.refreshStructureAndSettings();
@@ -342,11 +353,29 @@ export function createStructureSlice(
             if (gen !== get().projectGen) return false;
             if (get().selectedNodeId === nodeId) set({ activeChapter: ch });
           }
-          await internals.invalidateCompiled(true, refreshed.volumeId, nodeId);
-          h.pushToast('ok', deps.i18n.t('toast.updatedNode'));
+          await internals.invalidateCompiled(
+            true,
+            refreshed.volumeId,
+            excluded ? refreshed.selectedNodeId : nodeId,
+          );
+          if (togglesExclusion) {
+            const nodeTitle =
+              (node && nodeDisplayTitle(node)) ||
+              deps.i18n.t('structure.sectionFallback', { id: nodeId });
+            h.pushToast(
+              excluded ? 'neutral' : 'ok',
+              deps.i18n.t(excluded ? 'toast.excludedNode' : 'toast.includedNode', {
+                title: nodeTitle,
+              }),
+            );
+          } else {
+            h.pushToast('ok', deps.i18n.t('toast.updatedNode'));
+          }
           return true;
         }),
-      );
+      ).finally(() => {
+        if (togglesExclusion) rt.togglingExclude.delete(nodeId);
+      });
       return ok === true;
     },
 

@@ -51,7 +51,7 @@ export function ExportManuscriptDialog() {
     exportManuscript,
     pushToast,
   } = useStudioShallow((s) => ({
-    open: s.exportManuscriptOpen,
+    open: s.activeModal?.kind === 'exportManuscript',
     projectGen: s.projectGen,
     runtimeMode: s.runtime?.mode ?? 'browser_wasm',
     structure: s.structure,

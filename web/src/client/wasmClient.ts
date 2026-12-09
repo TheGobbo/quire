@@ -72,7 +72,7 @@ import {
   type VolumeEstimate,
   type VolumeSettingsView,
 } from './types';
-import type { CoreCommand } from './generated/core';
+import type { CoreCommand, SetSessionLimitsArgs } from './generated/core';
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -440,13 +440,16 @@ export class WasmWorkerQuireClient implements QuireClient {
       }
       const res = await this.rawCall<{ version: string }>('init');
       this.info = { ...this.info, version: res.version };
-      if (this.memoryProfile !== 'balanced') {
-        await this.rawCall('command', [{ set_memory_profile: { profile: this.memoryProfile } }]);
-      }
-      if (this.maxCompilePagesOverride !== null) {
-        await this.rawCall('command', [
-          { set_compile_limit: { max_pages: this.maxCompilePagesOverride } },
-        ]);
+      if (this.memoryProfile !== 'balanced' || this.maxCompilePagesOverride !== null) {
+        const limits: SetSessionLimitsArgs = {
+          memory_profile: this.memoryProfile,
+          max_compile_pages: this.maxCompilePagesOverride,
+        };
+        await this.rawCall('command', [{ set_session_limits: limits }]).catch(() => {
+          // The worker refused the limits as a whole and kept its defaults.
+          this.memoryProfile = 'balanced';
+          this.maxCompilePagesOverride = null;
+        });
       }
       const saved = await loadBrowserAssets().catch(() => []);
       const items: Array<{
@@ -696,8 +699,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     return res.restored_children;
   }
 
-  async updateNode(nodeId: number, title?: string, kind?: NodeKind): Promise<void> {
-    await this.command({ organize_literary: { update: { node_id: nodeId, title, kind } } });
+  async updateNode(
+    nodeId: number,
+    title?: string,
+    kind?: NodeKind,
+    excluded?: boolean,
+  ): Promise<void> {
+    await this.command({
+      organize_literary: { update: { node_id: nodeId, title, kind, excluded } },
+    });
   }
 
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
@@ -984,14 +994,14 @@ export class WasmWorkerQuireClient implements QuireClient {
   async setMemoryProfile(profile: MemoryProfile): Promise<void> {
     this.memoryProfile = profile;
     if (this.worker) {
-      await this.command({ set_memory_profile: { profile } });
+      await this.command({ set_session_limits: { memory_profile: profile } });
     }
   }
 
   async setMaxCompilePagesOverride(maxPages: number | null): Promise<void> {
     this.maxCompilePagesOverride = maxPages;
     if (this.worker) {
-      await this.command({ set_compile_limit: { max_pages: maxPages } });
+      await this.command({ set_session_limits: { max_compile_pages: maxPages } });
     }
   }
 

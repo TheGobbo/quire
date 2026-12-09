@@ -31,7 +31,7 @@ export function PresetDialog() {
     applyPreset,
     pushToast,
   } = useStudioShallow((s) => ({
-    open: s.presetDialogOpen,
+    open: s.activeModal?.kind === 'preset',
     projectGen: s.projectGen,
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,

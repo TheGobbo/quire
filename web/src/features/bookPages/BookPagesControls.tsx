@@ -533,7 +533,7 @@ export function BookPagesControls({
                     })
                   }
                 />
-                <span className={`${styles.rotAngle} q-mono`}>
+                <span className={`${styles.rotAngle} q-mono`} data-testid="page-design-rotation-value">
                   {t('images.rotationAngle', { deg: rotationDegrees(currentFraming.rotation) })}
                 </span>
                 <QButton

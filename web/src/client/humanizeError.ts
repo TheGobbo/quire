@@ -224,8 +224,10 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
       ? t('errors.archiveFailedWithCause', { cause: t(archiveCause) })
       : t('errors.archiveFailed');
   }
+  // The import sniffer rejects a mislabeled container as `invalid_input`; the reason still
+  // names a manuscript that could not be read.
   const importCause = reason && IMPORT_CAUSES[reason];
-  if (code === 'import_failed' && importCause) {
+  if (importCause) {
     return t('errors.importFailed', { cause: t(importCause) });
   }
   const sentenceKey = reason && REASON_MESSAGES[reason];

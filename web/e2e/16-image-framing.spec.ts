@@ -20,18 +20,18 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const dialog = page.getByTestId('page-design-dialog');
     await expect(dialog).toBeVisible();
 
-    // Guard unsaved text edits on slot switch and commit via Enter.
+    // Text commits live: switching pages in the rail keeps the edit, with no guard in the way.
     const titleInput = page.getByTestId('page-design-title-input');
     const originalTitle = await titleInput.inputValue();
-    await titleInput.fill('Unsaved Title Draft');
-    await page.getByTestId('page-design-slot-select').click();
-    await page.getByRole('option', { name: 'End-of-Book Page' }).click();
-    await expect(dialog.getByRole('button', { name: 'Keep editing' })).toBeVisible();
-    await dialog.getByRole('button', { name: 'Keep editing' }).click();
-    await expect(titleInput).toHaveValue('Unsaved Title Draft');
+    await titleInput.fill('Committed Title Draft');
+    await page.getByTestId('book-pages-card-end').click();
+    await expect(page.getByTestId('book-pages-active-title')).toHaveText('End-of-Book Page');
+    await expect(dialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await page.getByTestId('book-pages-card-title').click();
+    await expect(titleInput).toHaveValue('Committed Title Draft');
     await titleInput.fill(originalTitle);
     await titleInput.press('Enter');
-    await expect(dialog.getByRole('button', { name: 'Keep editing' })).toHaveCount(0);
+    await expect(titleInput).toHaveValue(originalTitle);
 
     // Upload a 2:1 wide landscape PNG (800x400) onto an A5 portrait Title Page (148x210 mm).
     const widePng = buildSamplePng(800, 400);
@@ -40,7 +40,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       mimeType: 'image/png',
       buffer: widePng,
     });
-    await expect(page.getByTestId('page-design-artwork-preview')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('book-pages-artwork-frame')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('page-design-fit-control')).toBeVisible();
     const uploadTelemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
     expect(uploadTelemetry.lastToast).toMatch(/Registered/);
@@ -52,7 +52,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     // Switch to Fill page (cover): 400px stretches across 210mm -> ~48 DPI, and X pan unlocks.
     await page.getByTestId('page-design-fit-control').getByRole('radio', { name: 'Fill page' }).click();
     await expect(dpiBadge).toHaveText('48 DPI', { timeout: 15_000 });
-    await expect(page.getByTestId('page-design-reset-framing')).toBeVisible();
+    await expect(page.getByTestId('page-design-reset-framing')).toBeEnabled();
 
     // Rotate 90° clockwise: 400x800 portrait across 148mm -> ~68 DPI.
     await page.getByTestId('page-design-rotate-cw').click();
@@ -73,7 +73,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('page-design-reset-framing').click();
     await expect(page.getByTestId('page-design-rotation-value')).toHaveText('0°');
     await expect(dpiBadge).toHaveText('137 DPI', { timeout: 15_000 });
-    await expect(page.getByTestId('page-design-reset-framing')).toBeHidden();
+    await expect(page.getByTestId('page-design-reset-framing')).toBeDisabled();
 
     // Apply Fill page + 90°, close dialog, and compile cleanly.
     await page.getByTestId('page-design-fit-control').getByRole('radio', { name: 'Fill page' }).click();
@@ -93,7 +93,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     expect(compiled.compileState).toBe('ready');
   });
 
-  test('Illustrations Studio rotates, aligns, zooms/pans, switches Plate fit, resets, and compiles', async ({
+  test('Illustrations Studio rotates, aligns, crops by dragging, switches Plate fit, resets, and compiles', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
@@ -106,88 +106,92 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('ribbon-open-images').click();
     const dialog = page.getByTestId('images-dialog');
     await expect(dialog).toBeVisible();
-
-    // Inline controls visible; X/Y pan sliders hidden until Scale > 100%.
-    await expect(page.getByTestId('image-rotation-value')).toHaveText('0°');
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
-    await expect(page.getByTestId('image-slider-offset-x')).toHaveCount(0);
+    await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
 
-    // Rotate 90° CW and align Left.
+    // Rotate 90 degrees clockwise on the Crop tab, then align Left on the Layout tab.
+    await page.getByTestId('image-tab-crop').click();
+    const rotation = page.getByTestId('image-rotation-value');
+    await expect(rotation).toHaveText('0°');
+    const cropPx = page.getByTestId('image-crop-px');
+    await expect(cropPx).not.toBeEmpty();
+    const fullCrop = await cropPx.textContent();
     await page.getByTestId('image-rotate-cw').click();
-    await expect(page.getByTestId('image-rotation-value')).toHaveText('90°');
+    await expect(rotation).toHaveText('90°');
+    await page.getByTestId('image-tab-layout').click();
     await page.getByTestId('image-alignment-control').getByRole('radio', { name: 'Left' }).click();
-    await expect(page.getByTestId('image-reset-defaults')).toBeVisible();
+    await expect(page.getByTestId('image-reset-defaults')).toBeEnabled();
 
-    // Zoom to 150% via the agent slider surface so X/Y pan controls reveal.
-    const zoomRes = await page.evaluate(() =>
-      window.__quireAgent.act({
-        steps: [{ ref: 'Scale', action: 'setValue', args: [150] }],
-      }),
-    );
-    expect(zoomRes.ok).toBe(true);
-    await expect(page.getByTestId('image-slider-offset-x')).toBeVisible();
-    await expect(page.getByTestId('image-slider-offset-y')).toBeVisible();
-
-    // Switch to Plate -> Plate fit control appears (Margins / Fit page / Fill page).
-    await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
-    await expect(page.getByTestId('image-plate-fit-control')).toBeVisible();
-    await page.getByTestId('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
-
-    // X (+100%) and Y (-100%) thumbs must remain separated with no overlap.
-    const extremeOffsets = await page.evaluate(() =>
-      window.__quireAgent.act({
-        steps: [
-          { ref: 'X position', action: 'setValue', args: [100] },
-          { ref: 'Y position', action: 'setValue', args: [-100] },
-        ],
-      }),
-    );
-    expect(extremeOffsets.ok).toBe(true);
-    const xThumb = await page.getByTestId('image-slider-offset-x').boundingBox();
-    const yThumb = await page.getByTestId('image-slider-offset-y').boundingBox();
-    expect(xThumb && yThumb && xThumb.x + xThumb.width < yThumb.x).toBe(true);
-
-    // Escape mid-drag cancels the pan and must not open the lightbox on mouseup.
-    const livePreview = page.getByTestId('image-live-preview');
-    const frameBox = await livePreview.evaluate((img) => {
-      const r = img.parentElement!.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    await page.mouse.move(frameBox.x, frameBox.y);
+    // Crop by dragging the south-east handle inward: the crop shrinks and Crop reset unlocks.
+    await page.getByTestId('image-tab-crop').click();
+    const rotatedFullCrop = await cropPx.textContent();
+    const handle = (await page.getByTestId('image-crop-handle-se').boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
     await page.mouse.down();
-    await page.mouse.move(frameBox.x - 36, frameBox.y - 24, { steps: 4 });
+    await page.mouse.move(handle.x - 40, handle.y - 40, { steps: 6 });
+    await page.mouse.up();
+    await expect(cropPx).not.toHaveText(rotatedFullCrop!);
+    await expect(page.getByTestId('image-crop-reset')).toBeEnabled();
+    const croppedFrame = (await page.getByTestId('image-crop-frame').boundingBox())!;
+
+    // Escape mid-drag cancels the pan, restores the frame, and never opens the lightbox on mouseup.
+    await page.mouse.move(
+      croppedFrame.x + croppedFrame.width / 2,
+      croppedFrame.y + croppedFrame.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(croppedFrame.x + 10, croppedFrame.y + 10, { steps: 4 });
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await expect(dialog).toBeVisible();
-    await expect(page.getByTestId('image-inspect-viewer')).toHaveCount(0);
+    await expect(page.getByTestId('image-inspect-lightbox')).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const box = (await page.getByTestId('image-crop-frame').boundingBox())!;
+        return [Math.round(box.x), Math.round(box.y)];
+      })
+      .toEqual([Math.round(croppedFrame.x), Math.round(croppedFrame.y)]);
+
+    // Switch to Plate: the Plate fit control replaces alignment.
+    await page.getByTestId('image-tab-layout').click();
+    await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
+    await expect(page.getByTestId('image-plate-fit-control')).toBeVisible();
+    await expect(page.getByTestId('image-alignment-control')).toHaveCount(0);
+    await page.getByTestId('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
 
     const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
     expect(audit.clippedControls).toEqual([]);
     expect(audit.occludedControls).toEqual([]);
     expect(audit.contrastIssues).toEqual([]);
 
-    // Compact viewport (760x700): scrolling controls keeps the live preview pinned in view.
+    // Compact viewport (760x700): scrolling the controls keeps the live preview in view.
     await page.setViewportSize({ width: 760, height: 700 });
-    const bwSwitch = dialog.getByRole('switch', { name: 'B&W Grayscale' });
-    await bwSwitch.scrollIntoViewIfNeeded();
-    const previewBox = await page.getByTestId('image-page-preview').boundingBox();
+    await page.getByTestId('image-tab-tone').click();
+    await page.getByTestId('image-grayscale-switch').scrollIntoViewIfNeeded();
+    const previewBox = await page.getByTestId('image-preview-stage').boundingBox();
     expect(previewBox && previewBox.y >= 0 && previewBox.height > 40).toBe(true);
     await page.setViewportSize({ width: 1366, height: 768 });
 
-    // Hidden placement shows a single Hidden status badge (never "OK").
+    // Hidden placement marks the preview Hidden and disables rotation.
+    await page.getByTestId('image-tab-layout').click();
     await page.getByTestId('image-placement-control').getByRole('radio', { name: 'Hidden' }).click();
-    await expect(page.getByTestId('image-stage-status-badge')).toHaveText('Hidden');
+    await expect(page.getByTestId('image-hidden-pill')).toBeVisible();
+    await page.getByTestId('image-tab-crop').click();
+    await expect(page.getByTestId('image-rotate-cw')).toBeDisabled();
 
-    // Reset restores defaults (0°, Inline, 100%, Reset hidden).
+    // Reset restores the defaults: 0 degrees, Inline with alignment, full crop.
     await page.getByTestId('image-reset-defaults').click();
-    await expect(page.getByTestId('image-rotation-value')).toHaveText('0°');
+    await expect(rotation).toHaveText('0°');
+    await expect(cropPx).toHaveText(fullCrop!);
+    await expect(page.getByTestId('image-reset-defaults')).toBeDisabled();
+    await page.getByTestId('image-tab-layout').click();
     await expect(page.getByTestId('image-alignment-control')).toBeVisible();
-    await expect(page.getByTestId('image-reset-defaults')).toBeHidden();
 
     // Rotate once more, close, and compile cleanly.
+    await page.getByTestId('image-tab-crop').click();
     await page.getByTestId('image-rotate-ccw').click();
-    await expect(page.getByTestId('image-rotation-value')).toHaveText('270°');
-    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(rotation).toHaveText('270°');
+    await page.getByTestId('images-close').click();
     await expect(dialog).toBeHidden();
 
     await page.getByTestId('ribbon-tab-typeset').click();

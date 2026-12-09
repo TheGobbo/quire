@@ -427,6 +427,9 @@ describe('WasmWorkerQuireClient', () => {
       });
       expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
       expect(await client.setNodeExcluded(4, true)).toBe(true);
+      await client.updateNode(4, 'Renamed', 'part', false);
+      await client.setMemoryProfile('low_memory');
+      await client.setMaxCompilePagesOverride(null);
       expect(await client.deleteBlocks(4, [0, 1])).toBe(2);
       await client.deleteBlock(4, 3);
       await client.undo();
@@ -524,11 +527,46 @@ describe('WasmWorkerQuireClient', () => {
         },
         { organize_literary: { group: { kind: 'part', title: 'Part I', member_ids: [1, 2] } } },
         { organize_literary: { update: { node_id: 4, excluded: true } } },
+        {
+          organize_literary: {
+            update: { node_id: 4, title: 'Renamed', kind: 'part', excluded: false },
+          },
+        },
+        { set_session_limits: { memory_profile: 'low_memory' } },
+        { set_session_limits: { max_compile_pages: null } },
         { edit_text: { delete_blocks: { node_id: 4, block_indices: [0, 1] } } },
         { edit_text: { delete_blocks: { node_id: 4, block_indices: [3] } } },
         'undo',
       ]);
 
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores both session limits on a new worker in one command', async () => {
+    const sent: PostedMessage[] = [];
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage(data: PostedMessage) {
+        sent.push(data);
+        const result = data.method === 'init' ? { version: '2026.12.08' } : {};
+        this.onmessage?.({ data: { id: data.id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.setMemoryProfile('fast');
+      await client.setMaxCompilePagesOverride(0);
+      expect(sent).toEqual([]);
+      await client.init();
+      const commands = sent.filter((m) => m.method === 'command').map((m) => m.args[0]);
+      expect(commands).toEqual([{ set_session_limits: { memory_profile: 'fast', max_compile_pages: 0 } }]);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

@@ -549,8 +549,9 @@ impl QuireSession {
         })
     }
 
-    /// Updates a literary node's title, kind, and print exclusion as one undo step. `excluded`
-    /// sets the state idempotently: a node already in that state is left as it is.
+    /// Updates a literary node's title, kind, and print exclusion as one undo step. Every
+    /// supplied field sets its state idempotently: a value the node already has is left as it is
+    /// and records no history. A call that supplies no field is refused.
     pub fn update_node(
         &mut self,
         node_id: NodeId,
@@ -562,9 +563,20 @@ impl QuireSession {
         let mut snap = None;
         let mut metadata_changed = false;
         let mut exclusion_changed = false;
+        let exclusion_only = title.is_none() && kind.is_none();
         let res = (|| {
             self.require_editable_work("update_node")?;
-            snap = self.capture_node_snapshot("update_node", node_id);
+            if exclusion_only && excluded.is_none() {
+                return Err(SessionError::InvalidInput(
+                    "update_node requires at least one of 'title', 'kind', or 'excluded'".into(),
+                ));
+            }
+            // Exclusion lives in `volumes` alone, so an exclusion-only step keeps no node text.
+            snap = if exclusion_only {
+                self.capture_meta_snapshot("set_node_excluded")
+            } else {
+                self.capture_node_snapshot("update_node", node_id)
+            };
             let work = self
                 .project_mut()?
                 .work_mut()
@@ -597,8 +609,8 @@ impl QuireSession {
             if res.is_ok() && (metadata_changed || exclusion_changed) {
                 if metadata_changed {
                     s.scope = s.scope.in_place(Vec::new());
-                } else {
-                    // Exclusion lives in `volumes` alone, so the step keeps no node text.
+                } else if !exclusion_only {
+                    // Title and kind matched the node already, so only the exclusion changed.
                     s.action = "set_node_excluded".into();
                     s.scope = HistoryScope::default();
                     s.tree = TreeSnapshot::Unchanged;
@@ -1405,9 +1417,12 @@ impl QuireSession {
             self.invalidate_compiled_all();
             Ok(n)
         })();
-        if res.is_ok()
-            && let Some(s) = snap
+        if let Ok(&deleted) = res.as_ref()
+            && let Some(mut s) = snap
         {
+            if deleted == 1 {
+                s.action = "delete_block".into();
+            }
             self.push_snapshot(s);
         }
         self.record_result("delete_blocks", &sw, res, |n| {

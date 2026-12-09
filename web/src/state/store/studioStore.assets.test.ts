@@ -454,7 +454,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     // Show in Text switches to Volume 2, scans past the first 80-block page, and focuses block 85.
     store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
     await store.getState().showImageInView('OEBPS/images/late-fig.png', 'edit');
-    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'images').toBe(false);
     expect(store.getState().activeVolumeId).toBe(2);
     expect(store.getState().canvasView).toBe('edit');
     expect(store.getState().selectedNodeId).toBe(2);
@@ -470,7 +470,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     expect(store.getState().activeVolumeId).toBe(1);
     store.getState().setImagesModalOpen(true, 'OEBPS/images/late-fig.png');
     await store.getState().showImageInView('OEBPS/images/late-fig.png', 'spread');
-    expect(store.getState().imagesModalOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'images').toBe(false);
     expect(store.getState().activeVolumeId).toBe(2);
     expect(store.getState().canvasView).toBe('spread');
     expect(store.getState().selectedNodeId).toBe(2);

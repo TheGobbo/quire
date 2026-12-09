@@ -427,7 +427,21 @@ fn replace_text_dry_run_titles_unicode_boundaries_and_undo() {
     );
     assert!(matches!(session.redo(), Err(SessionError::NothingToRedo)));
 
-    session.undo().expect("undo delete_blocks again");
+    // The undo label names one block or many by the count actually deleted.
+    session
+        .delete_blocks(NodeId(1), &[1])
+        .expect("delete one block");
+    assert_eq!(
+        session.undo().expect("undo single delete").reverted_action,
+        "delete_block"
+    );
+    assert_eq!(
+        session
+            .undo()
+            .expect("undo delete_blocks again")
+            .reverted_action,
+        "delete_blocks"
+    );
     session.undo().expect("undo unicode replace");
     session.undo().expect("undo title replace");
     assert!(

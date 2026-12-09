@@ -574,19 +574,10 @@ function WorkspaceBody({
 /** Conditionally mounts modals & top-layer overlays only while active, keeping Ctrl+K global. */
 function StudioOverlays() {
   const {
-    imagesModalOpen,
-    pageDesignOpen,
+    activeModal,
     bookshelfOpen,
-    exportManuscriptOpen,
-    presetDialogOpen,
-    replaceSourceOpen,
-    assetsOpen,
     settingsOpen,
-    splitDialogOpen,
-    signaturesDialogOpen,
-    commandPaletteOpen,
     exportPreflightOpen,
-    tutorialConfirmOpen,
     combineImportOpen,
     pendingReplaceOpen,
     spotlightActive,
@@ -595,19 +586,10 @@ function StudioOverlays() {
     setToastsPaused,
     setCommandPaletteOpen,
   } = useStudioShallow((s) => ({
-    imagesModalOpen: s.imagesModalOpen,
-    pageDesignOpen: s.pageDesignTarget !== null,
+    activeModal: s.activeModal?.kind ?? null,
     bookshelfOpen: s.bookshelfOpen,
-    exportManuscriptOpen: s.exportManuscriptOpen,
-    presetDialogOpen: s.presetDialogOpen,
-    replaceSourceOpen: s.replaceSourceOpen,
-    assetsOpen: s.assetsOpen,
     settingsOpen: s.settingsOpen,
-    splitDialogOpen: s.splitEditorRequest !== null,
-    signaturesDialogOpen: s.signaturesDialogOpen,
-    commandPaletteOpen: s.commandPaletteOpen,
     exportPreflightOpen: s.exportPreflight !== null,
-    tutorialConfirmOpen: s.tutorialConfirmOpen,
     combineImportOpen: s.pendingCombineFiles !== null,
     pendingReplaceOpen: s.pendingReplace !== null,
     spotlightActive: s.spotlight !== null,
@@ -616,6 +598,8 @@ function StudioOverlays() {
     setToastsPaused: s.setToastsPaused,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
   }));
+
+  const commandPaletteOpen = activeModal === 'commandPalette';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -632,19 +616,19 @@ function StudioOverlays() {
 
   return (
     <>
-      {imagesModalOpen && <IllustrationsDialog />}
-      {pageDesignOpen && <BookPagesDialog />}
+      {activeModal === 'images' && <IllustrationsDialog />}
+      {activeModal === 'pageDesign' && <BookPagesDialog />}
       {bookshelfOpen && <BookshelfDialog />}
-      {exportManuscriptOpen && <ExportManuscriptDialog />}
-      {presetDialogOpen && <PresetDialog />}
-      {replaceSourceOpen && <ReplaceSourceDialog />}
-      {assetsOpen && <AssetsDialog />}
+      {activeModal === 'exportManuscript' && <ExportManuscriptDialog />}
+      {activeModal === 'preset' && <PresetDialog />}
+      {activeModal === 'replaceSource' && <ReplaceSourceDialog />}
+      {activeModal === 'assets' && <AssetsDialog />}
       {settingsOpen && <SettingsDialog />}
-      {splitDialogOpen && <SplitBooksDialog />}
-      {signaturesDialogOpen && <SignaturesMapDialog />}
+      {activeModal === 'splitBooks' && <SplitBooksDialog />}
+      {activeModal === 'signatures' && <SignaturesMapDialog />}
       {commandPaletteOpen && <CommandPalette />}
       {exportPreflightOpen && <ExportPreflightDialog />}
-      {tutorialConfirmOpen && <TutorialConfirmDialog />}
+      {activeModal === 'tutorialConfirm' && <TutorialConfirmDialog />}
       {combineImportOpen && <CombineImportDialog />}
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <GuidedTour />
@@ -726,6 +710,7 @@ function StudioShell() {
     canvasView,
     leftPaneOpen,
     setLeftPaneOpen,
+    fitLeftPaneToWidth,
     busyLabel,
     tourStep,
     phoneKeyBarActive,
@@ -756,6 +741,7 @@ function StudioShell() {
     canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
     setLeftPaneOpen: s.setLeftPaneOpen,
+    fitLeftPaneToWidth: s.fitLeftPaneToWidth,
     busyLabel: s.busyLabel,
     tourStep: s.tourStep,
     phoneKeyBarActive: s.phoneKeyBarActive,
@@ -773,6 +759,22 @@ function StudioShell() {
   const [windowDragOver, setWindowDragOver] = useState(false);
 
   useBackDismiss(hasStructure && leftPaneOpen && isMobileDrawer, () => setLeftPaneOpen(false));
+
+  // A pinned nav pane never becomes a modal drawer over the work when the window narrows past the
+  // drawer breakpoint: it closes on the way down and reopens on the way back up.
+  const wasMobileDrawerRef = useRef(isMobileDrawer);
+  const paneClosedByNarrowingRef = useRef(false);
+  useEffect(() => {
+    if (wasMobileDrawerRef.current === isMobileDrawer) return;
+    wasMobileDrawerRef.current = isMobileDrawer;
+    if (isMobileDrawer && leftPaneOpen) {
+      paneClosedByNarrowingRef.current = true;
+      fitLeftPaneToWidth(false);
+    } else if (!isMobileDrawer && paneClosedByNarrowingRef.current) {
+      paneClosedByNarrowingRef.current = false;
+      if (!leftPaneOpen) fitLeftPaneToWidth(true);
+    }
+  }, [isMobileDrawer, leftPaneOpen, fitLeftPaneToWidth]);
 
   useEffect(() => {
     if (!isMobileDrawer || !leftPaneOpen || !hasStructure) return;

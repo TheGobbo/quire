@@ -132,10 +132,10 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
 
     store.getState().setRibbonTab('impose');
     store.getState().setImposeOptionsOpen(true);
-    expect(store.getState().imposeOptionsOpen).toBe(true);
+    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
 
     store.getState().setRibbonTab('typeset');
-    expect(store.getState().imposeOptionsOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
   });
@@ -211,7 +211,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     preview.mockClear();
     await store.getState().updateTypography({ font_size_pt: 12 });
     store.getState().setPageDesignTarget(null);
-    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(store.getState().activeModal?.kind === 'bookOptions').toBe(true);
     expect(preview).not.toHaveBeenCalled();
     store.getState().setBookOptionsOpen(false);
     await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
@@ -222,7 +222,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().updateTypography({ font_size_pt: 13 });
     expect(preview).not.toHaveBeenCalled();
     store.getState().setPageDesignTarget(null);
-    expect(store.getState().bookOptionsOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'bookOptions').toBe(false);
     await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
 
     handle.dispose();
@@ -246,16 +246,14 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     store.getState().setBookOptionsOpen(true);
     store.getState().setBookOptionsOpen(false);
     store.getState().setAssetsOpen(true, { returnToBookOptions: true });
-    expect(store.getState().assetsOpen).toBe(true);
-    expect(store.getState().assetsReturnToBookOptions).toBe(true);
+    expect(store.getState().activeModal?.kind === 'assets').toBe(true);
+    expect(store.getState().activeModal).toEqual({ kind: 'assets', returnToBookOptions: true });
     preview.mockClear();
     await store.getState().updateTypography({ scene_break_asset: 'fleuron' });
     expect(preview).not.toHaveBeenCalled();
 
     store.getState().setAssetsOpen(false);
-    expect(store.getState().assetsOpen).toBe(false);
-    expect(store.getState().assetsReturnToBookOptions).toBe(false);
-    expect(store.getState().bookOptionsOpen).toBe(true);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions' });
     expect(preview).not.toHaveBeenCalled();
 
     store.getState().setBookOptionsOpen(false);
@@ -263,20 +261,19 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
 
     // Opened directly: closing Assets returns straight to the canvas and flushes the refresh.
     store.getState().setAssetsOpen(true);
-    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'assets', returnToBookOptions: false });
     preview.mockClear();
     await store.getState().updateTypography({ scene_break_asset: null });
     expect(preview).not.toHaveBeenCalled();
 
     store.getState().setAssetsOpen(false);
-    expect(store.getState().bookOptionsOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'bookOptions').toBe(false);
     await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(1));
 
-    // Closing the project clears any pending return-to-Book-Options flag.
+    // Closing the project clears Assets together with its return-to-Book-Options payload.
     store.getState().setAssetsOpen(true, { returnToBookOptions: true });
     await store.getState().closeProject();
-    expect(store.getState().assetsOpen).toBe(false);
-    expect(store.getState().assetsReturnToBookOptions).toBe(false);
+    expect(store.getState().activeModal).toBeNull();
 
     handle.dispose();
   });
@@ -353,20 +350,20 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     store.getState().setImposeOptionsOpen(true);
     store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
     store.getState().setImposeOptionsOpen(false);
-    expect(store.getState().signaturesDialogOpen).toBe(true);
-    expect(store.getState().imposeOptionsOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'signatures').toBe(true);
+    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     // Normal close returns to Impose Options.
     store.getState().setSignaturesDialogOpen(false);
-    expect(store.getState().signaturesDialogOpen).toBe(false);
-    expect(store.getState().imposeOptionsOpen).toBe(true);
+    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
+    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
 
     // Explicit opt-out (e.g. View Sheet jump) closes Signatures Map without reopening Impose Options.
     store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
     store.getState().setImposeOptionsOpen(false);
     store.getState().setSignaturesDialogOpen(false, { returnToImposeOptions: false });
-    expect(store.getState().signaturesDialogOpen).toBe(false);
-    expect(store.getState().imposeOptionsOpen).toBe(false);
+    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
+    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
   });

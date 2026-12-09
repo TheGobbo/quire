@@ -14,7 +14,12 @@ import type {
 } from '@/client/types';
 import { computePreviewPlacement, DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { useI18n } from '@/i18n';
-import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import {
+  type PageDesignTarget,
+  selectPageDesignTarget,
+  useStudioShallow,
+  useStudioStoreApi,
+} from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout } from '@/ui';
 import {
   BookPagesControls,
@@ -86,7 +91,7 @@ export function BookPagesBody({
     images,
     localAssets,
     pageDesignTarget,
-    setPageDesignTarget,
+    retargetPageDesign,
     setBookOptionsOpen,
     setActiveSpreadPage,
     switchCanvasView,
@@ -102,8 +107,8 @@ export function BookPagesBody({
     diagnostics: s.diagnostics,
     images: s.images,
     localAssets: s.localAssets,
-    pageDesignTarget: s.pageDesignTarget,
-    setPageDesignTarget: s.setPageDesignTarget,
+    pageDesignTarget: selectPageDesignTarget(s),
+    retargetPageDesign: s.retargetPageDesign,
     setBookOptionsOpen: s.setBookOptionsOpen,
     setActiveSpreadPage: s.setActiveSpreadPage,
     switchCanvasView: s.switchCanvasView,
@@ -396,7 +401,7 @@ export function BookPagesBody({
         () => updateNode(targetNodeId, next),
         dividerInputRef,
         () => {
-          setPageDesignTarget({
+          retargetPageDesign({
             kind: 'divider_page',
             nodeId: targetNodeId,
             title: next,
@@ -463,7 +468,7 @@ export function BookPagesBody({
     addedPages,
     updateTypography,
     updateNode,
-    setPageDesignTarget,
+    retargetPageDesign,
     storeApi,
     t,
   ]);
@@ -474,9 +479,9 @@ export function BookPagesBody({
       const ok = await commitText();
       if (!ok) return;
       await flushFraming();
-      setPageDesignTarget(next);
+      retargetPageDesign(next);
     },
-    [activeRailId, commitText, flushFraming, setPageDesignTarget],
+    [activeRailId, commitText, flushFraming, retargetPageDesign],
   );
 
   const flushBeforeClose = useCallback(async (): Promise<boolean> => {
@@ -507,12 +512,12 @@ export function BookPagesBody({
     const ok = await updateTypography({ added_pages: remaining });
     if (ok) {
       setPendingRemove(null);
-      setPageDesignTarget({
+      retargetPageDesign({
         kind: 'title_page',
         returnToBookOptions: activeTarget.returnToBookOptions,
       });
     }
-  }, [pendingRemove, addedPages, updateTypography, setPageDesignTarget, activeTarget.returnToBookOptions]);
+  }, [pendingRemove, addedPages, updateTypography, retargetPageDesign, activeTarget.returnToBookOptions]);
 
   useImperativeHandle(
     bodyRef,
@@ -736,7 +741,7 @@ export function BookPagesBody({
           const saved = await updateTypography({ added_pages: nextAdded });
           if (saved) {
             setActiveTab('text');
-            setPageDesignTarget({
+            retargetPageDesign({
               kind: 'added_page',
               id: page.id,
               returnToBookOptions: activeTarget.returnToBookOptions,

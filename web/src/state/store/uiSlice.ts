@@ -1,6 +1,8 @@
 import type { MemoryProfile } from '@/client/types';
 import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
+  activeModalOf,
+  closeModalPatch,
   isDownloadPathname,
   writeCompileLimitOverride,
   writeMemoryProfile,
@@ -22,6 +24,7 @@ import type {
   StoreSet,
   StudioActions,
   StudioDeps,
+  StudioModalKind,
   StudioRuntime,
   StudioState,
 } from './types';
@@ -45,6 +48,7 @@ export type UiSliceActions = Pick<
   | 'switchCanvasView'
   | 'setLeftPaneTab'
   | 'setLeftPaneOpen'
+  | 'fitLeftPaneToWidth'
   | 'setInspectorOpen'
   | 'setInspectorTab'
   | 'openInspector'
@@ -66,6 +70,7 @@ export type UiSliceActions = Pick<
   | 'setImposeOptionsOpen'
   | 'setSignaturesDialogOpen'
   | 'setPageDesignTarget'
+  | 'retargetPageDesign'
   | 'setRightToolPanel'
   | 'openQuickFind'
   | 'closeQuickFind'
@@ -104,6 +109,36 @@ export function createUiSlice(
   h: RuntimeHelpers,
   internals: StoreInternals,
 ): UiSliceActions {
+  /**
+   * Closes `kind` when it is the active dialog and returns it, so callers run its close effects
+   * only then; a late close of a replaced dialog returns null and changes nothing.
+   */
+  const closeModal = <K extends StudioModalKind>(kind: K) => {
+    const closed = activeModalOf(get(), kind);
+    if (closed) set({ activeModal: null });
+    return closed;
+  };
+
+  /** Flushes the preview refresh deferred while a Typeset dialog was open. */
+  const flushDeferredPreview = () => {
+    if (!rt.pendingPreviewRefresh) return;
+    rt.pendingPreviewRefresh = false;
+    const s = get();
+    void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+  };
+
+  /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
+  const flushDeferredImposeWork = () => {
+    flushDeferredPreview();
+    if (!rt.pendingReimpose) return;
+    rt.pendingReimpose = false;
+    const s = get();
+    if (s.imposedOutput !== null) {
+      const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
+      internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
+    }
+  };
+
   /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
   const closeEditToolPatch = (
     state: StudioState,
@@ -227,11 +262,11 @@ export function createUiSlice(
       if (tab === 'impose' && !state.capabilities.can_impose) return;
 
       // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
-      if (tab !== 'typeset' && state.bookOptionsOpen) {
+      if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
       }
       // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
-      if (tab !== 'impose' && state.imposeOptionsOpen) {
+      if (tab !== 'impose' && state.activeModal?.kind === 'imposeOptions') {
         get().setImposeOptionsOpen(false);
       }
 
@@ -300,6 +335,8 @@ export function createUiSlice(
           ? { ...s.editTool, leftPaneAutoOpened: false }
           : s.editTool,
       })),
+    fitLeftPaneToWidth: (open: boolean) =>
+      set({ leftPaneOpen: open, ...(open ? { ribbonSheetOpen: false } : {}) }),
     setInspectorOpen: (open: boolean) => {
       if (open) {
         get().openInspector();
@@ -435,76 +472,65 @@ export function createUiSlice(
     },
     setExportManuscriptOpen: (open: boolean) =>
       set((s) => {
-        if (open && (!s.structure || !s.capabilities.can_typeset)) return s;
-        return {
-          exportManuscriptOpen: open,
-          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
-        };
+        if (!open) return closeModalPatch(s, 'exportManuscript');
+        if (!s.structure || !s.capabilities.can_typeset) return s;
+        return { activeModal: { kind: 'exportManuscript' }, ribbonSheetOpen: false };
       }),
     setPresetDialogOpen: (open: boolean) =>
       set((s) => {
-        if (open && !s.structure) return s;
-        return {
-          presetDialogOpen: open,
-          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
-        };
+        if (!open) return closeModalPatch(s, 'preset');
+        if (!s.structure) return s;
+        return { activeModal: { kind: 'preset' }, ribbonSheetOpen: false };
       }),
     setReplaceSourceOpen: (open: boolean) =>
       set((s) => {
-        if (open && (!s.structure || !s.capabilities.can_typeset)) return s;
-        return {
-          replaceSourceOpen: open,
-          ribbonSheetOpen: open ? false : s.ribbonSheetOpen,
-        };
+        if (!open) return closeModalPatch(s, 'replaceSource');
+        if (!s.structure || !s.capabilities.can_typeset) return s;
+        return { activeModal: { kind: 'replaceSource' }, ribbonSheetOpen: false };
       }),
     setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
       if (open) {
         set({
-          assetsOpen: true,
-          assetsReturnToBookOptions: Boolean(options?.returnToBookOptions),
+          activeModal: {
+            kind: 'assets',
+            returnToBookOptions: Boolean(options?.returnToBookOptions),
+          },
         });
         return;
       }
-      const wasOpen = get().assetsOpen;
-      const returnTo = get().assetsReturnToBookOptions;
-      set({ assetsOpen: false, assetsReturnToBookOptions: false });
-      if (!wasOpen) return;
-      if (returnTo) {
+      const closed = closeModal('assets');
+      if (!closed) return;
+      if (closed.returnToBookOptions) {
         // Book Options flushes any deferred preview refresh when it closes itself.
         get().setBookOptionsOpen(true);
         return;
       }
-      if (rt.pendingPreviewRefresh) {
-        rt.pendingPreviewRefresh = false;
-        const s = get();
-        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
-      }
+      flushDeferredPreview();
     },
 
     setImagesModalOpen: (open: boolean, focusAssetId?: string | null) => {
-      set((s) => ({
-        imagesModalOpen: open,
-        selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
-      }));
       if (!open) {
+        if (!closeModal('images')) return;
         if (rt.pendingPreviewRefresh) {
           const closeGen = get().projectGen;
           void Promise.resolve().then(() => {
             if (
               !rt.pendingPreviewRefresh ||
               rt.disposed ||
-              get().imagesModalOpen ||
+              get().activeModal?.kind === 'images' ||
               get().projectGen !== closeGen
             ) {
               return;
             }
-            rt.pendingPreviewRefresh = false;
-            const s = get();
-            void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+            flushDeferredPreview();
           });
         }
         return;
       }
+      set((s) => ({
+        activeModal: { kind: 'images' },
+        selectedImageAssetId: focusAssetId !== undefined ? focusAssetId : s.selectedImageAssetId,
+      }));
       const { client, activeVolumeId, projectGen } = get();
       if (!client) return;
       client.inspectImages(activeVolumeId).then(
@@ -521,90 +547,65 @@ export function createUiSlice(
     },
 
     setBookOptionsOpen: (open: boolean) => {
-      set((s) => ({
-        bookOptionsOpen: open,
-        sawBookOptions: open ? true : s.sawBookOptions,
-      }));
-      if (!open && rt.pendingPreviewRefresh) {
-        rt.pendingPreviewRefresh = false;
-        const s = get();
-        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
+      if (open) {
+        set({ activeModal: { kind: 'bookOptions' }, sawBookOptions: true });
+        return;
       }
+      if (closeModal('bookOptions')) flushDeferredPreview();
     },
 
     setImposeOptionsOpen: (open: boolean) => {
-      set((s) => ({
-        imposeOptionsOpen: open,
-        sawImposeOptions: open ? true : s.sawImposeOptions,
-      }));
-      const s = get();
-      if (!open && !s.signaturesDialogOpen) {
-        if (rt.pendingPreviewRefresh) {
-          rt.pendingPreviewRefresh = false;
-          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
-        }
-        if (rt.pendingReimpose) {
-          rt.pendingReimpose = false;
-          if (s.imposedOutput !== null) {
-            const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
-            internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
-          }
-        }
+      if (open) {
+        set({ activeModal: { kind: 'imposeOptions' }, sawImposeOptions: true });
+        return;
       }
+      // Handing off to the Signatures Map replaces this dialog first, so this close is then a
+      // no-op and the deferred work waits for the map to close.
+      if (closeModal('imposeOptions')) flushDeferredImposeWork();
     },
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
       if (open) {
         set({
-          signaturesDialogOpen: true,
-          signaturesReturnToImposeOptions: Boolean(options?.returnToImposeOptions),
+          activeModal: {
+            kind: 'signatures',
+            returnToImposeOptions: Boolean(options?.returnToImposeOptions),
+          },
         });
         return;
       }
-      const wasOpen = get().signaturesDialogOpen;
-      const returnTo =
-        options?.returnToImposeOptions === false ? false : get().signaturesReturnToImposeOptions;
-      set({ signaturesDialogOpen: false, signaturesReturnToImposeOptions: false });
-      if (!wasOpen) return;
-      if (returnTo) {
+      const closed = closeModal('signatures');
+      if (!closed) return;
+      if (options?.returnToImposeOptions !== false && closed.returnToImposeOptions) {
         // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
         get().setImposeOptionsOpen(true);
         return;
       }
-      const s = get();
-      if (!s.imposeOptionsOpen) {
-        if (rt.pendingPreviewRefresh) {
-          rt.pendingPreviewRefresh = false;
-          void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
-        }
-        if (rt.pendingReimpose) {
-          rt.pendingReimpose = false;
-          if (s.imposedOutput !== null) {
-            const caliper = s.volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM;
-            internals.scheduleAutoImpose(s.activeVolumeId, caliper, 0);
-          }
-        }
-      }
+      flushDeferredImposeWork();
     },
 
     setPageDesignTarget: (
       target: PageDesignTarget | null,
       opts?: { skipReturnToBookOptions?: boolean },
     ) => {
-      if (target !== null && !get().capabilities.can_typeset) return;
-      const prev = get().pageDesignTarget;
-      set({ pageDesignTarget: target });
-      if (prev === null || target !== null) return;
-      if (prev.returnToBookOptions && !opts?.skipReturnToBookOptions) {
+      if (target !== null) {
+        if (!get().capabilities.can_typeset) return;
+        set({ activeModal: { kind: 'pageDesign', target } });
+        return;
+      }
+      const closed = closeModal('pageDesign');
+      if (!closed) return;
+      if (closed.target.returnToBookOptions && !opts?.skipReturnToBookOptions) {
         // Book Options flushes the deferred preview refresh when it closes itself.
         get().setBookOptionsOpen(true);
         return;
       }
-      if (rt.pendingPreviewRefresh) {
-        rt.pendingPreviewRefresh = false;
-        const s = get();
-        void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
-      }
+      flushDeferredPreview();
+    },
+
+    retargetPageDesign: (target: PageDesignTarget) => {
+      if (get().activeModal?.kind !== 'pageDesign') return;
+      set({ activeModal: { kind: 'pageDesign', target } });
     },
 
     setRightToolPanel: (panel: RightToolPanel) => {
@@ -688,7 +689,11 @@ export function createUiSlice(
         },
       })),
     setCommandPaletteOpen: (open: boolean) =>
-      set((s) => ({ commandPaletteOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
+      set((s) =>
+        open
+          ? { activeModal: { kind: 'commandPalette' }, ribbonSheetOpen: false }
+          : closeModalPatch(s, 'commandPalette'),
+      ),
     noteCommandPaletteSearch: () => {
       if (!get().sawCommandPaletteSearch) set({ sawCommandPaletteSearch: true });
     },
@@ -728,10 +733,13 @@ export function createUiSlice(
     },
     openSplitEditor: (targetPages?: number) => {
       if (!get().capabilities.can_split_volumes) return;
-      set({ splitEditorRequest: { targetPages } });
+      set({ activeModal: { kind: 'splitBooks', targetPages } });
     },
-    closeSplitEditor: () => set({ splitEditorRequest: null }),
-    setTutorialConfirmOpen: (open: boolean) => set({ tutorialConfirmOpen: open }),
+    closeSplitEditor: () => set((s) => closeModalPatch(s, 'splitBooks')),
+    setTutorialConfirmOpen: (open: boolean) =>
+      set((s) =>
+        open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
+      ),
     setTourStep: (step: number | null) => set({ tourStep: step }),
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
     setLatestRelease: (manifest) => set({ latestRelease: manifest }),

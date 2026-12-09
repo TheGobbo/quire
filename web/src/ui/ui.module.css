@@ -1809,14 +1809,17 @@
 }
 
 .toastStack {
+  /* The stack's width cap. QToastStack reads it to size the docked cap, --q-toast-max-w. */
+  --q-toast-w: 400px;
   position: fixed;
   inset: auto;
-  /* --q-toast-lift: set by QToastStack only while the stack would cover an open dialog's footer
-     buttons. --q-toast-max-w: narrows the stack into an empty footer start lane when one fits. */
+  /* --q-toast-lift: set by QToastStack to clear an open bottom sheet, or to sit in a dialog's
+     reserved band (see .toastStack[data-q-toast-docked]). */
   inset-block-end: max(calc(var(--q-statusbar-h) + 12px), var(--q-toast-lift, 0px));
-  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). The
-     place does not change while a dialog is open; the stack is in the top layer above it. */
-  inset-inline-start: 14px;
+  /* Bottom-start keeps notices off the facing pages (they land over the navigation pane). While a
+     modal dialog is open the stack stays bottom-start inside the band that dialog reserves above its
+     footer, so it never covers a dialog control. */
+  inset-inline-start: var(--q-toast-inline-start, 14px);
   margin: 0;
   padding: 0;
   border: 0;
@@ -1827,12 +1830,12 @@
   flex-direction: column;
   gap: 8px;
   /* Wide enough for readable validation messages while staying anchored at the start edge. */
-  max-width: min(var(--q-toast-max-w, 400px), calc(100vw - 28px));
+  max-width: min(var(--q-toast-max-w, var(--q-toast-w)), calc(100vw - 28px));
 }
 
 /* Clear the bottom canvas pill on phones, landscape screens, and narrow desktop windows so
    notices never block page navigation buttons. While a modal dialog is open, the canvas pill is
-   covered by the backdrop, so anchor directly above the bottom edge (or lift past footer buttons). */
+   covered by the backdrop, so anchor directly above the bottom edge (or sit in the dialog's band). */
 @media (max-width: 900px), (max-height: 500px) {
   .toastStack:not([data-q-dialog-open]) {
     inset-block-end: max(
@@ -1847,7 +1850,7 @@
 }
 
 /* On phone widths or short landscape screens with a modal or bottom sheet open, cap visible notices
-   to the newest one so a 3-notice stack cannot rise into dialog body controls or the top bar.
+   to the newest one so a 3-notice stack cannot take over a dialog body or rise into the top bar.
    Dismissing the newest reveals any older active notice. */
 @media (max-width: 640px), (max-height: 500px) {
   .toastStack:is([data-q-dialog-open], [data-q-sheet-open]) > .toastItem:not(:last-child) {
@@ -1859,8 +1862,42 @@
   }
 }
 
+/* Docked in an open dialog's band: the exact place, ahead of the viewport-edge minimums above. */
+.toastStack[data-q-toast-docked] {
+  inset-block-end: var(--q-toast-lift);
+}
+
+/* A band too short for the whole stack holds one notice: the newest error, else the newest.
+   Dismissing it reveals the next. Ahead of the phone rule above, which shows only the newest. */
+.toastStack[data-q-toast-dock-one]:not(:has(> .toast-danger)) > .toastItem:not(:last-child),
+.toastStack[data-q-toast-dock-one]:has(> .toast-danger) > .toastItem:not(.toast-danger),
+.toastStack[data-q-toast-dock-one] > .toast-danger:has(~ .toast-danger) {
+  display: none;
+}
+
+.toastStack[data-q-toast-dock-one] > .toast-danger:not(:has(~ .toast-danger)) {
+  display: flex;
+}
+
 .toastStack:empty {
   display: none;
+}
+
+/* Band reserved for a docked toast stack (QToastStack sets --q-toast-dock and pins the frame
+   height to --q-toast-dock-frame, so the band comes out of the body and the dialog stays put). */
+.dialogContent[data-q-toast-dock],
+.sheet[data-q-toast-dock] {
+  height: var(--q-toast-dock-frame);
+}
+
+.dialogContent[data-q-toast-dock] > .dialogFooter,
+.sheet[data-q-toast-dock] > .sheetFooter {
+  margin-block-start: var(--q-toast-dock);
+}
+
+.dialogContent[data-q-toast-dock][data-q-toast-dock-end],
+.sheet[data-q-toast-dock][data-q-toast-dock-end] {
+  padding-block-end: var(--q-toast-dock);
 }
 
 .toastStack::backdrop {

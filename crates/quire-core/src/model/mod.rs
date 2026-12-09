@@ -25,7 +25,7 @@ pub use imposition::{
     MarkLineStyle, MarkTone, PagePositioning, ScalingMode, SewingMarkStyle, SewingMarksMode,
     SewingMarksSpec, SignaturePlan, SourceRotation, TRIM_MIN_MARGIN_MM, validate_page_range_syntax,
 };
-pub use layout::deserialize_double_option;
+pub(crate) use layout::deserialize_double_option;
 pub use layout::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,

@@ -95,6 +95,23 @@ fn mcp_update_node_sets_exclusion_idempotently_and_export_test_print() {
         "excluded is absent when not set"
     );
 
+    let depth_before_noop = srv.session.undo_depth();
+    let noop = srv
+        .handle_message(
+            r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"update_node","arguments":{"node_id":2}}}"#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        noop["result"]["isError"], true,
+        "an update with no field is refused"
+    );
+    assert_eq!(
+        noop["result"]["_meta"]["quire_error"]["code"],
+        "invalid_input"
+    );
+    assert_eq!(srv.session.undo_depth(), depth_before_noop);
+
     // Schema-advertised `null` values on set_typography (volume_id: null, patch: null) work cleanly.
     let noop_typo = srv
         .dispatch_tool(

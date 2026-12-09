@@ -72,6 +72,16 @@ export interface ImageSpecValues {
   offsetY: number;
 }
 
+/** Uncommitted slider and crop values, keyed like `ImageSpecPatch`, shown until the patch lands. */
+export interface ImageDrafts {
+  width_percent?: number;
+  contrast?: number;
+  brightness?: number;
+  zoom?: number;
+  offset_x?: number;
+  offset_y?: number;
+}
+
 export interface LiveImageMetrics {
   marks: ImageDpiMark[];
   capMark: ImageDpiMark | null;
@@ -107,6 +117,30 @@ export function imageResetDefaults(bounds: ContractBounds): ImageSpecPatch {
     caption_override: null,
     occurrence_caption_overrides: null,
   };
+}
+
+/**
+ * Builds the patch that sets one occurrence's caption override (`null` restores its source
+ * caption). A legacy asset-wide `caption_override` is first spread onto every occurrence so the
+ * other uses keep the caption they print today.
+ */
+export function occurrenceCaptionPatch(
+  item: ImageDiagnostic,
+  occurrenceKey: string,
+  nextOverride: string | null,
+): ImageSpecPatch {
+  const legacyGlobal = item.caption_override ?? null;
+  if (legacyGlobal !== null) {
+    const nextMap: Record<string, string | null> = {};
+    for (const occ of item.occurrences ?? []) {
+      nextMap[occ.occurrence_key] =
+        occ.occurrence_key === occurrenceKey
+          ? nextOverride
+          : (occ.caption_override ?? legacyGlobal);
+    }
+    return { caption_override: null, occurrence_caption_overrides: nextMap };
+  }
+  return { occurrence_caption_overrides: { [occurrenceKey]: nextOverride } };
 }
 
 export function isImageModified(

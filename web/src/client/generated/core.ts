@@ -1797,17 +1797,14 @@ signature_index?: number,
  */
 all_signatures_zip: boolean, };
 
-export type SetMemoryProfileArgs = { 
+export type SetSessionLimitsArgs = { memory_profile?: MemoryProfile, 
 /**
- * Memory vs. speed profile (`low_memory`, `balanced`, or `fast`).
+ * Estimated page ceiling override: `null` resets to the profile default, `0` disables the
+ * ceiling at the user's own risk, and a positive integer raises the cap.
  */
-profile: MemoryProfile, };
+max_compile_pages?: number | null, };
 
-export type SetCompileLimitArgs = { 
-/**
- * Estimated page ceiling override: `null` resets to profile default, `0` disables the ceiling (at user's own risk), or a positive integer raises the cap.
- */
-max_pages: number | null, };
+export type SessionLimitsReport = { memory_profile: MemoryProfile, max_compile_pages: number | null, effective_max_pages: number | null, effective_max_words: number | null, };
 
 export type GetTracesArgs = { 
 /**
@@ -1815,5 +1812,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_memory_profile": SetMemoryProfileArgs } | { "set_compile_limit": SetCompileLimitArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

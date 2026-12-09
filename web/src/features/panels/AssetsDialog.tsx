@@ -305,7 +305,7 @@ export function AssetsDialog() {
     projectGen: s.projectGen,
     structure: s.structure,
     volumeSettings: s.volumeSettings,
-    assetsOpen: s.assetsOpen,
+    assetsOpen: s.activeModal?.kind === 'assets',
     setAssetsOpen: s.setAssetsOpen,
     localAssets: s.localAssets,
     refreshAssets: s.refreshAssets,

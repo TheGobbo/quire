@@ -1039,6 +1039,7 @@
   "toast.action.auto_split_volumes": "división automática",
   "toast.action.edit_block": "edición de texto",
   "toast.action.edit_block_align": "alineación de bloque",
+  "toast.action.delete_block": "eliminación de bloque",
   "toast.action.delete_blocks": "eliminación de bloques",
   "toast.action.replace_text": "reemplazo de texto",
   "toast.action.apply_smart_typography": "tipografía inteligente",

@@ -1533,6 +1533,7 @@ describe('LocalHttpQuireClient', () => {
       expect(await client.organizeLiteraryGroup('part', 'Part I', [1, 2])).toBe(9);
       expect(await client.ungroupLiterary(9)).toBe(2);
       await client.updateNode(4, 'Renamed');
+      await client.updateNode(4, undefined, 'part', true);
       expect(await client.setNodeExcluded(4, false)).toBe(false);
       await client.editBlock(4, 0, { align: 'center' });
       await client.deleteBlock(4, 2);
@@ -1556,6 +1557,7 @@ describe('LocalHttpQuireClient', () => {
         { name: 'group_nodes', args: { kind: 'part', title: 'Part I', member_ids: [1, 2] } },
         { name: 'ungroup_node', args: { node_id: 9 } },
         { name: 'update_node', args: { node_id: 4, title: 'Renamed' } },
+        { name: 'update_node', args: { node_id: 4, kind: 'part', excluded: true } },
         { name: 'update_node', args: { node_id: 4, excluded: false } },
         { name: 'edit_block', args: { node_id: 4, block_index: 0, align: 'center' } },
         { name: 'delete_blocks', args: { node_id: 4, block_indices: [2] } },
@@ -1628,8 +1630,7 @@ describe('LocalHttpQuireClient', () => {
       expect(limitCalls).toEqual([
         { sid: 'sid-1', args: { memory_profile: 'fast' } },
         { sid: 'sid-1', args: { max_compile_pages: 0 } },
-        { sid: 'sid-2', args: { memory_profile: 'fast' } },
-        { sid: 'sid-2', args: { max_compile_pages: 0 } },
+        { sid: 'sid-2', args: { memory_profile: 'fast', max_compile_pages: 0 } },
       ]);
       await client.dispose();
     } finally {

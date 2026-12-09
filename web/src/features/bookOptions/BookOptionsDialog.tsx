@@ -20,7 +20,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   } = useStudioShallow((s) => ({
     structure: s.structure,
     volumeSettings: s.volumeSettings,
-    bookOptionsOpen: s.bookOptionsOpen,
+    bookOptionsOpen: s.activeModal?.kind === 'bookOptions',
     setBookOptionsOpen: s.setBookOptionsOpen,
     updateTypography: s.updateTypography,
   }));

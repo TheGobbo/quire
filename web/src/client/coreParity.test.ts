@@ -754,12 +754,12 @@ describe('quire-core mirror parity', () => {
 
     // Illustrations & Book Pages read numeric bounds from ContractBounds (no hardcoded mirrors).
     assertReadsContractBound(
-      'web/src/features/illustrations/IllustrationsBody.tsx',
+      'web/src/features/illustrations/IllustrationsControls.tsx',
       'image-slider-contrast',
       'contrastBounds',
     );
     assertReadsContractBound(
-      'web/src/features/illustrations/IllustrationsBody.tsx',
+      'web/src/features/illustrations/IllustrationsControls.tsx',
       'image-slider-brightness',
       'brightnessBounds',
     );

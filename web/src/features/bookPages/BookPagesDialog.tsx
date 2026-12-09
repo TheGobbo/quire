@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { selectPageDesignTarget, useStudioShallow } from '@/state/studioStore';
 import { QDialog } from '@/ui';
 import {
   BookPagesBody,
@@ -26,7 +26,7 @@ export function BookPagesDialog() {
       structure: s.structure,
       activeVolumeId: s.activeVolumeId,
       volumeSettings: s.volumeSettings,
-      pageDesignTarget: s.pageDesignTarget,
+      pageDesignTarget: selectPageDesignTarget(s),
       setPageDesignTarget: s.setPageDesignTarget,
     }));
 

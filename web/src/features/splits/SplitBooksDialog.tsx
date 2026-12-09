@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import studioStyles from '@/components/studio.module.css';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { activeModalOf, useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog } from '@/ui';
 import { SplitsBody, type SplitsBodyHandle } from './SplitsBody';
 
@@ -49,7 +49,7 @@ export function SplitBooksDialog() {
   const { t } = useI18n();
   const { structure, splitEditorRequest, closeSplitEditor } = useStudioShallow((s) => ({
     structure: s.structure,
-    splitEditorRequest: s.splitEditorRequest,
+    splitEditorRequest: activeModalOf(s, 'splitBooks'),
     closeSplitEditor: s.closeSplitEditor,
   }));
 

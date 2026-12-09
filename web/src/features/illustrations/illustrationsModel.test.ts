@@ -7,6 +7,7 @@ import {
   cropPixelDimensions,
   imageResetDefaults,
   isImageModified,
+  occurrenceCaptionPatch,
   resizeCropFromHandle,
   type ImageSpecValues,
 } from './illustrationsModel';
@@ -154,5 +155,22 @@ describe('illustrationsModel', () => {
     expect(
       isImageModified(sampleDiag, { ...defaultValues, widthPercent: 65 }, TEST_CONTRACT_BOUNDS),
     ).toBe(true);
+  });
+
+  it('patches one occurrence caption and spreads a legacy asset-wide override', () => {
+    const occurrences = [
+      { occurrence_key: 'a:1', node_id: 1, block_index: 1, node_title: 'One' },
+      { occurrence_key: 'b:2', node_id: 2, block_index: 2, node_title: 'Two', caption_override: 'Kept' },
+      { occurrence_key: 'c:3', node_id: 3, block_index: 3, node_title: 'Three' },
+    ];
+    expect(occurrenceCaptionPatch({ ...sampleDiag, occurrences }, 'a:1', 'New')).toEqual({
+      occurrence_caption_overrides: { 'a:1': 'New' },
+    });
+    expect(
+      occurrenceCaptionPatch({ ...sampleDiag, occurrences, caption_override: 'Old' }, 'a:1', null),
+    ).toEqual({
+      caption_override: null,
+      occurrence_caption_overrides: { 'a:1': null, 'b:2': 'Kept', 'c:3': 'Old' },
+    });
   });
 });

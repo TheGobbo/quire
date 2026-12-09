@@ -75,6 +75,31 @@ export type PageDesignTarget = (
   | { kind: 'end_page' }
 ) & { returnToBookOptions?: boolean };
 
+/**
+ * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
+ * that is not active does nothing. Each is opened from the workspace or handed off by a dialog
+ * that closes itself first. Settings, the Bookshelf, Combine Manuscripts, and confirmation alerts
+ * stay separate because a toast action or a window drop can open them over one of these.
+ */
+export type StudioModal =
+  | { kind: 'exportManuscript' }
+  | { kind: 'preset' }
+  | { kind: 'replaceSource' }
+  /** `returnToBookOptions` reopens Book Options when Assets closes. */
+  | { kind: 'assets'; returnToBookOptions: boolean }
+  | { kind: 'images' }
+  | { kind: 'bookOptions' }
+  | { kind: 'imposeOptions' }
+  /** `returnToImposeOptions` reopens Impose Options when the Signatures Map closes. */
+  | { kind: 'signatures'; returnToImposeOptions: boolean }
+  | { kind: 'pageDesign'; target: PageDesignTarget }
+  /** Split into Books, with an optional suggested pages-per-book target. */
+  | { kind: 'splitBooks'; targetPages?: number }
+  | { kind: 'commandPalette' }
+  | { kind: 'tutorialConfirm' };
+
+export type StudioModalKind = StudioModal['kind'];
+
 export interface EditTextMark {
   /** Stable occurrence key (`${nodeId}:${blockIndex ?? 'title'}:${ordinal}`). */
   key: string;
@@ -263,25 +288,15 @@ export interface StudioState {
   inspectorOverrideDrafts: Record<number, InspectorOverrideDraft>;
   /** True while the single-flight typography patch queue is flushing. */
   typographyPending: boolean;
+  /** The open workspace dialog, if any (see `StudioModal`). */
+  activeModal: StudioModal | null;
+  /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */
   settingsOpen: boolean;
+  /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
-  exportManuscriptOpen: boolean;
-  presetDialogOpen: boolean;
-  replaceSourceOpen: boolean;
-  assetsOpen: boolean;
-  /** Reopens Book Options when the Assets dialog closes. */
-  assetsReturnToBookOptions: boolean;
-  imagesModalOpen: boolean;
-  bookOptionsOpen: boolean;
-  imposeOptionsOpen: boolean;
-  signaturesDialogOpen: boolean;
-  /** Reopens Impose Options when the Signatures Map dialog closes. */
-  signaturesReturnToImposeOptions: boolean;
-  pageDesignTarget: PageDesignTarget | null;
   rightToolPanel: RightToolPanel;
   editFindBarOpen: boolean;
   editTool: EditToolState;
-  commandPaletteOpen: boolean;
   spotlight: SpotlightTarget | null;
   exportPreflight: ExportPreflightState | null;
   selectedImageAssetId: string | null;
@@ -338,8 +353,6 @@ export interface StudioState {
   structuralBusy: boolean;
   /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
   busyLabel: string | null;
-  /** Non-null while the unified Split into Books dialog is open; carries optional suggested target. */
-  splitEditorRequest: { targetPages?: number } | null;
   /** First page of the spread shown in the Quick Chapter Preview. */
   previewSpreadPage: number;
   /** Index of the active Guided Tour step, or null when the tour is not running. */
@@ -352,7 +365,6 @@ export interface StudioState {
   pendingTextScrollBlock: { nodeId: number; blockIndex: number; token: number } | null;
   textScrollTops: Record<number, number>;
   textSelection: { nodeId: number; indices: number[] } | null;
-  tutorialConfirmOpen: boolean;
   /** Non-null when the Combine Manuscripts dialog/sheet is open with ordered source files. */
   pendingCombineFiles: File[] | null;
   /** Non-null when opening another book or closing the current book would discard unsaved edits. */
@@ -423,6 +435,11 @@ export interface StudioActions {
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
   setLeftPaneOpen: (open: boolean) => void;
+  /**
+   * Shows or hides the nav pane for a window width change. Not a manual toggle: a pane Edit Review
+   * opened still closes with the review.
+   */
+  fitLeftPaneToWidth: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTabId) => void;
   openInspector: (opts?: {
@@ -454,6 +471,11 @@ export interface StudioActions {
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },
   ) => void;
+  /**
+   * Moves an open Book Pages dialog to another page. Changes nothing when Book Pages is not the
+   * active dialog, so a write that finishes after it closed never reopens it over another dialog.
+   */
+  retargetPageDesign: (target: PageDesignTarget) => void;
   setRightToolPanel: (panel: RightToolPanel) => void;
   openQuickFind: () => void;
   closeQuickFind: () => void;
@@ -599,7 +621,12 @@ export interface StudioActions {
     memberIds: number[],
   ) => Promise<boolean>;
   ungroupLiterary: (containerId: number) => Promise<void>;
-  updateNode: (nodeId: number, title?: string, kind?: NodeKind) => Promise<boolean>;
+  updateNode: (
+    nodeId: number,
+    title?: string,
+    kind?: NodeKind,
+    excluded?: boolean,
+  ) => Promise<boolean>;
   /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
   mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;
   /** Starts a new chapter at an existing heading block and selects it. */
@@ -825,6 +852,10 @@ export interface StoreInternals {
     volumeId: number;
     selectedNodeId: number | null;
   } | null>;
+  /** Serializes project loads; `isLatest` turns false once a newer load or a close starts. */
+  enqueueImport: (fn: (isLatest: () => boolean) => Promise<boolean>) => Promise<boolean>;
+  /** Asks before replacing a book with unsaved work (resolving false); otherwise runs `action`. */
+  guardReplaceOrRun: (incomingName: string, action: () => Promise<boolean>) => Promise<boolean>;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   scheduleQuickPreview: (volId: number, nodeId: number | null, delayMs?: number) => void;
   invalidateCompiled: (

@@ -7,6 +7,8 @@ import { useTheme } from '@/theme/ThemeProvider';
 import { isBackDismissPopState } from '@/ui';
 import { createStudioStore, type StudioStoreHandle } from './store/createStudioStore';
 import {
+  activeModalOf,
+  selectPageDesignTarget,
   TUTORIAL_BOOK_COVER_URL,
   TUTORIAL_BOOK_URL,
   TUTORIAL_STEP_COUNT,
@@ -30,6 +32,8 @@ import type {
 } from './store/types';
 
 export {
+  activeModalOf,
+  selectPageDesignTarget,
   TUTORIAL_BOOK_COVER_URL,
   TUTORIAL_BOOK_URL,
   TUTORIAL_STEP_COUNT,

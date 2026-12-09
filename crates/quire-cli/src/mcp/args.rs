@@ -13,13 +13,13 @@ use quire_core::edit::{
 };
 use quire_core::export::{ExportManuscriptFormat, ExportScope};
 use quire_core::importer::{CombineMode, StructurePolicy};
-use quire_core::model::{AssetId, NodeId, NodeKind, deserialize_double_option};
+use quire_core::model::{AssetId, NodeId, NodeKind};
 use quire_core::session::{
     ChromeAssetPolicy, ImpositionPatch, ReplaceImageConflictPolicy, ReplaceMatchDecision,
     TypographyPatch,
 };
 use quire_core::structure::PhysicalSplitSpec;
-use quire_core::typeset::{MemoryProfile, PreviewFormat, PreviewPageKind};
+use quire_core::typeset::{PreviewFormat, PreviewPageKind};
 
 // Binary file input fields flattened into every file-taking MCP tool. The server instructions
 // explain `path`, `base64_data`, and `filename` once instead of in every tool schema.
@@ -665,16 +665,6 @@ pub(super) struct ApplyPresetMcpArgs {
     pub(super) preset_json: Option<String>,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SetSessionLimitsMcpArgs {
-    #[serde(default)]
-    pub(super) memory_profile: Option<MemoryProfile>,
-    /// Page cap: `null` resets to the profile default, `0` disables.
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub(super) max_compile_pages: Option<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

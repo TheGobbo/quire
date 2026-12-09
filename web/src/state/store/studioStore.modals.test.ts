@@ -1,0 +1,178 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createStudioStore } from './createStudioStore';
+import { createMockClient, makeFile } from './testHarness';
+import type { StudioModalKind, StudioStore } from './types';
+
+/** One opener and one closer per workspace dialog; typed so a new kind must be listed here. */
+const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
+  exportManuscript: (s) => s.setExportManuscriptOpen(true),
+  preset: (s) => s.setPresetDialogOpen(true),
+  replaceSource: (s) => s.setReplaceSourceOpen(true),
+  assets: (s) => s.setAssetsOpen(true),
+  images: (s) => s.setImagesModalOpen(true),
+  bookOptions: (s) => s.setBookOptionsOpen(true),
+  imposeOptions: (s) => s.setImposeOptionsOpen(true),
+  signatures: (s) => s.setSignaturesDialogOpen(true),
+  pageDesign: (s) => s.setPageDesignTarget({ kind: 'title_page' }),
+  splitBooks: (s) => s.openSplitEditor(),
+  commandPalette: (s) => s.setCommandPaletteOpen(true),
+  tutorialConfirm: (s) => s.setTutorialConfirmOpen(true),
+};
+
+const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
+  exportManuscript: (s) => s.setExportManuscriptOpen(false),
+  preset: (s) => s.setPresetDialogOpen(false),
+  replaceSource: (s) => s.setReplaceSourceOpen(false),
+  assets: (s) => s.setAssetsOpen(false),
+  images: (s) => s.setImagesModalOpen(false),
+  bookOptions: (s) => s.setBookOptionsOpen(false),
+  imposeOptions: (s) => s.setImposeOptionsOpen(false),
+  signatures: (s) => s.setSignaturesDialogOpen(false),
+  pageDesign: (s) => s.setPageDesignTarget(null),
+  splitBooks: (s) => s.closeSplitEditor(),
+  commandPalette: (s) => s.setCommandPaletteOpen(false),
+  tutorialConfirm: (s) => s.setTutorialConfirmOpen(false),
+};
+
+const KINDS = Object.keys(OPEN) as StudioModalKind[];
+
+async function openBook() {
+  const handle = createStudioStore({
+    createClient: async () => createMockClient(),
+    localStorage: null,
+    sessionStorage: null,
+    triggerDownload: vi.fn(),
+  });
+  const { store } = handle;
+  await store.getState().connectClient();
+  await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  return handle;
+}
+
+describe('createStudioStore (workspace dialogs never stack)', () => {
+  it('opening any workspace dialog replaces the active one', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    for (const first of KINDS) {
+      for (const next of KINDS) {
+        OPEN[first](store.getState());
+        expect(store.getState().activeModal?.kind).toBe(first);
+        OPEN[next](store.getState());
+        expect(store.getState().activeModal?.kind).toBe(next);
+        CLOSE[next](store.getState());
+        expect(store.getState().activeModal).toBeNull();
+      }
+    }
+    handle.dispose();
+  });
+
+  it('closing a dialog that is not active changes nothing', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    for (const active of KINDS) {
+      OPEN[active](store.getState());
+      const opened = store.getState().activeModal;
+      for (const other of KINDS) {
+        if (other === active) continue;
+        CLOSE[other](store.getState());
+        expect(store.getState().activeModal).toBe(opened);
+      }
+      CLOSE[active](store.getState());
+      expect(store.getState().activeModal).toBeNull();
+    }
+    handle.dispose();
+  });
+
+  it('hands Book Options to Assets or Book Pages and gets it back on close', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+
+    store.getState().setBookOptionsOpen(true);
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setAssetsOpen(true, { returnToBookOptions: true });
+    // A late close of Book Options must not close Assets.
+    store.getState().setBookOptionsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'assets', returnToBookOptions: true });
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions' });
+
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions' });
+
+    store.getState().setBookOptionsOpen(false);
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
+    store.getState().setPageDesignTarget(null, { skipReturnToBookOptions: true });
+    expect(store.getState().activeModal).toBeNull();
+
+    handle.dispose();
+  });
+
+  it('moving Book Pages to another page never opens it or replaces another dialog', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true });
+    store.getState().retargetPageDesign({ kind: 'end_page', returnToBookOptions: true });
+    expect(store.getState().activeModal).toEqual({
+      kind: 'pageDesign',
+      target: { kind: 'end_page', returnToBookOptions: true },
+    });
+    store.getState().setPageDesignTarget(null, { skipReturnToBookOptions: true });
+
+    // A save that finishes after Book Pages closed, with no dialog or another one open.
+    store.getState().retargetPageDesign({ kind: 'end_page' });
+    expect(store.getState().activeModal).toBeNull();
+    for (const kind of KINDS) {
+      if (kind === 'pageDesign') continue;
+      OPEN[kind](store.getState());
+      const opened = store.getState().activeModal;
+      store.getState().retargetPageDesign({ kind: 'end_page' });
+      expect(store.getState().activeModal).toBe(opened);
+      CLOSE[kind](store.getState());
+    }
+
+    handle.dispose();
+  });
+
+  it('hands Impose Options to the Signatures Map and gets it back on close', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+
+    // Impose Options opens the map first, then closes itself; that close is a no-op.
+    store.getState().setImposeOptionsOpen(true);
+    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    store.getState().setImposeOptionsOpen(false);
+    expect(store.getState().activeModal).toEqual({
+      kind: 'signatures',
+      returnToImposeOptions: true,
+    });
+    store.getState().setSignaturesDialogOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'imposeOptions' });
+
+    // A map opened directly closes to the canvas.
+    store.getState().setSignaturesDialogOpen(true);
+    store.getState().setSignaturesDialogOpen(false);
+    expect(store.getState().activeModal).toBeNull();
+
+    handle.dispose();
+  });
+
+  it('closing or loading a book clears the active dialog', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    for (const kind of KINDS) {
+      OPEN[kind](store.getState());
+      expect(store.getState().activeModal?.kind).toBe(kind);
+      await store.getState().importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04]));
+      expect(store.getState().activeModal).toBeNull();
+
+      OPEN[kind](store.getState());
+      await store.getState().closeProject();
+      expect(store.getState().activeModal).toBeNull();
+      await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    }
+    handle.dispose();
+  });
+});

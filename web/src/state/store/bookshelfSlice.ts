@@ -1,0 +1,304 @@
+import { createBrowserShelf } from '@/client/draftStore';
+import { slugFile } from './helpers';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type {
+  StoreGet,
+  StoreInternals,
+  StoreSet,
+  StudioActions,
+  StudioDeps,
+  StudioRuntime,
+} from './types';
+
+export type BookshelfSliceActions = Pick<
+  StudioActions,
+  | 'refreshBookshelf'
+  | 'saveToBookshelf'
+  | 'openFromBookshelf'
+  | 'downloadFromBookshelf'
+  | 'deleteFromBookshelf'
+  | 'restoreDraft'
+  | 'discardDraft'
+>;
+
+/** Bookshelf and draft recovery: save, open, download, and delete shelf entries; restore or discard drafts. */
+export function createBookshelfSlice(
+  set: StoreSet,
+  get: StoreGet,
+  rt: StudioRuntime,
+  deps: StudioDeps,
+  h: RuntimeHelpers,
+  internals: StoreInternals,
+): BookshelfSliceActions {
+  const openViaShelf = (
+    id: string,
+    label: string,
+    opts: {
+      shelf: NonNullable<StudioRuntime['shelf']>;
+      busyLabel: string;
+      toastKey: 'toast.restoredDraft' | 'toast.shelfOpened' | 'toast.browserShelfOpenedCopy';
+      checkpoint?: string;
+      asCopy?: boolean;
+      markUnsavedAfter?: boolean;
+      refreshMainShelf?: boolean;
+    },
+  ) =>
+    internals.enqueueImport(async (isLatest) => {
+      const ok = await h.runAction(
+        async () => {
+          const res = await opts.shelf.load(id, {
+            checkpoint: opts.checkpoint,
+            asCopy: opts.asCopy,
+            isLatest,
+          });
+          if (res.kind === 'cancelled') return false;
+          if (res.kind === 'locked_by_other_tab') {
+            if (opts.refreshMainShelf) await h.refreshShelfState();
+            h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+            return false;
+          }
+          if (res.kind === 'unavailable') {
+            if (opts.refreshMainShelf) await h.refreshShelfState();
+            set((cur) => ({
+              recoveredDraft: cur.recoveredDraft?.id === id ? null : cur.recoveredDraft,
+            }));
+            h.pushToast('warn', deps.i18n.t('toast.draftUnavailable', { title: label }));
+            return false;
+          }
+          if (res.kind === 'corrupt') {
+            h.pushToast('warn', deps.i18n.t('toast.draftCorrupt', { title: label }));
+            return false;
+          }
+          if (res.kind === 'error') {
+            throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+          }
+          set({ recoveredDraft: null, treeLimit: 200 });
+          const isBrowserShelf = opts.shelf.kind === 'browser_storage';
+          const isPrimaryBrowserShelf = rt.shelf?.kind === 'browser_storage';
+          const hasUncommittedSnapshot = Boolean(
+            isPrimaryBrowserShelf && !opts.asCopy && res.hasUnsavedSnapshot,
+          );
+          const isUnsavedOpen = Boolean(
+            opts.asCopy || opts.markUnsavedAfter || hasUncommittedSnapshot,
+          );
+          const synced = await internals.syncAfterProjectLoad(res.report, 1, {
+            preserveDocId: isBrowserShelf ? res.id : undefined,
+            savedShelfId: isUnsavedOpen ? null : res.id,
+            skipInitialDraft: !opts.asCopy,
+            markUnsaved: isUnsavedOpen,
+          });
+          if (!synced || !isLatest()) return false;
+          if (opts.refreshMainShelf) {
+            await h.refreshShelfState();
+            set({ bookshelfOpen: false });
+          }
+          h.pushToast('ok', deps.i18n.t(opts.toastKey, { title: res.report.title }));
+          return true;
+        },
+        opts.busyLabel,
+        'structural',
+      );
+      return ok === true;
+    });
+
+  return {
+    refreshBookshelf: async () => {
+      await h.runAction(async () => {
+        await h.refreshShelfState({ reportError: true });
+      });
+    },
+
+    saveToBookshelf: async (projectId?: string, label?: string) => {
+      const genAtStart = get().projectGen;
+      await h.waitForPendingPatches();
+      if (get().projectGen !== genAtStart) return false;
+      const saved = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        const st = get().structure;
+        if (!shelf || !st) return false;
+        const revAtStart = rt.editRevision;
+        const depthAtStart = st.undo_depth;
+        if (rt.draftTimer !== null) {
+          globalThis.clearTimeout(rt.draftTimer);
+          rt.draftTimer = null;
+        }
+        rt.draftPendingReschedule = null;
+        rt.draftWriteSeq += 1;
+        const targetId =
+          projectId ??
+          (shelf.kind === 'browser_storage'
+            ? (get().activeShelfDocId ?? deps.browserDraftStore.getActiveDocId() ?? undefined)
+            : undefined);
+        const res = await shelf.save({
+          id: targetId,
+          title: st.title,
+          label,
+          sourceKind: st.source_kind,
+          isStillActive: () => get().projectGen === genAtStart && !rt.disposed,
+        });
+        if (get().projectGen !== genAtStart || rt.disposed) return false;
+        if (res.kind === 'locked_by_other_tab') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          return false;
+        }
+        if (res.kind === 'full') {
+          rt.draftBlockedByFull = true;
+          h.notifyDraftStorageFull(
+            res.maxEntries,
+            shelf.kind === 'browser_storage' && !get().bookshelfOpen,
+          );
+          return false;
+        }
+        if (res.kind === 'error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+        if (shelf.kind === 'local_bookshelf') {
+          const activeDraft = deps.browserDraftStore.getActiveDocId();
+          if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
+          await h.refreshNativeRecoveryDraft();
+        } else {
+          set({ activeShelfDocId: res.entry.id });
+        }
+        rt.draftBlockedByFull = false;
+        rt.shelfCapacityFreed = false;
+        rt.draftFullWarnedGen = null;
+        rt.savedShelfId = res.entry.id;
+        await h.refreshShelfState();
+        h.markSaved(revAtStart, depthAtStart);
+        h.pushToast(
+          'ok',
+          deps.i18n.t(
+            shelf.kind === 'browser_storage' ? 'toast.browserShelfSaved' : 'toast.shelfSaved',
+            { title: res.entry.title },
+          ),
+        );
+        return true;
+      });
+      return saved === true;
+    },
+
+    openFromBookshelf: (id: string, opts?: { checkpoint?: string; asCopy?: boolean }) => {
+      const label = get().bookshelf.find((b) => b.id === id)?.title ?? id;
+      return internals.guardReplaceOrRun(label, () => {
+        const shelf = rt.shelf;
+        if (!shelf) return Promise.resolve(false);
+        return openViaShelf(id, label, {
+          shelf,
+          busyLabel: deps.i18n.t('busy.openShelf'),
+          toastKey: opts?.asCopy ? 'toast.browserShelfOpenedCopy' : 'toast.shelfOpened',
+          checkpoint: opts?.checkpoint,
+          asCopy: opts?.asCopy,
+          refreshMainShelf: true,
+        });
+      });
+    },
+
+    downloadFromBookshelf: async (id: string) => {
+      const downloaded = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        if (!shelf || !shelf.capabilities.downloadEntry) return false;
+        const label = get().bookshelf.find((b) => b.id === id)?.title ?? 'project';
+        const res = await shelf.download(id);
+        if (res.kind === 'ok') {
+          const fname = slugFile(res.title || label, 'project.quire');
+          deps.triggerDownload(res.bytes, fname, 'application/octet-stream');
+          h.pushToast('ok', deps.i18n.t('toast.exportedArchive', { filename: fname }));
+          return true;
+        }
+        if (res.kind === 'missing') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftUnavailable', { title: label }));
+          return false;
+        }
+        if (res.kind === 'corrupt') {
+          h.pushToast('warn', deps.i18n.t('toast.draftCorrupt', { title: label }));
+          return false;
+        }
+        if (res.kind === 'transient_error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+        return false;
+      });
+      return downloaded === true;
+    },
+
+    deleteFromBookshelf: async (projectId: string) => {
+      const deleted = await h.runAction(async () => {
+        const shelf = rt.shelf;
+        if (!shelf) return false;
+        const title = get().bookshelf.find((b) => b.id === projectId)?.title ?? projectId;
+        const res = await shelf.delete(projectId);
+        if (res.kind === 'locked_by_other_tab') {
+          await h.refreshShelfState();
+          h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+          return false;
+        }
+        if (res.kind === 'error') {
+          throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
+        }
+        const open = get().structure;
+        const isOpenEntry =
+          rt.savedShelfId === projectId ||
+          (shelf.kind === 'browser_storage' && get().activeShelfDocId === projectId);
+        if (isOpenEntry && open) {
+          rt.draftWriteSeq += 1;
+          rt.savedShelfId = null;
+          rt.savedRevision = -1;
+          rt.savedUndoDepth = null;
+          h.syncDirtyFlag(true);
+          if (shelf.kind === 'local_bookshelf') {
+            h.scheduleDraftSnapshot(open.title, open.asset_bytes);
+          }
+        } else if (shelf.kind === 'browser_storage') {
+          // Deleting another entry frees capacity immediately so saving is unblocked.
+          rt.draftFullWarnedGen = null;
+          rt.shelfCapacityFreed = true;
+        }
+        set((cur) => ({
+          recoveredDraft: cur.recoveredDraft?.id === projectId ? null : cur.recoveredDraft,
+        }));
+        await h.refreshShelfState();
+        h.pushToast('neutral', deps.i18n.t('toast.shelfDeleted', { title }));
+        return true;
+      });
+      return deleted === true;
+    },
+
+    restoreDraft: async (draftId?: string) => {
+      const state = get();
+      const target =
+        (draftId && state.recoveredDraft?.id === draftId ? state.recoveredDraft : null) ??
+        (draftId ? state.bookshelf.find((d) => d.id === draftId) : null) ??
+        state.recoveredDraft;
+      if (!target) return;
+      if (rt.shelf?.kind === 'browser_storage') {
+        await get().openFromBookshelf(target.id, { asCopy: target.lockState === 'other_tab' });
+        return;
+      }
+      const client = get().client;
+      if (!client) return;
+      await openViaShelf(target.id, target.title, {
+        shelf: createBrowserShelf(client, deps.browserDraftStore),
+        busyLabel: deps.i18n.t('busy.restoreDraft'),
+        toastKey: 'toast.restoredDraft',
+        markUnsavedAfter: true,
+      });
+    },
+
+    discardDraft: async (draftId?: string) => {
+      const targetId = draftId ?? get().recoveredDraft?.id;
+      if (!targetId) return;
+      if (rt.shelf?.kind === 'browser_storage') {
+        await get().deleteFromBookshelf(targetId);
+        return;
+      }
+      const res = await deps.browserDraftStore.delete(targetId);
+      if (res.kind === 'locked_by_other_tab') {
+        h.pushToast('warn', deps.i18n.t('toast.draftOpenInAnotherTab'));
+        return;
+      }
+      await h.refreshNativeRecoveryDraft();
+    },
+  };
+}

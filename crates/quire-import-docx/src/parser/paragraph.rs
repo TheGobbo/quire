@@ -1,0 +1,701 @@
+use std::borrow::Cow;
+use std::io::Read;
+
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+use quire_core::edit::normalize_inlines as merge_inlines;
+use quire_core::importer::ImportError;
+use quire_core::importer::budget::format_bounded_display;
+use quire_core::importer::postprocess::{
+    collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines, strip_leading_list_bullet,
+};
+use quire_core::model::{Block, Inline, TextAlign};
+use quire_core::policy::MAX_NESTING_DEPTH;
+
+use super::fields::{FieldKind, classify_field_instr, count_field, field_suppresses_output};
+use super::runs::{
+    count_non_footnote_inline_nodes, extract_omath_text, inlines_have_footnotes,
+    inlines_plain_text, inlines_plain_text_without_footnotes, parse_run,
+};
+use super::{
+    AltContentFrame, DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph,
+    PendingDeletedMarkPara, flush_pending_deleted_mark_para, flush_pending_drop_cap,
+    handled_alt_counter, parse_sect_pr,
+};
+use crate::opc::{
+    RelTarget, attr_value, attr_value_capped, attr_value_qualified, local_name, skip_subtree,
+};
+use crate::styles::{
+    MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, apply_p_pr_tag,
+};
+
+fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
+    if prefix.is_empty() {
+        return true;
+    }
+    let plain_low = plain.to_ascii_lowercase();
+    let prefix_low = prefix.to_ascii_lowercase();
+    let Some(rest) = plain_low.strip_prefix(&prefix_low) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let next_ch = rest.chars().next().unwrap_or(' ');
+    if next_ch.is_alphanumeric() {
+        return false;
+    }
+    // Single bare ASCII letter prefixes (e.g. "I", "A") must be followed by a heading-number
+    // separator (".", ":", ")", "-", "–", "—") so titles like "I Am Legend" or "A Tale of Two Cities"
+    // are not treated as already prefixed (`W4D-18`).
+    if prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_alphabetic()) {
+        let trimmed = rest.trim_start();
+        return trimmed
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '.' | ':' | ')' | '-' | '\u{2013}' | '\u{2014}'));
+    }
+    next_ch.is_whitespace()
+        || matches!(
+            next_ch,
+            '.' | ':' | ')' | '-' | '\u{2013}' | '\u{2014}' | '/'
+        )
+}
+
+#[derive(Default)]
+pub(super) struct ParsedParaRaw {
+    style_id: Option<String>,
+    direct_p_pr: RawParagraphProps,
+    is_drop_cap: bool,
+    has_vml_hr: bool,
+    has_page_or_column_break: bool,
+    para_mark_deleted: bool,
+    pub(super) inlines: Vec<Inline>,
+    pub(super) images: Vec<Block>,
+}
+
+pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
+    reader: &mut Reader<&[u8]>,
+    depth: &mut usize,
+    ctx: &mut DocxParseContext<'_, R>,
+    items: &mut Vec<ParsedItem>,
+) -> Result<(), ImportError> {
+    let started_suppressed = field_suppresses_output(&ctx.field_stack);
+    let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
+    if (started_suppressed || field_suppresses_output(&ctx.field_stack))
+        && raw.inlines.is_empty()
+        && raw.images.is_empty()
+    {
+        return Ok(());
+    }
+
+    let resolved = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
+    let eff_p_pr: Cow<'_, RawParagraphProps> = if raw.direct_p_pr.is_empty() {
+        Cow::Borrowed(&resolved.p_pr)
+    } else {
+        let mut merged = resolved.p_pr.clone();
+        merged.merge_from(&raw.direct_p_pr);
+        Cow::Owned(merged)
+    };
+
+    // Record language from paragraph style if present.
+    if let Some(ref lang) = eff_p_pr.r_pr.lang {
+        ctx.stats.record_lang(lang);
+    }
+
+    let is_bidi = eff_p_pr.bidi.unwrap_or(false);
+    let quire_style = resolved.quire_style;
+    if matches!(quire_style, Some(QuireStyle::SceneBreak)) && raw.images.is_empty() {
+        flush_pending_deleted_mark_para(ctx, items)?;
+        flush_pending_drop_cap(ctx, items);
+        ctx.content_budget.add_blocks(1)?;
+        items.push(ParsedItem::SceneBreak);
+        return Ok(());
+    }
+    let direct_outline_lvl = raw.direct_p_pr.outline_lvl.filter(|&v| v <= 8);
+
+    // Non-Quire heading level (`1..=9`): effective `outlineLvl` (`0..=8`) takes precedence;
+    // explicit `outlineLvl == 9` clears inherited outline level; fallback to `Heading1..6` name.
+    let heading_level = if quire_style.is_some() {
+        None
+    } else if let Some(ol) = eff_p_pr.outline_lvl {
+        if ol <= 8 { Some(ol + 1) } else { None }
+    } else {
+        resolved.heading_name_level
+    };
+    let is_structural_heading = heading_level.is_some()
+        || matches!(
+            quire_style,
+            Some(QuireStyle::Container(_) | QuireStyle::Leaf(_) | QuireStyle::Subheading(_))
+        );
+
+    let start_edge = if is_bidi {
+        TextAlign::Right
+    } else {
+        TextAlign::Left
+    };
+    let (align, align_explicit) = match quire_style {
+        Some(QuireStyle::Align(a)) => {
+            // Direct `<w:jc>` overrides `QuireAlign*` style alignment so user edits in Word stick (`W4E-21`).
+            if let Some(direct_jc) = raw.direct_p_pr.jc {
+                let over = direct_jc.to_text_align(is_bidi);
+                (over, over.is_some())
+            } else {
+                (Some(a), true)
+            }
+        }
+        Some(QuireStyle::LiteralParagraph) => {
+            let a = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
+            (a, a.is_some())
+        }
+        _ => {
+            let a = eff_p_pr.jc.and_then(|jc| jc.to_text_align(is_bidi));
+            // Style-level start-edge resets on headings/quotes (e.g. `Heading1` / `Quote` overriding
+            // justified `Normal`) are default alignment, not explicit author overrides (`W4E-07`).
+            let cleaned = if raw.direct_p_pr.jc.is_none()
+                && (is_structural_heading || resolved.is_quote)
+                && a == Some(start_edge)
+            {
+                None
+            } else {
+                a
+            };
+            (cleaned, false)
+        }
+    };
+
+    let active_num_id = eff_p_pr
+        .num_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != "0");
+    let ilvl = eff_p_pr.ilvl.unwrap_or(0);
+    let is_list = !is_structural_heading && active_num_id.is_some();
+    let is_quote = !is_structural_heading
+        && !is_list
+        && (resolved.is_quote
+            || (eff_p_pr.ind_left.unwrap_or(0) >= 540
+                && (eff_p_pr.ind_right.unwrap_or(0) >= 360
+                    || eff_p_pr.has_left_border == Some(true))));
+
+    // Tracked deletion of paragraph mark (`<w:pPr><w:rPr><w:del/>`, P5-17): join this plain
+    // paragraph with the immediately following plain paragraph while preserving inter-paragraph spaces.
+    let is_mergeable_plain_para = !is_structural_heading
+        && !is_list
+        && !resolved.is_title
+        && !resolved.is_subtitle
+        && !resolved.is_caption
+        && !raw.is_drop_cap
+        && !(raw.inlines.is_empty() && raw.images.is_empty());
+
+    let mut effective_align = align;
+    let mut effective_align_explicit = align_explicit;
+    let mut effective_quire_style = quire_style;
+    let mut effective_is_quote = is_quote;
+
+    if is_mergeable_plain_para {
+        if let Some(mut pending) = ctx.pending_deleted_mark_para.take() {
+            pending.inlines.extend(std::mem::take(&mut raw.inlines));
+            pending.images.extend(std::mem::take(&mut raw.images));
+            if raw.para_mark_deleted {
+                ctx.pending_deleted_mark_para = Some(pending);
+                return Ok(());
+            }
+            raw.inlines = pending.inlines;
+            raw.images = pending.images;
+            if effective_align.is_none() {
+                effective_align = pending.align;
+                effective_align_explicit = pending.align_explicit;
+            }
+            if effective_quire_style.is_none() {
+                effective_quire_style = pending.quire_style;
+            }
+            effective_is_quote = effective_is_quote || pending.is_quote;
+        } else if raw.para_mark_deleted {
+            // Merge any held drop-cap into raw inlines before deferring for paragraph join.
+            if let Some(mut dc) = ctx.pending_drop_cap.take() {
+                ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
+                dc.extend(std::mem::take(&mut raw.inlines));
+                raw.inlines = dc;
+            }
+            ctx.pending_deleted_mark_para = Some(PendingDeletedMarkPara {
+                inlines: raw.inlines,
+                images: raw.images,
+                align: effective_align,
+                align_explicit: effective_align_explicit,
+                quire_style: effective_quire_style,
+                is_quote: effective_is_quote,
+            });
+            return Ok(());
+        }
+    } else if !(raw.inlines.is_empty() && raw.images.is_empty() && raw.para_mark_deleted) {
+        flush_pending_deleted_mark_para(ctx, items)?;
+    }
+
+    let mut inlines = trim_inlines(merge_inlines(raw.inlines));
+    if raw.has_page_or_column_break {
+        while matches!(inlines.first(), Some(Inline::LineBreak)) {
+            inlines.remove(0);
+        }
+        while matches!(inlines.last(), Some(Inline::LineBreak)) {
+            inlines.pop();
+        }
+        inlines = trim_inlines(inlines);
+    }
+    let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+
+    // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
+    if is_structural_heading
+        && let Some(num_id) = active_num_id
+        && let Some(prefix) =
+            ctx.heading_tracker
+                .next_prefix(ctx.numbering, num_id, ilvl, plain.is_empty())
+    {
+        if plain.is_empty() {
+            if inlines.is_empty() {
+                inlines = vec![Inline::Text(prefix.clone())];
+            } else {
+                let mut prefixed = vec![Inline::Text(prefix.clone())];
+                prefixed.extend(inlines);
+                inlines = trim_inlines(merge_inlines(prefixed));
+            }
+            plain = prefix;
+        } else if !heading_already_has_prefix(&plain, &prefix) {
+            let mut prefixed = vec![Inline::Text(format!("{prefix} "))];
+            prefixed.extend(inlines);
+            inlines = trim_inlines(merge_inlines(prefixed));
+            plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+        }
+    }
+
+    // Drop-cap frame paragraph: hold and merge onto the immediately following prose paragraph.
+    if raw.is_drop_cap && !inlines.is_empty() && raw.images.is_empty() && !is_structural_heading {
+        flush_pending_drop_cap(ctx, items);
+        ctx.pending_drop_cap = Some(inlines);
+        return Ok(());
+    }
+
+    // Horizontal-rule scene break (`w:pBdr/w:bottom` or `w:pBdr/w:top` or `<v:rect o:hr="t"/>`) on empty paragraph.
+    if inlines.is_empty() && raw.images.is_empty() {
+        if raw.has_vml_hr || eff_p_pr.has_horiz_border == Some(true) {
+            flush_pending_deleted_mark_para(ctx, items)?;
+            flush_pending_drop_cap(ctx, items);
+            ctx.content_budget.add_blocks(1)?;
+            items.push(ParsedItem::SceneBreak);
+            return Ok(());
+        }
+        // Keep non-deleted empty headings (`Heading 1..6` and `Quire*` container/leaf styles)
+        // so the shared Outline IR enforces pure local chapter/subheading rules and preserves
+        // untitled `Quire*` headings across DOCX round trips.
+        let keep_empty_heading = heading_level.is_some_and(|l| (1..=6).contains(&l))
+            || matches!(
+                quire_style,
+                Some(QuireStyle::Container(_) | QuireStyle::Leaf(_))
+            );
+        if !keep_empty_heading || raw.para_mark_deleted {
+            return Ok(());
+        }
+    }
+
+    // Images-only paragraph (no text): emit `Block::Image`s cleanly so following `Caption` attaches.
+    if inlines.is_empty() && !raw.images.is_empty() {
+        flush_pending_drop_cap(ctx, items);
+        for img in raw.images {
+            ctx.content_budget.add_blocks(1)?;
+            items.push(ParsedItem::Image(img));
+        }
+        return Ok(());
+    }
+
+    // Non-empty text paragraph: check Caption attachment to an immediately preceding uncaptioned Image.
+    if resolved.is_caption
+        && !is_structural_heading
+        && raw.images.is_empty()
+        && matches!(
+            items.last(),
+            Some(ParsedItem::Image(Block::Image { caption: None, .. }))
+        )
+    {
+        flush_pending_drop_cap(ctx, items);
+        if let Some(ParsedItem::Image(Block::Image { caption, .. })) = items.last_mut()
+            && caption.is_none()
+        {
+            *caption = Some(collapse_ws(&inlines_plain_text(&inlines)));
+            return Ok(());
+        }
+    }
+
+    // Merge held drop-cap frame runs onto the start of this regular prose paragraph.
+    let can_accept_drop_cap =
+        !is_structural_heading && !is_list && !resolved.is_title && !resolved.is_subtitle;
+    if can_accept_drop_cap && let Some(mut dc) = ctx.pending_drop_cap.take() {
+        ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
+        dc.extend(inlines);
+        inlines = trim_inlines(merge_inlines(dc));
+        plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+    } else if ctx.pending_drop_cap.is_some() {
+        flush_pending_drop_cap(ctx, items);
+    }
+
+    // Standalone typographic scene-break paragraph (e.g. `* * *`, `***`).
+    if !is_structural_heading
+        && !is_list
+        && !effective_is_quote
+        && !resolved.is_title
+        && !resolved.is_subtitle
+        && !resolved.is_caption
+        && !matches!(effective_quire_style, Some(QuireStyle::LiteralParagraph))
+        && raw.images.is_empty()
+        && !inlines_have_footnotes(&inlines)
+        && is_text_scene_break(&plain)
+    {
+        ctx.content_budget.add_blocks(1)?;
+        items.push(ParsedItem::SceneBreak);
+        return Ok(());
+    }
+
+    // Track paragraph bidi counts on body prose for RTL document detection.
+    if !is_structural_heading && !plain.is_empty() {
+        if is_bidi {
+            ctx.stats.rtl_paragraphs = ctx.stats.rtl_paragraphs.saturating_add(1);
+        } else {
+            ctx.stats.ltr_paragraphs = ctx.stats.ltr_paragraphs.saturating_add(1);
+        }
+    }
+
+    let list_info = if is_list {
+        let num_id = active_num_id.unwrap().to_string();
+        if ilvl > 0 {
+            ctx.stats.nested_lists_flattened = ctx.stats.nested_lists_flattened.saturating_add(1);
+        }
+        if !matches!(effective_quire_style, Some(QuireStyle::LiteralListItem)) {
+            strip_leading_list_bullet(&mut inlines);
+        }
+        plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+        let (ordered, initial_start, list_style, restart_threshold) =
+            ctx.numbering.list_level_spec(&num_id, ilvl);
+        Some(DocxListInfo {
+            num_id,
+            ilvl,
+            ordered,
+            initial_start,
+            list_style,
+            restart_threshold,
+        })
+    } else {
+        None
+    };
+
+    ctx.content_budget.add_blocks(1)?;
+    // Footnote references are already billed pre-clone in `parse_run` (`W4D-01`); bill only
+    // non-footnote inlines and text here so budget counts stay exact without double-charging.
+    ctx.content_budget
+        .add_inlines(count_non_footnote_inline_nodes(&inlines))?;
+    if !plain.is_empty() {
+        ctx.content_budget.add_text_words(&plain)?;
+    }
+
+    items.push(ParsedItem::Paragraph(ParsedParagraph {
+        inlines,
+        plain,
+        align: effective_align,
+        align_explicit: effective_align_explicit,
+        quire_style: effective_quire_style,
+        direct_outline_lvl,
+        heading_level,
+        is_title: resolved.is_title,
+        is_subtitle: resolved.is_subtitle,
+        is_quote: effective_is_quote,
+        list_info,
+    }));
+
+    for img in raw.images {
+        ctx.content_budget.add_blocks(1)?;
+        items.push(ParsedItem::Image(img));
+    }
+    Ok(())
+}
+
+pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
+    reader: &mut Reader<&[u8]>,
+    depth: &mut usize,
+    ctx: &mut DocxParseContext<'_, R>,
+) -> Result<ParsedParaRaw, ImportError> {
+    let para_depth = *depth;
+    let mut out = ParsedParaRaw::default();
+    let mut in_p_pr = false;
+    let mut in_p_pr_r_pr = false;
+    let mut in_num_pr = false;
+    let mut in_p_bdr = false;
+    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
+    let styles = ctx.styles;
+    let mut cached_para_r_pr: Option<Cow<'_, RawRunProps>> = None;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                *depth += 1;
+                if *depth > MAX_NESTING_DEPTH {
+                    return Err(ImportError::InvalidStructure(format!(
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                        ctx.part_path
+                    )));
+                }
+                ctx.content_budget.add_xml_element()?;
+                let loc = local_name(e.name().into_inner());
+
+                if in_p_pr {
+                    match loc {
+                        b"pPrChange" | b"rPrChange" | b"sectPrChange" => {
+                            skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        }
+                        b"rPr" => in_p_pr_r_pr = true,
+                        b"del" if in_p_pr_r_pr => {
+                            out.para_mark_deleted = true;
+                            ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                            skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        }
+                        b"numPr" => in_num_pr = true,
+                        b"pBdr" => in_p_bdr = true,
+                        b"sectPr" => {
+                            parse_sect_pr(
+                                reader,
+                                depth,
+                                ctx.part_path,
+                                ctx.content_budget,
+                                ctx.stats,
+                            )?;
+                        }
+                        _ if !in_p_pr_r_pr => {
+                            apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                match loc {
+                    b"pPr" if *depth == para_depth + 1 => {
+                        in_p_pr = true;
+                    }
+                    b"r" => {
+                        let base_r_pr = cached_para_r_pr.get_or_insert_with(|| {
+                            let r = styles.resolve_paragraph(out.style_id.as_deref());
+                            let is_heading_style = r.heading_name_level.is_some()
+                                || r.p_pr.outline_lvl.is_some_and(|v| v <= 8)
+                                || matches!(
+                                    r.quire_style,
+                                    Some(
+                                        QuireStyle::Container(_)
+                                            | QuireStyle::Leaf(_)
+                                            | QuireStyle::Subheading(_)
+                                    )
+                                );
+                            if is_heading_style
+                                && (r.p_pr.r_pr.bold.is_some()
+                                    || r.p_pr.r_pr.bold_cs.is_some()
+                                    || r.p_pr.r_pr.italic.is_some()
+                                    || r.p_pr.r_pr.italic_cs.is_some())
+                            {
+                                // Heading paragraph styles visually style the whole heading (e.g. bold
+                                // Heading 2 or italic Heading 6); only run/character-level formatting
+                                // inside the heading is semantic inline Strong/Emphasis.
+                                let mut stripped = r.p_pr.r_pr.clone();
+                                stripped.bold = None;
+                                stripped.bold_cs = None;
+                                stripped.italic = None;
+                                stripped.italic_cs = None;
+                                Cow::Owned(stripped)
+                            } else {
+                                match r {
+                                    Cow::Borrowed(r) => Cow::Borrowed(&r.p_pr.r_pr),
+                                    Cow::Owned(r) => Cow::Owned(r.p_pr.r_pr),
+                                }
+                            }
+                        });
+                        parse_run(
+                            reader,
+                            depth,
+                            ctx,
+                            base_r_pr.as_ref(),
+                            &mut out.inlines,
+                            &mut out.images,
+                            &mut out.has_vml_hr,
+                            &mut out.has_page_or_column_break,
+                        )?;
+                    }
+                    b"del" | b"moveFrom" => {
+                        ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                        skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                    }
+                    b"ins" | b"moveTo" => {
+                        ctx.stats.track_insertions = ctx.stats.track_insertions.saturating_add(1);
+                    }
+                    b"hyperlink" => {
+                        if let Some(rid) = attr_value_qualified(&e, Some(b"r"), b"id")?
+                            && let Some(rel) = ctx.rels.by_id.get(&rid)
+                            && matches!(rel.target, RelTarget::External(_))
+                        {
+                            ctx.stats.links_stripped = ctx.stats.links_stripped.saturating_add(1);
+                        }
+                    }
+                    b"dir" => {
+                        if let Some(val) = attr_value(&e, b"val")?
+                            && val.eq_ignore_ascii_case("rtl")
+                        {
+                            ctx.stats.dir_rtl_seen = true;
+                        }
+                    }
+                    b"bdo" => {
+                        ctx.stats.bidi_overrides_flattened =
+                            ctx.stats.bidi_overrides_flattened.saturating_add(1);
+                        if let Some(val) = attr_value(&e, b"val")?
+                            && val.eq_ignore_ascii_case("rtl")
+                        {
+                            ctx.stats.dir_rtl_seen = true;
+                        }
+                    }
+                    b"fldSimple" => {
+                        let instr = attr_value(&e, b"instr")?.unwrap_or_default();
+                        let kind = classify_field_instr(&instr);
+                        count_field(kind, ctx.stats);
+                        if kind == FieldKind::Drop {
+                            skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        }
+                    }
+                    b"oMathPara" | b"oMath" => {
+                        if !field_suppresses_output(&ctx.field_stack) {
+                            let eq_text = extract_omath_text(
+                                reader,
+                                depth,
+                                ctx.part_path,
+                                ctx.content_budget,
+                            )?;
+                            ctx.stats.equations_flattened =
+                                ctx.stats.equations_flattened.saturating_add(1);
+                            if !eq_text.is_empty() {
+                                out.inlines.push(Inline::Text(eq_text));
+                            }
+                        } else {
+                            skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        }
+                    }
+                    b"AlternateContent" => {
+                        alt_stack.push(AltContentFrame {
+                            in_choice: false,
+                            choice_start_images: out.images.len(),
+                            choice_start_inlines: out.inlines.len(),
+                            choice_start_handled: handled_alt_counter(ctx.stats),
+                            choice_yielded: false,
+                        });
+                    }
+                    b"Choice" => {
+                        if let Some(frame) = alt_stack.last_mut() {
+                            frame.in_choice = true;
+                            frame.choice_start_images = out.images.len();
+                            frame.choice_start_inlines = out.inlines.len();
+                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
+                        }
+                    }
+                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                        skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                    }
+                    // Transparent wrappers (`w:sdt`, `w:sdtContent`, `w:smartTag`, `w:customXml`, etc.)
+                    _ => {}
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if *depth + 1 > MAX_NESTING_DEPTH {
+                    return Err(ImportError::InvalidStructure(format!(
+                        "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                        ctx.part_path
+                    )));
+                }
+                ctx.content_budget.add_xml_element()?;
+                if in_p_pr && in_p_pr_r_pr && local_name(e.name().into_inner()) == b"del" {
+                    out.para_mark_deleted = true;
+                    ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                } else if in_p_pr && !in_p_pr_r_pr {
+                    apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
+                } else if !in_p_pr && local_name(e.name().into_inner()) == b"fldSimple" {
+                    let instr = attr_value(&e, b"instr")?.unwrap_or_default();
+                    count_field(classify_field_instr(&instr), ctx.stats);
+                }
+            }
+            Ok(Event::End(e)) => {
+                *depth = depth.saturating_sub(1);
+                let loc = local_name(e.name().into_inner());
+                if in_p_pr {
+                    match loc {
+                        b"rPr" => in_p_pr_r_pr = false,
+                        b"numPr" => in_num_pr = false,
+                        b"pBdr" => in_p_bdr = false,
+                        b"pPr" if *depth == para_depth => {
+                            in_p_pr = false;
+                            in_p_pr_r_pr = false;
+                            in_num_pr = false;
+                            in_p_bdr = false;
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match loc {
+                        b"Choice" => {
+                            if let Some(frame) = alt_stack.last_mut() {
+                                frame.in_choice = false;
+                                if out.images.len() > frame.choice_start_images
+                                    || out.inlines.len() > frame.choice_start_inlines
+                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
+                                {
+                                    frame.choice_yielded = true;
+                                }
+                            }
+                        }
+                        b"AlternateContent" => {
+                            alt_stack.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                if *depth < para_depth {
+                    break;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(err) => {
+                return Err(ImportError::Parse(format_bounded_display(
+                    ctx.part_path,
+                    &err,
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn apply_para_prop_tag(
+    e: &BytesStart<'_>,
+    in_num_pr: bool,
+    in_p_bdr: bool,
+    out: &mut ParsedParaRaw,
+) -> Result<(), ImportError> {
+    match local_name(e.name().into_inner()) {
+        b"pStyle" => {
+            if let Some(v) = attr_value_capped(e, b"val", MAX_STYLE_ID_BYTES)?
+                && !v.is_empty()
+            {
+                out.style_id = Some(v);
+            }
+        }
+        b"framePr" => {
+            if let Some(dc) = attr_value(e, b"dropCap")?
+                && matches!(dc.to_ascii_lowercase().as_str(), "drop" | "margin")
+            {
+                out.is_drop_cap = true;
+            }
+        }
+        _ => apply_p_pr_tag(e, in_num_pr, in_p_bdr, &mut out.direct_p_pr)?,
+    }
+    Ok(())
+}

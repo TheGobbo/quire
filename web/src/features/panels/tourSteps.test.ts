@@ -39,16 +39,12 @@ function studio(patch: Partial<TourStudioSlice> = {}): TourStudioSlice {
     selectedNodeId: null,
     compileState: 'idle',
     diagnostics: null,
-    bookOptionsOpen: false,
+    activeModal: null,
     sawBookOptions: false,
     inspectorOpen: false,
-    imagesModalOpen: false,
     imposedOutput: null,
-    imposeOptionsOpen: false,
     sawImposeOptions: false,
-    signaturesDialogOpen: false,
     exportedArchiveCount: 0,
-    commandPaletteOpen: false,
     sawCommandPaletteSearch: false,
     switchCanvasView: () => {},
     setRibbonTab: () => {},
@@ -181,7 +177,7 @@ describe('tourSteps', () => {
 
     const optionsOpen = resolveStep(
       STEP.impose,
-      studio({ ...IMPOSED, imposeOptionsOpen: true, sawImposeOptions: true }),
+      studio({ ...IMPOSED, activeModal: { kind: 'imposeOptions' }, sawImposeOptions: true }),
       FLAGS,
     );
     expect(DIALOG_BODIES.has(optionsOpen.body)).toBe(true);
@@ -192,7 +188,7 @@ describe('tourSteps', () => {
     expect(map.done).toBe(false);
 
     const mapSeen = { ...FLAGS, sawSignaturesMap: true };
-    const mapOpen = studio({ ...IMPOSED, sawImposeOptions: true, signaturesDialogOpen: true });
+    const mapOpen = studio({ ...IMPOSED, sawImposeOptions: true, activeModal: { kind: 'signatures', returnToImposeOptions: false } });
     expect(resolveStep(STEP.impose, mapOpen, mapSeen).done).toBe(false);
     const mapClosed = studio({ ...IMPOSED, sawImposeOptions: true });
     expect(resolveStep(STEP.impose, mapClosed, mapSeen).done).toBe(true);
@@ -223,14 +219,14 @@ describe('tourSteps', () => {
     expect(closed.done).toBe(false);
     expect(closed.selectors).toEqual(['[data-testid="btn-command-palette"]']);
 
-    const open = resolveStep(STEP.quickFind, studio({ commandPaletteOpen: true }), FLAGS);
+    const open = resolveStep(STEP.quickFind, studio({ activeModal: { kind: 'commandPalette' } }), FLAGS);
     expect(open.done).toBe(false);
     expect(open.selectors).toEqual(['[data-testid="command-palette-input"]']);
     expect(DIALOG_BODIES.has(open.body)).toBe(true);
 
     const searched = resolveStep(
       STEP.quickFind,
-      studio({ commandPaletteOpen: true, sawCommandPaletteSearch: true }),
+      studio({ activeModal: { kind: 'commandPalette' }, sawCommandPaletteSearch: true }),
       FLAGS,
     );
     expect(searched.done).toBe(true);
@@ -266,7 +262,7 @@ describe('tourSteps', () => {
     expect(resolveStep(STEP.quickFind, studio(), touchFlags).body).toBe('tour.step9.bodyTouch');
     const done = resolveStep(
       STEP.quickFind,
-      studio({ commandPaletteOpen: true, sawCommandPaletteSearch: true }),
+      studio({ activeModal: { kind: 'commandPalette' }, sawCommandPaletteSearch: true }),
       touchFlags,
     );
     expect(done.body).toBe('tour.step9.bodyDoneTouch');

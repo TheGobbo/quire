@@ -188,16 +188,12 @@ export type TourStudioSlice = Pick<
   | 'selectedNodeId'
   | 'compileState'
   | 'diagnostics'
-  | 'bookOptionsOpen'
+  | 'activeModal'
   | 'sawBookOptions'
   | 'inspectorOpen'
-  | 'imagesModalOpen'
   | 'imposedOutput'
-  | 'imposeOptionsOpen'
   | 'sawImposeOptions'
-  | 'signaturesDialogOpen'
   | 'exportedArchiveCount'
-  | 'commandPaletteOpen'
   | 'sawCommandPaletteSearch'
   | 'switchCanvasView'
   | 'setRibbonTab'
@@ -341,7 +337,7 @@ export function resolveStep(
 
       let body: MessageKey = 'tour.step4.bodyTab';
       let selectors: string[] = ['[data-testid="ribbon-tab-typeset"]'];
-      if (studio.bookOptionsOpen) {
+      if (studio.activeModal?.kind === 'bookOptions') {
         body = 'tour.step4.bodyOptionsOpen';
         selectors = [];
       } else if (onTypeset && !studio.sawBookOptions) {
@@ -360,13 +356,13 @@ export function resolveStep(
           { label: 'tour.step4.checkOptions', done: studio.sawBookOptions },
           { label: 'tour.step4.checkCompile', done: compiled },
         ],
-        done: studio.sawBookOptions && compiled && !studio.bookOptionsOpen,
+        done: studio.sawBookOptions && compiled && studio.activeModal?.kind !== 'bookOptions',
         autoAdvance: true,
       };
     }
 
     case STEP.images: {
-      const modalOpen = studio.imagesModalOpen;
+      const modalOpen = studio.activeModal?.kind === 'images';
       const onEdit = tabOpen('edit');
       return {
         title: 'tour.step6.title',
@@ -384,8 +380,8 @@ export function resolveStep(
     case STEP.impose: {
       const imposed = studio.imposedOutput !== null;
       const onImpose = tabOpen('impose');
-      const optionsOpen = studio.imposeOptionsOpen;
-      const mapOpen = studio.signaturesDialogOpen;
+      const optionsOpen = studio.activeModal?.kind === 'imposeOptions';
+      const mapOpen = studio.activeModal?.kind === 'signatures';
       const tab = '[data-testid="ribbon-tab-impose"]';
 
       let body: MessageKey = onImpose ? 'tour.step7.body' : 'tour.step7.bodyTab';
@@ -471,7 +467,7 @@ export function resolveStep(
 
     default: {
       const searched = studio.sawCommandPaletteSearch;
-      const paletteOpen = studio.commandPaletteOpen;
+      const paletteOpen = studio.activeModal?.kind === 'commandPalette';
       return {
         title: 'tour.step9.title',
         body: searched

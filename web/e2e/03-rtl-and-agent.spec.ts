@@ -443,9 +443,9 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await expect.poll(async () => (await telemetry()).activeSpreadPage).toBe(1);
 
     await page.getByTestId('view-mode-edit').click();
-    const view = page.getByTestId('text-edit-view');
-    await expect(view).toBeVisible();
-    const scrolled = await view.evaluate((el) => {
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    // The shell keeps its header fixed; the manuscript stage inside it is the scroller.
+    const scrolled = await page.getByTestId('text-edit-scroll').evaluate((el) => {
       el.scrollTop = 150;
       return Math.round(el.scrollTop);
     });

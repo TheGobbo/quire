@@ -238,7 +238,8 @@ export function createLayoutSlice(
               });
 
               const state = get();
-              if (state.bookOptionsOpen || state.pageDesignTarget !== null || state.assetsOpen) {
+              const modal = state.activeModal?.kind;
+              if (modal === 'bookOptions' || modal === 'pageDesign' || modal === 'assets') {
                 // Keep the background canvas calm while editing inside Book Options, Page Design, or Assets; flush once on close.
                 rt.pendingPreviewRefresh = true;
               } else if (entry.autoPreview && rt.typoPendingByVol.get(volId)?.gen !== entryGen) {
@@ -364,7 +365,9 @@ export function createLayoutSlice(
               }
               rt.compiledByVol.delete(volId);
               const state = get();
-              const modalDeferred = state.imposeOptionsOpen || state.signaturesDialogOpen;
+              const modalDeferred =
+                state.activeModal?.kind === 'imposeOptions' ||
+                state.activeModal?.kind === 'signatures';
 
               if (
                 nextPatch.page_direction !== undefined &&

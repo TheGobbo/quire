@@ -620,7 +620,9 @@ fn default_chapter_heading_ornament_height_mm() -> f64 {
 
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
 /// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
-pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error>
 where
     T: Deserialize<'de>,
     D: serde::Deserializer<'de>,

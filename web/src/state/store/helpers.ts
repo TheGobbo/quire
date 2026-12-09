@@ -14,7 +14,15 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
-import type { CachedVolumeCompile, EditToolState, StorageLike } from './types';
+import type {
+  CachedVolumeCompile,
+  EditToolState,
+  PageDesignTarget,
+  StorageLike,
+  StudioModal,
+  StudioModalKind,
+  StudioState,
+} from './types';
 import type { SmartRule } from '@/client/types';
 
 /** Preview window and canvas sharpness per memory profile; UI choices, not core limits. */
@@ -97,6 +105,28 @@ export const EMPTY_CAPABILITIES: ProjectCapabilities = {
 
 export function deriveCapabilities(report: StructureReport | null): ProjectCapabilities {
   return report ? report.capabilities : EMPTY_CAPABILITIES;
+}
+
+/** The active workspace dialog when it is `kind`, typed with that kind's payload. */
+export function activeModalOf<K extends StudioModalKind>(
+  s: Pick<StudioState, 'activeModal'>,
+  kind: K,
+): Extract<StudioModal, { kind: K }> | null {
+  const modal = s.activeModal;
+  return modal?.kind === kind ? (modal as Extract<StudioModal, { kind: K }>) : null;
+}
+
+/** Book Pages target while Book Pages is the active dialog. */
+export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): PageDesignTarget | null {
+  return activeModalOf(s, 'pageDesign')?.target ?? null;
+}
+
+/** Closes `kind` only while it is the active dialog, so a late close never closes its replacement. */
+export function closeModalPatch(
+  s: Pick<StudioState, 'activeModal'>,
+  kind: StudioModalKind,
+): Partial<Pick<StudioState, 'activeModal'>> {
+  return s.activeModal?.kind === kind ? { activeModal: null } : {};
 }
 
 /** Keeps `structure`, `isPdfProject`, and `capabilities` strictly in lockstep on every write. */

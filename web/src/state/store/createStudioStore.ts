@@ -2,7 +2,11 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
 import { defaultTranslator } from '@/i18n';
+import { createAssetsSlice } from './assetsSlice';
+import { createBookshelfSlice } from './bookshelfSlice';
+import { createConnectionSlice } from './connectionSlice';
 import { createEditorSlice } from './editorSlice';
+import { createExportSlice } from './exportSlice';
 import {
   EMPTY_CAPABILITIES,
   initialEditToolState,
@@ -16,7 +20,7 @@ import {
   TUTORIAL_BOOK_URL,
 } from './helpers';
 import { createLayoutSlice } from './layoutSlice';
-import { createProjectSlice } from './projectSlice';
+import { createProjectLifecycleSlice } from './projectLifecycleSlice';
 import { createRenderSlice } from './renderSlice';
 import { createRuntimeHelpers } from './runtimeHelpers';
 import { createStructureSlice } from './structureSlice';
@@ -187,10 +191,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     internals.invalidateCompiled = render.invalidateCompiled;
     internals.scheduleAutoImpose = render.scheduleAutoImpose;
 
-    const project = createProjectSlice(set, get, rt, deps, h, internals);
+    const project = createProjectLifecycleSlice(set, get, rt, deps, h, internals);
     internals.resetWorkspaceState = project.resetWorkspaceState;
     internals.syncAfterProjectLoad = project.syncAfterProjectLoad;
     internals.refreshStructureAndSettings = project.refreshStructureAndSettings;
+    internals.enqueueImport = project.enqueueImport;
+    internals.guardReplaceOrRun = project.guardReplaceOrRun;
+    const connection = createConnectionSlice(set, get, rt, deps, h, internals);
+    const assets = createAssetsSlice(set, get, rt, deps, h, internals);
+    const bookshelf = createBookshelfSlice(set, get, rt, deps, h, internals);
+    const exports = createExportSlice(set, get, rt, deps, h, internals);
 
     const layout = createLayoutSlice(set, get, rt, deps, h, internals);
     internals.rollbackVolumeSettings = layout.rollbackVolumeSettings;
@@ -234,23 +244,12 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       inspectorSeedOverride: null,
       inspectorOverrideDrafts: {},
       typographyPending: false,
+      activeModal: null,
       settingsOpen: false,
       bookshelfOpen: false,
-      exportManuscriptOpen: false,
-      presetDialogOpen: false,
-      replaceSourceOpen: false,
-      assetsOpen: false,
-      assetsReturnToBookOptions: false,
-      imagesModalOpen: false,
-      bookOptionsOpen: false,
-      imposeOptionsOpen: false,
-      signaturesDialogOpen: false,
-      signaturesReturnToImposeOptions: false,
-      pageDesignTarget: null,
       rightToolPanel: null,
       editFindBarOpen: false,
       editTool: initialEditToolState(),
-      commandPaletteOpen: false,
       spotlight: null,
       exportPreflight: null,
       selectedImageAssetId: null,
@@ -297,7 +296,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       previewBusyLabel: null,
       structuralBusy: false,
       busyLabel: null,
-      splitEditorRequest: null,
       previewSpreadPage: 1,
       tourStep: null,
       tourRunId: 0,
@@ -305,7 +303,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       pendingTextScrollBlock: null,
       textScrollTops: {},
       textSelection: null,
-      tutorialConfirmOpen: false,
       pendingCombineFiles: null,
       pendingReplace: null,
       problemLog: initialProblems,
@@ -325,6 +322,10 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...initialState,
       ...ui,
       ...project.actions,
+      ...connection,
+      ...assets,
+      ...bookshelf,
+      ...exports,
       ...structure,
       ...editor.actions,
       ...layout.actions,

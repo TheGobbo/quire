@@ -391,8 +391,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
     store.getState().setRibbonTab('impose');
     store.setState({
-      pageDesignTarget: { kind: 'title_page' },
-      splitEditorRequest: { targetPages: 240 },
+      activeModal: { kind: 'pageDesign', target: { kind: 'title_page' } },
       exportPreflight: { kind: 'reading' },
     });
     const genBefore = store.getState().projectGen;
@@ -403,8 +402,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().structure?.title).toBe('Bindery Test Book');
     expect(store.getState().canvasView).toBe('imposed');
     expect(store.getState().ribbonTab).toBe('impose');
-    expect(store.getState().pageDesignTarget).toBeNull();
-    expect(store.getState().splitEditorRequest).toBeNull();
+    expect(store.getState().activeModal).toBeNull();
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().lastError).toBe('network offline');
 

@@ -69,7 +69,7 @@ export function CommandPalette() {
     downloadCalibrationSheet,
     pulseSpotlight,
   } = useStudioShallow((s) => ({
-    commandPaletteOpen: s.commandPaletteOpen,
+    commandPaletteOpen: s.activeModal?.kind === 'commandPalette',
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     noteCommandPaletteSearch: s.noteCommandPaletteSearch,
     structure: s.structure,

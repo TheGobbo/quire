@@ -81,6 +81,7 @@ const HISTORY_ACTION_MAP = {
   auto_split_volumes: 'toast.action.auto_split_volumes',
   edit_block: 'toast.action.edit_block',
   edit_block_align: 'toast.action.edit_block_align',
+  delete_block: 'toast.action.delete_block',
   delete_blocks: 'toast.action.delete_blocks',
   replace_text: 'toast.action.replace_text',
   apply_smart_typography: 'toast.action.apply_smart_typography',
@@ -1494,7 +1495,7 @@ export function createEditorSlice(
         h.markUnsaved();
         const s = get();
         if (s.activeVolumeId === volId) {
-          if (s.imagesModalOpen) {
+          if (s.activeModal?.kind === 'images') {
             rt.pendingPreviewRefresh = true;
             await internals.invalidateCompiled(false, volId, s.selectedNodeId);
           } else {
@@ -1545,7 +1546,7 @@ export function createEditorSlice(
           h.markUnsaved();
           const s = get();
           if (s.activeVolumeId === volId) {
-            if (s.imagesModalOpen) {
+            if (s.activeModal?.kind === 'images') {
               rt.pendingPreviewRefresh = true;
               await internals.invalidateCompiled(false, volId, s.selectedNodeId);
             } else {
@@ -1645,7 +1646,7 @@ export function createEditorSlice(
           h.markUnsaved();
           const s = get();
           if (s.activeVolumeId === volId) {
-            if (s.imagesModalOpen) {
+            if (s.activeModal?.kind === 'images') {
               rt.pendingPreviewRefresh = true;
               await internals.invalidateCompiled(false, volId, s.selectedNodeId);
             } else {
@@ -1728,8 +1729,8 @@ export function createEditorSlice(
       const gen = initial.projectGen;
       const hadPendingPreview = rt.pendingPreviewRefresh;
       rt.pendingPreviewRefresh = false;
-      if (initial.imagesModalOpen) {
-        set({ imagesModalOpen: false });
+      if (initial.activeModal?.kind === 'images') {
+        set({ activeModal: null });
       }
 
       const targetVol = initial.structure.volumes.find((v) =>

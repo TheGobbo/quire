@@ -661,17 +661,13 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     selectedNodeId: s.selectedNodeId,
     compileState: s.compileState,
     diagnostics: s.diagnostics,
-    bookOptionsOpen: s.bookOptionsOpen,
+    activeModal: s.activeModal,
     sawBookOptions: s.sawBookOptions,
     inspectorOpen: s.inspectorOpen,
     setInspectorTab: s.setInspectorTab,
-    imagesModalOpen: s.imagesModalOpen,
     imposedOutput: s.imposedOutput,
-    imposeOptionsOpen: s.imposeOptionsOpen,
     sawImposeOptions: s.sawImposeOptions,
-    signaturesDialogOpen: s.signaturesDialogOpen,
     exportedArchiveCount: s.exportedArchiveCount,
-    commandPaletteOpen: s.commandPaletteOpen,
     sawCommandPaletteSearch: s.sawCommandPaletteSearch,
     switchCanvasView: s.switchCanvasView,
     setRibbonTab: s.setRibbonTab,
@@ -684,14 +680,15 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     setTourStep,
     pushToast,
     activeChapter,
-    imagesModalOpen,
-    signaturesDialogOpen,
+    activeModal,
     canvasView,
     inspectorOpen,
     setInspectorTab,
     diagnostics,
   } = studio;
 
+  const imagesModalOpen = activeModal?.kind === 'images';
+  const signaturesDialogOpen = activeModal?.kind === 'signatures';
   const active = tourStep !== null && Boolean(studio.structure) && !studio.isPdfProject;
   const stepIndex = Math.min(tourStep ?? 0, TUTORIAL_STEP_COUNT - 1);
   const isLast = stepIndex >= TUTORIAL_STEP_COUNT - 1;
@@ -1065,7 +1062,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
 export function TutorialConfirmDialog(): ReactNode {
   const { t } = useI18n();
   const { tutorialConfirmOpen, setTutorialConfirmOpen, startTutorial } = useStudioShallow((s) => ({
-    tutorialConfirmOpen: s.tutorialConfirmOpen,
+    tutorialConfirmOpen: s.activeModal?.kind === 'tutorialConfirm',
     setTutorialConfirmOpen: s.setTutorialConfirmOpen,
     startTutorial: s.startTutorial,
   }));

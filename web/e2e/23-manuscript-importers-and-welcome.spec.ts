@@ -183,7 +183,11 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
     expect(copiedDesktop).not.toContain('—');
 
     // Exercise Craft Inspector import report inside the 390x844 phone sheet with zero layout defects.
+    // Narrowing past the drawer breakpoint closes the pinned nav pane instead of turning it into a
+    // modal drawer that leaves the open inspector inert.
+    await expect(page.getByTestId('left-pane')).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await expect(warningsSection).toBeVisible();
     await expect(copyBtn).toBeVisible();
@@ -202,6 +206,7 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
 
     await page.getByTestId('craft-inspector-close').click();
     await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.getByTestId('left-pane')).toBeVisible();
 
     // Compile full book to prove end-to-end Markdown -> Typst PDF parity.
     await page.getByTestId('ribbon-compile-book').click();

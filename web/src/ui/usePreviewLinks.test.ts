@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { findPreviewLink, previewLinkAttrs } from './usePreviewLinks';
+import {
+  findPreviewLink,
+  linkedPreviewLink,
+  previewLinkAttrs,
+  type PreviewFocusInput,
+  type PreviewLinkEvent,
+  type PreviewLinkState,
+  previewLinkReducer,
+} from './usePreviewLinks';
 
 const LINKS = ['format', 'registration', 'flip'] as const;
 
@@ -42,5 +50,53 @@ describe('usePreviewLinks helpers', () => {
     } finally {
       globalThis.Element = origElement;
     }
+  });
+});
+
+type Link = (typeof LINKS)[number];
+
+function run(events: PreviewLinkEvent<Link>[]): PreviewLinkState<Link> {
+  return events.reduce(previewLinkReducer<Link>, { hoverLink: null, focusLink: null });
+}
+
+describe('preview link state', () => {
+  const pointerLeaves: PreviewLinkEvent<Link> = { type: 'hover', link: null };
+  const focusBy = (input: PreviewFocusInput, link: Link | null = 'flip'): PreviewLinkEvent<Link> => ({
+    type: 'focus',
+    link,
+    input,
+  });
+
+  it('a mouse-clicked control stops linking its figure once the pointer leaves', () => {
+    for (const link of LINKS) {
+      const state = run([{ type: 'hover', link }, focusBy('mouse', link), pointerLeaves]);
+      expect(linkedPreviewLink(state)).toBeNull();
+    }
+  });
+
+  it('keyboard or touch focus keeps the figure linked after the pointer leaves, until blur', () => {
+    const focused = run([{ type: 'hover', link: 'format' }, focusBy('other'), pointerLeaves]);
+    expect(linkedPreviewLink(focused)).toBe('flip');
+    expect(linkedPreviewLink(previewLinkReducer(focused, { type: 'blur' }))).toBeNull();
+  });
+
+  it('clicking a figure part keeps its control linked even though the click focused it by mouse', () => {
+    const state = run([
+      { type: 'hover', link: 'registration' },
+      focusBy('mouse', 'registration'),
+      { type: 'activate', link: 'registration' },
+      pointerLeaves,
+    ]);
+    expect(linkedPreviewLink(state)).toBe('registration');
+  });
+
+  it('a mouse click on another control drops the link a keyboard focus left behind', () => {
+    const state = run([focusBy('other', 'format'), { type: 'blur' }, focusBy('mouse', 'flip')]);
+    expect(linkedPreviewLink(state)).toBeNull();
+  });
+
+  it('hover wins over focus while the pointer is on a part', () => {
+    const state = run([focusBy('other', 'format'), { type: 'hover', link: 'flip' }]);
+    expect(linkedPreviewLink(state)).toBe('flip');
   });
 });

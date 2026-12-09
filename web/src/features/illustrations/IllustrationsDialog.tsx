@@ -23,7 +23,7 @@ export function IllustrationsDialog() {
   const { t, tp } = useI18n();
   const { open, structure, activeVolumeId, images, busyLabel, setImagesModalOpen } =
     useStudioShallow((s) => ({
-      open: s.imagesModalOpen,
+      open: s.activeModal?.kind === 'images',
       structure: s.structure,
       activeVolumeId: s.activeVolumeId,
       images: s.images,

@@ -2,39 +2,18 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use quire_core::command::{
-    CoreCommand, EmptyArgs, GetTracesArgs, SetCompileLimitArgs, SetMemoryProfileArgs,
-};
+use quire_core::command::{CoreCommand, EmptyArgs, GetTracesArgs, SetSessionLimitsArgs};
 
 use crate::mcp::args::{
     AssetIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs, RemoveLocalAssetMcpArgs,
-    SetSessionLimitsMcpArgs,
 };
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
 impl McpServer {
     pub(super) fn tool_set_session_limits(&mut self, args: &Value) -> Result<Value, McpToolError> {
-        let parsed: SetSessionLimitsMcpArgs = parse_args(args)?;
-        if let Some(profile) = parsed.memory_profile {
-            self.session
-                .execute(CoreCommand::SetMemoryProfile(SetMemoryProfileArgs {
-                    profile,
-                }))?;
-        }
-        if let Some(max_pages) = parsed.max_compile_pages {
-            self.session
-                .execute(CoreCommand::SetCompileLimit(SetCompileLimitArgs {
-                    max_pages,
-                }))?;
-        }
-        let (eff_words, eff_pages) = self.session.effective_compile_limits_info();
-        Ok(json!({
-            "memory_profile": self.session.memory_profile(),
-            "max_compile_pages": self.session.max_compile_pages_override(),
-            "effective_max_pages": (eff_pages != usize::MAX).then_some(eff_pages),
-            "effective_max_words": (eff_words != usize::MAX).then_some(eff_words)
-        }))
+        let parsed: SetSessionLimitsArgs = parse_args(args)?;
+        self.run_json_command(CoreCommand::SetSessionLimits(parsed))
     }
 
     pub(super) fn tool_list_local_assets(

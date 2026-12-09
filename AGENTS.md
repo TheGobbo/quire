@@ -181,6 +181,9 @@ When your diff touches an area below, verify every listed lens before reporting 
   code, zero unused locale keys, zero unresolved CSS module keys, zero em-dashes in UI or CLI
   copy, a unique numeric prefix for each E2E spec, and deterministic waits (no new
   `page.waitForTimeout` sleeps).
+- **Commit messages.** Use Conventional Commits with comma-separated layer scopes,
+  `<type>(<layer-scopes>): <lowercase imperative summary>` (scopes: `core`, `epub`, `docx`,
+  `cli`, `wasm`, `web`, `docs`, `ci`), and never add model or agent trailers.
 
 ## Verification
 
