@@ -1557,7 +1557,8 @@ fn mixed_script_volume_zero_heading_tracking_parity_across_compile_and_previews(
 }
 
 /// A code font that is not loaded raises one fallback warning, and only for a book that holds
-/// preformatted text; a loaded code font compiles without it.
+/// preformatted text; a loaded code font compiles without it. Typst never adds its own untyped
+/// warning for the same font.
 #[test]
 fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
     use quire_core::diagnostics::WarningDetail;
@@ -1618,6 +1619,127 @@ fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
                 &w.detail,
                 Some(WarningDetail::CodeFontFallback { requested_font }) if requested_font == font
             ));
+        }
+        assert!(
+            !diag
+                .structured_warnings
+                .iter()
+                .any(|w| w.message.contains("unknown font family")),
+            "{font}: {:?}",
+            diag.structured_warnings
+        );
+    }
+}
+
+/// Every optional font slot (code, chapter heading, drop cap) set to a family that is not loaded
+/// raises exactly its own structured fallback warning and nothing else: the text falls back to
+/// the body font without Typst reporting the same cause again as an untyped warning. The same
+/// slot set to the loaded body family raises no warning.
+#[test]
+fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
+    use quire_core::diagnostics::WarningDetail;
+    #[derive(Clone, Copy, Debug)]
+    enum Slot {
+        Code,
+        ChapterHeading,
+        DropCap,
+    }
+    let opening = "The binder trimmed the folded sheets and sewed each signature by hand, then \
+                   glued the spine and pressed the book overnight.";
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Optional Fonts".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![
+                Block::paragraph(vec![Inline::Text(opening.into())]),
+                Block::Preformatted {
+                    content: vec![
+                        Inline::Text("let x = 1;".into()),
+                        Inline::LineBreak,
+                        Inline::Text("    x".into()),
+                    ],
+                    language: None,
+                },
+            ],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    for slot in [Slot::Code, Slot::ChapterHeading, Slot::DropCap] {
+        for (font, loaded) in [("NoSuchFace", false), ("Liberation Serif", true)] {
+            let Some(mut session) = common::make_session(work.clone(), true) else {
+                return;
+            };
+            let patch = match slot {
+                Slot::Code => TypographyPatch {
+                    code_font_family: Some(Some(font.into())),
+                    ..Default::default()
+                },
+                Slot::ChapterHeading => TypographyPatch {
+                    chapter_heading_font: Some(Some(font.into())),
+                    ..Default::default()
+                },
+                Slot::DropCap => TypographyPatch {
+                    drop_cap: Some(DropCapStyle::Typographic {
+                        font_family: Some(font.into()),
+                        lines: 3,
+                        gap_mm: 1.0,
+                    }),
+                    ..Default::default()
+                },
+            };
+            session.set_typography(1, patch).unwrap();
+            let diag = session.compile_and_inspect(1).unwrap();
+            let font_warnings: Vec<_> = diag
+                .structured_warnings
+                .iter()
+                .filter(|w| {
+                    w.message.contains(font)
+                        || matches!(
+                            &w.detail,
+                            Some(
+                                WarningDetail::CodeFontFallback { .. }
+                                    | WarningDetail::ChapterHeadingFontFallback { .. }
+                                    | WarningDetail::DropCapFontFallback { .. }
+                            )
+                        )
+                })
+                .collect();
+            let expected = |w: &&quire_core::diagnostics::StructuredWarning| match slot {
+                Slot::Code => matches!(
+                    &w.detail,
+                    Some(WarningDetail::CodeFontFallback { requested_font }) if requested_font == font
+                ),
+                Slot::ChapterHeading => matches!(
+                    &w.detail,
+                    Some(WarningDetail::ChapterHeadingFontFallback { requested_font })
+                        if requested_font == font
+                ),
+                Slot::DropCap => matches!(
+                    &w.detail,
+                    Some(WarningDetail::DropCapFontFallback { requested_font })
+                        if requested_font == font
+                ),
+            };
+            if loaded {
+                assert!(font_warnings.is_empty(), "{slot:?}: {font_warnings:?}");
+            } else {
+                assert_eq!(font_warnings.len(), 1, "{slot:?}: {font_warnings:?}");
+                assert!(expected(&font_warnings[0]), "{slot:?}: {font_warnings:?}");
+            }
+            assert!(
+                !diag
+                    .structured_warnings
+                    .iter()
+                    .any(|w| w.message.contains("unknown font family")),
+                "{slot:?} {font}: {:?}",
+                diag.structured_warnings
+            );
         }
     }
 }

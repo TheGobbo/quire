@@ -838,24 +838,45 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
 
     let src = typst_source_for(&work, |_| {});
     let nb = '\u{00A0}';
-    let code_open = "breakable: true)[#set text(size: 0.9em, hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n";
+    let turnover = |hang: &str| {
+        format!(
+            "#let quire-turnover(indent, unbroken: \"\", body) = context {{ let floor = {hang}.to-absolute(); "
+        )
+    };
+    let code_open = format!(
+        "breakable: true)[#set text(size: 0.9em, hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{}",
+        turnover("2em")
+    );
     let code_lines = format!(
-        "#\"class Teal:\";\n\n#\"{nb}{nb}{nb}{nb}def run(self):\";\n\n~\n\n#\"{}x{nb} = 1\";\n\n]",
+        "set par(hanging-indent: hang); indent; body }}\n\n#\"class Teal:\";\n\n#quire-turnover(\"{}\", unbroken: \"self):\")[#\"def run(\";#box(width: 0pt)#\"self):\";]\n\n~\n\n#quire-turnover(\"{}\", unbroken: \"x{nb}\")[#\"x{nb} = 1\";]\n\n]",
+        nb.to_string().repeat(4),
         nb.to_string().repeat(8)
     );
     assert_eq!(
-        src.matches(&format!("{code_open}{code_lines}")).count(),
+        src.matches(&code_open).count(),
         2,
         "code at top level and inside a blockquote: {src}"
     );
+    assert_eq!(src.matches(&code_lines).count(), 2, "{src}");
     assert!(
         src.contains(&format!(
-            "breakable: true)[#set text(hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 1em)\n\n#\"Full fathom five\";\n\n#\"{nb}{nb}thy father lies\";\n\n#emph[#\"Of his bones\";]\n\n#emph[#\"are coral made\";]\n\n]"
+            "breakable: true)[#set text(hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 1em)\n\n{}",
+            turnover("1em")
         )),
         "{src}"
     );
     assert!(
-        src.contains("#linebreak()") && src.matches("hanging-indent").count() == 3,
+        src.contains(&format!(
+            "set par(hanging-indent: hang); indent; body }}\n\n#\"Full fathom five\";\n\n#quire-turnover(\"{nb}{nb}\")[#\"thy father lies\";]\n\n#emph[#\"Of his bones\";]\n\n#emph[#\"are coral made\";]\n\n]"
+        )),
+        "{src}"
+    );
+    assert!(
+        src.contains("#linebreak()")
+            && src
+                .matches("#set par(first-line-indent: 0pt, justify: false, hanging-indent")
+                .count()
+                == 3,
         "long line-broken prose keeps the prose path: {src}"
     );
     assert!(!src.contains("quire-code-font"), "{src}");
@@ -1082,6 +1103,330 @@ fn preformatted_and_verse_lines_keep_their_shape_on_the_page() {
     for l in [pearl_start, turnover] {
         assert!(!l.text.ends_with('-'), "verse is not hyphenated: {l:?}");
     }
+}
+
+/// One printed line of a laid-out page: its baseline, where its first visible glyph starts, where
+/// it ends, and its text exactly as the PDF text layer holds it (runs joined with nothing added).
+#[derive(Debug)]
+struct PrintedLine {
+    y_pt: f64,
+    start_x_pt: f64,
+    end_x_pt: f64,
+    text: String,
+}
+
+/// The printed lines of `pages` whose baseline lies between `min_y_pt` and `max_y_pt`, in reading
+/// order.
+fn printed_lines(pages: &[typst_layout::Page], min_y_pt: f64, max_y_pt: f64) -> Vec<PrintedLine> {
+    use typst::layout::{Frame, FrameItem, Transform};
+    struct Run {
+        y: f64,
+        x: f64,
+        visible_x: Option<f64>,
+        end_x: f64,
+        text: String,
+    }
+    fn walk(frame: &Frame, transform: Transform, out: &mut Vec<Run>) {
+        for (pos, item) in frame.items() {
+            let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
+            match item {
+                FrameItem::Group(group) => {
+                    walk(&group.frame, local.pre_concat(group.transform), out)
+                }
+                FrameItem::Text(text) => {
+                    let x = local.tx.to_pt();
+                    let mut end_x = x;
+                    let mut visible_x = None;
+                    for glyph in &text.glyphs {
+                        if visible_x.is_none()
+                            && !text.text[glyph.range()].chars().all(char::is_whitespace)
+                        {
+                            visible_x = Some(end_x);
+                        }
+                        end_x += glyph.x_advance.at(text.size).to_pt();
+                    }
+                    out.push(Run {
+                        y: local.ty.to_pt(),
+                        x,
+                        visible_x,
+                        end_x,
+                        text: text.text.to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    for page in pages {
+        let mut runs = Vec::new();
+        walk(&page.frame, Transform::identity(), &mut runs);
+        runs.retain(|r| r.y >= min_y_pt && r.y <= max_y_pt);
+        runs.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        let mut page_lines: Vec<PrintedLine> = Vec::new();
+        for run in runs {
+            let line = match page_lines.last_mut() {
+                Some(line) if (run.y - line.y_pt).abs() <= 1.0 => line,
+                _ => {
+                    page_lines.push(PrintedLine {
+                        y_pt: run.y,
+                        start_x_pt: f64::MAX,
+                        end_x_pt: f64::MIN,
+                        text: String::new(),
+                    });
+                    page_lines.last_mut().unwrap()
+                }
+            };
+            if let Some(x) = run.visible_x {
+                line.start_x_pt = line.start_x_pt.min(x);
+            }
+            line.end_x_pt = line.end_x_pt.max(run.end_x);
+            line.text.push_str(&run.text);
+        }
+        lines.extend(page_lines.into_iter().filter(|l| l.start_x_pt < f64::MAX));
+    }
+    lines
+}
+
+fn without_spaces(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Splits `printed` into the printed lines of each source line in turn: the text of each group,
+/// spaces aside, is exactly its source line, so nothing was added (a hyphen, `U+200B`) or lost.
+fn group_by_source<'a>(printed: &'a [PrintedLine], sources: &[String]) -> Vec<&'a [PrintedLine]> {
+    let first = without_spaces(&sources[0]);
+    let mut at = printed
+        .iter()
+        .position(|l| first.starts_with(&without_spaces(&l.text)))
+        .unwrap_or_else(|| panic!("no printed line starts {first:?}: {printed:#?}"));
+    let mut groups = Vec::new();
+    for source in sources {
+        let want = without_spaces(source);
+        let start = at;
+        let mut got = String::new();
+        while got != want {
+            let line = printed
+                .get(at)
+                .unwrap_or_else(|| panic!("ran out of lines printing {source:?}: got {got:?}"));
+            got.push_str(&without_spaces(&line.text));
+            assert!(
+                want.starts_with(&got),
+                "printed text differs from the source line {source:?}: {got:?}"
+            );
+            at += 1;
+        }
+        groups.push(&printed[start..at]);
+    }
+    groups
+}
+
+/// A long line of code turns over only after code punctuation or at a space, never inside a name
+/// that a line could hold, and adds nothing to the text the PDF holds; a run longer than any line
+/// breaks inside rather than running past the margin. Its turnovers hang under the line's own text, a
+/// turnover indent further in, measured in the font that sets it: no further than 55% of the
+/// column, and no further than leaves room for the line's longest unbreakable stretch, so text
+/// that fits the column never runs past it. An indented verse line hangs the same way under its
+/// own text.
+#[test]
+fn long_code_and_verse_lines_turn_over_under_their_own_indent_without_splitting_names() {
+    use quire_core::model::MM_TO_PT;
+    use quire_core::testkit::run_seeded;
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    const SYLLABLES: [&str; 12] = [
+        "find", "by", "remote", "order", "customer", "handle", "value", "item", "map", "get", "to",
+        "id",
+    ];
+    const JOINERS: [&str; 9] = [".", "(", ", ", ").", "/", "=", " = ", "::", "["];
+    const INDENTS: [usize; 11] = [0, 2, 4, 8, 12, 16, 20, 24, 30, 34, 38];
+    // Names stay under the long-name run, so an underscore never breaks one.
+    let name = |rng: &mut quire_core::testkit::SeededRng, max: usize| {
+        let target = 3 + rng.range(max - 2);
+        let mut out = String::new();
+        loop {
+            let syl = *rng.choose(&SYLLABLES);
+            if !out.is_empty() && out.len() + syl.len() > target {
+                break;
+            }
+            if out.is_empty() {
+                out.push_str(syl);
+            } else {
+                out.push_str(&syl[..1].to_uppercase());
+                out.push_str(&syl[1..]);
+            }
+        }
+        out
+    };
+    let repro = "x = service.findByIdentifierOrThrowRemoteExceptionWhenMissing(id).andThenCallTheRemoteExceptionHandler();";
+    let long_snake =
+        "config = configuration_value_for_the_remote_exception_handler_in_the_production_cluster;";
+    // Longer than any line holds, so it is the one run that may break inside.
+    let blob =
+        "eyJzdWIiOiIxMjMiLCJuYW1lIjoiU2FtIE5ld21hbiIsImV4cCI6MTYwNjc0MTczNiwiZ3JhbnQiOiJyZWFkIn0";
+
+    run_seeded("code_turnovers", 3, |_, rng| {
+        let generated = |rng: &mut quire_core::testkit::SeededRng, i: usize| {
+            let mut line = format!(
+                "{}v{i} = {}",
+                " ".repeat(*rng.choose(&INDENTS)),
+                name(rng, 14)
+            );
+            for _ in 0..3 + rng.range(6) {
+                line.push_str(rng.choose(&JOINERS));
+                if rng.bool_pct(20) {
+                    let head = name(rng, 7);
+                    let tail = name(rng, 7);
+                    line.push_str(&format!("{}_{}", head.to_lowercase(), tail.to_lowercase()));
+                } else {
+                    line.push_str(&name(rng, 14));
+                }
+            }
+            line.push_str(");");
+            line
+        };
+        let mut top: Vec<String> = [0, 12, 34, 38]
+            .iter()
+            .map(|n| format!("{}{repro}", " ".repeat(*n)))
+            .collect();
+        top.push(format!("        {long_snake}"));
+        top.push(format!("        token = {blob};"));
+        top.extend((0..12).map(|i| generated(rng, i)));
+        let mut quoted: Vec<String> = [0, 34, 38]
+            .iter()
+            .map(|n| format!("{}{repro}", " ".repeat(*n)))
+            .collect();
+        quoted.extend((12..18).map(|i| generated(rng, i)));
+        let nb = "\u{00A0}".repeat(6);
+        let long_verse = "Those are pearls that were his eyes, nothing of him that doth fade but \
+                          doth suffer a sea change into something rich and strange";
+        let as_code = |lines: &[String]| Block::Preformatted {
+            content: line_broken(&lines.iter().map(String::as_str).collect::<Vec<_>>()),
+            language: None,
+        };
+        let work = one_chapter_work(vec![
+            as_code(&top),
+            Block::BlockQuote(vec![as_code(&quoted)]),
+            Block::paragraph(vec![
+                Inline::Text("Full fathom five".into()),
+                Inline::LineBreak,
+                Inline::Text("Thy father lies".into()),
+                Inline::LineBreak,
+                Inline::Text(format!("{nb}{long_verse}")),
+            ]),
+        ]);
+        let mut project = Project::from_work(work);
+        let layout = {
+            let l = &mut project.volumes[0].layout;
+            l.include_title_page = false;
+            l.trim_width_mm = 130.0;
+            l.margin_inner_mm = 15.0;
+            l.margin_outer_mm = 15.0;
+            l.font_size_pt = 10.0;
+            l.clone()
+        };
+        let book = project.volumes[0].clone();
+        let (doc, _, _) = compile_document_with_library(
+            project.work().unwrap(),
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &project.image_overrides,
+            &book.imposition,
+        )
+        .expect("compile");
+        let printed = printed_lines(
+            doc.pages(),
+            layout.margin_top_mm * MM_TO_PT,
+            (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT,
+        );
+        assert!(
+            printed.iter().all(|l| !l.text.contains('\u{200B}')),
+            "{printed:#?}"
+        );
+
+        let code_em = 0.9 * layout.font_size_pt;
+        let page_left = layout.margin_inner_mm * MM_TO_PT;
+        let column = (layout.trim_width_mm - 30.0) * MM_TO_PT;
+        let mut turnovers = 0;
+        // Both code blocks print in source order, so one pass groups every line.
+        let sources: Vec<String> = top.iter().chain(&quoted).cloned().collect();
+        let groups = group_by_source(&printed, &sources);
+        let quote_left = page_left + 8.0 * MM_TO_PT;
+        let quote_column = column - 12.0 * MM_TO_PT;
+        for (i, (source, lines)) in sources.iter().zip(groups).enumerate() {
+            let (left, column) = if i < top.len() {
+                (page_left, column)
+            } else {
+                (quote_left, quote_column)
+            };
+            let cap = 0.55 * column;
+            let first = &lines[0];
+            let indent_w = first.start_x_pt - left;
+            let room_bound = source.contains(repro);
+            for pair in lines.windows(2) {
+                let (a, b) = (pair[0].text.trim_end(), pair[1].text.trim_start());
+                let (end, start) = (a.chars().last().unwrap(), b.chars().next().unwrap());
+                assert!(
+                    !(end.is_alphanumeric() && start.is_alphanumeric()) || source.contains(blob),
+                    "a name splits across lines: {a:?} / {b:?}"
+                );
+                assert!(
+                    end != '_' || source.contains(long_snake),
+                    "a short name splits at its underscore: {a:?} / {b:?}"
+                );
+            }
+            for line in lines {
+                assert!(
+                    line.end_x_pt <= left + column + 0.5,
+                    "{source:?} runs past the column ({:.1}pt): {line:?}",
+                    left + column
+                );
+            }
+            for turnover in &lines[1..] {
+                turnovers += 1;
+                let hang = turnover.start_x_pt - left;
+                if indent_w < 0.5 {
+                    assert!(
+                        (hang - 2.0 * code_em).abs() < 0.6,
+                        "{source:?}: {turnover:?}"
+                    );
+                } else if room_bound {
+                    assert!(
+                        hang >= 2.0 * code_em - 0.6 && hang <= cap + 0.6,
+                        "{source:?}: {turnover:?}"
+                    );
+                } else {
+                    let expected = (indent_w + 2.0 * code_em).min(cap);
+                    assert!(
+                        (hang - expected).abs() < 0.6,
+                        "{source:?}: hang {hang:.2} expected {expected:.2} ({turnover:?})"
+                    );
+                    if indent_w + 2.0 * code_em <= cap {
+                        assert!(
+                            turnover.start_x_pt > first.start_x_pt + code_em,
+                            "a turnover reads as deeper than its own line: {first:?} / {turnover:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(turnovers >= 8, "the long lines wrap: {printed:#?}");
+
+        let verse = group_by_source(&printed, &[format!("{nb}{long_verse}")])[0];
+        assert!(verse.len() >= 2, "{verse:#?}");
+        let indent_w = verse[0].start_x_pt - page_left;
+        assert!(indent_w > 1.0, "{verse:#?}");
+        for turnover in &verse[1..] {
+            assert!(
+                (turnover.start_x_pt - page_left - (indent_w + layout.font_size_pt)).abs() < 0.6,
+                "an indented verse line hangs 1em under its own text: {verse:#?}"
+            );
+        }
+    });
 }
 
 /// A verse paragraph whose nearest printing neighbour above it in the same container (top level

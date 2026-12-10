@@ -15,26 +15,85 @@ enum WsState {
     JustEmittedSpace,
 }
 
+/// Where the emitter adds line break opportunities that Typst's own line breaking lacks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrap {
+    /// None: the text breaks only where Typst finds an opportunity.
+    Off,
+    /// `\u{200B}` inside overly long runs of prose (URLs, hashes, unspaced emphasis).
+    Prose,
+    /// [`CODE_BREAK`] between code punctuation and the name that follows it (see
+    /// [`code_breaks_between`]).
+    Code,
+}
+
+/// A zero-width box: Typst may break a line after it, and unlike `\u{200B}` it writes nothing
+/// into the PDF text, so copied code keeps its exact characters.
+const CODE_BREAK: &str = "#box(width: 0pt)";
+
+/// Characters since the last break opportunity after which an underscore inside a name becomes a
+/// break opportunity, so only a name too long for a line splits there.
+const CODE_LONG_NAME_RUN: usize = 16;
+
+/// Typst function that prints a run of code which may be too long for a line: it measures the
+/// run in the font that sets it and, only when the run is wider than a line, lets it break every
+/// [`CODE_FIT_PIECE`] characters so it fills each line it crosses instead of running past the
+/// margin. Defined by the line block that uses it.
+pub(super) const CODE_FIT_BINDING: &str = "quire-fit-run";
+
+/// Characters between the break opportunities of a run too wide for any line.
+const CODE_FIT_PIECE: usize = 8;
+
+/// One emitted line of code: the longest stretch without a break opportunity, which a turnover
+/// must leave room for, and whether a run went through [`CODE_FIT_BINDING`].
+pub(super) struct CodeLine {
+    pub(super) longest_unbroken: String,
+    pub(super) checks_fit: bool,
+}
+
 struct InlineEmitState {
+    wrap: Wrap,
     run_len: usize,
     token_is_non_word: bool,
     last_char: Option<char>,
     ws: WsState,
+    /// Code only: the text since the last break opportunity, and the longest such stretch.
+    unbroken: String,
+    longest_unbroken: String,
+    /// Code only: runs longer than this many characters may be too wide for a line and go
+    /// through [`CODE_FIT_BINDING`]; the characters left in the current run up to its next space
+    /// or code break; whether any run went through the binding.
+    fit_check_chars: usize,
+    run_left: usize,
+    checks_fit: bool,
 }
 
 impl InlineEmitState {
-    fn new() -> Self {
+    fn new(wrap: Wrap) -> Self {
         Self {
+            wrap,
             run_len: 0,
             token_is_non_word: false,
             last_char: None,
             ws: WsState::AtStart,
+            unbroken: String::new(),
+            longest_unbroken: String::new(),
+            fit_check_chars: usize::MAX,
+            run_left: 0,
+            checks_fit: false,
         }
     }
 
+    /// A break opportunity: a space, a code break, or an inline that ends the run.
     fn reset_run(&mut self) {
+        self.run_left = 0;
         self.run_len = 0;
         self.token_is_non_word = false;
+        if self.unbroken.chars().count() > self.longest_unbroken.chars().count() {
+            self.longest_unbroken = std::mem::take(&mut self.unbroken);
+        } else {
+            self.unbroken.clear();
+        }
     }
 }
 
@@ -142,8 +201,54 @@ fn is_prose_word_punct(ch: char) -> bool {
 }
 
 pub(super) fn emit_inlines(out: &mut String, inlines: &[Inline]) {
-    let mut state = InlineEmitState::new();
+    let mut state = InlineEmitState::new(Wrap::Prose);
     emit_inlines_with_state(out, inlines, &mut state);
+}
+
+/// Emits one line of preformatted text. A name or number never splits inside itself unless it is
+/// wider than any line (a run longer than `fit_check_chars` is measured by
+/// [`CODE_FIT_BINDING`]), and the added break opportunities write nothing into the PDF text (see
+/// [`code_breaks_between`]).
+pub(super) fn emit_code_inlines(
+    out: &mut String,
+    inlines: &[Inline],
+    fit_check_chars: usize,
+) -> CodeLine {
+    let mut state = InlineEmitState::new(Wrap::Code);
+    state.fit_check_chars = fit_check_chars.max(1);
+    emit_inlines_with_state(out, inlines, &mut state);
+    state.reset_run();
+    CodeLine {
+        longest_unbroken: state.longest_unbroken,
+        checks_fit: state.checks_fit,
+    }
+}
+
+/// Whether a long line of code may break between `prev` and `next`: only after code punctuation
+/// and before the letter or underscore that starts a name, so `a.b`, `f(x`, and `k=v` can turn
+/// over while operators (`=>`, `->`) and numbers (`3.14`) stay whole. An underscore inside a name
+/// counts only after [`CODE_LONG_NAME_RUN`] characters without another opportunity.
+fn code_breaks_between(prev: char, next: char, run_len: usize) -> bool {
+    match prev {
+        '.' | '/' | '\\' | ',' | ';' | ':' | '=' | '?' | '&' | '-' | '(' | ')' | '[' | ']'
+        | '{' | '}' => next.is_alphabetic() || next == '_',
+        '_' => run_len >= CODE_LONG_NAME_RUN && next.is_alphabetic(),
+        _ => false,
+    }
+}
+
+/// Characters from `first` up to the next space or code break, as far as this text reaches.
+fn code_run_len(first: char, rest: impl Iterator<Item = char>) -> usize {
+    let (mut len, mut prev, mut run) = (1, first, usize::from(!first.is_whitespace()));
+    for next in rest {
+        if is_collapsible_ws(next) || code_breaks_between(prev, next, run) {
+            break;
+        }
+        len += 1;
+        run = if next.is_whitespace() { 0 } else { run + 1 };
+        prev = next;
+    }
+    len
 }
 
 fn emit_styled_span(
@@ -172,7 +277,7 @@ fn emit_styled_span(
                 state.ws = WsState::JustEmittedSpace;
                 state.reset_run();
                 state.last_char = None;
-            } else if state.run_len >= 16 {
+            } else if state.wrap == Wrap::Prose && state.run_len >= 16 {
                 let next_ch = first_non_empty_char(children);
                 let is_mid_word = state.last_char.is_some_and(char::is_alphanumeric)
                     && next_ch.is_some_and(char::is_alphanumeric);
@@ -196,7 +301,7 @@ fn emit_styled_span(
 fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut InlineEmitState) {
     for inline in inlines {
         match inline {
-            Inline::Text(s) => emit_typst_string_literal(out, s, state, true),
+            Inline::Text(s) => emit_typst_string_literal(out, s, state),
             Inline::Emphasis(children) => emit_styled_span(out, "#emph[", children, state),
             Inline::Strong(children) => emit_styled_span(out, "#strong[", children, state),
             Inline::Superscript(s) => {
@@ -215,7 +320,7 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                     state.last_char = None;
                 }
                 out.push_str("#super[");
-                emit_typst_string_literal(out, s, state, true);
+                emit_typst_string_literal(out, s, state);
                 out.push(']');
             }
             Inline::Subscript(s) => {
@@ -234,7 +339,7 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                     state.last_char = None;
                 }
                 out.push_str("#sub[");
-                emit_typst_string_literal(out, s, state, true);
+                emit_typst_string_literal(out, s, state);
                 out.push(']');
             }
             Inline::Ruby { base, annotation } => {
@@ -255,7 +360,7 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                     out.push(' ');
                 }
                 out.push_str("#footnote[");
-                let mut fn_state = InlineEmitState::new();
+                let mut fn_state = InlineEmitState::new(Wrap::Prose);
                 emit_inlines_with_state(out, children, &mut fn_state);
                 out.push(']');
                 state.ws = WsState::AfterContent;
@@ -290,15 +395,13 @@ fn is_script_self_breaking(ch: char) -> bool {
     )
 }
 
-/// Emits `s` as a Typst string literal (`#"..."`) in content mode while collapsing ASCII/line-break
+/// Emits `s` as Typst string literals (`#"..."`) in content mode while collapsing ASCII/line-break
 /// whitespace runs (matching Typst's markup-mode whitespace behavior without invoking markup-mode
-/// syntax parsing for numbered lists, headings, or smart quotes).
-fn emit_typst_string_literal(
-    out: &mut String,
-    s: &str,
-    state: &mut InlineEmitState,
-    soft_wrap: bool,
-) {
+/// syntax parsing for numbered lists, headings, or smart quotes), adding the break opportunities
+/// `state.wrap` asks for.
+fn emit_typst_string_literal(out: &mut String, s: &str, state: &mut InlineEmitState) {
+    // Finished literals and code break boxes, in order.
+    let mut emitted = String::new();
     let mut literal = String::new();
     let mut leading_space = false;
     let mut chars = s.chars().peekable();
@@ -314,12 +417,44 @@ fn emit_typst_string_literal(
         }
 
         if state.ws == WsState::PendingSpace {
-            if literal.is_empty() {
+            if literal.is_empty() && emitted.is_empty() {
                 leading_space = true;
             } else {
                 literal.push(' ');
             }
             state.reset_run();
+        }
+        // The previous character may close an earlier literal or styled span, so a name that
+        // starts a new inline still gets its break opportunity.
+        if state.wrap == Wrap::Code
+            && state
+                .last_char
+                .is_some_and(|prev| code_breaks_between(prev, ch, state.run_len))
+        {
+            flush_literal(&mut emitted, &mut literal);
+            emitted.push_str(CODE_BREAK);
+            state.reset_run();
+        }
+        if state.wrap == Wrap::Code {
+            if state.run_left == 0 {
+                let len = code_run_len(ch, chars.clone());
+                if len > state.fit_check_chars {
+                    let run: String = std::iter::once(ch)
+                        .chain(chars.by_ref().take(len - 1))
+                        .collect();
+                    flush_literal(&mut emitted, &mut literal);
+                    emit_fit_checked_run(&mut emitted, &run);
+                    state.checks_fit = true;
+                    state.ws = WsState::AfterContent;
+                    state.last_char = run.chars().next_back();
+                    state.run_len = run.chars().rev().take_while(|c| !c.is_whitespace()).count();
+                    state.unbroken.push_str(&run);
+                    // The next character starts a new run.
+                    continue;
+                }
+                state.run_left = len;
+            }
+            state.run_left -= 1;
         }
         state.ws = WsState::AfterContent;
         state.last_char = Some(ch);
@@ -330,55 +465,98 @@ fn emit_typst_string_literal(
             _ => literal.push(ch),
         }
 
-        if soft_wrap {
-            if ch.is_whitespace() || is_script_self_breaking(ch) {
-                state.reset_run();
-                continue;
+        match state.wrap {
+            Wrap::Off => {}
+            Wrap::Code => {
+                // A no-break space holds alignment: it ends a name but offers no break.
+                state.unbroken.push(ch);
+                if ch.is_whitespace() {
+                    state.run_len = 0;
+                } else {
+                    state.run_len += 1;
+                }
             }
-            state.run_len += 1;
-            if !ch.is_alphabetic() && !is_prose_word_punct(ch) {
-                state.token_is_non_word = true;
-            }
-            let next_can_break_before = chars.peek().copied().is_some_and(|n| {
-                !n.is_whitespace()
-                    && (!is_no_break_before_punct(n) || (ch == n && state.run_len >= 36))
-            });
-            let is_break_punct = matches!(
-                ch,
-                '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
-            );
-            if next_can_break_before
-                && ((state.run_len >= 24 && is_break_punct)
-                    || (state.run_len >= 36 && state.token_is_non_word))
-            {
-                literal.push('\u{200B}');
-                state.run_len = 0;
+            Wrap::Prose => {
+                if prose_breaks_after(ch, chars.peek().copied(), state) {
+                    literal.push('\u{200B}');
+                    state.run_len = 0;
+                }
             }
         }
     }
+    flush_literal(&mut emitted, &mut literal);
 
-    if !literal.is_empty() {
+    if !emitted.is_empty() {
         if leading_space {
             out.push(' ');
         }
-        out.push_str("#\"");
-        out.push_str(&literal);
-        out.push_str("\";");
+        out.push_str(&emitted);
     }
+}
+
+/// Emits `run` as a call to [`CODE_FIT_BINDING`] with its [`CODE_FIT_PIECE`]-character pieces.
+fn emit_fit_checked_run(out: &mut String, run: &str) {
+    let chars: Vec<char> = run.chars().collect();
+    let pieces: Vec<String> = chars
+        .chunks(CODE_FIT_PIECE)
+        .map(|piece| {
+            format!(
+                "\"{}\"",
+                escape_typst_string(&piece.iter().collect::<String>())
+            )
+        })
+        .collect();
+    out.push('#');
+    out.push_str(CODE_FIT_BINDING);
+    out.push('(');
+    out.push_str(&pieces.join(", "));
+    out.push(')');
+}
+
+fn flush_literal(emitted: &mut String, literal: &mut String) {
+    if !literal.is_empty() {
+        emitted.push_str("#\"");
+        emitted.push_str(literal);
+        emitted.push_str("\";");
+        literal.clear();
+    }
+}
+
+/// Counts `ch` into the current prose run and reports whether a `\u{200B}` goes after it: after
+/// break punctuation 24 characters into a run, or anywhere 36 characters into a non-word run.
+fn prose_breaks_after(ch: char, next: Option<char>, state: &mut InlineEmitState) -> bool {
+    if ch.is_whitespace() || is_script_self_breaking(ch) {
+        state.reset_run();
+        return false;
+    }
+    state.run_len += 1;
+    if !ch.is_alphabetic() && !is_prose_word_punct(ch) {
+        state.token_is_non_word = true;
+    }
+    let next_can_break_before = next.is_some_and(|n| {
+        !n.is_whitespace() && (!is_no_break_before_punct(n) || (ch == n && state.run_len >= 36))
+    });
+    let is_break_punct = matches!(
+        ch,
+        '/' | '-' | '_' | '.' | ',' | ';' | ':' | '?' | '&' | '=' | ']' | ')' | '—' | '…'
+    );
+    next_can_break_before
+        && ((state.run_len >= 24 && is_break_punct)
+            || (state.run_len >= 36 && state.token_is_non_word))
 }
 
 /// Emits `s` as a Typst string literal (`#"..."`) in content mode without soft-wrap breaks.
 pub(super) fn escape_typst_markup_no_wrap(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 6);
-    let mut state = InlineEmitState::new();
-    emit_typst_string_literal(&mut out, s, &mut state, false);
+    let mut state = InlineEmitState::new(Wrap::Off);
+    emit_typst_string_literal(&mut out, s, &mut state);
     out
 }
 
 pub(in crate::typeset) fn escape_typst_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    let mut state = InlineEmitState::new();
-    emit_typst_string_literal(&mut out, s, &mut state, true);
+    let mut state = InlineEmitState::new(Wrap::Prose);
+    emit_typst_string_literal(&mut out, s, &mut state);
     out
 }
 

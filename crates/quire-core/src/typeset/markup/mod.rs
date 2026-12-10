@@ -2,6 +2,7 @@ mod assets;
 mod drop_cap;
 mod inlines;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -14,11 +15,11 @@ use crate::model::bounds::{
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
-    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
-    PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign,
-    TextDirection, TocStyle, Work, has_visible_text, image_source_caption, is_verse_paragraph,
-    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart, DropCapStyle,
+    ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
+    MM_TO_PT, NodeId, PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition,
+    PhysicalBook, TextAlign, TextDirection, TocStyle, Work, has_visible_text, image_source_caption,
+    is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
 };
 
 use super::fonts::FontRegistry;
@@ -147,7 +148,7 @@ pub fn resolve_title_page_lines(work: &Work, book: &PhysicalBook) -> TitlePageLi
         author: Some(author.to_string()),
     }
 }
-use inlines::emit_inlines;
+use inlines::{CODE_FIT_BINDING, emit_code_inlines, emit_inlines, escape_typst_markup_no_wrap};
 pub(super) use inlines::{escape_typst_markup, escape_typst_string};
 
 /// Returns `true` when any printed heading in `book` (enabled TOC title, expanded volume
@@ -225,6 +226,42 @@ pub fn generate_typst_source(
     .markup
 }
 
+/// The layout as printed against `fonts`: an optional font (code, chapter heading, drop cap) that
+/// the registry does not hold is dropped, so its text uses the body font and preflight reports
+/// the one cause as one structured warning, without Typst adding "unknown font family" for it.
+fn with_loaded_optional_fonts<'a>(
+    layout: &'a LayoutSpec,
+    fonts: Option<&FontRegistry>,
+) -> Cow<'a, LayoutSpec> {
+    let Some(fonts) = fonts else {
+        return Cow::Borrowed(layout);
+    };
+    let unloaded = |family: &str| !fonts.has_family(family.trim());
+    let code = layout.code_font().is_some_and(unloaded);
+    let heading = layout
+        .chapter_heading_font
+        .as_deref()
+        .is_some_and(|f| !f.trim().is_empty() && unloaded(f));
+    let drop_cap = matches!(
+        &layout.drop_cap,
+        DropCapStyle::Typographic { font_family: Some(f), .. } if unloaded(f)
+    );
+    if !(code || heading || drop_cap) {
+        return Cow::Borrowed(layout);
+    }
+    let mut printed = layout.clone();
+    if code {
+        printed.code_font_family = None;
+    }
+    if heading {
+        printed.chapter_heading_font = None;
+    }
+    if drop_cap && let DropCapStyle::Typographic { font_family, .. } = &mut printed.drop_cap {
+        *font_family = None;
+    }
+    Cow::Owned(printed)
+}
+
 /// The Typst source of a volume and the typesetting decisions made while writing it.
 pub(crate) struct VolumeSource {
     pub(crate) markup: String,
@@ -244,7 +281,8 @@ pub(crate) fn generate_typst_source_with_options(
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
 ) -> VolumeSource {
-    let l = &book.layout;
+    let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
+    let l: &LayoutSpec = &printed_layout;
     let mut out = String::with_capacity(64 * 1024);
 
     let header_left = book
@@ -1583,6 +1621,7 @@ pub(super) fn emit_chapter(
                         eff_par_gap,
                         keep_with_next,
                         follows_verse_paragraph(&node.blocks, bi),
+                        0,
                     );
                     *verse_paragraphs += 1;
                 } else if keep_with_next {
@@ -1609,6 +1648,7 @@ pub(super) fn emit_chapter(
                         eff_par_gap,
                         keep_with_next,
                         false,
+                        0,
                     );
                     suppress_next_indent = false;
                 }
@@ -1795,6 +1835,7 @@ enum LineSet {
     Verse,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_line_block(
     out: &mut String,
     content: &[Inline],
@@ -1803,6 +1844,7 @@ fn emit_line_block(
     par_gap: f64,
     sticky: bool,
     stanza_break: bool,
+    quote_depth: usize,
 ) {
     let (separation, text_rule, hanging) = match kind {
         LineSet::Code => {
@@ -1813,12 +1855,59 @@ fn emit_line_block(
             };
             (
                 par_gap + layout.leading_pt * 0.5,
-                format!("#set text({font}size: 0.9em, hyphenate: false)"),
+                format!("#set text({font}size: {CODE_SIZE_EM}em, hyphenate: false)"),
                 "2em",
             )
         }
         LineSet::Verse => (par_gap, "#set text(hyphenate: false)".to_string(), "1em"),
     };
+    let keep_inner_runs = kind == LineSet::Code;
+    let column_pt = line_column_pt(layout, quote_depth);
+    // A code run with more characters than a turnover line holds at one em each may be wider
+    // than any line, so Typst measures it (see `CODE_FIT_BINDING`).
+    let code_em_pt = CODE_SIZE_EM * layout.font_size_pt;
+    let fit_check_chars = ((column_pt - 2.0 * code_em_pt) / code_em_pt).floor() as usize;
+    let mut checks_fit = false;
+    // Blank lines at the edges would print as empty lines above or below the block; a break
+    // that ends a line of verse (a trailing `<br/>`) is not a line of its own.
+    let mut lines = String::new();
+    let mut indented_turnovers = false;
+    for line in trim_blank_edge_lines(split_inline_lines(content)) {
+        let mut spaced = space_preserving_line(&line, keep_inner_runs);
+        let indent = take_line_indent(&mut spaced);
+        let mut rendered = String::new();
+        let unbroken = match kind {
+            LineSet::Code => {
+                let line = emit_code_inlines(&mut rendered, &spaced, fit_check_chars);
+                checks_fit |= line.checks_fit;
+                line.longest_unbroken
+            }
+            LineSet::Verse => {
+                emit_inlines(&mut rendered, &spaced);
+                String::new()
+            }
+        };
+        if !indent.is_empty() {
+            rendered = if rendered.is_empty() {
+                escape_typst_markup_no_wrap(&indent)
+            } else {
+                indented_turnovers = true;
+                let unbroken = if unbroken.is_empty() {
+                    String::new()
+                } else {
+                    format!(", unbroken: \"{}\"", escape_typst_string(&unbroken))
+                };
+                format!("#{TURNOVER_BINDING}(\"{indent}\"{unbroken})[{rendered}]")
+            };
+        }
+        if rendered.is_empty() {
+            // A blank line keeps its height.
+            rendered.push('~');
+        }
+        lines.push_str(&rendered);
+        lines.push_str("\n\n");
+    }
+
     // Adjacent blocks keep the larger of their gaps, so one more line above a stanza that
     // follows a stanza prints a blank line between them.
     let above = if stanza_break {
@@ -1831,21 +1920,59 @@ fn emit_line_block(
         out,
         "#block(above: {above:.3}pt, below: {separation:.3}pt, breakable: true{sticky})[{text_rule}\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: {hanging})\n"
     );
-    let keep_inner_runs = kind == LineSet::Code;
-    // Blank lines at the edges would print as empty lines above or below the block; a break
-    // that ends a line of verse (a trailing `<br/>`) is not a line of its own.
-    for line in trim_blank_edge_lines(split_inline_lines(content)) {
-        let spaced = space_preserving_line(&line, keep_inner_runs);
-        let mut rendered = String::new();
-        emit_inlines(&mut rendered, &spaced);
-        if rendered.is_empty() {
-            // A blank line keeps its height.
-            rendered.push('~');
-        }
-        out.push_str(&rendered);
-        out.push_str("\n\n");
+    if checks_fit {
+        let _ = writeln!(
+            out,
+            "#let {CODE_FIT_BINDING}(..pieces) = context {{ let p = pieces.pos(); if measure(p.join()).width > {column_pt:.3}pt - {hanging}.to-absolute() {{ p.join(box(width: 0pt)) }} else {{ p.join() }} }}\n"
+        );
     }
+    if indented_turnovers {
+        // An indented line turns over under its own text, `hanging` further in, measured in the
+        // font that sets it. A deep indent hangs no further than a share of the column, and no
+        // further than leaves room for the line's longest unbreakable stretch, so turnovers keep
+        // a readable measure and text that fits the column never runs past it; a stretch wider
+        // than a line breaks anyway (`CODE_FIT_BINDING`). The hang never drops below the one an
+        // unindented line gets.
+        let cap_pt = column_pt * TURNOVER_MAX_COLUMN_SHARE;
+        let _ = writeln!(
+            out,
+            "#let {TURNOVER_BINDING}(indent, unbroken: \"\", body) = context {{ let floor = {hanging}.to-absolute(); let wide = measure(unbroken).width; let room = if wide > {column_pt:.3}pt - floor {{ {column_pt:.3}pt }} else {{ {column_pt:.3}pt - wide }}; let hang = calc.min(measure(indent).width + floor, {cap_pt:.3}pt, calc.max(room, floor)); set par(hanging-indent: hang); indent; body }}\n"
+        );
+    }
+    out.push_str(&lines);
     out.push_str("]\n\n");
+}
+
+/// Size of preformatted text relative to the body text.
+const CODE_SIZE_EM: f64 = 0.9;
+
+/// Typst function a line block defines when it has an indented line: it sets that line with a
+/// hanging indent measured from the line's own indent.
+const TURNOVER_BINDING: &str = "quire-turnover";
+
+/// Share of the column an indented line's turnover hang may take, so a deep indent still leaves
+/// its turnovers a readable measure.
+const TURNOVER_MAX_COLUMN_SHARE: f64 = 0.55;
+
+/// Start and end padding of one blockquote level.
+const QUOTE_PAD_START_MM: f64 = 8.0;
+const QUOTE_PAD_END_MM: f64 = 4.0;
+
+/// Width of the text column `quote_depth` blockquotes deep.
+fn line_column_pt(layout: &LayoutSpec, quote_depth: usize) -> f64 {
+    let column_mm =
+        body_width_mm(layout) - (QUOTE_PAD_START_MM + QUOTE_PAD_END_MM) * quote_depth as f64;
+    column_mm.max(10.0) * MM_TO_PT
+}
+
+/// Removes the no-break spaces that indent a line (`space_preserving_line` output) from its first
+/// text run and returns them.
+fn take_line_indent(line: &mut [Inline]) -> String {
+    let Some(Inline::Text(first)) = line.first_mut() else {
+        return String::new();
+    };
+    let end = first.find(|c| c != '\u{00A0}').unwrap_or(first.len());
+    first.drain(..end).collect()
 }
 
 /// Rewrites the spaces of one line so Typst keeps their width. Code (`keep_inner_runs`): every
@@ -2111,13 +2238,14 @@ fn emit_image_block(
 }
 
 fn open_quote_pads(out: &mut String, open_pads: &mut usize, target: usize, layout: &LayoutSpec) {
-    let pad_open = if layout.text_direction == TextDirection::Rtl {
-        "#pad(right: 8mm, left: 4mm)[\n"
+    let (left, right) = if layout.text_direction == TextDirection::Rtl {
+        (QUOTE_PAD_END_MM, QUOTE_PAD_START_MM)
     } else {
-        "#pad(left: 8mm, right: 4mm)[\n"
+        (QUOTE_PAD_START_MM, QUOTE_PAD_END_MM)
     };
+    let pad_open = format!("#pad(left: {left}mm, right: {right}mm)[\n");
     while *open_pads < target {
-        out.push_str(pad_open);
+        out.push_str(&pad_open);
         *open_pads += 1;
     }
 }
@@ -2240,6 +2368,7 @@ fn emit_blockquote_blocks(
                         gap,
                         false,
                         stanza_break,
+                        target_pads,
                     );
                     *verse_paragraphs += 1;
                 } else {
@@ -2251,7 +2380,16 @@ fn emit_blockquote_blocks(
                     finish_plate_before_content(out, after_plate);
                     open_quote_pads(out, open_pads, target_pads, layout);
                     let gap = chapter_par_gap(layout, node_id);
-                    emit_line_block(out, content, LineSet::Code, layout, gap, false, false);
+                    emit_line_block(
+                        out,
+                        content,
+                        LineSet::Code,
+                        layout,
+                        gap,
+                        false,
+                        false,
+                        target_pads,
+                    );
                 }
             }
             Block::Heading {
