@@ -5,8 +5,13 @@ for the architecture boundaries and engineering rules. Both apply to people and 
 
 ## Setup
 
-The [README](../README.md#prerequisites-building-from-source) lists the prerequisites and how
-to install them.
+| Tool | Install | Notes |
+|---|---|---|
+| Rust and `wasm32-unknown-unknown` | `rustup` installs both from `rust-toolchain.toml` | |
+| `wasm-bindgen-cli` | `cargo install wasm-bindgen-cli --version <version> --locked` | Must match the `wasm-bindgen` version in `Cargo.lock`. `make wasm` prints the exact command when the CLI is missing. |
+| `binaryen` (`wasm-opt`) | Your package manager, or a [Binaryen release](https://github.com/WebAssembly/binaryen/releases) | CI, release tags, and Pages deploys need it. Without it, `make wasm` skips `wasm-opt -Oz --converge` and the release WASM may not fit the size budget. |
+| Node.js 22+ | [nodejs.org](https://nodejs.org/) | |
+| pnpm 10+ | [pnpm.io](https://pnpm.io/installation) | |
 
 ```bash
 make install   # frontend dependencies
@@ -22,6 +27,20 @@ make build     # WASM, Studio UI, and release native binary
 | `make wasm` / `make front` / `make back` | Rebuild one part: the WASM package, `web/dist`, or the native binary (`DEV=1` for debug). `make wasm` fails above the `24.50 MiB` size budget. |
 | `make e2e` | Rebuild the WASM, `web/dist`, and the debug binary, then run Playwright against Browser WASM and Local Native. Local only: PR CI does not run it. |
 | `make serve` / `make dev-web` | Run the native server or the Vite dev server. |
+
+`make help` lists every target and option.
+
+## Debugging
+
+```bash
+QUIRE_LOG=debug quire serve      # or --verbose: mirror privacy-safe trace events to stderr
+quire stress path/to/book.epub --chapters 1..20 --out-dir ./out   # time import, typesetting, diagnostics, and imposition
+```
+
+The `get_traces` MCP tool exports a privacy-safe diagnostic trace bundle, with no book text or host paths.
+
+[`blaze`](https://github.com/alecmocatta/blaze) can speed up local `check` and `test` loops. Keep
+plain `cargo` for formatting, clippy, WASM checks, CI, and release builds.
 
 ## Contract Changes
 
@@ -41,7 +60,7 @@ to the wrapper too. A new `QuireSession` method needs its `quire-wasm` binding.
 Quire follows the [No AI Slop Manifesto](https://www.slopmanifesto.com/). Before you open a pull
 request, check that:
 
-- the change fits what Quire is (see "What Quire Is Not" in the README),
+- the change fits what Quire is (see [What Quire is not](../README.md#what-quire-is-not)),
 - every new dependency, control, setting, and string earns its place,
 - the change is the smallest one that solves the problem, and deferred work goes to
   [TODO.md](../TODO.md).

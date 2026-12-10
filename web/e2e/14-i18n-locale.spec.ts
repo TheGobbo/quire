@@ -128,11 +128,11 @@ test.describe('Locale: static landing pages', () => {
       expect(head.ogUrl).toBe(`${SITE}${loc.route}`);
       expect(head.alternates).toEqual(EXPECTED_HREFLANGS);
       expect(head.inlineScripts).toBe(0);
-      expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
+      expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js', '/landing-wipe.js']);
 
       const app = head.graph.find((n) => n['@type'] === 'SoftwareApplication');
       const faq = head.graph.find((n) => n['@type'] === 'FAQPage');
-      expect(app?.description).toBe(loc.landing['ld.description']);
+      expect(app?.description).toBe(loc.landing['meta.description']);
       expect(faq).toBeTruthy();
       const questions = (faq?.mainEntity ?? []) as Array<{ name: string }>;
       expect(questions.map((q) => q.name)).toContain(loc.landing['faq.q1']);

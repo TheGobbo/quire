@@ -66,9 +66,10 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.ogTitle).toContain('Quire');
     expect(seoMeta.ogImage).toBe('https://quire.magician.party/og-image.png');
     expect(seoMeta.twitterCard).toBe('summary_large_image');
-    // No inline code (the CSP forbids it); the only scripts are the same-origin theme and locale glue.
+    // No inline code (the CSP forbids it); the only scripts are the same-origin theme, locale and
+    // hero stage glue.
     expect(seoMeta.inlineScripts).toBe(0);
-    expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
+    expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js', '/landing-wipe.js']);
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
 
@@ -116,6 +117,139 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     });
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
     await expect(page).toHaveURL(/\/studio$/);
+  });
+
+  test('hero stage keeps both drawings on one paper box, blurs only the seam sliver, and fits above the fold (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    const viewports = [
+      // At 760x700 the hero is one column and the stage follows the copy below the fold.
+      { width: 1366, height: 768, stageAboveFold: true, copyAboveFold: true },
+      { width: 1024, height: 768, stageAboveFold: true, copyAboveFold: true },
+      { width: 760, height: 700, stageAboveFold: false, copyAboveFold: false },
+      { width: 390, height: 844, stageAboveFold: true, copyAboveFold: false },
+    ];
+    for (const { width, height, stageAboveFold, copyAboveFold } of viewports) {
+      await page.setViewportSize({ width, height });
+      await page.goto('/');
+      const papers = page.locator('[data-paper]');
+      await expect(papers).toHaveCount(2);
+      await expect
+        .poll(async () => papers.evaluateAll((imgs) => imgs.every((img) => (img as HTMLImageElement).naturalWidth > 0)))
+        .toBe(true);
+
+      const layout = await page.evaluate(() => {
+        const box = (el: Element | null) => {
+          const r = el?.getBoundingClientRect();
+          return r ? { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom } : null;
+        };
+        const blurred = Array.from(document.querySelectorAll('*'))
+          .filter((el) => getComputedStyle(el).backdropFilter !== 'none')
+          .map((el) => el.getAttribute('class'));
+        return {
+          papers: Array.from(document.querySelectorAll('[data-paper]')).map((el) => {
+            const img = el as HTMLImageElement;
+            return { ...box(el)!, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight };
+          }),
+          pills: document.querySelectorAll('[data-wipe-to], .wp-pill, [data-wipe] [aria-pressed]').length,
+          blurred,
+          stage: box(document.querySelector('[data-wipe]')),
+          copy: ['h1', '.lead', '.note'].map((s) => box(document.querySelector(s))),
+          ctas: ['landing-open-studio', 'landing-download-app', 'landing-try-tutorial'].map((id) =>
+            box(document.querySelector(`[data-testid="${id}"]`)),
+          ),
+          scrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      const label = `${width}x${height}`;
+
+      // The spread and the imposed sheet share one pixel frame and one rendered box so the wipe
+      // compares like with like.
+      const [spread, sheet] = layout.papers;
+      expect(spread!.naturalWidth, `${label}: natural width parity`).toBe(sheet!.naturalWidth);
+      expect(spread!.naturalHeight, `${label}: natural height parity`).toBe(sheet!.naturalHeight);
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(Math.abs(spread![key] - sheet![key]), `${label}: paper ${key}`).toBeLessThanOrEqual(0.5);
+      }
+      expect(layout.pills, `${label}: no seam buttons`).toBe(0);
+      expect(layout.blurred, `${label}: only the seam sliver is blurred`).toEqual(['wp-sliver']);
+      expect(layout.scrollWidth, `${label}: no horizontal scroll`).toBeLessThanOrEqual(width);
+      if (stageAboveFold) {
+        expect(layout.stage!.bottom, `${label}: stage above the fold`).toBeLessThanOrEqual(height);
+      }
+      if (copyAboveFold) {
+        for (const el of [...layout.copy, ...layout.ctas]) {
+          expect(el!.bottom, `${label}: hero copy and CTAs above the fold`).toBeLessThanOrEqual(height);
+        }
+      }
+    }
+  });
+
+  test('hero stage is one keyboard stop whose arrows and Space move the seam and announce it (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    await page.clock.install();
+    await page.goto('/');
+    const stage = page.locator('[data-wipe]');
+    const status = stage.locator('[role="status"][aria-live="polite"]');
+    const spreadAlt = await page.locator('figure.shot-frame img').getAttribute('alt');
+    const sheetAlt = await page.locator('figure.sheet-frame img').getAttribute('alt');
+    expect(spreadAlt).toBeTruthy();
+    expect(sheetAlt).toBeTruthy();
+    await expect(stage).toHaveAttribute('role', 'group');
+    await expect(stage).toHaveAttribute('tabindex', '0');
+    await expect(stage).toHaveAccessibleName(spreadAlt!);
+
+    // The idle sweep starts once the stage has rested.
+    await page.clock.runFor(1_500);
+    await expect(stage).toHaveClass(/\bis-idle\b/);
+
+    const seam = () => stage.evaluate((el) => Number.parseFloat((el as HTMLElement).style.getPropertyValue('--wipe')));
+    await stage.focus();
+    await expect(stage).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const right = await seam();
+    await expect(stage).not.toHaveClass(/\bis-idle\b/);
+    await page.keyboard.press('ArrowLeft');
+    expect(await seam()).toBeCloseTo(right - 8, 5);
+    await expect(status).not.toBeEmpty();
+    // The seam never leaves 24-76 %, so neither drawing is hidden whole.
+    for (let i = 0; i < 5; i += 1) await page.keyboard.press('ArrowRight');
+    expect(await seam()).toBe(76);
+
+    // Space cycles the three stops: back to the middle, then Imposed (24 %), then Spread (76 %).
+    await page.keyboard.press('Space');
+    expect(await seam()).toBe(50);
+    await expect(status).toHaveText(`${spreadAlt} ${sheetAlt}`);
+    await page.keyboard.press('Space');
+    expect(await seam()).toBe(24);
+    await expect(status).toHaveText(sheetAlt!);
+    await page.keyboard.press('Space');
+    expect(await seam()).toBe(76);
+    await expect(status).toHaveText(spreadAlt!);
+    expect(await page.evaluate(() => window.scrollY), 'Space and arrows do not scroll the page').toBe(0);
+  });
+
+  test('hero stage rests at 50 % with no animation under reduced motion (Browser Mode)', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.install();
+    await page.goto('/');
+    const stage = page.locator('[data-wipe]');
+    await page.clock.runFor(5_000);
+    await expect(stage).not.toHaveClass(/\bis-idle\b/);
+    const rest = await stage.evaluate((el) => ({
+      wipe: getComputedStyle(el).getPropertyValue('--wipe').trim(),
+      animations: el.getAnimations().length,
+    }));
+    expect(rest).toEqual({ wipe: '50%', animations: 0 });
   });
 
   test('landing pages and the Studio share one saved theme (Browser Mode)', async ({ page }, testInfo) => {

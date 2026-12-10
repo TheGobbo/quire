@@ -13,16 +13,14 @@
     <script src="/landing-locale.js"></script>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Quire" />
-    <meta property="og:title" data-i18n-attr="content:meta.ogTitle" />
-    <meta property="og:description" data-i18n-attr="content:meta.ogDescription" />
+    <meta property="og:title" data-i18n-attr="content:meta.shareTitle" />
+    <meta property="og:description" data-i18n-attr="content:hero.lead" />
     <meta property="og:url" content="https://quire.magician.party/" />
     <meta property="og:image" content="https://quire.magician.party/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" data-i18n-attr="content:meta.ogImageAlt" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" data-i18n-attr="content:meta.twitterTitle" />
-    <meta name="twitter:description" data-i18n-attr="content:meta.twitterDescription" />
     <meta name="twitter:image" content="https://quire.magician.party/og-image.png" />
     <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1e1915" media="(prefers-color-scheme: dark)" />
@@ -51,12 +49,11 @@
               "price": "0",
               "priceCurrency": "USD"
             },
-            "description": "{{ld.description}}",
+            "description": "{{meta.description}}",
             "featureList": [
               "{{ld.feature1}}",
               "{{ld.feature2}}",
-              "{{ld.feature3}}",
-              "{{ld.feature4}}"
+              "{{ld.feature3}}"
             ],
             "screenshot": "https://quire.magician.party/screenshots/typeset-spread.webp"
           },
@@ -94,14 +91,6 @@
                   "@type": "Answer",
                   "text": "{{faq.a4}}"
                 }
-              },
-              {
-                "@type": "Question",
-                "name": "{{faq.q5}}",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "{{faq.a5}}"
-                }
               }
             ]
           }
@@ -136,13 +125,9 @@
           color-mix(in oklch, #ad4129 93%, white)
         );
         --on-accent: light-dark(#fffdf8, #fffaf3);
-        --shot-shadow:
-          0 1px 2px light-dark(rgba(40, 30, 18, 0.1), rgba(0, 0, 0, 0.45)),
-          0 18px 44px light-dark(rgba(40, 30, 18, 0.16), rgba(0, 0, 0, 0.55));
         --serif: 'Liberation Serif', 'Times New Roman', Times, serif;
-        --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
-        /* What light-dark() cannot carry: the dimming of the spread and the theme icon. */
-        --shot-filter: none;
+        /* What light-dark() cannot carry: the shadow and dimming of the paper, and the theme icon. */
+        --shot-filter: drop-shadow(0 1px 2px rgba(40, 30, 18, 0.1)) drop-shadow(0 18px 44px rgba(40, 30, 18, 0.16));
         --moon: block;
         --sun: none;
       }
@@ -152,19 +137,19 @@
       }
       :root[data-theme='dark'] {
         color-scheme: dark;
-        --shot-filter: brightness(0.9) sepia(0.08);
+        --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
         --moon: none;
         --sun: block;
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme]) {
-          --shot-filter: brightness(0.9) sepia(0.08);
+          --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
           --moon: none;
           --sun: block;
         }
         :root:not([data-theme]):has(#theme:checked) {
           color-scheme: light;
-          --shot-filter: none;
+          --shot-filter: drop-shadow(0 1px 2px rgba(40, 30, 18, 0.1)) drop-shadow(0 18px 44px rgba(40, 30, 18, 0.16));
           --moon: block;
           --sun: none;
         }
@@ -172,7 +157,7 @@
       @media (prefers-color-scheme: light) {
         :root:not([data-theme]):has(#theme:checked) {
           color-scheme: dark;
-          --shot-filter: brightness(0.9) sepia(0.08);
+          --shot-filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45)) drop-shadow(0 18px 44px rgba(0, 0, 0, 0.55)) brightness(0.9) sepia(0.08);
           --moon: none;
           --sun: block;
         }
@@ -218,10 +203,6 @@
         outline-offset: 3px;
         border-radius: 2px;
       }
-      code {
-        font-family: var(--mono);
-        font-size: 0.84em;
-      }
       p {
         margin: 0;
       }
@@ -229,23 +210,60 @@
         width: min(1120px, 100% - 48px);
         margin-inline: auto;
       }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
       .btn {
         display: inline-flex;
-        align-items: baseline;
-        gap: 0.55em;
-        padding: 0.68em 1.25em 0.72em;
-        border-radius: 3px;
-        background: var(--accent-fill);
-        color: var(--on-accent);
-        font-size: 0.9375rem;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: 44px;
+        padding-inline: 20px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        font-size: 1rem;
+        font-weight: 600;
         line-height: 1.2;
         text-decoration: none;
         white-space: nowrap;
-        transition: background-color 140ms ease;
+        transition:
+          background-color 120ms ease,
+          border-color 120ms ease;
       }
-      .btn:hover {
+      .btn svg {
+        flex: none;
+        width: 17px;
+        height: 17px;
+      }
+      .btn-primary {
+        border-color: var(--accent-fill);
+        background: var(--accent-fill);
+        color: var(--on-accent);
+      }
+      .btn-primary:hover {
+        border-color: var(--accent-fill-hover);
         background: var(--accent-fill-hover);
         color: var(--on-accent);
+      }
+      .btn-primary:focus-visible {
+        box-shadow: inset 0 0 0 2px var(--on-accent);
+      }
+      .btn-secondary {
+        border-color: var(--rule-strong);
+        background: var(--ground);
+        color: var(--ink);
+      }
+      .btn-secondary:hover {
+        background: var(--bench);
+        color: var(--ink);
       }
       /* Masthead */
       .masthead {
@@ -273,10 +291,16 @@
       .brand:hover {
         color: inherit;
       }
-      .brand img {
+      .mark {
         display: block;
-        width: 28px;
-        height: 28px;
+        flex: none;
+      }
+      .mark-tile {
+        fill: var(--accent-fill);
+      }
+      /* Verso paper has a missing hue, so the mix keeps the tile's hue (ui.module.css .brandTileMull). */
+      .mark-mull {
+        fill: color-mix(in oklch, var(--accent-fill) 42%, oklch(0.9071 0.0293 none));
       }
       .masthead-cta {
         display: flex;
@@ -396,101 +420,210 @@
 
       .hero {
         display: grid;
-        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+        grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
         align-items: center;
-        gap: clamp(36px, 6vw, 88px);
-        padding-block: clamp(64px, 11vh, 120px);
+        gap: clamp(32px, 4.5vw, 64px);
+        padding-block: clamp(36px, 6vh, 72px) clamp(48px, 8vh, 88px);
       }
       h1 {
         font-family: var(--serif);
         margin: 0;
         text-wrap: balance;
-        font-size: clamp(3rem, 6.2vw, 5.5rem);
+        font-size: clamp(2.75rem, 5.3vw, 4.6rem);
         font-weight: 400;
-        line-height: 0.99;
-        letter-spacing: -0.035em;
+        line-height: 1;
+        letter-spacing: -0.03em;
       }
       .lead {
         max-width: 34ch;
-        margin-top: 24px;
+        margin-top: 22px;
         color: var(--ink-2);
         font-size: 1.125rem;
         line-height: 1.55;
+        text-wrap: pretty;
       }
       .cta-row {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 12px 20px;
-        margin-top: 26px;
-        font-size: 0.9375rem;
+        gap: 10px 12px;
+        margin-top: 28px;
       }
-      .shot-frame {
+      .link-cta {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        padding-inline: 2px;
+        margin-left: 4px;
+        border-radius: 6px;
+        font-size: 1rem;
+        font-weight: 500;
+        text-underline-offset: 0.25em;
+      }
+      .link-cta:hover {
+        text-decoration-thickness: 2px;
+      }
+      .note {
+        margin-top: 18px;
+        color: var(--ink-3);
+        font-size: 0.9286rem;
+      }
+
+      /* The stage: the typeset spread below, the imposed sheet above, mixed along a tilted seam at
+         --wipe (percent of the stage width). The top layer is masked by a 300%-wide gradient tile
+         whose centre line is the seam, so the feather keeps its width while the seam moves. The
+         sliver is the only backdrop-filter: a 1px blur over the already mixed pixels on the seam.
+         landing-wipe.js moves --wipe; without it the seam rests at 50%. */
+      @property --wipe {
+        syntax: '<percentage>';
+        inherits: true;
+        initial-value: 50%;
+      }
+      @keyframes wp-breathe {
+        0% {
+          --wipe: 50%;
+          animation-timing-function: cubic-bezier(0.61, 1, 0.88, 1);
+        }
+        25% {
+          --wipe: 64%;
+          animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+        }
+        75% {
+          --wipe: 36%;
+          animation-timing-function: cubic-bezier(0.12, 0, 0.39, 0);
+        }
+        100% {
+          --wipe: 50%;
+        }
+      }
+      .wp-stage {
+        /* Both images share one 1520 x 1065 frame with the paper box at the same place. */
+        --wp-ratio: 1520 / 1065;
+        --wp-pad-x: 28px;
+        --wp-pad-top: 26px;
+        --wp-pad-bottom: 36px;
+        --feather: 4.5cqw;
+        --tilt: 10deg;
+        --sliver: 3.5cqw;
+        --blur: 1px;
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        container-type: inline-size;
+        border: 1px solid var(--rule);
+        border-radius: 10px;
+        background: var(--bench);
+        touch-action: pan-y;
+        cursor: ew-resize;
+        user-select: none;
+        -webkit-user-select: none;
+        transition: --wipe 480ms cubic-bezier(0.22, 0.61, 0.36, 1);
+      }
+      .wp-stage[data-mode='rest'] {
+        transition-duration: 1.2s;
+        transition-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+      }
+      .wp-stage[data-mode='pinned'] {
+        transition-duration: 720ms;
+      }
+      .wp-stage.is-idle {
+        animation: wp-breathe 14s infinite;
+      }
+      .wp-stage:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      /* Sizer: the frame ratio plus the plate margins sets the stage height. */
+      .wp-stage::before {
+        content: '';
+        display: block;
+        aspect-ratio: var(--wp-ratio);
+        margin: var(--wp-pad-top) var(--wp-pad-x) var(--wp-pad-bottom);
+      }
+      .wp-frame {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+      .wp-layer {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+        padding: var(--wp-pad-top) var(--wp-pad-x) var(--wp-pad-bottom);
+      }
+      .wp-layer figure {
         margin: 0;
         min-width: 0;
+        min-height: 0;
       }
-      .shot-frame img {
+      .wp-layer img {
         display: block;
         width: 100%;
         height: auto;
-        border-radius: 2px;
-        box-shadow: var(--shot-shadow);
         filter: var(--shot-filter);
       }
-      .shot-frame figcaption {
-        margin-top: 18px;
-        color: var(--ink-3);
-        font-size: 0.8125rem;
+      .wp-top {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
       }
+      .wp-top > .wp-layer {
+        background: var(--bench);
+        -webkit-mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--feather)), #000 calc(50% + var(--feather))) no-repeat;
+        mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--feather)), #000 calc(50% + var(--feather))) no-repeat;
+        -webkit-mask-size: 300% 100%;
+        mask-size: 300% 100%;
+        -webkit-mask-position: calc(75% - var(--wipe) / 2) 0;
+        mask-position: calc(75% - var(--wipe) / 2) 0;
+      }
+      .wp-sliver {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        -webkit-backdrop-filter: blur(var(--blur));
+        backdrop-filter: blur(var(--blur));
+        -webkit-mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--sliver) / 2), #000 50%, transparent calc(50% + var(--sliver) / 2)) no-repeat;
+        mask: linear-gradient(calc(90deg + var(--tilt)), transparent calc(50% - var(--sliver) / 2), #000 50%, transparent calc(50% + var(--sliver) / 2)) no-repeat;
+        -webkit-mask-size: 300% 100%;
+        mask-size: 300% 100%;
+        -webkit-mask-position: calc(75% - var(--wipe) / 2) 0;
+        mask-position: calc(75% - var(--wipe) / 2) 0;
+      }
+
+      /* Questions */
       .sec {
         display: grid;
-        grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-        gap: clamp(24px, 6vw, 88px);
+        grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+        gap: clamp(20px, 5vw, 72px);
         padding-block: clamp(32px, 6vw, 64px);
-        border-top: 1px solid var(--rule-strong);
+        border-top: 1px solid var(--rule);
       }
       h2 {
         margin: 0;
         font-family: var(--serif);
-        font-size: clamp(1.8rem, 3.4vw, 2.65rem);
+        font-size: clamp(1.8rem, 3.2vw, 2.5rem);
         font-weight: 400;
         line-height: 1.1;
       }
-      .sec p {
-        max-width: 48ch;
-        color: var(--ink-2);
-      }
-      .sec .cta-row {
-        margin-top: 16px;
-      }
-
-      /* Footer */
-      .foot {
-        padding: 22px 0 44px;
-        border-top: 1px solid var(--rule-strong);
-        font-size: 0.8125rem;
-        color: var(--ink-2);
-      }
-      .foot nav {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px 24px;
-      }
-      /* Questions */
       .faq {
         min-width: 0;
       }
       .faq details {
         border-bottom: 1px solid var(--rule);
       }
+      .faq details:first-child {
+        border-top: 1px solid var(--rule);
+      }
       .faq summary {
         display: flex;
         align-items: baseline;
         justify-content: space-between;
         gap: 24px;
-        padding: 17px 0 18px;
+        padding: 16px 2px 17px;
+        border-radius: 4px;
         font-size: 1rem;
-        line-height: 1.3;
+        line-height: 1.35;
         cursor: pointer;
         list-style: none;
       }
@@ -502,6 +635,8 @@
         flex: none;
         width: 1em;
         color: var(--accent);
+        font-size: 1.15rem;
+        line-height: 1;
         text-align: center;
         transition: transform 160ms ease;
       }
@@ -512,9 +647,30 @@
         color: var(--accent);
       }
       .faq details p {
-        max-width: 36em;
-        padding: 0 0 24px;
+        max-width: 38em;
+        padding: 0 2px 22px;
         color: var(--ink-2);
+      }
+      .faq details p + p {
+        margin-top: -12px;
+      }
+
+      /* Footer */
+      .foot {
+        padding: 22px 0 44px;
+        border-top: 1px solid var(--rule);
+        font-size: 0.8125rem;
+        color: var(--ink-2);
+      }
+      .foot nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 24px;
+      }
+      @media (max-width: 1100px) {
+        .link-cta {
+          margin-left: 0;
+        }
       }
       @media (max-width: 760px) {
         .wrap {
@@ -525,15 +681,50 @@
           grid-template-columns: minmax(0, 1fr);
         }
         .hero {
-          padding-block: 48px 56px;
+          padding-block: 32px 48px;
+          gap: 32px;
         }
-        .sec {
-          gap: 20px;
+        .wp-stage {
+          --wp-pad-x: 18px;
+          --wp-pad-top: 18px;
+          --wp-pad-bottom: 28px;
+        }
+      }
+      @media (max-width: 420px) {
+        .wrap {
+          width: calc(100% - 40px);
+        }
+        .hero {
+          padding-block: 26px 40px;
+          gap: 26px;
+        }
+        .lead {
+          margin-top: 16px;
+          font-size: 1.0625rem;
+        }
+        .cta-row {
+          margin-top: 22px;
+        }
+        .cta-row .btn {
+          flex: 1 1 auto;
+        }
+        .note {
+          margin-top: 12px;
+        }
+        .wp-stage {
+          --wp-pad-x: 12px;
+          --wp-pad-top: 14px;
+          --wp-pad-bottom: 22px;
+          --feather: 30px;
+          border-radius: 6px;
         }
       }
       @media (prefers-reduced-motion: reduce) {
         * {
           transition: none !important;
+        }
+        .wp-stage.is-idle {
+          animation: none;
         }
       }
     </style>
@@ -542,12 +733,12 @@
     <header class="masthead">
       <div class="wrap masthead-in">
         <a href="/" class="brand">
-          <img src="/favicon.svg" alt="" width="28" height="28" />
+          <svg class="mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true" focusable="false"><rect class="mark-tile" width="64" height="64" rx="14" /><path d="M10 15 30 21V49L10 43Z" fill="#fff9f0" /><path d="M54 15 34 21V49L54 43Z" fill="#eadfcb" /><path class="mark-mull" d="M24 22.2 27 20.1 30 21H34L37 20.1 40 22.2V44.2L37 48.1 34 49H30L27 48.1 24 44.2Z" /></svg>
           <span>Quire</span>
         </a>
         <div class="masthead-cta">
-          <label class="theme" data-i18n-attr="title:nav.themeTitle">
-            <input type="checkbox" id="theme" autocomplete="off" data-i18n-attr="aria-label:nav.themeAria" />
+          <label class="theme" data-i18n-attr="title:nav.theme">
+            <input type="checkbox" id="theme" autocomplete="off" data-i18n-attr="aria-label:nav.theme" />
             <svg class="moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 14.4A8.2 8.2 0 0 1 9.6 4 8.2 8.2 0 1 0 20 14.4Z" />
             </svg>
@@ -557,7 +748,7 @@
             </svg>
           </label>
           <details class="lang-menu" data-testid="landing-lang-switcher">
-            <summary data-i18n-attr="title:nav.langAria; aria-label:nav.langAria">
+            <summary data-i18n-attr="title:nav.language; aria-label:nav.language">
               <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6" />
               </svg>
@@ -577,38 +768,45 @@
           <h1 data-i18n="hero.h1"></h1>
           <p class="lead" data-i18n="hero.lead"></p>
           <div class="cta-row">
-            <a href="/studio" class="btn" data-testid="landing-open-studio" data-i18n="hero.openStudio"></a>
-            <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
+            <a href="/studio" class="btn btn-primary" data-testid="landing-open-studio" data-i18n="hero.openStudio"></a>
+            <a href="/download" class="btn btn-secondary" data-testid="landing-download-app">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <path d="m7 10 5 5 5-5" />
+                <path d="M12 15V3" />
+              </svg>
+              <span data-i18n="hero.download"></span>
+            </a>
+            <a href="/studio?tutorial=1" class="link-cta" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
           </div>
+          <p class="note" data-i18n="hero.note"></p>
         </div>
-        <figure class="shot-frame">
-          <img
-            src="/screenshots/typeset-spread.webp"
-            data-i18n-attr="alt:plate1.alt"
-            width="1400"
-            height="989"
-            fetchpriority="high"
-          />
-          <figcaption data-i18n="plate1.caption"></figcaption>
-        </figure>
+        <div class="wp-stage" data-wipe role="group" tabindex="0" data-i18n-attr="aria-label:hero.spreadAlt">
+          <div class="wp-frame" data-wipe-frame>
+            <div class="wp-layer">
+              <figure class="shot-frame">
+                <img src="/screenshots/typeset-spread.webp?v=2" data-paper data-i18n-attr="alt:hero.spreadAlt" width="1520" height="1065" fetchpriority="high" />
+              </figure>
+            </div>
+            <div class="wp-top">
+              <div class="wp-layer">
+                <figure class="sheet-frame">
+                  <img src="/screenshots/octavo-sheet.webp" data-paper data-i18n-attr="alt:hero.sheetAlt" width="1520" height="1065" />
+                </figure>
+              </div>
+            </div>
+            <div class="wp-sliver" aria-hidden="true"></div>
+          </div>
+          <span class="sr-only" role="status" aria-live="polite" data-wipe-status></span>
+        </div>
       </div>
-
-      <section class="sec wrap" id="runtimes" aria-labelledby="h-runtimes">
-        <h2 id="h-runtimes" data-i18n="runtimes.heading"></h2>
-        <div>
-          <p data-i18n="runtimes.body"></p>
-          <div class="cta-row">
-            <a href="/download" data-testid="landing-download-app" data-i18n="hero.downloadApp"></a>
-          </div>
-        </div>
-      </section>
 
       <section class="sec wrap" id="faq" aria-labelledby="h-faq">
         <h2 id="h-faq" data-i18n="faq.heading"></h2>
         <div class="faq">
           <details>
             <summary data-i18n="faq.q1"></summary>
-            <p data-i18n-html="vs.body"></p>
+            <p data-i18n="faq.a1"></p>
           </details>
           <details>
             <summary data-i18n="faq.q2"></summary>
@@ -621,15 +819,7 @@
           <details>
             <summary data-i18n="faq.q4"></summary>
             <p data-i18n="faq.a4"></p>
-          </details>
-          <details>
-            <summary data-i18n="faq.q5"></summary>
-            <p>
-              <span data-i18n="faq.a5Lead"></span>
-              <a href="%QUIRE_REPO_URL%/issues/new/choose" rel="noopener" data-i18n="faq.a5Issue"></a>
-              <span data-i18n="faq.a5Middle"></span>
-              <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a><span data-i18n="faq.a5Tail"></span>
-            </p>
+            <p><a href="%QUIRE_REPO_URL%/issues/new/choose" rel="noopener" data-i18n="faq.a4Link"></a></p>
           </details>
         </div>
       </section>
@@ -637,12 +827,12 @@
 
     <footer class="foot wrap">
       <nav data-i18n-attr="aria-label:footer.navAria">
-        <a href="/studio" data-i18n="footer.studio"></a>
-        <a href="/studio?tutorial=1" data-i18n="footer.tutorial"></a>
-        <a href="/download" data-i18n="footer.download"></a>
+        <a href="/studio" data-i18n="hero.openStudio"></a>
+        <a href="/download" data-i18n="hero.download"></a>
         <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
         <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
       </nav>
     </footer>
+    <script src="/landing-wipe.js"></script>
   </body>
 </html>
