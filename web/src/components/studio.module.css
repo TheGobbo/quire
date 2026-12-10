@@ -88,10 +88,7 @@
 
 .brandLogo {
   display: block;
-  width: 18px;
-  height: 18px;
   flex-shrink: 0;
-  border-radius: 4px;
 }
 
 /* Declared after .brandLogo so desktop stays text-only; phone widths reveal the mark instead. */

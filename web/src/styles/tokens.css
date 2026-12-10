@@ -65,6 +65,8 @@
   /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
   --q-accent-fill: var(--q-accent);
   --q-accent-fill-hover: var(--q-accent-hover);
+  /* Mull of the unboxed Quire mark: a darker tone of the glyph ink, resolved at the path. */
+  --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
   /* Gilt thread used for tour highlights and confetti */
   --q-gilt: #b5832a;
 
@@ -218,6 +220,7 @@
   /* Deeper crimson keeps white labels above 4.5:1 on filled controls and hovers. */
   --q-accent-fill: #ad4129;
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 93%, white);
+  --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);
   --q-gilt: #e0ac4e;
 
   /* Semantic Status */

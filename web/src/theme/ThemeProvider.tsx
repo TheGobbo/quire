@@ -7,6 +7,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import { brandFaviconDataUrl, cssColorToHex } from '@/ui/brandMarkSvg';
 import {
   ACCENT_STORAGE_KEY,
   type AccentPreference,
@@ -62,6 +63,20 @@ function getSystemTheme(): ResolvedTheme {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+function syncBrandFavicon(): void {
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!icon) return;
+  const probe = document.createElement('span');
+  probe.hidden = true;
+  probe.style.color = 'var(--q-accent-fill)';
+  document.body.appendChild(probe);
+  const fill = cssColorToHex(getComputedStyle(probe).color);
+  probe.remove();
+  if (!fill) return;
+  const href = brandFaviconDataUrl(fill);
+  if (icon.getAttribute('href') !== href) icon.setAttribute('href', href);
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(readInitialPreference);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
@@ -104,10 +119,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [accent]);
 
+  // The favicon tile follows the live accent fill. A data URL cannot read CSS variables, so the
+  // fill is resolved here and the tab icon changes only when the colour does.
+  useEffect(() => {
+    syncBrandFavicon();
+  }, [accent, resolved]);
+
   useEffect(() => {
     const existing = document.getElementById(NATIVE_THEME_LINK_ID);
     if (!nativeCssConfig.enabled) {
       existing?.remove();
+      syncBrandFavicon();
       return;
     }
     existing?.remove();
@@ -115,7 +137,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     link.id = NATIVE_THEME_LINK_ID;
     link.rel = 'stylesheet';
     link.href = nativeCssConfig.rev > 0 ? `/api/theme.css?v=${nativeCssConfig.rev}` : '/api/theme.css';
+    link.addEventListener('load', syncBrandFavicon);
     document.head.appendChild(link);
+    return () => {
+      link.removeEventListener('load', syncBrandFavicon);
+    };
   }, [nativeCssConfig]);
 
   const setPreference = useCallback((pref: ThemePreference) => {

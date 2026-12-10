@@ -1,8 +1,45 @@
 import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
-import { expect, test } from './test';
+import { expect, type Locator, type Page, test } from './test';
 
 const { calVer: currentVersion } = readWorkspaceMeta();
 const futureVersion = '2099.01.01';
+
+/** Asserts the unboxed Quire glyph renders and its mull reads darker than the leaf ink. */
+async function expectBrandGlyph(scope: Locator) {
+  const mark = scope.getByTestId('topbar-brand-mark');
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveAttribute('data-brand-variant', 'glyph');
+  await expect(mark.locator('path')).toHaveCount(3);
+  const tones = await mark.evaluate((svg) => {
+    // The mull token resolves currentColor where it is used, so a probe in the glyph's colour
+    // paints the same tone the mull path does.
+    const probe = document.createElement('span');
+    probe.style.color = getComputedStyle(svg).color;
+    probe.style.backgroundColor = 'var(--mk-mull-glyph)';
+    svg.parentElement!.appendChild(probe);
+    const ink = getComputedStyle(probe).color;
+    const mull = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    const luminance = (css: string) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      const lin = (c: number) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    return { ink: luminance(ink), mull: luminance(mull) };
+  });
+  expect(tones.mull).toBeLessThan(tones.ink);
+}
+
+/** Decodes the live favicon data URL into SVG markup. */
+async function readFaviconSvg(page: Page) {
+  const href = (await page.locator('link[rel="icon"]').getAttribute('href')) ?? '';
+  expect(href.startsWith('data:image/svg+xml,')).toBe(true);
+  return decodeURIComponent(href.slice('data:image/svg+xml,'.length));
+}
 
 test.describe('Studio Shell, Theme & Explicit Updates', () => {
   test('boots with zero background phone-home, toggles theme, checks CalVer updates, and renders /download', async ({
@@ -87,11 +124,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     // The view reuses the manifest the update check fetched, and labels the return button Back to Studio.
     await expect(page.getByTestId('download-version-badge')).toContainText(futureVersion);
     await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
-    const logo = page.getByTestId('bare-brand-home').locator('img[src="/favicon.svg"]');
-    await expect(logo).toBeVisible();
-    await expect
-      .poll(async () => logo.evaluate((el: HTMLImageElement) => el.naturalWidth))
-      .toBeGreaterThan(0);
+    await expectBrandGlyph(page.getByTestId('bare-brand-home'));
     expect(releaseFetches).toBe(2);
     await page.getByTestId('download-back-studio').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -125,11 +158,10 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
 
     await expect(page.getByTestId('download-view')).toBeVisible();
     await expect(page.getByTestId('download-back-studio')).toHaveText('Back to Studio');
-    const logo = page.getByTestId('bare-brand-home').locator('img[src="/favicon.svg"]');
-    await expect(logo).toBeVisible();
-    await expect
-      .poll(async () => logo.evaluate((el: HTMLImageElement) => el.naturalWidth))
-      .toBeGreaterThan(0);
+    await expectBrandGlyph(page.getByTestId('bare-brand-home'));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expectBrandGlyph(page.getByTestId('bare-brand-home'));
     const badge = page.getByTestId('download-version-badge');
     await expect(badge).toBeVisible();
     await expect(badge).toContainText(currentVersion);
@@ -177,6 +209,8 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
 
     const garnetLight = await readAccentColors();
     expect(garnetLight.accentAttr).toBeNull();
+    // The favicon is the Nip A tile in the live accent fill.
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#83291d"');
 
     // Switch to Forest preset and verify computed --q-accent and --q-accent-subtle update.
     await page.getByTestId('settings-accent-forest').click();
@@ -185,6 +219,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(forestLight.stored).toBe('forest');
     expect(forestLight.accent).not.toBe(garnetLight.accent);
     expect(forestLight.subtle).not.toBe(garnetLight.subtle);
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#20533d"');
 
     // Switch to Dark mode and confirm Forest adapts both ink and fill tokens while staying AA-clean.
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();
@@ -192,6 +227,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(forestDark.theme).toBe('dark');
     expect(forestDark.accent).not.toBe(forestLight.accent);
     expect(forestDark.fill).not.toBe(forestDark.accent);
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#26664b"');
     await expect
       .poll(() => page.evaluate(() => window.__quireAgent.auditLayout().contrastIssues))
       .toEqual([]);

@@ -91,6 +91,11 @@ const BAR_AREAS = [
 const FOLD_CONTROL_QUERY =
   'button, input, select, textarea, [role="button"], [role="switch"], [role="checkbox"], [role="tab"]';
 
+function srgbByteToLin(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
 function linToSrgbByte(c: number): number {
   const clamped = Math.max(0, Math.min(1, c));
   return (clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * clamped ** (1 / 2.4) - 0.055) * 255;
@@ -117,9 +122,24 @@ function oklabToRgba(L: number, A: number, B: number, a: number): Rgba {
   return [linToSrgbByte(lr), linToSrgbByte(lg), linToSrgbByte(lb), Math.max(0, Math.min(1, a))];
 }
 
-function oklchToRgba(L: number, C: number, Hdeg: number, a: number): Rgba {
+export function oklchToRgba(L: number, C: number, Hdeg: number, a: number): Rgba {
   const rad = (Hdeg * Math.PI) / 180;
   return oklabToRgba(L, C * Math.cos(rad), C * Math.sin(rad), a);
+}
+
+/** Converts sRGB bytes to OKLCH as `[L, C, H in degrees, alpha]`. */
+export function rgbaToOklch([r, g, b, a]: Rgba): [number, number, number, number] {
+  const lr = srgbByteToLin(r);
+  const lg = srgbByteToLin(g);
+  const lb = srgbByteToLin(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const H = ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360;
+  return [L, Math.hypot(A, B), H, a];
 }
 
 /**
@@ -200,11 +220,7 @@ export function composite(top: Rgba, bottom: Rgba): Rgba {
 }
 
 function luminance([r, g, b]: Rgba): number {
-  const lin = (c: number) => {
-    const s = c / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return 0.2126 * srgbByteToLin(r) + 0.7152 * srgbByteToLin(g) + 0.0722 * srgbByteToLin(b);
 }
 
 /** WCAG 2 contrast ratio between two opaque colors, from 1 to 21. */

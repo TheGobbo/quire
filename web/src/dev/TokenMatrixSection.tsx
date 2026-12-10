@@ -3,7 +3,7 @@ import { useI18n } from '@/i18n';
 import tokensCss from '@/styles/tokens.css?raw';
 import { ACCENT_PRESETS, type AccentPresetId, customAccentHex, makeCustomAccent } from '@/theme/accents';
 import { useTheme } from '@/theme/ThemeProvider';
-import { QBadge, QBadgedIcon, QButton, QSectionHeading, useHorizontalScrollEdges } from '@/ui';
+import { BrandMark, QBadge, QBadgedIcon, QButton, QSectionHeading, useHorizontalScrollEdges } from '@/ui';
 import { Layers, Palette, TriangleAlert } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
@@ -152,6 +152,14 @@ export function TokenMatrixSection() {
           </QSectionHeading>
         </div>
         <div className={styles.chipRow}>
+          <span
+            className={styles.chipRow}
+            data-testid="ks-brand-mark"
+            data-q-tip="Quire mark: tile in --q-accent-fill, unboxed glyph in --q-accent."
+          >
+            <BrandMark variant="tile" size={24} />
+            <BrandMark variant="glyph" size={18} />
+          </span>
           <span className={styles.paperPill} data-q-tip="Simulated paper stays cream in both Light and Dark themes.">
             Paper {resolvedSurfaces['--q-paper-tint'] || 'var(--q-paper-tint)'}
           </span>

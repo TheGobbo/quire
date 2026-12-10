@@ -94,6 +94,7 @@ export {
   type ToastNotice,
 } from './QPrimitives';
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';
+export { BrandMark, type BrandMarkProps } from './BrandMark';
 export { QSelect, type QSelectOption, type QSelectProps } from './QSelect';
 export {
   clampSplitSizes,

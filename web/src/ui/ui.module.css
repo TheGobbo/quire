@@ -2754,3 +2754,21 @@
     min-height: 40px;
   }
 }
+
+/* Quire mark. The glyph draws in accent ink; its mull token resolves currentColor at the path. */
+.brandGlyph {
+  color: var(--q-accent);
+}
+
+.brandGlyphMull {
+  fill: var(--mk-mull-glyph);
+}
+
+.brandTile {
+  fill: var(--q-accent-fill);
+}
+
+/* Verso paper with a missing hue, so the mix keeps the tile's hue like brandTileMullHex(). */
+.brandTileMull {
+  fill: color-mix(in oklch, var(--q-accent-fill) 42%, oklch(0.9071 0.0293 none));
+}

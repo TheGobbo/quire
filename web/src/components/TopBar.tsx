@@ -15,7 +15,7 @@ import { useEffect, useState } from 'react';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
 import { useTheme } from '@/theme/ThemeProvider';
-import { modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
+import { BrandMark, modalDialogOpen, QButton, QDialog, QSegmentedControl } from '@/ui';
 import styles from './studio.module.css';
 
 /**
@@ -98,13 +98,11 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           testId="btn-close-book-home"
           onClick={requestCloseProject}
         >
-          <img
-            src="/favicon.svg"
-            alt=""
-            width={18}
-            height={18}
+          <BrandMark
+            variant="glyph"
+            size={18}
             className={`${styles.brandLogo} ${styles.brandCompactIcon}`}
-            aria-hidden="true"
+            testId="topbar-brand-mark"
           />
           <span className={styles.brandCompactLabel}>{t('app.name')}</span>
         </QButton>
@@ -135,26 +133,12 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
             href={bareHome.href}
             onClick={bareHome.onClick}
           >
-            <img
-              src="/favicon.svg"
-              alt=""
-              width={18}
-              height={18}
-              className={styles.brandLogo}
-              aria-hidden="true"
-            />
+            <BrandMark variant="glyph" size={18} className={styles.brandLogo} testId="topbar-brand-mark" />
             {t('app.name')}
           </QButton>
         ) : (
           <span className={styles.brandMark}>
-            <img
-              src="/favicon.svg"
-              alt=""
-              width={18}
-              height={18}
-              className={styles.brandLogo}
-              aria-hidden="true"
-            />
+            <BrandMark variant="glyph" size={18} className={styles.brandLogo} testId="topbar-brand-mark" />
             <span>{t('app.name')}</span>
           </span>
         ))}
