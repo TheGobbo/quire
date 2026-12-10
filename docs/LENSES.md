@@ -172,7 +172,8 @@ To converge cleanly without stepping on earlier wins, Quire separates four disti
 - **Opposing tensions:** `L1`/`L2`/`L6` (new features, fonts, or dependencies adding binary weight
   or runtime latency).
 - **Automated ratchets:** `make wasm` size gate (`web/scripts/build-wasm.mjs`), PR/release WASM
-  size check in `.github/workflows/ci.yml`, `e2eHygiene.test.ts` (unique `NN-` prefixes, zero
+  size check in `.github/workflows/ci.yml`, the `Cargo.lock` tests in `crates/stubs/*` (each
+  `[patch.crates-io]` stub still applies), `e2eHygiene.test.ts` (unique `NN-` prefixes, zero
   `waitForTimeout`), undo memory budget and EPUB O(n) word-budget tests.
 - **Judgment surface:** Profiling large-book imports (`grand-chronicle.epub`, real multi-volume
   EPUBs) and scrutinizing any new Cargo or npm dependency before adding it.

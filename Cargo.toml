@@ -6,6 +6,8 @@ members = [
     "crates/quire-import-docx",
     "crates/quire-wasm",
     "crates/quire-cli",
+    "crates/stubs/two-face",
+    "crates/stubs/icu-collator",
 ]
 
 [workspace.package]
@@ -33,6 +35,14 @@ thiserror = "2"
 wasm-bindgen = "0.2"
 base64 = "0.22"
 unicode-normalization = "0.1"
+
+# Inert stand-ins for leaf crates Quire never calls, to keep their bundled data out of the WASM
+# budget. Cargo ignores a patch whose version no longer matches with only a warning, so each stub
+# has a test asserting that Cargo.lock resolves its crate to the local path. Each stub's lib.rs
+# names the upstream call site and when to remove it.
+[patch.crates-io]
+two-face = { path = "crates/stubs/two-face" }
+icu_collator = { path = "crates/stubs/icu-collator" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
