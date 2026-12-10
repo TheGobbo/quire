@@ -1502,6 +1502,115 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
     }
 }
 
+/// Returns a copy of a print-ready image drawn at `opacity`, as `(mime, bytes)`: raster images
+/// gain a scaled alpha channel (PNG), and an SVG wraps its content in one group with that
+/// opacity. `None` leaves the image as it is, and the caller prints it at full strength: an SVG
+/// that is not UTF-8 text with one `<svg>` root element (a compressed SVG, for example), or
+/// raster bytes that do not decode.
+pub(crate) fn fade_image_for_print(
+    mime: &str,
+    bytes: &[u8],
+    opacity: f64,
+) -> Option<(String, Vec<u8>)> {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if mime.eq_ignore_ascii_case("image/svg+xml") {
+        return fade_svg(bytes, opacity).map(|svg| ("image/svg+xml".to_string(), svg));
+    }
+    let img = image::load_from_memory(bytes).ok()?;
+    let scale = |a: u8| (f64::from(a) * opacity).round() as u8;
+    let faded = if matches!(
+        img.color(),
+        ColorType::L8 | ColorType::L16 | ColorType::La8 | ColorType::La16
+    ) {
+        let mut gray = img.to_luma_alpha8();
+        for px in gray.pixels_mut() {
+            px.0[1] = scale(px.0[1]);
+        }
+        DynamicImage::ImageLumaA8(gray)
+    } else {
+        let mut rgba = img.to_rgba8();
+        for px in rgba.pixels_mut() {
+            px.0[3] = scale(px.0[3]);
+        }
+        DynamicImage::ImageRgba8(rgba)
+    };
+    let mut out = Cursor::new(Vec::new());
+    faded.write_to(&mut out, ImageFormat::Png).ok()?;
+    Some(("image/png".to_string(), out.into_inner()))
+}
+
+/// Wraps everything inside the root `<svg>` element in `<g opacity="...">`. A namespaced root
+/// such as `<svg:svg>` gets a group with the same prefix, and the closing tag is the root's own,
+/// found past any trailing comments or processing instructions.
+fn fade_svg(bytes: &[u8], opacity: f64) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    // Skip the prolog (XML declaration, comments, doctype) to the root element's start tag.
+    let mut pos = 0;
+    let open = loop {
+        let at = pos + text[pos..].find('<')?;
+        let rest = &text[at..];
+        if rest.starts_with("<!--") {
+            pos = at + rest.find("-->")? + 3;
+        } else if rest.starts_with("<?") {
+            pos = at + rest.find("?>")? + 2;
+        } else if rest.starts_with("<!") {
+            pos = at + rest.find('>')? + 1;
+        } else {
+            break at;
+        }
+    };
+    let name_len =
+        text[open + 1..].find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')?;
+    let name = &text[open + 1..open + 1 + name_len];
+    let prefix = name.strip_suffix("svg")?;
+    if !(prefix.is_empty() || prefix.ends_with(':')) {
+        return None;
+    }
+    let mut quote = None;
+    let mut tag_end = None;
+    for (offset, ch) in text[open..].char_indices() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => {
+                tag_end = Some(open + offset);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let tag_end = tag_end?;
+    if text[..tag_end].ends_with('/') {
+        return None;
+    }
+    // Walk back over trailing misc (comments, processing instructions, space) to the end tag.
+    let mut end = text.len();
+    loop {
+        let tail = text[..end].trim_end();
+        end = tail.len();
+        if tail.ends_with("-->") {
+            end = tail.rfind("<!--")?;
+        } else if tail.ends_with("?>") {
+            end = tail.rfind("<?")?;
+        } else {
+            break;
+        }
+    }
+    let close = text[..end].rfind("</")?;
+    let closing_name = text[close + 2..end].strip_suffix('>')?.trim_end();
+    if closing_name != name || close <= tag_end {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    out.push_str(&text[..=tag_end]);
+    out.push_str(&format!("<{prefix}g opacity=\"{opacity:.3}\">"));
+    out.push_str(&text[tag_end + 1..close]);
+    out.push_str(&format!("</{prefix}g>"));
+    out.push_str(&text[close..]);
+    Some(out.into_bytes())
+}
+
 /// Records `node_id` against every image `AssetId` referenced in `blocks` (including inside
 /// blockquotes), preserving reading order and deduplicating per asset.
 pub fn collect_image_usages(
@@ -2118,6 +2227,59 @@ mod tests {
     const JPEG_MAGIC: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
     const GIF_MAGIC: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;";
     const WEBP_MAGIC: &[u8] = b"RIFF\x1a\x00\x00\x00WEBPVP8 ";
+
+    /// A faded SVG is still a valid SVG of the same size whose whole drawing sits in one
+    /// opacity group, whatever the root's prefix and whatever trails the root element.
+    #[test]
+    fn faded_svg_stays_valid_and_groups_the_whole_drawing() {
+        use super::{fade_image_for_print, validate_image_intrinsic_dims};
+        let plain = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>"#;
+        let cases = [
+            plain.to_string(),
+            format!("<?xml version=\"1.0\"?>\n<!-- <svg> -->\n{plain}"),
+            format!("{plain}\n<!-- </svg> -->\n"),
+            format!("{plain}<!-- a --> <?pi x?>\n<!-- </svg> b -->"),
+            r#"<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="20" height="10"><svg:rect width="20" height="10"/></svg:svg><!-- </svg:svg> -->"#.to_string(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" data-x="a>b"><rect width="20" height="10"/></svg >"#.to_string(),
+        ];
+        for svg in cases {
+            let before = validate_image_intrinsic_dims("image/svg+xml", svg.as_bytes())
+                .unwrap_or_else(|e| panic!("{svg}: {e}"));
+            let (mime, faded) = fade_image_for_print("image/svg+xml", svg.as_bytes(), 0.3)
+                .unwrap_or_else(|| panic!("not faded: {svg}"));
+            assert_eq!(mime, "image/svg+xml");
+            let text = String::from_utf8(faded.clone()).unwrap();
+            let after = validate_image_intrinsic_dims("image/svg+xml", &faded)
+                .unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(before.aspect_dims(), after.aspect_dims(), "{text}");
+            let prefix = if svg.starts_with("<svg:") { "svg:" } else { "" };
+            let group = format!("<{prefix}g opacity=\"0.300\">");
+            let g_at = text.find(&group).unwrap_or_else(|| panic!("{text}"));
+            let rect_at = text.find(&format!("<{prefix}rect")).unwrap();
+            let g_end = text.find(&format!("</{prefix}g>")).unwrap();
+            assert!(g_at < rect_at && rect_at < g_end, "{text}");
+            assert_eq!(text.matches(&format!("</{prefix}g>")).count(), 1, "{text}");
+        }
+    }
+
+    /// An SVG the fade cannot rewrite is left as it is, never turned into broken XML.
+    #[test]
+    fn unfadeable_svg_is_left_unchanged() {
+        use super::fade_image_for_print;
+        let utf16: Vec<u8> = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for bytes in [
+            utf16,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>"#.to_vec(),
+            br#"<svgx xmlns="http://www.w3.org/2000/svg"></svgx>"#.to_vec(),
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><rect/>"#.to_vec(),
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><rect/></g>"#.to_vec(),
+        ] {
+            assert!(fade_image_for_print("image/svg+xml", &bytes, 0.3).is_none());
+        }
+    }
 
     #[test]
     fn sanitize_mime_type_rejects_crlf_and_falls_back_safely() {

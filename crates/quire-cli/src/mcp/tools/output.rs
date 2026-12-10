@@ -40,7 +40,7 @@ impl McpServer {
             if let Some(Some(ref f)) = patch.chapter_heading_font {
                 out.push(f.clone());
             }
-            if let Some(Some(ref f)) = patch.code_font_family {
+            if let Some(Some(ref f)) = patch.monospace_font {
                 out.push(f.clone());
             }
             if let Some(quire_core::model::DropCapStyle::Typographic {

@@ -82,6 +82,7 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   invalid_image: 'errors.invalidImage',
   no_illustrations: 'errors.noIllustrations',
   signature_index_min: 'errors.signatureIndexMin',
+  invalid_color: 'errors.invalidColor',
   missing_asset: 'errors.assetNotFound',
   invalid_structure: 'errors.invalidStructure',
   invalid_settings: 'errors.invalidSettings',
@@ -139,9 +140,20 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   font_size_pt: 'errors.field.fontSize',
   indent_em: 'errors.field.indent',
   chapter_top_space_mm: 'typeset.chapterTopSpace',
+  chapter_break_space_mm: 'typeset.chapterBreakSpace',
+  scene_break_height_mm: 'bookOpt.ornamentHeight',
   chapter_heading_font: 'bookOpt.headingFont',
-  code_font_family: 'bookOpt.codeFont',
+  monospace_font: 'bookOpt.monospaceFont',
   chapter_heading_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
+  chapter_heading_ornament_opacity: 'errors.field.ornamentOpacity',
+  chapter_title_size_pt: 'errors.field.chapterTitleSize',
+  chapter_title_tracking_em: 'errors.field.chapterTitleTracking',
+  chapter_label_text: 'errors.field.chapterLabelText',
+  chapter_ornament_gap_mm: 'errors.field.headingGap',
+  chapter_after_space_mm: 'errors.field.chapterAfterSpace',
+  opening_lead_in_words: 'errors.field.leadInWords',
+  running_head_size_pt: 'errors.field.runningHeadSize',
+  running_head_tracking_em: 'errors.field.runningHeadTracking',
   paper_caliper_mm: 'impose.caliper',
   creep_mm: 'impose.creep',
   sheets_per_signature: 'impose.sheetsPerSig',
@@ -437,10 +449,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           });
     case 'drop_cap_font_fallback':
       return t('warn.dropCapFontFallback', { font: detail.requested_font });
-    case 'code_font_fallback':
-      return t('warn.codeFontFallback', { font: detail.requested_font });
+    case 'monospace_font_fallback':
+      return t('warn.monospaceFontFallback', { font: detail.requested_font });
     case 'drop_cap_cursive_skipped':
       return t('warn.dropCapCursiveSkipped');
+    case 'preformatted_without_monospace_font':
+      return t('warn.preformattedWithoutMonospaceFont');
     case 'verse_paragraphs_set':
       return tp('warn.verseParagraphsSet', detail.count, { count: fi(detail.count) });
     case 'font_missing_style_face':

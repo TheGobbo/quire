@@ -84,11 +84,13 @@ export {
   QCollapsibleSection,
   QSectionHeading,
   QSeparator,
+  QSubGroup,
   QToastStack,
   type QBadgeProps,
   type QBadgeTone,
   type QCollapsibleSectionProps,
   type QSectionHeadingProps,
+  type QSubGroupProps,
   type ToastNotice,
 } from './QPrimitives';
 export { QBadgedIcon, type QBadgedIconProps } from './QBadgedIcon';
@@ -104,15 +106,20 @@ export {
 } from './QSplitPane';
 export { QTabs, QTabsList, QTabsPanel, QTabsTab, type QTabsProps } from './QTabs';
 export {
+  QCaseSegmented,
   QCheckbox,
   QSegmentedControl,
   QSlider,
   QSwitch,
+  QToggleChip,
+  type QCaseSegmentedProps,
   type QCheckboxProps,
   type QSegmentedControlProps,
   type QSegmentedOption,
   type QSliderProps,
   type QSwitchProps,
+  type QTextCase,
+  type QToggleChipProps,
 } from './QToggles';
 export {
   QToolbar,

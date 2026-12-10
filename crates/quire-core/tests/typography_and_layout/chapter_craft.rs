@@ -1,0 +1,1047 @@
+//! Chapter openings, labels, lead-ins, accent ink, running heads, and ornaments printed behind
+//! headings, checked on the laid-out pages rather than on the Typst source.
+
+use std::collections::{BTreeMap, HashMap};
+
+use quire_core::model::{
+    AccentTargets, AssetStore, Block, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
+    ChapterLabelMode, DropCapStyle, Inline, LayoutSpec, LiteraryNode, NodeId, NodeKind,
+    OpeningLeadIn, OpeningLeadInStyle, PhysicalBook, Project, RunningHeadRecto, TextCase,
+    TextDirection, Work, WorkMetadata,
+};
+use quire_core::typeset::{compile_document_with_library, generate_typst_source, new_library};
+use typst::layout::{Frame, FrameItem, Transform};
+use typst::text::{FontStyle, FontWeight};
+use typst::visualize::{Geometry, ImageKind, Paint};
+use typst_layout::PagedDocument;
+
+use crate::common;
+
+const MM: f64 = 72.0 / 25.4;
+const BODY: &str = "Liberation Serif";
+const ACCENT: &str = "#8B1A1A";
+const OPENING: &str = "The binder trimmed the folded sheets and sewed each signature by hand, \
+                       then glued the spine, pressed the book overnight, and cased it in cloth \
+                       the next morning before the light failed. Later she lettered the spine \
+                       in gold, wrapped the finished volume in paper, and set it on the shelf \
+                       beside the others she had bound that winter.";
+
+fn prose(count: usize) -> Vec<Block> {
+    (0..count)
+        .map(|i| {
+            let text = if i == 0 {
+                OPENING.to_string()
+            } else {
+                format!("{OPENING} Passage {i} goes on.")
+            };
+            Block::paragraph(vec![Inline::Text(text)])
+        })
+        .collect()
+}
+
+fn node(id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>) -> LiteraryNode {
+    LiteraryNode {
+        id: NodeId(id),
+        kind,
+        title: title.into(),
+        blocks,
+        children: Vec::new(),
+    }
+}
+
+fn chapter(id: u32, title: &str, paragraphs: usize) -> LiteraryNode {
+    node(id, NodeKind::Chapter, title, prose(paragraphs))
+}
+
+fn part(id: u32, title: &str, children: Vec<LiteraryNode>) -> LiteraryNode {
+    LiteraryNode {
+        children,
+        ..node(id, NodeKind::Part, title, Vec::new())
+    }
+}
+
+fn work_of(tree: Vec<LiteraryNode>, assets: AssetStore) -> Work {
+    Work {
+        metadata: WorkMetadata {
+            title: "Craft Book".into(),
+            language: Some("en".into()),
+            ..WorkMetadata::default()
+        },
+        tree,
+        assets,
+        ..Default::default()
+    }
+}
+
+/// Lays out the first volume after `edit`, or `None` when no test font is available.
+fn compile(
+    work: &Work,
+    edit: impl FnOnce(&mut PhysicalBook),
+) -> Option<(PagedDocument, LayoutSpec)> {
+    let fonts = common::load_test_font()?;
+    let library = new_library();
+    let project = Project::from_work(work.clone());
+    let mut book = project.volumes[0].clone();
+    book.layout.include_title_page = false;
+    book.layout.font_family = BODY.into();
+    edit(&mut book);
+    book.layout.validate(None, None).expect("valid layout");
+    let (doc, _, _) = compile_document_with_library(
+        project.work().unwrap(),
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("compile");
+    Some((doc, book.layout))
+}
+
+fn source_of(work: &Work, edit: impl FnOnce(&mut LayoutSpec)) -> String {
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.include_title_page = false;
+    edit(&mut book.layout);
+    let nodes: Vec<&LiteraryNode> = work.tree.iter().collect();
+    generate_typst_source(work, &book, &nodes, &HashMap::new(), &BTreeMap::new())
+}
+
+/// One shaped text run on a page, in page coordinates.
+#[derive(Debug, Clone)]
+struct Run {
+    page: usize,
+    x: f64,
+    /// Baseline.
+    y: f64,
+    width: f64,
+    size: f64,
+    text: String,
+    fill: String,
+    italic: bool,
+    bold: bool,
+    /// Height above the baseline of the first glyph's outline.
+    glyph_top: f64,
+    /// Advance of trailing spaces and punctuation, which Typst hangs into the margin.
+    hanging: f64,
+    clipped: bool,
+}
+
+#[derive(Clone)]
+struct Picture {
+    page: usize,
+    y: f64,
+    height: f64,
+    kind: ImageKind,
+}
+
+#[derive(Debug, Clone)]
+struct Rule {
+    page: usize,
+    y: f64,
+    stroke: String,
+}
+
+fn hex(paint: &Paint) -> String {
+    match paint {
+        Paint::Solid(color) => color.to_hex().to_uppercase().to_string(),
+        _ => String::new(),
+    }
+}
+
+#[derive(Default)]
+struct Printed {
+    runs: Vec<Run>,
+    pictures: Vec<Picture>,
+    rules: Vec<Rule>,
+}
+
+fn printed(doc: &PagedDocument) -> Printed {
+    fn walk(frame: &Frame, t: Transform, page: usize, clipped: bool, out: &mut Printed) {
+        for (pos, item) in frame.items() {
+            let local = t.pre_concat(Transform::translate(pos.x, pos.y));
+            match item {
+                FrameItem::Group(group) => walk(
+                    &group.frame,
+                    local.pre_concat(group.transform),
+                    page,
+                    clipped || group.clip.is_some(),
+                    out,
+                ),
+                FrameItem::Text(text) => {
+                    if text.text.trim().is_empty() {
+                        continue;
+                    }
+                    let size = text.size.to_pt();
+                    let face =
+                        ttf_parser::Face::parse(text.font.data().as_slice(), text.font.index())
+                            .expect("font face");
+                    let glyph_top = text
+                        .glyphs
+                        .first()
+                        .and_then(|g| face.glyph_bounding_box(ttf_parser::GlyphId(g.id)))
+                        .map_or(0.0, |b| {
+                            f64::from(b.y_max) / f64::from(face.units_per_em()) * size
+                        });
+                    let variant = text.font.info().variant;
+                    out.runs.push(Run {
+                        page,
+                        x: local.tx.to_pt(),
+                        y: local.ty.to_pt(),
+                        width: text
+                            .glyphs
+                            .iter()
+                            .map(|g| g.x_advance.at(text.size).to_pt())
+                            .sum(),
+                        size,
+                        text: text.text.to_string(),
+                        fill: hex(&text.fill),
+                        italic: variant.style != FontStyle::Normal,
+                        bold: variant.weight >= FontWeight::SEMIBOLD,
+                        glyph_top,
+                        hanging: text
+                            .glyphs
+                            .iter()
+                            .rev()
+                            .take_while(|g| {
+                                text.text[g.range()]
+                                    .chars()
+                                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation())
+                            })
+                            .map(|g| g.x_advance.at(text.size).to_pt())
+                            .sum(),
+                        clipped,
+                    });
+                }
+                FrameItem::Image(image, size, _) => out.pictures.push(Picture {
+                    page,
+                    y: local.ty.to_pt(),
+                    height: size.y.to_pt(),
+                    kind: image.kind().clone(),
+                }),
+                FrameItem::Shape(shape, _) => {
+                    if let (Geometry::Line(_), Some(stroke)) = (&shape.geometry, &shape.stroke) {
+                        out.rules.push(Rule {
+                            page,
+                            y: local.ty.to_pt(),
+                            stroke: hex(&stroke.paint),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Printed::default();
+    for (i, page) in doc.pages().iter().enumerate() {
+        walk(&page.frame, Transform::identity(), i, false, &mut out);
+    }
+    out
+}
+
+impl Printed {
+    fn page_text(&self, page: usize) -> String {
+        let mut runs: Vec<&Run> = self.runs.iter().filter(|r| r.page == page).collect();
+        runs.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        runs.iter()
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn pages(&self) -> usize {
+        self.runs.iter().map(|r| r.page + 1).max().unwrap_or(0)
+    }
+
+    /// The run of `text` printed at `size`, the way a chapter title prints.
+    fn find(&self, text: &str, size: f64) -> &Run {
+        self.runs
+            .iter()
+            .find(|r| r.text == text && (r.size - size).abs() < 0.01)
+            .unwrap_or_else(|| panic!("no {text:?} at {size}pt"))
+    }
+
+    /// Body-size lines below `below_y` on `page`, as (baseline, text, runs), top to bottom.
+    fn body_lines(&self, page: usize, body_pt: f64, below_y: f64) -> Vec<(f64, String, Vec<&Run>)> {
+        let mut runs: Vec<&Run> = self
+            .runs
+            .iter()
+            .filter(|r| {
+                r.page == page
+                    && r.y > below_y
+                    && r.size <= body_pt + 0.01
+                    && r.size > body_pt * 0.7
+            })
+            .collect();
+        runs.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        let mut lines: Vec<(f64, String, Vec<&Run>)> = Vec::new();
+        for run in runs {
+            match lines.last_mut() {
+                Some(line) if (run.y - line.0).abs() < 1.0 => {
+                    line.1.push(' ');
+                    line.1.push_str(&run.text);
+                    line.2.push(run);
+                }
+                _ => lines.push((run.y, run.text.clone(), vec![run])),
+            }
+        }
+        lines
+    }
+
+    /// Running-head runs: everything printed above the text block.
+    fn heads(&self, layout: &LayoutSpec) -> Vec<&Run> {
+        let top = layout.margin_top_mm * MM;
+        self.runs.iter().filter(|r| r.y < top - 1.0).collect()
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+fn is_upper(word: &str) -> bool {
+    word.chars()
+        .filter(|c| c.is_alphabetic())
+        .all(char::is_uppercase)
+}
+
+/// A typographic drop cap prints its capital from the cap line of the first line down to the
+/// baseline of the last line it spans, for every supported line count, with the cap measured
+/// from the fonts rather than guessed.
+#[test]
+fn typographic_drop_cap_spans_first_cap_line_to_last_baseline() {
+    for lines in 2u8..=5 {
+        let work = work_of(vec![chapter(1, "Opening", 3)], AssetStore::default());
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.drop_cap = DropCapStyle::Typographic {
+                font_family: None,
+                lines,
+                gap_mm: 1.5,
+            };
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let cap = p
+            .runs
+            .iter()
+            .find(|r| r.text == "T" && r.size > layout.font_size_pt * 1.5)
+            .expect("drop cap");
+        let body = p.body_lines(cap.page, layout.font_size_pt, cap.y - cap.size);
+        let first = body[0].0;
+        let last = body[usize::from(lines) - 1].0;
+        assert!(
+            (cap.y - last).abs() < 0.3,
+            "{lines} lines: cap baseline {} vs {last}",
+            cap.y
+        );
+        // `H` sets the body's cap line; the cap's own outline top must meet it.
+        let body_cap = cap_height_pt(&doc, layout.font_size_pt);
+        let cap_top = cap.y - cap.glyph_top;
+        assert!(
+            (cap_top - (first - body_cap)).abs() < 0.3,
+            "{lines} lines: cap top {cap_top:.2} vs body cap line {:.2}",
+            first - body_cap
+        );
+    }
+}
+
+/// The body font's `H` height at `size`, read from the first body-size run in `doc`.
+fn cap_height_pt(doc: &PagedDocument, size: f64) -> f64 {
+    fn find(frame: &Frame, size: f64) -> Option<f64> {
+        for (_, item) in frame.items() {
+            match item {
+                FrameItem::Group(g) => {
+                    if let Some(h) = find(&g.frame, size) {
+                        return Some(h);
+                    }
+                }
+                FrameItem::Text(text) if (text.size.to_pt() - size).abs() < 0.01 => {
+                    let face =
+                        ttf_parser::Face::parse(text.font.data().as_slice(), text.font.index())
+                            .ok()?;
+                    let h = face.glyph_bounding_box(face.glyph_index('H')?)?;
+                    return Some(f64::from(h.y_max) / f64::from(face.units_per_em()) * size);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    doc.pages()
+        .iter()
+        .find_map(|p| find(&p.frame, size))
+        .expect("body text")
+}
+
+/// A first-line lead-in styles exactly the first printed line of the opening paragraph, with
+/// no drop cap, beside a typographic cap, and beside a woodcut cap: that line prints entirely in
+/// capitals, the next one does not, no word is lost or repeated, and no line leaves its column.
+#[test]
+fn first_line_lead_in_styles_exactly_the_first_printed_line() {
+    let mut assets = AssetStore::default();
+    let initial = assets.insert("t-initial", "image/png", common::make_png(240, 240));
+    let caps = [
+        ("no cap", DropCapStyle::None),
+        (
+            "typographic",
+            DropCapStyle::Typographic {
+                font_family: None,
+                lines: 3,
+                gap_mm: 1.5,
+            },
+        ),
+        (
+            "woodcut",
+            DropCapStyle::WoodcutImages {
+                assets_by_letter: BTreeMap::from([('T', initial)]),
+                lines: 3,
+                gap_mm: 1.5,
+            },
+        ),
+    ];
+    for (name, drop_cap) in caps {
+        let work = work_of(vec![chapter(1, "Opening", 3)], assets.clone());
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.drop_cap = drop_cap.clone();
+            b.layout.opening_lead_in = OpeningLeadIn::FirstLine;
+            b.layout.opening_lead_in_style = OpeningLeadInStyle::Uppercase;
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let title = p.find("Opening", layout.chapter_title_size_pt);
+        let lines = p.body_lines(title.page, layout.font_size_pt, title.y);
+        let (first, second) = (&lines[0].1, &lines[1].1);
+        assert!(words(first).len() >= 4, "{name}: {first:?}");
+        assert!(
+            words(first).iter().all(|w| is_upper(w)),
+            "{name}: {first:?}"
+        );
+        assert!(!is_upper(second), "{name}: {second:?}");
+
+        let opening = if matches!(drop_cap, DropCapStyle::None) {
+            OPENING.to_string()
+        } else {
+            OPENING[1..].to_string()
+        };
+        let printed_words: Vec<String> = words(&format!("{first} {second}"))
+            .iter()
+            .map(|w| w.to_lowercase())
+            .collect();
+        let source_words: Vec<String> = words(&opening).iter().map(|w| w.to_lowercase()).collect();
+        assert_eq!(
+            printed_words,
+            source_words[..printed_words.len()],
+            "{name}: the lead-in line keeps every word in order"
+        );
+        let right = (layout.trim_width_mm - layout.margin_outer_mm) * MM;
+        for (_, text, runs) in &lines {
+            for run in runs {
+                assert!(
+                    run.x + run.width - run.hanging <= right + 0.5,
+                    "{name}: {text:?} leaves the column at {right:.2}pt: {run:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A word lead-in styles exactly the first N words, counting the word the drop cap opens.
+#[test]
+fn word_lead_in_styles_exactly_the_first_words() {
+    for (name, drop_cap) in [
+        ("no cap", DropCapStyle::None),
+        (
+            "typographic",
+            DropCapStyle::Typographic {
+                font_family: None,
+                lines: 3,
+                gap_mm: 1.5,
+            },
+        ),
+    ] {
+        let work = work_of(vec![chapter(1, "Opening", 3)], AssetStore::default());
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.drop_cap = drop_cap.clone();
+            b.layout.opening_lead_in = OpeningLeadIn::Words;
+            b.layout.opening_lead_in_words = 3;
+            b.layout.opening_lead_in_style = OpeningLeadInStyle::BoldUppercase;
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let title = p.find("Opening", layout.chapter_title_size_pt);
+        let lines = p.body_lines(title.page, layout.font_size_pt, title.y);
+        let first = words(&lines[0].1);
+        assert!(first[..3].iter().all(|w| is_upper(w)), "{name}: {first:?}");
+        assert!(!is_upper(&first[3]), "{name}: {first:?}");
+        let bold: Vec<&str> = lines[0]
+            .2
+            .iter()
+            .filter(|r| r.bold)
+            .map(|r| r.text.trim())
+            .collect();
+        assert_eq!(
+            words(&bold.join(" ")),
+            first[..3].to_vec(),
+            "{name}: only the lead-in words are bold"
+        );
+    }
+}
+
+/// A lead-in never styles text it cannot style safely: a verse opening, preformatted text, and
+/// a right-to-left chapter keep their opening as written.
+#[test]
+fn lead_in_skips_verse_preformatted_and_right_to_left_openings() {
+    fn with_lead(l: &mut LayoutSpec) {
+        l.opening_lead_in = OpeningLeadIn::Words;
+        l.opening_lead_in_words = 3;
+    }
+    // Call sites only: the preamble defines both functions whatever the book holds.
+    let lead_marks = |src: &str| {
+        src.lines().any(|line| {
+            !line.starts_with("#let")
+                && (line.contains("#quire-lead-in(")
+                    || line.contains("#quire-dropcap(") && line.contains(", lead: "))
+        })
+    };
+
+    let prose_work = work_of(vec![chapter(1, "Opening", 2)], AssetStore::default());
+    assert!(lead_marks(&source_of(&prose_work, with_lead)));
+    fn cap_and_lead(l: &mut LayoutSpec) {
+        with_lead(l);
+        l.drop_cap = DropCapStyle::Typographic {
+            font_family: None,
+            lines: 3,
+            gap_mm: 1.5,
+        };
+    }
+    assert!(lead_marks(&source_of(&prose_work, cap_and_lead)));
+
+    let verse = Block::paragraph(vec![
+        Inline::Text("Full fathom five".into()),
+        Inline::LineBreak,
+        Inline::Text("Thy father lies".into()),
+        Inline::LineBreak,
+        Inline::Text("Of his bones are coral made".into()),
+    ]);
+    let code = Block::Preformatted {
+        content: vec![Inline::Text("let x = 1;".into())],
+        language: None,
+    };
+    // The opening paragraph is the chapter's first paragraph block, as for the drop cap: a
+    // verse opening keeps the whole chapter unstyled, while preformatted text is not a
+    // paragraph, so it prints as written and the prose after it opens the chapter.
+    for (name, opening, styled_after) in [("verse", verse, false), ("preformatted", code, true)] {
+        let mut blocks = vec![opening];
+        blocks.extend(prose(1));
+        let work = work_of(
+            vec![node(1, NodeKind::Chapter, "Opening", blocks)],
+            AssetStore::default(),
+        );
+        for edit in [with_lead as fn(&mut LayoutSpec), cap_and_lead] {
+            let src = source_of(&work, edit);
+            assert_eq!(lead_marks(&src), styled_after, "{name}: {src}");
+            if styled_after {
+                let code_at = src.find("let x = 1;").expect("code line");
+                let lead_at = src
+                    .lines()
+                    .filter(|l| !l.starts_with("#let"))
+                    .find(|l| l.contains("#quire-lead-in(") || l.contains("#quire-dropcap("))
+                    .and_then(|l| src.find(l))
+                    .unwrap();
+                assert!(code_at < lead_at, "{name}: the code block stays as written");
+            }
+        }
+    }
+
+    let mut hebrew = work_of(
+        vec![node(
+            1,
+            NodeKind::Chapter,
+            "פתיחה",
+            vec![Block::paragraph(vec![Inline::Text(
+                "הכורך חתך את הגיליונות המקופלים ותפר כל קונטרס ביד.".into(),
+            )])],
+        )],
+        AssetStore::default(),
+    );
+    hebrew.metadata.language = Some("he".into());
+    let src = source_of(&hebrew, |l| {
+        with_lead(l);
+        assert_eq!(l.text_direction, TextDirection::Rtl);
+    });
+    assert!(!lead_marks(&src), "{src}");
+}
+
+/// Chapter labels count Chapter nodes only, across parts, and print above the title; front
+/// and back matter, part dividers, the table of contents, and running heads never show them.
+#[test]
+fn chapter_labels_number_chapters_only_and_stay_out_of_contents_and_heads() {
+    let work = work_of(
+        vec![
+            node(1, NodeKind::FrontMatter, "Preface", prose(2)),
+            part(
+                10,
+                "Book One",
+                vec![chapter(11, "Arrival", 14), chapter(12, "Departure", 14)],
+            ),
+            part(20, "Book Two", vec![chapter(21, "Return", 14)]),
+            node(30, NodeKind::BackMatter, "Notes", prose(2)),
+        ],
+        AssetStore::default(),
+    );
+    let Some((doc, layout)) = compile(&work, |b| {
+        b.toc.enabled = true;
+        b.toc.depth = 2;
+        b.layout.running_headers = true;
+        b.layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+    }) else {
+        return;
+    };
+    let p = printed(&doc);
+    for (title, label) in [
+        ("Arrival", "CHAPTER 1"),
+        ("Departure", "CHAPTER 2"),
+        ("Return", "CHAPTER 3"),
+    ] {
+        let run = p.find(title, layout.chapter_title_size_pt);
+        let label_run = p
+            .runs
+            .iter()
+            .find(|r| r.page == run.page && r.text.contains("CHAPTER"))
+            .unwrap_or_else(|| panic!("{title} has no label"));
+        assert_eq!(label_run.text.trim(), label, "{title}");
+        assert!(
+            label_run.y < run.y,
+            "{title}: the label prints above the title"
+        );
+    }
+    let labelled_pages: Vec<usize> = (0..p.pages())
+        .filter(|&i| p.page_text(i).to_lowercase().contains("chapter"))
+        .collect();
+    assert_eq!(
+        labelled_pages.len(),
+        3,
+        "only the three chapter openings: {labelled_pages:?}"
+    );
+
+    let toc = (0..p.pages())
+        .find(|&i| p.page_text(i).contains("Contents"))
+        .expect("contents page");
+    let toc_text = p.page_text(toc);
+    for title in ["Arrival", "Departure", "Return"] {
+        assert!(toc_text.contains(title), "{toc_text}");
+    }
+    let heads = p.heads(&layout);
+    assert!(
+        heads.iter().any(|r| r.text.contains("Arrival")),
+        "{heads:?}"
+    );
+    assert!(
+        heads
+            .iter()
+            .all(|r| !r.text.to_lowercase().contains("chapter")),
+        "{heads:?}"
+    );
+}
+
+fn head_texts(p: &Printed, layout: &LayoutSpec) -> Vec<String> {
+    let mut by_page: BTreeMap<usize, Vec<&Run>> = BTreeMap::new();
+    for run in p.heads(layout) {
+        by_page.entry(run.page).or_default().push(run);
+    }
+    let mut out: Vec<String> = by_page
+        .values_mut()
+        .map(|runs| {
+            runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+            runs.iter()
+                .map(|r| r.text.trim())
+                .filter(|t| !t.chars().all(|c| c.is_ascii_digit()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The recto head names the chapter, the part and chapter, or the book; the verso always names
+/// the book; and size, case, slant, and tracking follow the layout.
+#[test]
+fn running_heads_follow_recto_mode_case_slant_size_and_tracking() {
+    let work = work_of(
+        vec![part(10, "Book One", vec![chapter(11, "Arrival", 30)])],
+        AssetStore::default(),
+    );
+    for (recto, want) in [
+        (RunningHeadRecto::Chapter, vec!["Arrival", "Craft Book"]),
+        (
+            RunningHeadRecto::PartAndChapter,
+            vec!["Book One · Arrival", "Craft Book"],
+        ),
+        (RunningHeadRecto::Book, vec!["Craft Book"]),
+    ] {
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.running_headers = true;
+            b.layout.running_head_recto = recto;
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        assert_eq!(head_texts(&p, &layout), want, "{recto:?}");
+        assert!(
+            p.heads(&layout)
+                .iter()
+                .all(|r| r.italic && (r.size - 8.0).abs() < 0.01),
+            "{recto:?}: heads print italic at the default 8pt"
+        );
+    }
+
+    let styled = |tracking: f64| {
+        compile(&work, |b| {
+            b.layout.running_headers = true;
+            b.layout.running_head_case = TextCase::Uppercase;
+            b.layout.running_head_italic = false;
+            b.layout.running_head_size_pt = 9.5;
+            b.layout.running_head_tracking_em = tracking;
+        })
+    };
+    let Some((doc, layout)) = styled(0.0) else {
+        return;
+    };
+    let plain = printed(&doc);
+    assert_eq!(head_texts(&plain, &layout), vec!["ARRIVAL", "CRAFT BOOK"]);
+    for run in plain.heads(&layout) {
+        assert!(!run.italic && (run.size - 9.5).abs() < 0.01, "{run:?}");
+    }
+    let (doc, layout) = styled(0.2).unwrap();
+    let tracked = printed(&doc);
+    let width = |p: &Printed| {
+        p.heads(&layout)
+            .iter()
+            .find(|r| r.text.contains("ARRIVAL"))
+            .map(|r| r.width)
+            .unwrap()
+    };
+    let gain = width(&tracked) - width(&plain);
+    let expected = 0.2 * 9.5 * ("ARRIVAL".len() as f64 - 1.0);
+    assert!(
+        gain >= expected * 0.9,
+        "tracking widens the head: +{gain:.2}pt"
+    );
+
+    let long_title =
+        "An Uncommonly Long Chapter Title That Could Never Fit Inside One Running Head";
+    let long = work_of(vec![chapter(1, long_title, 30)], AssetStore::default());
+    let (doc, layout) = compile(&long, |b| b.layout.running_headers = true).unwrap();
+    let p = printed(&doc);
+    let column_right =
+        (layout.trim_width_mm - layout.margin_inner_mm.min(layout.margin_outer_mm)) * MM;
+    let heads: Vec<&Run> = p
+        .heads(&layout)
+        .into_iter()
+        .filter(|r| r.text.contains("Uncommonly"))
+        .collect();
+    assert!(!heads.is_empty());
+    for run in heads {
+        assert!(
+            run.clipped || run.x + run.width - run.hanging <= column_right + 0.5,
+            "a long head stays inside the text block: {run:?}"
+        );
+    }
+}
+
+/// The space after a chapter heading and the gap between the label and the title move the
+/// printed text by exactly the amounts set.
+#[test]
+fn chapter_spacing_moves_the_opening_by_the_set_amounts() {
+    let work = work_of(vec![chapter(1, "Opening", 3)], AssetStore::default());
+    let measure = |after: f64, gap: f64| {
+        let (doc, layout) = compile(&work, |b| {
+            b.layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+            b.layout.chapter_after_space_mm = after;
+            b.layout.chapter_ornament_gap_mm = gap;
+        })?;
+        let p = printed(&doc);
+        let title = p.find("Opening", layout.chapter_title_size_pt).clone();
+        let label = p
+            .runs
+            .iter()
+            .find(|r| r.page == title.page && r.text.contains("CHAPTER"))
+            .unwrap()
+            .y;
+        let body = p.body_lines(title.page, layout.font_size_pt, title.y)[0].0;
+        Some((label, title.y, body))
+    };
+    let Some(base) = measure(8.0, 2.5) else {
+        return;
+    };
+    let after = measure(18.0, 2.5).unwrap();
+    let gap = measure(8.0, 12.5).unwrap();
+    let ten_mm = 10.0 * MM;
+    assert!(
+        ((after.2 - after.1) - (base.2 - base.1) - ten_mm).abs() < 0.5,
+        "after-space: {base:?} -> {after:?}"
+    );
+    assert!(
+        ((gap.1 - gap.0) - (base.1 - base.0) - ten_mm).abs() < 0.5,
+        "label gap: {base:?} -> {gap:?}"
+    );
+    assert!(
+        ((gap.2 - gap.1) - (base.2 - base.1)).abs() < 0.5,
+        "the label gap leaves the space after the title alone"
+    );
+}
+
+const WIDE_SVG: &str = r##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="200" height="100" fill="#2F5D3A"/></svg>"##;
+const TALL_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 200"><rect width="100" height="200" fill="#2F5D3A"/></svg>"##;
+
+/// An ornament printed behind the heading sits centered behind the label and title at the set
+/// height (up to 60 mm), prints at the set opacity in both raster and SVG form, keeps the
+/// ornamental rule, and never reaches the opening text.
+#[test]
+fn behind_ornament_prints_faded_behind_the_heading_and_clear_of_the_text() {
+    let cases: [(&str, &str, Vec<u8>, f64, f64); 5] = [
+        ("png", "image/png", common::make_png(400, 200), 30.0, 0.4),
+        (
+            "png opaque",
+            "image/png",
+            common::make_png(400, 200),
+            30.0,
+            1.0,
+        ),
+        (
+            "svg",
+            "image/svg+xml",
+            WIDE_SVG.as_bytes().to_vec(),
+            30.0,
+            0.4,
+        ),
+        (
+            "svg opaque",
+            "image/svg+xml",
+            WIDE_SVG.as_bytes().to_vec(),
+            30.0,
+            1.0,
+        ),
+        (
+            "tall svg",
+            "image/svg+xml",
+            TALL_SVG.as_bytes().to_vec(),
+            60.0,
+            0.25,
+        ),
+    ];
+    for (name, mime, bytes, height_mm, opacity) in cases {
+        let mut assets = AssetStore::default();
+        let orn = assets.insert("orn", mime, bytes);
+        let work = work_of(vec![chapter(1, "Opening", 3)], assets);
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.chapter_heading_style = ChapterHeadingStyle::Ornamental;
+            b.layout.chapter_label_mode = ChapterLabelMode::Number;
+            b.layout.chapter_heading_ornament_asset = Some(orn);
+            b.layout.chapter_heading_ornament_position = ChapterHeadingOrnamentPosition::Behind;
+            b.layout.chapter_heading_ornament_height_mm = height_mm;
+            b.layout.chapter_heading_ornament_opacity = opacity;
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let title = p.find("Opening", layout.chapter_title_size_pt);
+        let pictures: Vec<&Picture> = p.pictures.iter().filter(|i| i.page == title.page).collect();
+        assert_eq!(pictures.len(), 1, "{name}");
+        let pic = pictures[0];
+        let bottom = pic.y + pic.height;
+        assert!(
+            (pic.height - height_mm * MM).abs() < 0.5,
+            "{name}: {:.2}pt",
+            pic.height
+        );
+        let label = p
+            .runs
+            .iter()
+            .find(|r| r.page == title.page && r.text == "1")
+            .expect("label");
+        for (what, y) in [("title", title.y), ("label", label.y)] {
+            assert!(
+                y > pic.y && y < bottom,
+                "{name}: the {what} sits on the ornament"
+            );
+        }
+        let body = p.body_lines(title.page, layout.font_size_pt, title.y)[0].0;
+        assert!(
+            body - layout.font_size_pt >= bottom,
+            "{name}: text starts below the ornament"
+        );
+        assert!(
+            p.rules
+                .iter()
+                .any(|r| r.page == title.page && r.y > title.y && r.y < body),
+            "{name}: the ornamental rule stays"
+        );
+
+        match &pic.kind {
+            ImageKind::Raster(raster) => {
+                let rgba = image::load_from_memory(raster.data()).unwrap().to_rgba8();
+                let max_alpha = rgba.pixels().map(|px| px.0[3]).max().unwrap();
+                assert_eq!(max_alpha, (opacity * 255.0).round() as u8, "{name}");
+            }
+            ImageKind::Svg(svg) => {
+                let text = std::str::from_utf8(svg.data()).unwrap();
+                assert_eq!(
+                    text.contains(&format!("opacity=\"{opacity:.3}\"")),
+                    opacity < 1.0,
+                    "{name}: {text}"
+                );
+            }
+            ImageKind::Pdf(_) => panic!("{name}: unexpected PDF ornament"),
+        }
+    }
+}
+
+/// The accent ink reaches exactly its targets: headings and labels, the typographic drop cap,
+/// ornamental rules, and running heads. Body text stays black, and without an accent nothing
+/// changes color.
+#[test]
+fn accent_ink_reaches_exactly_its_targets() {
+    let work = work_of(vec![chapter(1, "Opening", 30)], AssetStore::default());
+    let all = AccentTargets {
+        headings: true,
+        drop_cap: true,
+        rules: true,
+        running_head: true,
+    };
+    let none = AccentTargets {
+        headings: false,
+        drop_cap: false,
+        rules: false,
+        running_head: false,
+    };
+    let cases = [
+        (Some(ACCENT), all),
+        (Some(ACCENT), none),
+        (Some(ACCENT), AccentTargets::default()),
+        (
+            Some(ACCENT),
+            AccentTargets {
+                drop_cap: false,
+                running_head: true,
+                ..none
+            },
+        ),
+        (None, all),
+    ];
+    for (accent, targets) in cases {
+        let Some((doc, layout)) = compile(&work, |b| {
+            b.layout.accent_color = accent.map(str::to_string);
+            b.layout.accent_targets = targets;
+            b.layout.chapter_heading_style = ChapterHeadingStyle::Ornamental;
+            b.layout.chapter_label_mode = ChapterLabelMode::Number;
+            b.layout.running_headers = true;
+            b.layout.drop_cap = DropCapStyle::Typographic {
+                font_family: None,
+                lines: 3,
+                gap_mm: 1.5,
+            };
+        }) else {
+            return;
+        };
+        let p = printed(&doc);
+        let inked = |on: bool| {
+            if on && accent.is_some() {
+                ACCENT
+            } else {
+                "#000000"
+            }
+        };
+        let case = format!("{accent:?} {targets:?}");
+        let title = p.find("Opening", layout.chapter_title_size_pt);
+        assert_eq!(title.fill, inked(targets.headings), "{case}: title");
+        let label = p
+            .runs
+            .iter()
+            .find(|r| r.page == title.page && r.text == "1")
+            .unwrap();
+        assert_eq!(label.fill, inked(targets.headings), "{case}: label");
+        let cap = p
+            .runs
+            .iter()
+            .find(|r| r.size > layout.font_size_pt * 1.5 && r.text == "T")
+            .unwrap();
+        assert_eq!(cap.fill, inked(targets.drop_cap), "{case}: drop cap");
+        let rule = p
+            .rules
+            .iter()
+            .find(|r| r.page == title.page)
+            .expect("ornamental rule");
+        assert_eq!(rule.stroke, inked(targets.rules), "{case}: rule");
+        let heads = p.heads(&layout);
+        assert!(!heads.is_empty());
+        for head in heads {
+            assert_eq!(head.fill, inked(targets.running_head), "{case}: {head:?}");
+        }
+        let body = p.body_lines(title.page, layout.font_size_pt, title.y);
+        for (_, text, runs) in &body {
+            for run in runs {
+                assert_eq!(run.fill, "#000000", "{case}: body text {text:?}");
+            }
+        }
+    }
+}
+
+/// Preformatted text without a monospace font raises one informational note; choosing a
+/// monospace font, or a book without preformatted text, raises none.
+#[test]
+fn preformatted_text_without_monospace_font_raises_one_informational_note() {
+    use quire_core::diagnostics::WarningDetail;
+    use quire_core::session::TypographyPatch;
+    let code = Block::Preformatted {
+        content: vec![Inline::Text("let x = 1;".into())],
+        language: None,
+    };
+    for (blocks, mono, expected) in [
+        (vec![code.clone()], None, 1),
+        (vec![code], Some(BODY), 0),
+        (prose(1), None, 0),
+    ] {
+        let work = work_of(
+            vec![node(1, NodeKind::Chapter, "Opening", blocks)],
+            AssetStore::default(),
+        );
+        let Some(mut session) = common::make_session(work, true) else {
+            return;
+        };
+        if let Some(font) = mono {
+            session
+                .set_typography(
+                    1,
+                    TypographyPatch {
+                        monospace_font: Some(Some(font.into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let diag = session.compile_and_inspect(1).unwrap();
+        let notes: Vec<_> = diag
+            .structured_warnings
+            .iter()
+            .filter(|w| {
+                matches!(
+                    w.detail,
+                    Some(WarningDetail::PreformattedWithoutMonospaceFont)
+                )
+            })
+            .collect();
+        assert_eq!(
+            notes.len(),
+            expected,
+            "{mono:?}: {:?}",
+            diag.structured_warnings
+        );
+        assert!(notes.iter().all(|w| w.is_informational()));
+    }
+}

@@ -83,8 +83,8 @@ pub struct LayoutDiagnosticSummary {
     pub has_scene_break_asset: bool,
     #[serde(default)]
     pub has_chapter_heading_font: bool,
-    #[serde(default)]
-    pub has_code_font_family: bool,
+    #[serde(default, alias = "has_code_font_family")]
+    pub has_monospace_font: bool,
     #[serde(default)]
     pub has_chapter_heading_ornament_asset: bool,
     pub drop_cap_kind: String,
@@ -123,7 +123,7 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             page_number_position: l.page_number_position,
             has_scene_break_asset: l.scene_break_asset.is_some(),
             has_chapter_heading_font: l.chapter_heading_font.is_some(),
-            has_code_font_family: l.code_font_family.is_some(),
+            has_monospace_font: l.monospace_font.is_some(),
             has_chapter_heading_ornament_asset: l.chapter_heading_ornament_asset.is_some(),
             drop_cap_kind,
             chapter_override_count: l.chapter_overrides.len(),

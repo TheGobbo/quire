@@ -29,7 +29,7 @@ const STDIO_FORBIDDEN_PROPS: &[&str] = &["upload_id", "bundle_upload_id"];
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
 /// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
-/// - When `flatten_for_wire` is true, drops `null` and `false` defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
+/// - When `flatten_for_wire` is true, drops `null`, `false`, empty, and repeated object defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
 ///   into one flat object schema with discriminator `enum`, and rewrites `patternProperties` +
 ///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
 /// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
@@ -47,8 +47,21 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
             }
 
             if flatten_for_wire {
-                // An omitted optional field already reads as `null` or an unset flag.
-                if matches!(map.get("default"), Some(Value::Null | Value::Bool(false))) {
+                // An omitted optional field already reads as `null`, an unset flag, or empty. An
+                // object default that only repeats its properties' own defaults says nothing new.
+                let redundant_default = match map.get("default") {
+                    Some(Value::Null | Value::Bool(false)) => true,
+                    Some(Value::String(s)) => s.is_empty(),
+                    Some(Value::Array(a)) => a.is_empty(),
+                    Some(Value::Object(d)) => {
+                        let props = map.get("properties").and_then(Value::as_object);
+                        d.iter().all(|(k, v)| {
+                            props.and_then(|p| p.get(k)).and_then(|p| p.get("default")) == Some(v)
+                        })
+                    }
+                    _ => false,
+                };
+                if redundant_default {
                     map.remove("default");
                 }
                 if map.get("format").and_then(Value::as_str).is_some_and(|f| {
@@ -399,7 +412,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<StageReplaceManuscriptMcpArgs>(
             transport,
             "stage_replace_manuscript",
-            "Stage a new source for the literary project, keeping layout, imposition, assets, and inserts. Returns `stage_id`, `state_version`, and `source_digest`.",
+            "Stage a new source, keeping layout, imposition, assets, and inserts. Returns `stage_id`, `state_version`, and `source_digest`.",
             false,
         ),
         tool_def::<ApplyReplaceManuscriptArgs>(
@@ -598,7 +611,7 @@ pub(super) fn tool_definitions(transport: McpTransport) -> Value {
         tool_def::<ApplyPresetMcpArgs>(
             transport,
             "apply_preset",
-            "Apply a `.quire-preset.json` recipe from `preset_json` or a file (not both). PDF projects: imposition and caliper only.",
+            "Apply a `.quire-preset.json` from `preset_json` or a file (not both). PDF projects: imposition and caliper only.",
             false,
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(

@@ -138,9 +138,10 @@ pub enum WarningDetail {
     DropCapFontFallback {
         requested_font: String,
     },
-    CodeFontFallback {
+    MonospaceFontFallback {
         requested_font: String,
     },
+    PreformattedWithoutMonospaceFont,
     DropCapCursiveSkipped,
     VerseParagraphsSet {
         count: usize,
@@ -543,7 +544,8 @@ impl WarningDetail {
             | Self::DocxMacrosIgnored
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
-            | Self::VerseParagraphsSet { .. } => true,
+            | Self::VerseParagraphsSet { .. }
+            | Self::PreformattedWithoutMonospaceFont => true,
             Self::TrimMarksSuppressed
             | Self::PagesScaledDown { .. }
             | Self::InnerGutterNarrow { .. }
@@ -553,7 +555,7 @@ impl WarningDetail {
             | Self::ChapterHeadingFontFallback { .. }
             | Self::ChapterHeadingFontMissingGlyphs { .. }
             | Self::DropCapFontFallback { .. }
-            | Self::CodeFontFallback { .. }
+            | Self::MonospaceFontFallback { .. }
             | Self::DropCapCursiveSkipped
             | Self::FontMissingStyleFace { .. }
             | Self::UnreadableLayoutAsset { .. }
@@ -1582,13 +1584,21 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn code_font_fallback(requested_font: String) -> Self {
+    pub(crate) fn monospace_font_fallback(requested_font: String) -> Self {
         Self::new(
             WarningCode::General,
             format!(
-                "requested code font '{requested_font}' is not loaded; preformatted text uses the body font"
+                "requested monospace font '{requested_font}' is not loaded; preformatted text uses the body font"
             ),
-            Some(WarningDetail::CodeFontFallback { requested_font }),
+            Some(WarningDetail::MonospaceFontFallback { requested_font }),
+        )
+    }
+
+    pub(crate) fn preformatted_without_monospace_font() -> Self {
+        Self::new(
+            WarningCode::General,
+            "preformatted text is set in the body font because no monospace font is chosen; columns align only in a monospace font".into(),
+            Some(WarningDetail::PreformattedWithoutMonospaceFont),
         )
     }
 
@@ -2377,7 +2387,7 @@ mod tests {
             ("book_rtl_text_direction_mismatch", false),
             ("chapter_heading_font_fallback", false),
             ("chapter_heading_font_missing_glyphs", false),
-            ("code_font_fallback", false),
+            ("monospace_font_fallback", false),
             ("collation_marks_dense", false),
             ("combine_direction_mismatch", false),
             ("combine_language_mismatch", false),
@@ -2472,6 +2482,7 @@ mod tests {
             ("preset_asset_shadowed_by_book", false),
             ("preset_font_not_loaded", false),
             ("preset_newer_version", false),
+            ("preformatted_without_monospace_font", true),
             ("preset_pdf_typography_skipped", false),
             ("preset_warnings_omitted", false),
             ("sheet_orientation_mismatch", false),
@@ -2549,7 +2560,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         // Notes a compile records on demand are never stored, so no reader meets them.
-        const COMPILE_NOTES: &[&str] = &["verse_paragraphs_set"];
+        const COMPILE_NOTES: &[&str] = &[
+            "preformatted_without_monospace_font",
+            "verse_paragraphs_set",
+        ];
         assert_eq!(
             flagged(&mut read.structured_import_warnings.iter()),
             flagged(
@@ -2875,7 +2889,7 @@ mod tests {
             "book_rtl_text_direction_mismatch",
             "chapter_heading_font_fallback",
             "chapter_heading_font_missing_glyphs",
-            "code_font_fallback",
+            "monospace_font_fallback",
             "collation_marks_dense",
             "creep_excessive",
             "custom_signatures_extra",
@@ -2903,6 +2917,7 @@ mod tests {
             "page_range_invalid",
             "pages_scaled_down",
             "plate_caption_long",
+            "preformatted_without_monospace_font",
             "sheet_orientation_mismatch",
             "source_pdf_undecodable_streams",
             "source_pdf_unflattened_annotations",

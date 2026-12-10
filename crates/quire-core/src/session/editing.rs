@@ -373,6 +373,9 @@ impl QuireSession {
         let end_page_lines = project
             .work()
             .map(|work| resolve_end_page_lines_for_work(work, vol));
+        let default_chapter_label = crate::model::ChapterLabelWord::for_language(
+            project.work().and_then(|work| work.effective_language()),
+        );
         let book_pages = project.work().map_or_else(Vec::new, |work| {
             build_book_pages_sequence(
                 work,
@@ -408,6 +411,7 @@ impl QuireSession {
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
             end_page_lines,
+            default_chapter_label,
             book_pages,
             state_version: self.state_version,
         })

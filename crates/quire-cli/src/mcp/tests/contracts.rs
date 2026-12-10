@@ -1087,3 +1087,119 @@ fn wave2a_mcp_batch_replace_added_pages_edit_proofing_and_bp11_contracts() {
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// `set_typography` carries every craft setting through MCP: the accent color is stored in its
+/// canonical uppercase form and anything that is not `#RRGGBB` is refused, a partial
+/// `accent_targets` patch keeps the targets it does not name, and the book still compiles with
+/// every option on. MCP advertises only `monospace_font`; the closed schema refuses the legacy
+/// `code_font_family` name that stored projects and presets still read.
+#[test]
+fn set_typography_carries_craft_settings_through_mcp() {
+    let (tmp, host) = temp_mcp_host("set-typography-craft");
+    let mut srv = McpServer::with_host(host, false);
+    srv.session
+        .load_project_archive(&sample_archive("Craft Book"))
+        .unwrap();
+    let layout = |srv: &mut McpServer| {
+        srv.dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+            .unwrap()["layout"]
+            .clone()
+    };
+
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({
+            "volume_id": 1,
+            "patch": {
+                "accent_color": "#8b1a1a",
+                "accent_targets": { "running_head": true, "rules": false },
+                "chapter_title_size_pt": 22.0,
+                "chapter_title_case": "small_caps",
+                "chapter_title_tracking_em": 0.1,
+                "chapter_label_mode": "labeled_roman",
+                "chapter_label_text": "  Livro  ",
+                "opening_lead_in": "words",
+                "opening_lead_in_words": 3,
+                "opening_lead_in_style": "bold_uppercase",
+                "chapter_ornament_gap_mm": 4.0,
+                "chapter_after_space_mm": 12.0,
+                "running_head_size_pt": 9.0,
+                "running_head_case": "uppercase",
+                "running_head_italic": false,
+                "running_head_tracking_em": 0.08,
+                "running_head_recto": "book",
+                "monospace_font": "Liberation Serif",
+            }
+        }),
+        None,
+    )
+    .expect("craft patch applies");
+    let l = layout(&mut srv);
+    assert_eq!(l["accent_color"], "#8B1A1A");
+    assert_eq!(
+        l["accent_targets"],
+        json!({ "headings": true, "drop_cap": true, "rules": false, "running_head": true })
+    );
+    assert_eq!(l["chapter_label_text"], "Livro");
+    assert_eq!(l["monospace_font"], "Liberation Serif");
+    for (field, want) in [
+        ("chapter_title_size_pt", json!(22.0)),
+        ("chapter_title_case", json!("small_caps")),
+        ("chapter_label_mode", json!("labeled_roman")),
+        ("opening_lead_in", json!("words")),
+        ("opening_lead_in_words", json!(3)),
+        ("opening_lead_in_style", json!("bold_uppercase")),
+        ("chapter_ornament_gap_mm", json!(4.0)),
+        ("chapter_after_space_mm", json!(12.0)),
+        ("running_head_size_pt", json!(9.0)),
+        ("running_head_case", json!("uppercase")),
+        ("running_head_italic", json!(false)),
+        ("running_head_recto", json!("book")),
+    ] {
+        assert_eq!(l[field], want, "{field}");
+    }
+
+    let pdf = tmp.join("craft.pdf");
+    srv.dispatch_tool(
+        "compile_book",
+        &json!({ "volume_id": 1, "output_path": pdf.to_string_lossy() }),
+        None,
+    )
+    .expect("craft book compiles");
+    assert!(fs::metadata(&pdf).is_ok_and(|m| m.len() > 0));
+
+    for bad in ["red", "#8B1A1", "#8B1A1AFF", "rgb(1,2,3)"] {
+        let res = call(
+            &mut srv,
+            "set_typography",
+            json!({ "volume_id": 1, "patch": { "accent_color": bad } }),
+            None,
+        );
+        assert_eq!(
+            assert_structured_error(&res, bad)["code"],
+            "invalid_input",
+            "{bad}"
+        );
+    }
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({ "volume_id": 1, "patch": { "accent_color": null, "monospace_font": null } }),
+        None,
+    )
+    .expect("null clears");
+    let l = layout(&mut srv);
+    assert!(l.get("accent_color").is_none_or(Value::is_null), "{l}");
+    let legacy = call(
+        &mut srv,
+        "set_typography",
+        json!({ "volume_id": 1, "patch": { "code_font_family": "Liberation Serif" } }),
+        None,
+    );
+    assert_eq!(
+        assert_structured_error(&legacy, "legacy name")["code"],
+        "invalid_input"
+    );
+    assert!(l.get("monospace_font").is_none_or(Value::is_null), "{l}");
+
+    let _ = fs::remove_dir_all(&tmp);
+}

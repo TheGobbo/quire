@@ -434,7 +434,7 @@ fn boundary_validation_and_tampered_archive_rejection() {
         bad_font.chapter_heading_font = Some("A".repeat(160));
         assert!(bad_font.validate(None, None).is_ok());
 
-        for bad_h in [2.99, 30.01, f64::NAN, f64::INFINITY] {
+        for bad_h in [2.99, 60.01, f64::NAN, f64::INFINITY] {
             let l = LayoutSpec {
                 chapter_heading_ornament_height_mm: bad_h,
                 ..LayoutSpec::default()
@@ -613,6 +613,27 @@ fn boundary_validation_and_tampered_archive_rejection() {
 /// The optional font fields share one contract: JSON `null` clears and an omitted key keeps,
 /// validation rejects NUL and more than 160 characters, a session patch trims and turns a blank
 /// name into `None`, and the archive and referenced-font list carry the value.
+/// Stored layouts and patches written before the monospace rename keep working: the legacy
+/// `code_font_family` key reads into `monospace_font` (presets are covered with the preset
+/// round trip).
+#[test]
+fn legacy_code_font_family_reads_as_monospace_font() {
+    use quire_core::model::LayoutSpec;
+    let mut stored = serde_json::to_value(LayoutSpec::default()).unwrap();
+    let obj = stored.as_object_mut().unwrap();
+    obj.remove("monospace_font");
+    obj.insert("code_font_family".into(), serde_json::json!("Fira Mono"));
+    let layout: LayoutSpec = serde_json::from_value(stored).unwrap();
+    assert_eq!(layout.monospace_font.as_deref(), Some("Fira Mono"));
+    assert_eq!(layout.monospace_font(), Some("Fira Mono"));
+
+    let set: TypographyPatch =
+        serde_json::from_str(r#"{"code_font_family": "Fira Mono"}"#).unwrap();
+    assert_eq!(set.monospace_font, Some(Some("Fira Mono".into())));
+    let cleared: TypographyPatch = serde_json::from_str(r#"{"code_font_family": null}"#).unwrap();
+    assert_eq!(cleared.monospace_font, Some(None));
+}
+
 #[test]
 fn optional_layout_fonts_share_patch_validation_and_reference_contracts() {
     use quire_core::model::LayoutSpec;
@@ -625,9 +646,9 @@ fn optional_layout_fonts_share_patch_validation_and_reference_contracts() {
             |p| &mut p.chapter_heading_font,
         ),
         (
-            "code_font_family",
-            |l| &mut l.code_font_family,
-            |p| &mut p.code_font_family,
+            "monospace_font",
+            |l| &mut l.monospace_font,
+            |p| &mut p.monospace_font,
         ),
     ];
     for (name, layout_field, patch_field) in fields {

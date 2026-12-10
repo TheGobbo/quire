@@ -1082,7 +1082,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       await client.previewTypographyImpact(2, {
         font_family: 'Crashy',
         chapter_heading_font: '',
-        code_font_family: 'Mono Listing',
+        monospace_font: 'Mono Listing',
         drop_cap: { mode: 'typographic', font_family: 'Initials Display' } as never,
       });
       const lookups = sent.filter((m) => m.method === 'activeUserFontRefs');

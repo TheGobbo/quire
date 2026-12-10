@@ -471,6 +471,9 @@ export function mergeTypographyPatch(
   if (base.toc || incoming.toc) {
     merged.toc = { ...(base.toc ?? {}), ...(incoming.toc ?? {}) };
   }
+  if (base.accent_targets || incoming.accent_targets) {
+    merged.accent_targets = { ...(base.accent_targets ?? {}), ...(incoming.accent_targets ?? {}) };
+  }
   // The engine clears before applying overrides: a later clear wipes earlier queued overrides,
   // while overrides queued after a clear still apply on top of it.
   if (base.clear_chapter_overrides) merged.clear_chapter_overrides = true;
@@ -597,8 +600,8 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_font !== undefined) {
     nextLayout.chapter_heading_font = patch.chapter_heading_font?.trim() || null;
   }
-  if (patch.code_font_family !== undefined) {
-    nextLayout.code_font_family = patch.code_font_family?.trim() || null;
+  if (patch.monospace_font !== undefined) {
+    nextLayout.monospace_font = patch.monospace_font?.trim() || null;
   }
   if (patch.chapter_heading_ornament_asset !== undefined) {
     nextLayout.chapter_heading_ornament_asset = patch.chapter_heading_ornament_asset;
@@ -609,6 +612,49 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_ornament_height_mm !== undefined) {
     nextLayout.chapter_heading_ornament_height_mm = patch.chapter_heading_ornament_height_mm;
   }
+  if (patch.chapter_heading_ornament_opacity !== undefined) {
+    nextLayout.chapter_heading_ornament_opacity = patch.chapter_heading_ornament_opacity;
+  }
+  if (patch.chapter_title_size_pt !== undefined) {
+    nextLayout.chapter_title_size_pt = patch.chapter_title_size_pt;
+  }
+  if (patch.chapter_title_case !== undefined) nextLayout.chapter_title_case = patch.chapter_title_case;
+  if (patch.chapter_title_tracking_em !== undefined) {
+    nextLayout.chapter_title_tracking_em = patch.chapter_title_tracking_em;
+  }
+  // Core validates and uppercases the ink; a refused one rolls back with the reply.
+  if (patch.accent_color !== undefined) nextLayout.accent_color = patch.accent_color?.trim() || null;
+  if (patch.accent_targets) {
+    nextLayout.accent_targets = { ...nextLayout.accent_targets, ...patch.accent_targets };
+  }
+  if (patch.chapter_label_mode !== undefined) nextLayout.chapter_label_mode = patch.chapter_label_mode;
+  if (patch.chapter_label_text !== undefined) {
+    nextLayout.chapter_label_text = patch.chapter_label_text?.trim() || null;
+  }
+  if (patch.chapter_ornament_gap_mm !== undefined) {
+    nextLayout.chapter_ornament_gap_mm = patch.chapter_ornament_gap_mm;
+  }
+  if (patch.chapter_after_space_mm !== undefined) {
+    nextLayout.chapter_after_space_mm = patch.chapter_after_space_mm;
+  }
+  if (patch.opening_lead_in !== undefined) nextLayout.opening_lead_in = patch.opening_lead_in;
+  if (patch.opening_lead_in_words !== undefined) {
+    nextLayout.opening_lead_in_words = patch.opening_lead_in_words;
+  }
+  if (patch.opening_lead_in_style !== undefined) {
+    nextLayout.opening_lead_in_style = patch.opening_lead_in_style;
+  }
+  if (patch.running_head_size_pt !== undefined) {
+    nextLayout.running_head_size_pt = patch.running_head_size_pt;
+  }
+  if (patch.running_head_case !== undefined) nextLayout.running_head_case = patch.running_head_case;
+  if (patch.running_head_italic !== undefined) {
+    nextLayout.running_head_italic = patch.running_head_italic;
+  }
+  if (patch.running_head_tracking_em !== undefined) {
+    nextLayout.running_head_tracking_em = patch.running_head_tracking_em;
+  }
+  if (patch.running_head_recto !== undefined) nextLayout.running_head_recto = patch.running_head_recto;
   if (patch.include_title_page !== undefined) {
     nextLayout.include_title_page = patch.include_title_page;
   }

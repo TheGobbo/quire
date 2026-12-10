@@ -184,17 +184,17 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
 
       // 2. Select vector ornament -> appears below heading in live preview and enables position/height.
       await expect(page.getByTestId('select-heading-ornament')).toBeEnabled();
-      await expect(page.getByTestId('select-heading-ornament-position')).toBeDisabled();
+      await expect(page.getByTestId('heading-ornament-position-above')).toBeDisabled();
       await expect(page.getByTestId('input-heading-ornament-height')).toBeDisabled();
 
       await page.getByTestId('select-heading-ornament').click();
       await page.getByRole('option', { name: 'flourish-vec' }).click();
 
-      await expect(page.getByTestId('select-heading-ornament-position')).toBeEnabled();
+      await expect(page.getByTestId('heading-ornament-position-above')).toBeEnabled();
       await expect(page.getByTestId('input-heading-ornament-height')).toBeEnabled();
       const ornGroup = page.getByTestId('book-preview-heading-ornament');
       const ornImg = page.getByTestId('book-preview-heading-ornament-img');
-      const headingRect = page.getByTestId('book-preview-chapter-heading').locator('rect').first();
+      const headingRect = page.getByTestId('book-preview-chapter-heading');
       await expect(ornImg).toBeVisible({ timeout: 10_000 });
       await expect(ornGroup).toHaveAttribute('data-position', 'below');
       await expect(ornGroup).toHaveAttribute('data-align', 'center');
@@ -208,8 +208,7 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       // 3. Switch to Left + Above -> ornament moves above title and aligns flush start!
       await page.getByTestId('select-heading-style').click();
       await page.getByRole('option', { name: /Left/i }).click();
-      await page.getByTestId('select-heading-ornament-position').click();
-      await page.getByRole('option', { name: /Above/i }).click();
+      await page.getByTestId('heading-ornament-position-above').click();
       await expect(ornGroup).toHaveAttribute('data-position', 'above');
       await expect(ornGroup).toHaveAttribute('data-align', 'start');
       await expect(ornImg).toHaveAttribute('preserveAspectRatio', 'xMinYMid meet');
@@ -220,19 +219,35 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       expect(aboveOrnBox!.y + aboveOrnBox!.height).toBeLessThanOrEqual(aboveHeadBox!.y + 2);
       expect(Math.abs(aboveOrnBox!.x - aboveHeadBox!.x)).toBeLessThanOrEqual(2);
       // Ornament width must fit its 4:1 aspect ratio at 8mm (~32mm) instead of spanning the whole text area.
+      const spreadBox = await page.getByTestId('book-options-preview-svg').boundingBox();
       await expect
         .poll(async () => (await ornImg.boundingBox())?.width ?? 999)
-        .toBeLessThan(aboveHeadBox!.width * 0.9);
+        .toBeLessThan(spreadBox!.width * 0.2);
 
       // 4. Ornamental + Above keeps hairline rule; Ornamental + Below replaces hairline rule cleanly!
       await page.getByTestId('select-heading-style').click();
       await page.getByRole('option', { name: /Ornamental/i }).click();
       await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(1);
 
-      await page.getByTestId('select-heading-ornament-position').click();
-      await page.getByRole('option', { name: /Below/i }).click();
+      await page.getByTestId('heading-ornament-position-below').click();
       await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(0);
       await expect(page.getByTestId('book-opt-reason-heading-ornament-rule')).toBeVisible();
+
+      // Behind: full-strength art fades to a legible starting opacity in the same change, centres
+      // behind the heading, and the rule returns; Above or Below keeps Opacity off in place.
+      const opacity = page.getByTestId('input-heading-ornament-opacity');
+      await expect(opacity).toBeDisabled();
+      await expect(page.getByTestId('book-opt-reason-ornament-opacity')).toBeVisible();
+      await page.getByTestId('heading-ornament-position-behind').click();
+      await expect(ornGroup).toHaveAttribute('data-position', 'behind');
+      await expect(ornGroup).toHaveAttribute('data-align', 'center');
+      await expect(opacity).toBeEnabled();
+      await expect(opacity).toHaveValue('30');
+      await expect(ornImg).toHaveAttribute('opacity', '0.3');
+      await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(1);
+      await page.getByTestId('heading-ornament-position-below').click();
+      await expect(opacity).toBeDisabled();
+      await expect(page.getByTestId('book-preview-heading-rule')).toHaveCount(0);
 
       // 5. Extreme height (30mm) visibly scales ornament inside preview stage without overflow.
       const heightBefore = (await ornImg.boundingBox())!.height;
@@ -247,7 +262,9 @@ test.describe('Wave 4B: Book-Wide Chapter Heading Craft Hooks', () => {
       const previewStage = page.locator('[data-testid="book-options-preview"] [data-active-link]');
       await page.getByTestId('select-heading-ornament').hover();
       await expect(previewStage).toHaveAttribute('data-active-link', 'chapterHeadingOrnament');
-      await ornGroup.click();
+      await page
+        .locator('[data-testid="book-options-preview"] svg rect[data-link="chapterHeadingOrnament"]')
+        .click();
       await expect(page.getByTestId('select-heading-ornament')).toBeFocused();
 
       // 7. Select low-res PNG ornament -> DPI warning badge surfaces in Book Options, AssetsDialog, & Craft Inspector.

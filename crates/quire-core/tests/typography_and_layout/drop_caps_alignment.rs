@@ -456,3 +456,59 @@ fn drop_cap_preserves_line_breaks_and_nbsp_in_opening_paragraph() {
         "line 4 must keep Chapter NBSP IX together: {line4:?}"
     );
 }
+
+/// The typographic cap size divides by the measured height of `H` in the cap font; a font whose
+/// `H` measures no height takes a fixed cap-height ratio instead of dividing by zero.
+#[test]
+fn drop_cap_size_never_divides_by_a_zero_cap_height() {
+    use std::collections::HashMap;
+
+    use quire_core::typeset::generate_typst_source;
+
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Opening words beside the cap.".into(),
+            )])],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let book = PhysicalBook {
+        id: 1,
+        title: "Caps".into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(1)],
+        toc: TocConfig::default(),
+        layout: LayoutSpec {
+            drop_cap: DropCapStyle::Typographic {
+                font_family: None,
+                lines: 3,
+                gap_mm: 2.0,
+            },
+            ..LayoutSpec::default()
+        },
+        imposition: ImpositionSpec::default(),
+        paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+    };
+    let src = generate_typst_source(
+        &work,
+        &book,
+        &[&work.tree[0]],
+        &HashMap::new(),
+        &BTreeMap::new(),
+    );
+    assert!(src.contains("#quire-dropcap("), "{src}");
+    let divisions: Vec<&str> = src.lines().filter(|l| l.contains("/ probe")).collect();
+    assert!(!divisions.is_empty(), "{src}");
+    for line in divisions {
+        assert!(
+            line.contains("if probe > 0pt"),
+            "unguarded division: {line}"
+        );
+    }
+}

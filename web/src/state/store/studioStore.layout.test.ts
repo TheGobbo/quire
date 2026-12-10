@@ -1,11 +1,44 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { VolumeSettingsView } from '@/client/types';
+import { QuireError, type VolumeSettingsView } from '@/client/types';
+import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticTypography } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeFile } from './testHarness';
 
 describe('createStudioStore (layout, compile & dialog handoffs)', () => {
+  it('rolls a refused custom ink back and logs core\'s localized reason for the field', async () => {
+    const base = makeTestVolumeSettings();
+    const inked = { ...base, layout: { ...base.layout, accent_color: '#8B2626' } };
+    const mockClient = createMockClient({
+      getVolumeSettings: vi.fn(() => Promise.resolve(inked)),
+      setTypography: vi.fn(() =>
+        Promise.reject(
+          new QuireError('accent_color must be a 6-digit hex color', 'invalid_input', {
+            reason: 'invalid_color',
+          }),
+        ),
+      ),
+    });
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    expect(store.getState().volumeSettings?.layout.accent_color).toBe('#8B2626');
+
+    const ok = await store.getState().updateTypography({ accent_color: '#zzz' });
+    expect(ok).toBe(false);
+    expect(store.getState().volumeSettings?.layout.accent_color).toBe('#8B2626');
+    expect(store.getState().lastError).toBe('accent_color must be a 6-digit hex color');
+    expect(store.getState().problemLog[0]?.message).toBe(defaultTranslator.t('errors.invalidColor'));
+    handle.dispose();
+  });
+
   it('applies optimistic typography immediately, coalesces queued patches, and rolls back on error', async () => {
     let resolveFirst!: (val: VolumeSettingsView) => void;
     let callCount = 0;

@@ -1,4 +1,5 @@
 mod assets;
+mod craft;
 mod drop_cap;
 mod inlines;
 
@@ -11,14 +12,19 @@ use crate::images::{
     plate_frame_mm_with_caption,
 };
 use crate::model::bounds::{
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
+    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
+    CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_TITLE_SIZE_MAX_PT, CHAPTER_TITLE_SIZE_MIN_PT,
+    CHAPTER_TITLE_TRACKING_MAX_EM, CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT,
+    RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
-    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart, DropCapStyle,
-    ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
-    MM_TO_PT, NodeId, PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition,
-    PhysicalBook, TextAlign, TextDirection, TocStyle, Work, has_visible_text, image_source_caption,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterStart,
+    DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec,
+    LiteraryNode, MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
+    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, image_source_caption,
     is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
 };
 
@@ -32,8 +38,15 @@ pub(crate) use assets::{
     collect_book_needed_assets, prepare_virtual_assets, prepare_virtual_assets_with_prefix,
 };
 use assets::{format_framed_image_box, format_page_art_content};
+use craft::{
+    Opening, SmallCaps, accent_paint, case_expr, fill_arg, rule_stroke, small_caps_preamble,
+};
+pub(super) use craft::{chapter_label, chapter_ordinals};
 pub use drop_cap::chapter_opening_letter;
-use drop_cap::try_emit_drop_cap_paragraph;
+use drop_cap::{try_emit_drop_cap_paragraph, try_emit_lead_in_paragraph};
+
+/// Label of the metadata that records the innermost container a recto running head names.
+const PART_TITLE_LABEL: &str = "quire-part-title";
 
 /// Resolved lines printed on the auto-generated title page (`BO-C2`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -226,7 +239,7 @@ pub fn generate_typst_source(
     .markup
 }
 
-/// The layout as printed against `fonts`: an optional font (code, chapter heading, drop cap) that
+/// The layout as printed against `fonts`: an optional font (monospace, chapter heading, drop cap) that
 /// the registry does not hold is dropped, so its text uses the body font and preflight reports
 /// the one cause as one structured warning, without Typst adding "unknown font family" for it.
 fn with_loaded_optional_fonts<'a>(
@@ -237,7 +250,7 @@ fn with_loaded_optional_fonts<'a>(
         return Cow::Borrowed(layout);
     };
     let unloaded = |family: &str| !fonts.has_family(family.trim());
-    let code = layout.code_font().is_some_and(unloaded);
+    let monospace = layout.monospace_font().is_some_and(unloaded);
     let heading = layout
         .chapter_heading_font
         .as_deref()
@@ -246,12 +259,12 @@ fn with_loaded_optional_fonts<'a>(
         &layout.drop_cap,
         DropCapStyle::Typographic { font_family: Some(f), .. } if unloaded(f)
     );
-    if !(code || heading || drop_cap) {
+    if !(monospace || heading || drop_cap) {
         return Cow::Borrowed(layout);
     }
     let mut printed = layout.clone();
-    if code {
-        printed.code_font_family = None;
+    if monospace {
+        printed.monospace_font = None;
     }
     if heading {
         printed.chapter_heading_font = None;
@@ -312,7 +325,22 @@ pub(crate) fn generate_typst_source_with_options(
         0
     };
 
-    let header_body = build_header_snippet(l, header_left, &book.title);
+    // Small capitals are the font's own where it has them, drawn from capitals otherwise.
+    let heading_small_caps = SmallCaps::for_family(
+        fonts,
+        l.chapter_heading_font
+            .as_deref()
+            .filter(|f| !f.trim().is_empty())
+            .unwrap_or(&l.font_family),
+    );
+    let body_small_caps = SmallCaps::for_family(fonts, &l.font_family);
+    let header_body = build_header_snippet(
+        l,
+        header_left,
+        &book.title,
+        zero_heading_tracking,
+        body_small_caps,
+    );
     let footer_body = build_footer_snippet(l);
 
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
@@ -355,7 +383,20 @@ pub(crate) fn generate_typst_source_with_options(
         prepared_assets,
         heading_font_expr.as_deref(),
         zero_heading_tracking,
+        heading_small_caps,
     );
+    let opening = Opening::new(l, body_small_caps);
+    let draws_small_caps = (!heading_small_caps.real
+        && (l.chapter_title_case == TextCase::SmallCaps))
+        || (!body_small_caps.real
+            && (l.running_headers && l.running_head_case == TextCase::SmallCaps
+                || l.opening_lead_in != OpeningLeadIn::None
+                    && l.opening_lead_in_style == OpeningLeadInStyle::SmallCaps));
+    let small_caps_def = if draws_small_caps {
+        small_caps_preamble()
+    } else {
+        String::new()
+    };
 
     let _ = writeln!(
         out,
@@ -421,7 +462,21 @@ pub(crate) fn generate_typst_source_with_options(
 
 #let quire-is-chapter-open-page(target) = quire-has-on-page(query(<quire-chapter-top>), target)
 
-#set page(
+// Fits a running head on one line of its column: a slightly long head shrinks, a longer one is
+// cut at the column edge.
+#let quire-fit-head(body) = layout(region => {{
+  set par(justify: false)
+  set text(hyphenate: false)
+  let w = measure(body).width
+  if w <= region.width {{
+    body
+  }} else {{
+    let shrunk = text(size: calc.max(0.85, region.width / w) * 1em, body)
+    box(width: region.width, height: measure(shrunk).height, clip: true, shrunk)
+  }}
+}})
+
+{small_caps_def}#set page(
   width: {w}mm,
   height: {h}mm,
   binding: {binding},
@@ -471,36 +526,50 @@ pub(crate) fn generate_typst_source_with_options(
   )
 ]
 
-// Pure-Typst drop-cap wrapper preserving inline styling, forced line breaks, exact line-height alignment, and next-paragraph indent.
-#let quire-dropcap(cap, lines: 3, gap: 2mm, tokens) = layout(avail => {{
-  let cap-h = {leading}pt * (lines - 1) + {size}pt * 0.72
-  let cap-box = box(height: cap-h, cap)
+// Drop cap beside the opening lines. A typographic cap is sized from the measured height of
+// `H` in its own font so its capital height spans exactly from the cap line of the first line
+// to the baseline of the last; an image cap fills the same lines from the first line's top.
+// Each line is filled word by word to the narrowed measure, so lines never rewrap beside the
+// cap. `lead` styles the first `lead-words` words, or the first line when `lead-words` is 0.
+#let quire-dropcap(cap, lines: 3, gap: 2mm, lead: none, lead-words: 0, tokens) = layout(avail => {{
+  let span = {leading}pt * (lines - 1)
+  let cap-box = if type(cap) == dictionary {{
+    let body-cap = measure(text(top-edge: "bounds", bottom-edge: "baseline")[H]).height
+    let probe = measure(text(font: cap.font, size: 100pt, top-edge: "bounds", bottom-edge: "baseline")[H]).height
+    // A font whose `H` measures no height falls back to a capital of 0.7 em.
+    let cap-size = if probe > 0pt {{ (span + body-cap) / probe * 100pt }} else {{ (span + body-cap) / 0.7 }}
+    box(height: span + {size}pt * 0.72, align(bottom, text(font: cap.font, size: cap-size, fill: cap.at("fill", default: black), top-edge: "bounds", bottom-edge: "baseline", cap.letter)))
+  }} else {{
+    box(height: span + {size}pt * 0.72, cap)
+  }}
   let cap-w = measure(cap-box).width
   let narrow-w = calc.max(12pt, avail.width - cap-w - gap)
+  let styled(i, row) = lead != none and (if lead-words > 0 {{ i < lead-words }} else {{ row == 0 }})
+  let plain(i, row) = if styled(i, row) {{ lead(tokens.at(i).at(0)) }} else {{ tokens.at(i).at(0) }}
+  let shown(i, row) = if styled(i, row) {{ lead(tokens.at(i).at(1)) }} else {{ tokens.at(i).at(1) }}
   let wrapped = ()
   let idx = 0
-  for _ in range(lines) {{
+  for row in range(lines) {{
     if idx >= tokens.len() {{ break }}
     if tokens.at(idx) == none {{
       wrapped.push(([], true))
       idx += 1
       continue
     }}
-    let cur-plain = tokens.at(idx).at(0)
-    let cur-content = tokens.at(idx).at(1)
+    let cur-plain = plain(idx, row)
+    let cur-content = shown(idx, row)
     let hard-break = false
     idx += 1
     while idx < tokens.len() {{
-      let next-tok = tokens.at(idx)
-      if next-tok == none {{
+      if tokens.at(idx) == none {{
         hard-break = true
         idx += 1
         break
       }}
-      let cand-plain = cur-plain + " " + next-tok.at(0)
+      let cand-plain = cur-plain + " " + plain(idx, row)
       if measure(cand-plain).width <= narrow-w {{
         cur-plain = cand-plain
-        cur-content = [#cur-content #next-tok.at(1)]
+        cur-content = [#cur-content #shown(idx, row)]
         idx += 1
       }} else {{
         break
@@ -532,21 +601,54 @@ pub(crate) fn generate_typst_source_with_options(
   if has-rest {{
     let rest-content = []
     let need-space = false
-    for tok in tokens.slice(idx) {{
-      if tok == none {{
+    for i in range(idx, tokens.len()) {{
+      if tokens.at(i) == none {{
         rest-content = rest-content + linebreak()
         need-space = false
       }} else {{
         if need-space {{
-          rest-content = rest-content + [ ] + tok.at(1)
+          rest-content = rest-content + [ ] + shown(i, -1)
         }} else {{
-          rest-content = rest-content + tok.at(1)
+          rest-content = rest-content + shown(i, -1)
         }}
         need-space = true
       }}
     }}
     par(first-line-indent: 0pt, justify: {justify})[#rest-content]
   }}
+}})
+
+// Opening paragraph whose first words are set by `lead`: the first `words` words, or with
+// `words: 0` as many as fit the first line, which then ends at the column edge.
+#let quire-lead-in(lead, words: 0, tokens) = layout(avail => {{
+  let n = words
+  if n == 0 {{
+    let line = none
+    while n < tokens.len() and tokens.at(n) != none {{
+      let cand = if line == none {{ lead(tokens.at(n).at(0)) }} else {{ line + " " + lead(tokens.at(n).at(0)) }}
+      if line != none and measure(cand).width > avail.width {{ break }}
+      line = cand
+      n += 1
+    }}
+  }}
+  let body = []
+  let need-space = false
+  for i in range(tokens.len()) {{
+    let tok = tokens.at(i)
+    if tok == none {{
+      body = body + linebreak()
+      need-space = false
+      continue
+    }}
+    if need-space {{ body = body + [ ] }}
+    body = body + if i < n {{ lead(tok.at(1)) }} else {{ tok.at(1) }}
+    need-space = true
+    if words == 0 and i + 1 == n and n < tokens.len() and tokens.at(n) != none {{
+      body = body + linebreak(justify: {justify})
+      need-space = false
+    }}
+  }}
+  par(first-line-indent: 0pt)[#body]
 }})
 
 // Full-page custom artwork helper (bleed places on trim box; margins places inside page margins).
@@ -586,16 +688,17 @@ pub(crate) fn generate_typst_source_with_options(
         leading_gap = leading_gap,
         indent = l.indent_em,
         heading_rules = heading_rules,
+        small_caps_def = small_caps_def,
     );
-    if let Some(code_font) = l.code_font() {
-        let code_font_expr = build_font_list_expr_with_extras(
-            &[code_font, l.font_family.trim()],
+    if let Some(mono) = l.monospace_font() {
+        let mono_expr = build_font_list_expr_with_extras(
+            &[mono, l.font_family.trim()],
             work.effective_language(),
             fonts,
             &font_stack.ext_b_chars,
             &font_stack.extra_script_fallbacks,
         );
-        let _ = writeln!(out, "#let {CODE_FONT_BINDING} = {code_font_expr}");
+        let _ = writeln!(out, "#let {MONOSPACE_FONT_BINDING} = {mono_expr}");
     }
 
     let mut emitted_any_body = false;
@@ -661,6 +764,15 @@ pub(crate) fn generate_typst_source_with_options(
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
     let mut verse_paragraphs = 0usize;
+    let ordinals = if l.chapter_label_mode == ChapterLabelMode::None {
+        HashMap::new()
+    } else {
+        chapter_ordinals(work)
+    };
+    // The innermost container a recto running head names, recorded whenever it changes.
+    let tracks_parts =
+        l.running_headers && l.running_head_recto == RunningHeadRecto::PartAndChapter;
+    let mut marked_part: Option<Option<&str>> = None;
 
     for (idx, node) in nodes.iter().enumerate() {
         let mut ancestors: Vec<(NodeId, &str)> = if let Some(ref map) = ancestors_map {
@@ -731,7 +843,21 @@ pub(crate) fn generate_typst_source_with_options(
         } else {
             1
         };
+        let part = ancestors.last().map(|&(_, title)| title);
+        let mut prelude = continued_headings;
+        if tracks_parts && marked_part != Some(part) {
+            let value = part.map_or_else(
+                || "none".to_string(),
+                |t| format!("\"{}\"", escape_typst_string(t)),
+            );
+            let _ = writeln!(prelude, "#metadata({value}) <{PART_TITLE_LABEL}>");
+            marked_part = Some(part);
+        }
         active_ancestors = ancestors;
+        let label = (node.kind == NodeKind::Chapter && !is_self_container)
+            .then(|| ordinals.get(&node.id))
+            .flatten()
+            .and_then(|&n| chapter_label(l, work.effective_language(), n, node_display_title));
 
         prev_ended_with_plate = emit_chapter(
             &mut out,
@@ -745,8 +871,10 @@ pub(crate) fn generate_typst_source_with_options(
             l,
             prepared_assets,
             image_overrides,
-            &continued_headings,
+            &prelude,
             &mut verse_paragraphs,
+            &opening,
+            label.as_deref(),
         );
         emitted_any_body = true;
     }
@@ -1088,11 +1216,12 @@ pub(super) fn emit_end_page(
     #text(size: 16pt, style: "italic", tracking: 0.04em)[{title}]
     {sub_markup}
     #v(5mm)
-    #line(length: 28mm, stroke: 0.45pt)
+    #line(length: 28mm, stroke: {stroke})
   ]
 ]
 "#,
             title = escape_typst_markup(&end_title),
+            stroke = rule_stroke(&book.layout, 0.45),
         );
     }
 }
@@ -1174,7 +1303,13 @@ pub(super) fn sanitize_typst_lang(raw: Option<&str>) -> String {
     }
 }
 
-pub(super) fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title: &str) -> String {
+fn build_header_snippet(
+    l: &LayoutSpec,
+    header_left: &str,
+    book_title: &str,
+    zero_heading_tracking: bool,
+    small_caps: SmallCaps,
+) -> String {
     let left_txt = escape_typst_markup(header_left);
     let right_txt = escape_typst_markup(book_title);
     let rtl_pages = l.page_direction == PageDirection::Rtl;
@@ -1194,47 +1329,92 @@ pub(super) fn build_header_snippet(l: &LayoutSpec, header_left: &str, book_title
         ("right", "left")
     };
 
-    match (l.running_headers, l.page_number_position) {
-        (false, PageNumberPosition::TopOuter) => format!(
-            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
-        ),
-        (false, _) => String::new(),
-        (true, PageNumberPosition::TopOuter) => {
-            // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
-            let even_folio_first = (even_outer == "left") != rtl_text;
-            let odd_folio_first = (odd_outer == "left") != rtl_text;
-            let even_row = if even_folio_first {
-                format!("grid(columns: (auto, 1fr), [#p], align({even_inner})[#emph[{left_txt}]])")
-            } else {
-                format!("grid(columns: (1fr, auto), align({even_inner})[#emph[{left_txt}]], [#p])")
-            };
-            let odd_row = if odd_folio_first {
-                format!("grid(columns: (auto, 1fr), [#p], align({odd_inner})[#emph[#title]])")
-            } else {
-                format!("grid(columns: (1fr, auto), align({odd_inner})[#emph[#title]], [#p])")
-            };
+    let size = l
+        .running_head_size_pt
+        .clamp(RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_SIZE_MAX_PT);
+    if !l.running_headers {
+        return if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                r#"set text(size: 8pt)
+                "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#p] }} else {{ align({odd_outer})[#p] }}"
+            )
+        } else {
+            String::new()
+        };
+    }
+
+    // The head text takes the style; the folio beside it keeps plain ink.
+    let mut style = Vec::new();
+    if l.running_head_italic {
+        style.push("style: \"italic\"".to_string());
+    }
+    let tracking_em = l
+        .running_head_tracking_em
+        .clamp(RUNNING_HEAD_TRACKING_MIN_EM, RUNNING_HEAD_TRACKING_MAX_EM);
+    if !zero_heading_tracking && tracking_em > 0.0 {
+        style.push(format!("tracking: {tracking_em}em"));
+    }
+    if let Some(paint) = accent_paint(l, l.accent_targets.running_head) {
+        style.push(format!("fill: {paint}"));
+    }
+    let head = |body: &str| {
+        format!(
+            "quire-fit-head(text({})[#{}])",
+            style.join(", "),
+            case_expr(l.running_head_case, small_caps, body)
+        )
+    };
+    let verso = head(&format!("[{left_txt}]"));
+    let recto = head("title");
+    let recto_title = match l.running_head_recto {
+        RunningHeadRecto::Book => format!("let title = [{right_txt}]"),
+        RunningHeadRecto::Chapter => format!(
+            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
+      let ci = quire-last-before-page(ch, pg)
+      let title = if ci >= 0 {{ ch.at(ci).body }} else {{ [{right_txt}] }}"
+        ),
+        RunningHeadRecto::PartAndChapter => format!(
+            "let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
+      let ci = quire-last-before-page(ch, pg)
+      let parts = query(<{PART_TITLE_LABEL}>)
+      let pi = quire-last-before-page(parts, pg)
+      let part = if pi >= 0 {{ parts.at(pi).value }} else {{ none }}
+      let title = if ci < 0 {{ [{right_txt}] }} else if part == none {{ ch.at(ci).body }} else {{ [#part · #ch.at(ci).body] }}"
+        ),
+    };
+
+    if l.page_number_position == PageNumberPosition::TopOuter {
+        // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
+        let even_folio_first = (even_outer == "left") != rtl_text;
+        let odd_folio_first = (odd_outer == "left") != rtl_text;
+        let even_row = if even_folio_first {
+            format!("grid(columns: (auto, 1fr), [#p], align({even_inner})[#{verso}])")
+        } else {
+            format!("grid(columns: (1fr, auto), align({even_inner})[#{verso}], [#p])")
+        };
+        let odd_row = if odd_folio_first {
+            format!("grid(columns: (auto, 1fr), [#p], align({odd_inner})[#{recto}])")
+        } else {
+            format!("grid(columns: (1fr, auto), align({odd_inner})[#{recto}], [#p])")
+        };
+        format!(
+            r#"set text(size: {size}pt)
     if calc.even(p) {{
       {even_row}
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      let title = if ci >= 0 {{ ch.at(ci).body }} else {{ [{right_txt}] }}
+      {recto_title}
       {odd_row}
     }}"#
-            )
-        }
-        (true, _) => format!(
-            r#"set text(size: 8pt, style: "italic")
+        )
+    } else {
+        format!(
+            r#"set text(size: {size}pt)
     if calc.even(p) {{
-      align({even_outer})[{left_txt}]
+      align({even_outer})[#{verso}]
     }} else {{
-      let ch = query(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)))
-      let ci = quire-last-before-page(ch, pg)
-      if ci >= 0 {{ align({odd_outer})[#ch.at(ci).body] }} else {{ align({odd_outer})[{right_txt}] }}
+      {recto_title}
+      align({odd_outer})[#{recto}]
     }}"#
-        ),
+        )
     }
 }
 
@@ -1258,11 +1438,12 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
     }
 }
 
-pub(super) fn build_heading_rules(
+fn build_heading_rules(
     l: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     heading_font_expr: Option<&str>,
     zero_heading_tracking: bool,
+    small_caps: SmallCaps,
 ) -> String {
     // Disambiguate Part/Volume/Book divider pages (`<quire-part-heading>`) from fresh-page
     // chapter headings (`<quire-chapter-heading>`) and mid-page same_page continuation headings
@@ -1273,12 +1454,18 @@ pub(super) fn build_heading_rules(
     let font_arg = heading_font_expr
         .map(|expr| format!("font: {expr}, "))
         .unwrap_or_default();
-    let ornament_markup: Option<String> = l
+    let behind = l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind;
+    // (image markup, drawn height in mm)
+    let ornament: Option<(String, f64)> = l
         .chapter_heading_ornament_asset
         .as_ref()
         .and_then(|aid| prepared_assets.get(aid))
         .map(|pa| {
-            let escaped = escape_typst_string(&pa.vpath);
+            let vpath = match &pa.faded_vpath {
+                Some(faded) if behind => faded,
+                _ => &pa.vpath,
+            };
+            let escaped = escape_typst_string(vpath);
             let height_mm = l.chapter_heading_ornament_height_mm.clamp(
                 CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
                 CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
@@ -1288,8 +1475,11 @@ pub(super) fn build_heading_rules(
             // assets in tests fall back to a 1:1 square so every ornament stays a uniform block `#image`.
             let (aspect_w, aspect_h) = pa.aspect_dims().unwrap_or((1.0, 1.0));
             let (draw_w_mm, draw_h_mm) = fit_contain_f64(aspect_w, aspect_h, body_w_mm, height_mm);
-            format!(
-                "#image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\")"
+            (
+                format!(
+                    "#image(\"{escaped}\", width: {draw_w_mm:.3}mm, height: {draw_h_mm:.3}mm, fit: \"contain\")"
+                ),
+                draw_h_mm,
             )
         });
 
@@ -1297,62 +1487,98 @@ pub(super) fn build_heading_rules(
         ChapterHeadingStyle::Left => "start",
         ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "center",
     };
-    let below_mm = match l.chapter_heading_style {
-        ChapterHeadingStyle::Left => "7mm",
-        ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "8mm",
-    };
+    let below_mm = l
+        .chapter_after_space_mm
+        .clamp(CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_AFTER_SPACE_MAX_MM);
+    let gap_mm = l
+        .chapter_ornament_gap_mm
+        .clamp(CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM);
     let weight = match l.chapter_heading_style {
         ChapterHeadingStyle::Left => "semibold",
         ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "regular",
     };
-    let chapter_tracking = if zero_heading_tracking {
-        "0pt"
-    } else {
-        match l.chapter_heading_style {
-            ChapterHeadingStyle::Centered => "0.04em",
-            ChapterHeadingStyle::Left => "0.02em",
-            ChapterHeadingStyle::Ornamental => "0.05em",
+    let tracking = |em: f64| {
+        if zero_heading_tracking || em <= 0.0 {
+            "0pt".to_string()
+        } else {
+            format!("{em}em")
         }
     };
-    let part_tracking = if zero_heading_tracking {
-        "0pt"
-    } else {
-        "0.06em"
-    };
-    let toc_tracking = if zero_heading_tracking {
-        "0pt"
-    } else {
-        "0.04em"
-    };
+    let title_size = l
+        .chapter_title_size_pt
+        .clamp(CHAPTER_TITLE_SIZE_MIN_PT, CHAPTER_TITLE_SIZE_MAX_PT);
+    let title_tracking_em = l
+        .chapter_title_tracking_em
+        .clamp(CHAPTER_TITLE_TRACKING_MIN_EM, CHAPTER_TITLE_TRACKING_MAX_EM);
+    let chapter_tracking = tracking(title_tracking_em);
+    let part_tracking = tracking(0.06);
+    let toc_tracking = tracking(0.04);
+    let heading_fill = fill_arg(l, l.accent_targets.headings);
 
     let title_elem = format!(
-        "#text({font_arg}size: 15pt, weight: \"{weight}\", tracking: {chapter_tracking})[#it.body]"
+        "#text({font_arg}size: {title_size}pt, weight: \"{weight}\", tracking: {chapter_tracking}{heading_fill})[#{}]",
+        case_expr(l.chapter_title_case, small_caps, "it.body")
     );
+    // A derived label rides on the heading's `supplement`, which outlines and running heads never
+    // print; chapters without one carry `supplement: none`, which reads back as empty content.
+    let label_elem = (l.chapter_label_mode != ChapterLabelMode::None).then(|| {
+        let label_size = (title_size * 0.52).clamp(8.0, 11.0);
+        let label_case = match l.chapter_title_case {
+            TextCase::SmallCaps => TextCase::SmallCaps,
+            TextCase::AsWritten | TextCase::Uppercase => TextCase::Uppercase,
+        };
+        format!(
+            "#if it.supplement != [] [#text({font_arg}size: {label_size:.2}pt, tracking: {}{heading_fill})[#{}]\n        #v({gap_mm}mm)]",
+            tracking((title_tracking_em + 0.12).min(CHAPTER_TITLE_TRACKING_MAX_EM)),
+            case_expr(label_case, small_caps, "it.supplement")
+        )
+    });
     let show_ornamental_rule = l.chapter_heading_style == ChapterHeadingStyle::Ornamental
-        && !(ornament_markup.is_some()
+        && !(ornament.is_some()
             && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below);
-    let mut chapter_parts = Vec::with_capacity(3);
-    if let Some(ref orn) = ornament_markup
+    let mut chapter_parts = Vec::with_capacity(4);
+    if let Some((ref orn, _)) = ornament
         && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Above
     {
         chapter_parts.push(orn.clone());
     }
     chapter_parts.push(title_elem);
-    if let Some(ref orn) = ornament_markup
+    if let Some((ref orn, _)) = ornament
         && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below
     {
         chapter_parts.push(orn.clone());
     }
     if show_ornamental_rule {
-        chapter_parts.push("#line(length: 28mm, stroke: 0.45pt)".to_string());
+        chapter_parts.push(format!(
+            "#line(length: 28mm, stroke: {})",
+            rule_stroke(l, 0.45)
+        ));
     }
-    let aligned_content = if chapter_parts.len() == 1 {
-        format!("#align({align_kw})[{}]", chapter_parts[0])
-    } else {
-        format!(
-            "#align({align_kw})[\n        {}\n      ]",
-            chapter_parts.join("\n        #v(2.5mm)\n        ")
-        )
+    // The label sits directly above the title and carries its own trailing gap, so it joins the
+    // stack only when the chapter has one.
+    let title_idx = usize::from(
+        ornament.is_some()
+            && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Above,
+    );
+    let mut stack = chapter_parts[..title_idx].join(&format!("\n        #v({gap_mm}mm)\n        "));
+    if title_idx > 0 {
+        let _ = write!(stack, "\n        #v({gap_mm}mm)\n        ");
+    }
+    if let Some(ref label) = label_elem {
+        stack.push_str(label);
+        stack.push_str("\n        ");
+    }
+    stack
+        .push_str(&chapter_parts[title_idx..].join(&format!("\n        #v({gap_mm}mm)\n        ")));
+    let multi_part = chapter_parts.len() > 1 || label_elem.is_some();
+    let aligned_content = match ornament {
+        // The ornament is centered behind the label and title in a box as tall as the taller of
+        // the two, so it never reaches the running head above or the opening text below.
+        Some((ref orn, draw_h_mm)) if behind => format!(
+            "#layout(region => {{\n        let stack = align({align_kw})[\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm:.3}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
+        ),
+        _ if multi_part => format!("#align({align_kw})[\n        {stack}\n      ]"),
+        _ => format!("#align({align_kw})[{stack}]"),
     };
 
     let chapter_inner = |is_flow: bool| -> String {
@@ -1364,7 +1590,7 @@ pub(super) fn build_heading_rules(
             String::new()
         };
         format!(
-            r#"block(above: 0pt, below: {below_mm}, width: 100%, sticky: {sticky}{breakable_part}{inset_part})[
+            r#"block(above: 0pt, below: {below_mm}mm, width: 100%, sticky: {sticky}{breakable_part}{inset_part})[
       #set text(hyphenate: false)
       #set par(justify: false, first-line-indent: 0pt)
       {aligned_content}
@@ -1373,6 +1599,7 @@ pub(super) fn build_heading_rules(
     };
     let chapter_fresh = chapter_inner(false);
     let chapter_flow = chapter_inner(true);
+    let part_rule = rule_stroke(l, 0.5);
 
     let mut rules = format!(
         r#"#show heading.where(outlined: true): it => {{
@@ -1384,9 +1611,9 @@ pub(super) fn build_heading_rules(
       #align(center + horizon)[
         #set text(hyphenate: false)
         #set par(justify: false, first-line-indent: 0pt)
-        #text({font_arg}size: sz, weight: "regular", tracking: {part_tracking})[#it.body]
+        #text({font_arg}size: sz, weight: "regular", tracking: {part_tracking}{heading_fill})[#it.body]
         #v(4mm)
-        #line(length: 34mm, stroke: 0.5pt)
+        #line(length: 34mm, stroke: {part_rule})
       ]
     ]
   }} else if it.has("label") and it.label == <quire-chapter-heading-flow> {{
@@ -1398,7 +1625,7 @@ pub(super) fn build_heading_rules(
 #show heading.where(level: 1, outlined: false): it => block(above: 0pt, below: 8mm, width: 100%, sticky: true)[
   #set text(hyphenate: false)
   #set par(justify: false, first-line-indent: 0pt)
-  #align(center)[#text({font_arg}size: 15pt, weight: "regular", tracking: {toc_tracking})[#it.body]]
+  #align(center)[#text({font_arg}size: 15pt, weight: "regular", tracking: {toc_tracking}{heading_fill})[#it.body]]
 ]
 "#
     );
@@ -1430,7 +1657,7 @@ fn finish_plate_before_content(out: &mut String, after_plate: &mut bool) {
 /// rendered element is a `FullPagePlate`, so a trailing `#pagebreak(weak: true)` is deferred
 /// instead of stranding `#metadata("chapter-end")` and `<quire-bg>` on a blank verso page.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn emit_chapter(
+fn emit_chapter(
     out: &mut String,
     node: &LiteraryNode,
     display_title: &str,
@@ -1444,6 +1671,8 @@ pub(super) fn emit_chapter(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
     verse_paragraphs: &mut usize,
+    opening: &Opening,
+    label: Option<&str>,
 ) -> bool {
     let starts_fresh_page = match layout.chapter_start {
         ChapterStart::Recto => {
@@ -1514,9 +1743,17 @@ pub(super) fn emit_chapter(
         } else {
             "<quire-chapter-heading-flow>"
         };
+        let supplement = if layout.chapter_label_mode == ChapterLabelMode::None {
+            String::new()
+        } else {
+            label.map_or_else(
+                || ", supplement: none".to_string(),
+                |text| format!(", supplement: [{}]", escape_typst_markup(text)),
+            )
+        };
         let _ = writeln!(
             out,
-            "#heading(level: {chapter_level})[{}] {heading_label}\n",
+            "#heading(level: {chapter_level}{supplement})[{}] {heading_label}\n",
             escape_typst_markup(display_title)
         );
     }
@@ -1543,7 +1780,9 @@ pub(super) fn emit_chapter(
                 layout,
                 override_cfg,
                 prepared_assets,
-            ) {
+                opening,
+            ) || try_emit_lead_in_paragraph(&mut drop_buf, inlines, layout, opening)
+            {
                 finish_plate_before_content(out, &mut after_plate);
                 if keep_with_next {
                     let breakable = block.word_count() > 40;
@@ -1643,7 +1882,7 @@ pub(super) fn emit_chapter(
                     emit_line_block(
                         out,
                         content,
-                        LineSet::Code,
+                        LineSet::Preformatted,
                         layout,
                         eff_par_gap,
                         keep_with_next,
@@ -1791,8 +2030,8 @@ fn emit_paragraph(
     }
 }
 
-/// Typst binding the preamble defines for the code font stack when `code_font_family` is set.
-const CODE_FONT_BINDING: &str = "quire-code-font";
+/// Typst binding the preamble defines for the monospace font stack when `monospace_font` is set.
+const MONOSPACE_FONT_BINDING: &str = "quire-monospace-font";
 
 /// Paragraph spacing inside a chapter: the gap between line boxes, with the chapter's leading
 /// override applied.
@@ -1827,9 +2066,11 @@ fn follows_verse_paragraph(blocks: &[Block], idx: usize) -> bool {
 /// turnovers only.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LineSet {
-    /// Preformatted text: every space keeps its width, set in the code font a little smaller,
-    /// with about half a line of extra space above and below.
-    Code,
+    /// Preformatted text: every space keeps its width and no ligature joins two characters, so
+    /// columns stay aligned; with about half a line of extra space above and below. A monospace
+    /// font sets it a little smaller, since monospace faces run wide; the body font sets it at body
+    /// size.
+    Preformatted,
     /// A short-lined paragraph (`model::is_verse_paragraph`): leading spaces keep their width,
     /// body font and size, ordinary paragraph spacing.
     Verse,
@@ -1847,25 +2088,30 @@ fn emit_line_block(
     quote_depth: usize,
 ) {
     let (separation, text_rule, hanging) = match kind {
-        LineSet::Code => {
-            let font = if layout.code_font().is_some() {
-                format!("font: {CODE_FONT_BINDING}, ")
+        LineSet::Preformatted => {
+            let font = if layout.monospace_font().is_some() {
+                format!("font: {MONOSPACE_FONT_BINDING}, size: {MONOSPACE_SIZE_EM}em, ")
             } else {
                 String::new()
             };
             (
                 par_gap + layout.leading_pt * 0.5,
-                format!("#set text({font}size: {CODE_SIZE_EM}em, hyphenate: false)"),
+                format!("#set text({font}hyphenate: false, ligatures: false)"),
                 "2em",
             )
         }
         LineSet::Verse => (par_gap, "#set text(hyphenate: false)".to_string(), "1em"),
     };
-    let keep_inner_runs = kind == LineSet::Code;
+    let keep_inner_runs = kind == LineSet::Preformatted;
     let column_pt = line_column_pt(layout, quote_depth);
     // A code run with more characters than a turnover line holds at one em each may be wider
     // than any line, so Typst measures it (see `CODE_FIT_BINDING`).
-    let code_em_pt = CODE_SIZE_EM * layout.font_size_pt;
+    let size_em = if layout.monospace_font().is_some() {
+        MONOSPACE_SIZE_EM
+    } else {
+        1.0
+    };
+    let code_em_pt = size_em * layout.font_size_pt;
     let fit_check_chars = ((column_pt - 2.0 * code_em_pt) / code_em_pt).floor() as usize;
     let mut checks_fit = false;
     // Blank lines at the edges would print as empty lines above or below the block; a break
@@ -1877,7 +2123,7 @@ fn emit_line_block(
         let indent = take_line_indent(&mut spaced);
         let mut rendered = String::new();
         let unbroken = match kind {
-            LineSet::Code => {
+            LineSet::Preformatted => {
                 let line = emit_code_inlines(&mut rendered, &spaced, fit_check_chars);
                 checks_fit |= line.checks_fit;
                 line.longest_unbroken
@@ -1943,8 +2189,8 @@ fn emit_line_block(
     out.push_str("]\n\n");
 }
 
-/// Size of preformatted text relative to the body text.
-const CODE_SIZE_EM: f64 = 0.9;
+/// Size of preformatted text set in the monospace font, relative to the body text.
+const MONOSPACE_SIZE_EM: f64 = 0.9;
 
 /// Typst function a line block defines when it has an indented line: it sets that line with a
 /// hanging indent measured from the line's own indent.
@@ -2383,7 +2629,7 @@ fn emit_blockquote_blocks(
                     emit_line_block(
                         out,
                         content,
-                        LineSet::Code,
+                        LineSet::Preformatted,
                         layout,
                         gap,
                         false,
@@ -2528,10 +2774,14 @@ fn emit_scene_break(
             escape_typst_string(&pa.vpath),
         );
     } else {
+        let glyph = escape_typst_markup(&layout.scene_break_glyph);
+        let glyph = match accent_paint(layout, layout.accent_targets.rules) {
+            Some(paint) => format!("#text(fill: {paint})[{glyph}]"),
+            None => glyph,
+        };
         let _ = writeln!(
             out,
-            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {lead:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#set par(first-line-indent: 0pt, justify: false)\n#align(center + horizon)[{}]]\n",
-            escape_typst_markup(&layout.scene_break_glyph)
+            "#block(breakable: false, sticky: {sticky}, width: 100%, height: {lead:.3}pt, above: {pad:.3}pt, below: {pad:.3}pt)[#set par(first-line-indent: 0pt, justify: false)\n#align(center + horizon)[{glyph}]]\n",
         );
     }
 }

@@ -4,12 +4,12 @@ use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
 use crate::error::RangeUnit;
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError};
 use crate::impose::{ImpositionSpec, parse_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AddedPagePosition, AssetId, Block, ChapterStart, CreepMode, DropCapStyle, NodeId,
-    PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact,
+    PageArtworkFraming, PhysicalBook, ProjectSource, format_f64_compact, normalize_hex_color,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, unassigned_non_boilerplate_nodes,
@@ -144,8 +144,52 @@ fn apply_typography_patch(
         next.layout.chapter_heading_font =
             v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
-    if let Some(v) = patch.code_font_family {
-        next.layout.code_font_family = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(v) = patch.monospace_font {
+        next.layout.monospace_font = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = patch.chapter_title_size_pt {
+        next.layout.chapter_title_size_pt = v;
+    }
+    if let Some(v) = patch.chapter_title_case {
+        next.layout.chapter_title_case = v;
+    }
+    if let Some(v) = patch.chapter_title_tracking_em {
+        next.layout.chapter_title_tracking_em = v;
+    }
+    if let Some(v) = patch.accent_color {
+        next.layout.accent_color = match v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(raw) => Some(
+                normalize_hex_color(raw).ok_or_else(|| SessionError::Rejected {
+                    reason: ErrorReason::InvalidColor,
+                    message: "accent_color must be a 6-digit hex color such as #8B1A1A".into(),
+                })?,
+            ),
+        };
+    }
+    if let Some(v) = patch.accent_targets {
+        next.layout.accent_targets.apply_patch(v);
+    }
+    if let Some(v) = patch.chapter_label_mode {
+        next.layout.chapter_label_mode = v;
+    }
+    if let Some(v) = patch.chapter_label_text {
+        next.layout.chapter_label_text = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = patch.opening_lead_in {
+        next.layout.opening_lead_in = v;
+    }
+    if let Some(v) = patch.opening_lead_in_words {
+        next.layout.opening_lead_in_words = v;
+    }
+    if let Some(v) = patch.opening_lead_in_style {
+        next.layout.opening_lead_in_style = v;
+    }
+    if let Some(v) = patch.chapter_ornament_gap_mm {
+        next.layout.chapter_ornament_gap_mm = v;
+    }
+    if let Some(v) = patch.chapter_after_space_mm {
+        next.layout.chapter_after_space_mm = v;
     }
     if let Some(v) = patch.chapter_heading_ornament_asset {
         next.layout.chapter_heading_ornament_asset = v.and_then(|aid| {
@@ -158,6 +202,9 @@ fn apply_typography_patch(
     }
     if let Some(v) = patch.chapter_heading_ornament_height_mm {
         next.layout.chapter_heading_ornament_height_mm = v;
+    }
+    if let Some(v) = patch.chapter_heading_ornament_opacity {
+        next.layout.chapter_heading_ornament_opacity = v;
     }
     if let Some(v) = patch.include_title_page {
         next.layout.include_title_page = v;
@@ -176,6 +223,21 @@ fn apply_typography_patch(
     }
     if let Some(v) = patch.page_number_position {
         next.layout.page_number_position = v;
+    }
+    if let Some(v) = patch.running_head_size_pt {
+        next.layout.running_head_size_pt = v;
+    }
+    if let Some(v) = patch.running_head_case {
+        next.layout.running_head_case = v;
+    }
+    if let Some(v) = patch.running_head_italic {
+        next.layout.running_head_italic = v;
+    }
+    if let Some(v) = patch.running_head_tracking_em {
+        next.layout.running_head_tracking_em = v;
+    }
+    if let Some(v) = patch.running_head_recto {
+        next.layout.running_head_recto = v;
     }
     if let Some(v) = patch.include_toc {
         next.toc.enabled = v;

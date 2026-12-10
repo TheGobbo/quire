@@ -121,6 +121,8 @@ pub enum ErrorReason {
     InvalidImage,
     NoIllustrations,
     SignatureIndexMin,
+    /// A color is not a 6-digit `#RRGGBB` hex value.
+    InvalidColor,
 }
 
 impl ErrorReason {

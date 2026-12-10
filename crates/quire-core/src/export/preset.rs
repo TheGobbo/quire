@@ -14,12 +14,13 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
 use crate::model::{
-    AssetId, AssetStore, BlankPlacement, ChapterHeadingOrnamentPosition, ChapterHeadingStyle,
-    ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM, DropCapStyle, DuplexMode, FlipEdge,
-    ImageRotation, ImpositionFormat, ImpositionSpec, LayoutSpec, MarkLineStyle, MarkTone,
-    PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning,
-    PhysicalBook, Project, QUIRE_VERSION, ScalingMode, SewingMarksSpec, TextDirection, TocConfig,
-    TocStyle, validate_text_field,
+    AccentTargets, AssetId, AssetStore, BlankPlacement, ChapterHeadingOrnamentPosition,
+    ChapterHeadingStyle, ChapterLabelMode, ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM,
+    DropCapStyle, DuplexMode, FlipEdge, ImageRotation, ImpositionFormat, ImpositionSpec,
+    LayoutSpec, MarkLineStyle, MarkTone, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PhysicalBook, Project,
+    QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec, TextCase, TextDirection,
+    TocConfig, TocStyle, normalize_hex_color, validate_text_field,
 };
 use crate::sha256::sha256_hex;
 
@@ -119,6 +120,47 @@ impl From<&PresetTocConfig> for TocConfig {
             title: toc.title.clone(),
             style: toc.style,
             depth: toc.depth,
+        }
+    }
+}
+
+/// Forward-compatible lenient accent targets DTO (unlike core `AccentTargets`, carries no
+/// `deny_unknown_fields`), so a preset from a newer Quire with another target still loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(default)]
+pub struct PresetAccentTargets {
+    pub headings: bool,
+    pub drop_cap: bool,
+    pub rules: bool,
+    pub running_head: bool,
+}
+
+impl Default for PresetAccentTargets {
+    fn default() -> Self {
+        Self::from(AccentTargets::default())
+    }
+}
+
+impl From<AccentTargets> for PresetAccentTargets {
+    fn from(t: AccentTargets) -> Self {
+        Self {
+            headings: t.headings,
+            drop_cap: t.drop_cap,
+            rules: t.rules,
+            running_head: t.running_head,
+        }
+    }
+}
+
+impl From<PresetAccentTargets> for AccentTargets {
+    fn from(t: PresetAccentTargets) -> Self {
+        Self {
+            headings: t.headings,
+            drop_cap: t.drop_cap,
+            rules: t.rules,
+            running_head: t.running_head,
         }
     }
 }
@@ -246,14 +288,35 @@ pub struct PresetLayoutSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_font: Option<String>,
+    #[serde(
+        default,
+        alias = "code_font_family",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub monospace_font: Option<String>,
+    pub chapter_title_size_pt: f64,
+    pub chapter_title_case: TextCase,
+    pub chapter_title_tracking_em: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub code_font_family: Option<String>,
+    pub accent_color: Option<String>,
+    pub accent_targets: PresetAccentTargets,
+    pub chapter_label_mode: ChapterLabelMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_label_text: Option<String>,
+    pub opening_lead_in: OpeningLeadIn,
+    pub opening_lead_in_words: u8,
+    pub opening_lead_in_style: OpeningLeadInStyle,
+    pub chapter_ornament_gap_mm: f64,
+    pub chapter_after_space_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_ornament_asset: Option<PresetAssetRef>,
     pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
     pub chapter_heading_ornament_height_mm: f64,
+    pub chapter_heading_ornament_opacity: f64,
     pub include_title_page: bool,
     pub include_end_page: bool,
     pub justify: bool,
@@ -261,6 +324,11 @@ pub struct PresetLayoutSpec {
     pub widow_orphan_control: bool,
     pub running_headers: bool,
     pub page_number_position: PageNumberPosition,
+    pub running_head_size_pt: f64,
+    pub running_head_case: TextCase,
+    pub running_head_italic: bool,
+    pub running_head_tracking_em: f64,
+    pub running_head_recto: RunningHeadRecto,
     pub scene_break_glyph: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -294,10 +362,23 @@ impl Default for PresetLayoutSpec {
             chapter_top_space_mm: d.chapter_top_space_mm,
             chapter_heading_style: d.chapter_heading_style,
             chapter_heading_font: None,
-            code_font_family: None,
+            monospace_font: None,
+            chapter_title_size_pt: d.chapter_title_size_pt,
+            chapter_title_case: d.chapter_title_case,
+            chapter_title_tracking_em: d.chapter_title_tracking_em,
+            accent_color: None,
+            accent_targets: d.accent_targets.into(),
+            chapter_label_mode: d.chapter_label_mode,
+            chapter_label_text: None,
+            opening_lead_in: d.opening_lead_in,
+            opening_lead_in_words: d.opening_lead_in_words,
+            opening_lead_in_style: d.opening_lead_in_style,
+            chapter_ornament_gap_mm: d.chapter_ornament_gap_mm,
+            chapter_after_space_mm: d.chapter_after_space_mm,
             chapter_heading_ornament_asset: None,
             chapter_heading_ornament_position: d.chapter_heading_ornament_position,
             chapter_heading_ornament_height_mm: d.chapter_heading_ornament_height_mm,
+            chapter_heading_ornament_opacity: d.chapter_heading_ornament_opacity,
             include_title_page: d.include_title_page,
             include_end_page: d.include_end_page,
             justify: d.justify,
@@ -305,6 +386,11 @@ impl Default for PresetLayoutSpec {
             widow_orphan_control: d.widow_orphan_control,
             running_headers: d.running_headers,
             page_number_position: d.page_number_position,
+            running_head_size_pt: d.running_head_size_pt,
+            running_head_case: d.running_head_case,
+            running_head_italic: d.running_head_italic,
+            running_head_tracking_em: d.running_head_tracking_em,
+            running_head_recto: d.running_head_recto,
             scene_break_glyph: d.scene_break_glyph,
             scene_break_asset: None,
             scene_break_height_mm: d.scene_break_height_mm,
@@ -655,13 +741,26 @@ pub(crate) fn build_craft_preset(
         chapter_top_space_mm: layout.chapter_top_space_mm,
         chapter_heading_style: layout.chapter_heading_style,
         chapter_heading_font: layout.chapter_heading_font.clone(),
-        code_font_family: layout.code_font_family.clone(),
+        monospace_font: layout.monospace_font.clone(),
+        chapter_title_size_pt: layout.chapter_title_size_pt,
+        chapter_title_case: layout.chapter_title_case,
+        chapter_title_tracking_em: layout.chapter_title_tracking_em,
+        accent_color: layout.accent_color.clone(),
+        accent_targets: layout.accent_targets.into(),
+        chapter_label_mode: layout.chapter_label_mode,
+        chapter_label_text: layout.chapter_label_text.clone(),
+        opening_lead_in: layout.opening_lead_in,
+        opening_lead_in_words: layout.opening_lead_in_words,
+        opening_lead_in_style: layout.opening_lead_in_style,
+        chapter_ornament_gap_mm: layout.chapter_ornament_gap_mm,
+        chapter_after_space_mm: layout.chapter_after_space_mm,
         chapter_heading_ornament_asset: layout
             .chapter_heading_ornament_asset
             .as_ref()
             .and_then(|aid| build_asset_ref(aid, &project.custom_assets, work_assets)),
         chapter_heading_ornament_position: layout.chapter_heading_ornament_position,
         chapter_heading_ornament_height_mm: layout.chapter_heading_ornament_height_mm,
+        chapter_heading_ornament_opacity: layout.chapter_heading_ornament_opacity,
         include_title_page: layout.include_title_page,
         include_end_page: layout.include_end_page,
         justify: layout.justify,
@@ -669,6 +768,11 @@ pub(crate) fn build_craft_preset(
         widow_orphan_control: layout.widow_orphan_control,
         running_headers: layout.running_headers,
         page_number_position: layout.page_number_position,
+        running_head_size_pt: layout.running_head_size_pt,
+        running_head_case: layout.running_head_case,
+        running_head_italic: layout.running_head_italic,
+        running_head_tracking_em: layout.running_head_tracking_em,
+        running_head_recto: layout.running_head_recto,
         scene_break_glyph: layout.scene_break_glyph.clone(),
         scene_break_asset: layout
             .scene_break_asset
@@ -1058,8 +1162,8 @@ pub(crate) fn prepare_preset_application(
         if let Some(ref hf) = preset.layout.chapter_heading_font {
             check_font(hf);
         }
-        if let Some(ref cf) = preset.layout.code_font_family {
-            check_font(cf);
+        if let Some(ref mono) = preset.layout.monospace_font {
+            check_font(mono);
         }
         if let DropCapStyle::Typographic {
             font_family: Some(ref dcf),
@@ -1104,7 +1208,14 @@ pub(crate) fn prepare_preset_application(
                 .map(str::to_string)
         };
         let normalized_heading_font = normalize_optional_font(&preset.layout.chapter_heading_font);
-        let normalized_code_font = normalize_optional_font(&preset.layout.code_font_family);
+        let normalized_monospace_font = normalize_optional_font(&preset.layout.monospace_font);
+        let normalized_label_text = normalize_optional_font(&preset.layout.chapter_label_text);
+        // A valid color is stored in canonical form; anything else is kept so validation rejects it.
+        let normalized_accent = preset.layout.accent_color.as_deref().and_then(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty())
+                .then(|| normalize_hex_color(trimmed).unwrap_or_else(|| trimmed.to_string()))
+        });
         let parsed_toc = TocConfig::from(&preset.toc);
 
         for vol in &mut next_volumes {
@@ -1127,10 +1238,23 @@ pub(crate) fn prepare_preset_application(
             l.chapter_top_space_mm = preset.layout.chapter_top_space_mm;
             l.chapter_heading_style = preset.layout.chapter_heading_style;
             l.chapter_heading_font = normalized_heading_font.clone();
-            l.code_font_family = normalized_code_font.clone();
+            l.monospace_font = normalized_monospace_font.clone();
+            l.chapter_title_size_pt = preset.layout.chapter_title_size_pt;
+            l.chapter_title_case = preset.layout.chapter_title_case;
+            l.chapter_title_tracking_em = preset.layout.chapter_title_tracking_em;
+            l.accent_color = normalized_accent.clone();
+            l.accent_targets = preset.layout.accent_targets.into();
+            l.chapter_label_mode = preset.layout.chapter_label_mode;
+            l.chapter_label_text = normalized_label_text.clone();
+            l.opening_lead_in = preset.layout.opening_lead_in;
+            l.opening_lead_in_words = preset.layout.opening_lead_in_words;
+            l.opening_lead_in_style = preset.layout.opening_lead_in_style;
+            l.chapter_ornament_gap_mm = preset.layout.chapter_ornament_gap_mm;
+            l.chapter_after_space_mm = preset.layout.chapter_after_space_mm;
             l.chapter_heading_ornament_asset = resolved_heading_ornament.clone();
             l.chapter_heading_ornament_position = preset.layout.chapter_heading_ornament_position;
             l.chapter_heading_ornament_height_mm = preset.layout.chapter_heading_ornament_height_mm;
+            l.chapter_heading_ornament_opacity = preset.layout.chapter_heading_ornament_opacity;
             l.include_title_page = preset.layout.include_title_page;
             l.include_end_page = preset.layout.include_end_page;
             l.justify = preset.layout.justify;
@@ -1138,6 +1262,11 @@ pub(crate) fn prepare_preset_application(
             l.widow_orphan_control = preset.layout.widow_orphan_control;
             l.running_headers = preset.layout.running_headers;
             l.page_number_position = preset.layout.page_number_position;
+            l.running_head_size_pt = preset.layout.running_head_size_pt;
+            l.running_head_case = preset.layout.running_head_case;
+            l.running_head_italic = preset.layout.running_head_italic;
+            l.running_head_tracking_em = preset.layout.running_head_tracking_em;
+            l.running_head_recto = preset.layout.running_head_recto;
             l.scene_break_glyph = preset.layout.scene_break_glyph.clone();
             l.scene_break_asset = resolved_scene_break.clone();
             l.scene_break_height_mm = preset.layout.scene_break_height_mm;
@@ -1469,7 +1598,7 @@ mod tests {
         type Field = fn(&mut LayoutSpec) -> &mut Option<String>;
         let fields: [(&str, Field); 2] = [
             ("chapter_heading_font", |l| &mut l.chapter_heading_font),
-            ("code_font_family", |l| &mut l.code_font_family),
+            ("monospace_font", |l| &mut l.monospace_font),
         ];
         for (name, field) in fields {
             for (stored, applied) in [
@@ -1498,6 +1627,144 @@ mod tests {
                 ));
                 assert_eq!(warned, applied.is_some(), "{name} {stored:?}");
             }
+        }
+    }
+
+    /// Every craft setting a preset carries survives export and apply unchanged, and a preset
+    /// written before `monospace_font` existed still sets it through `code_font_family`.
+    #[test]
+    fn craft_settings_round_trip_through_presets_and_legacy_monospace_name_applies() {
+        use crate::model::{
+            AccentTargets, ChapterHeadingOrnamentPosition, ChapterLabelMode, OpeningLeadIn,
+            OpeningLeadInStyle, RunningHeadRecto, TextCase,
+        };
+        let craft = |l: &LayoutSpec| {
+            serde_json::json!([
+                l.monospace_font,
+                l.chapter_title_size_pt,
+                l.chapter_title_case,
+                l.chapter_title_tracking_em,
+                l.accent_color,
+                l.accent_targets,
+                l.chapter_label_mode,
+                l.chapter_label_text,
+                l.opening_lead_in,
+                l.opening_lead_in_words,
+                l.opening_lead_in_style,
+                l.chapter_ornament_gap_mm,
+                l.chapter_after_space_mm,
+                l.chapter_heading_ornament_position,
+                l.chapter_heading_ornament_opacity,
+                l.running_head_size_pt,
+                l.running_head_case,
+                l.running_head_italic,
+                l.running_head_tracking_em,
+                l.running_head_recto,
+            ])
+        };
+        let mut src = make_literary_project("Source", 1);
+        let l = &mut src.volumes[0].layout;
+        l.monospace_font = Some("Liberation Mono".into());
+        l.chapter_title_size_pt = 22.5;
+        l.chapter_title_case = TextCase::SmallCaps;
+        l.chapter_title_tracking_em = 0.12;
+        l.accent_color = Some("#8B1A1A".into());
+        l.accent_targets = AccentTargets {
+            headings: false,
+            drop_cap: true,
+            rules: false,
+            running_head: true,
+        };
+        l.chapter_label_mode = ChapterLabelMode::LabeledRoman;
+        l.chapter_label_text = Some("Liber".into());
+        l.opening_lead_in = OpeningLeadIn::FirstLine;
+        l.opening_lead_in_words = 7;
+        l.opening_lead_in_style = OpeningLeadInStyle::BoldUppercase;
+        l.chapter_ornament_gap_mm = 6.0;
+        l.chapter_after_space_mm = 14.0;
+        l.chapter_heading_ornament_position = ChapterHeadingOrnamentPosition::Behind;
+        l.chapter_heading_ornament_opacity = 0.35;
+        l.running_head_size_pt = 9.5;
+        l.running_head_case = TextCase::Uppercase;
+        l.running_head_italic = false;
+        l.running_head_tracking_em = 0.2;
+        l.running_head_recto = RunningHeadRecto::PartAndChapter;
+        let want = craft(&src.volumes[0].layout);
+        assert_ne!(want, craft(&LayoutSpec::default()));
+
+        let exported = session_from_project(&src)
+            .export_preset(&ExportPresetArgs::default())
+            .expect("export preset")
+            .preset_json;
+        let legacy = exported.replace("\"monospace_font\"", "\"code_font_family\"");
+        assert_ne!(legacy, exported);
+        for preset_json in [exported, legacy] {
+            let mut dst = session_from_project(&make_literary_project("Dest", 1));
+            dst.apply_preset(&ApplyPresetArgs {
+                preset_json,
+                volume_id: None,
+                apply_direction: false,
+            })
+            .expect("apply preset");
+            assert_eq!(craft(&dst.get_volume_settings(1).unwrap().layout), want);
+        }
+    }
+
+    /// A preset from a newer Quire loads whichever of its objects gained a field: every object in
+    /// an exported preset, nested ones included, accepts a key this version does not know.
+    #[test]
+    fn every_object_in_a_preset_accepts_an_unknown_field() {
+        fn object_paths(
+            value: &serde_json::Value,
+            path: &mut Vec<String>,
+            out: &mut Vec<Vec<String>>,
+        ) {
+            if let serde_json::Value::Object(map) = value {
+                out.push(path.clone());
+                for (key, child) in map {
+                    path.push(key.clone());
+                    object_paths(child, path, out);
+                    path.pop();
+                }
+            }
+        }
+        let mut src = make_literary_project("Source", 1);
+        let l = &mut src.volumes[0].layout;
+        l.accent_color = Some("#8B1A1A".into());
+        l.accent_targets.running_head = true;
+        let exported = session_from_project(&src)
+            .export_preset(&ExportPresetArgs {
+                include_direction: true,
+                ..ExportPresetArgs::default()
+            })
+            .expect("export preset")
+            .preset_json;
+        let preset: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let mut paths = Vec::new();
+        object_paths(&preset, &mut Vec::new(), &mut paths);
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.last().is_some_and(|k| k == "accent_targets"))
+        );
+        for path in paths {
+            let mut future = preset.clone();
+            let mut node = &mut future;
+            for key in &path {
+                node = &mut node[key.as_str()];
+            }
+            node.as_object_mut()
+                .unwrap()
+                .insert("future_field".into(), serde_json::Value::Bool(true));
+            let mut dst = session_from_project(&make_literary_project("Dest", 1));
+            dst.apply_preset(&ApplyPresetArgs {
+                preset_json: future.to_string(),
+                volume_id: None,
+                apply_direction: false,
+            })
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let applied = dst.get_volume_settings(1).unwrap().layout;
+            assert!(applied.accent_targets.running_head, "{path:?}");
         }
     }
 

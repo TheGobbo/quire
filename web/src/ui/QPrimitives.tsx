@@ -671,3 +671,31 @@ export function QToastStack({
     </div>
   );
 }
+
+export interface QSubGroupProps {
+  /** Muted sub-label above the group. */
+  label: string;
+  children: React.ReactNode;
+  /** Dims the hairline and label while every control inside is off. */
+  off?: boolean;
+  testId?: string;
+}
+
+/** A quiet group of related fields inside a section: hairline start rule and muted sub-label. */
+export function QSubGroup({ label, children, off = false, testId }: QSubGroupProps) {
+  return (
+    <div
+      className={styles.subGroup}
+      role="group"
+      aria-label={label}
+      data-q-slot="sub-group"
+      data-off={off ? '' : undefined}
+      data-testid={testId}
+    >
+      <span className={styles.subGroupLabel} aria-hidden="true">
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}

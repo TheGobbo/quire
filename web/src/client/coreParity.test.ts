@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
-import type { DuplexMode, SignaturePlan } from '@/client/types';
+import type { DuplexMode, SignaturePlan, VolumeSettingsView } from '@/client/types';
 import {
   decodeOutputSide,
   encodeOutputSide,
@@ -13,6 +13,8 @@ import {
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { imageResetDefaults } from '@/features/illustrations';
 import { BOOK_OPTIONS_ENUM_DEFAULTS } from '@/features/bookOptions';
+import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOptionsModel';
+import { chapterLabelText, labelWordFor } from '@/features/bookOptions/previewType';
 import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/ImposeOptionsDialog';
 import { markDash, markInk } from '@/features/ribbon/ImposePreview';
 import { frameAt } from '@/features/ribbon/imposePreviewStage';
@@ -244,7 +246,7 @@ describe('quire-core mirror parity', () => {
     expect(layoutDefault).toContain('chapter_start: ChapterStart::Recto');
     expect(layoutDefault).toContain('chapter_heading_style: ChapterHeadingStyle::Centered');
     expect(layoutDefault).toContain('chapter_heading_font: None');
-    expect(layoutDefault).toContain('code_font_family: None');
+    expect(layoutDefault).toContain('monospace_font: None');
     expect(layoutDefault).toContain('chapter_heading_ornament_asset: None');
     expect(layoutDefault).toContain(
       'chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below',
@@ -264,6 +266,33 @@ describe('quire-core mirror parity', () => {
     expect(layoutDefault).toContain(
       `include_end_page: ${BOOK_OPTIONS_ENUM_DEFAULTS.include_end_page}`,
     );
+
+    const d = BOOK_OPTIONS_ENUM_DEFAULTS;
+    expect(layoutDefault).toContain('chapter_title_case: TextCase::AsWritten');
+    expect(d.chapter_title_case).toBe('as_written');
+    expect(layoutDefault).toContain('accent_color: None');
+    expect(d.accent_color).toBeNull();
+    expect(layoutDefault).toContain('accent_targets: AccentTargets::default()');
+    const accentDefault = layoutRust.slice(
+      layoutRust.indexOf('impl Default for AccentTargets'),
+      layoutRust.indexOf('pub struct AccentTargetsPatch'),
+    );
+    for (const [field, on] of Object.entries(d.accent_targets)) {
+      expect(accentDefault).toContain(`${field}: ${on}`);
+    }
+    expect(layoutDefault).toContain('chapter_label_mode: ChapterLabelMode::None');
+    expect(d.chapter_label_mode).toBe('none');
+    expect(layoutDefault).toContain('chapter_label_text: None');
+    expect(d.chapter_label_text).toBeNull();
+    expect(layoutDefault).toContain('opening_lead_in: OpeningLeadIn::None');
+    expect(d.opening_lead_in).toBe('none');
+    expect(layoutDefault).toContain('opening_lead_in_style: OpeningLeadInStyle::SmallCaps');
+    expect(d.opening_lead_in_style).toBe('small_caps');
+    expect(layoutDefault).toContain('running_head_case: TextCase::AsWritten');
+    expect(d.running_head_case).toBe('as_written');
+    expect(layoutDefault).toContain(`running_head_italic: ${d.running_head_italic}`);
+    expect(layoutDefault).toContain('running_head_recto: RunningHeadRecto::Chapter');
+    expect(d.running_head_recto).toBe('chapter');
 
     const tocDefault = layoutRust.slice(
       layoutRust.indexOf('impl Default for TocConfig'),
@@ -391,6 +420,41 @@ describe('quire-core mirror parity', () => {
     }
   });
 
+  it('takes the chapter label word and the custom ink verdict from quire-core through WASM', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      const book = '---\ntitle: Livre\nlang: fr\n---\n\n# Un\n\nTexte.\n';
+      s.import_source_named('livre.md', new TextEncoder().encode(book));
+      const run = (cmd: object) => JSON.parse(s.execute_command(JSON.stringify(cmd))) as VolumeSettingsView;
+
+      // A French book previews its own word even in an English Studio.
+      const settings = run({ get_volume_settings: { volume_id: 1 } });
+      expect(settings.default_chapter_label).toEqual({ before: 'Chapitre ', after: '' });
+      const word = labelWordFor(settings.layout.chapter_label_text, settings.default_chapter_label);
+      expect(chapterLabelText('labeled_roman', word, 12)).toBe('Chapitre XII');
+
+      // Core is the one validator: the typed form the field sends is accepted or refused there.
+      const setInk = (typed: string) =>
+        run({ set_typography: { volume_id: 1, patch: { accent_color: customInkInput(typed) } } });
+      expect(setInk(' 7a1f5c ').layout.accent_color).toBe('#7A1F5C');
+      for (const bad of ['#zzz', 'red', '#12345', '#1234567', '#8B2626FF']) {
+        let reason: unknown = null;
+        try {
+          setInk(bad);
+        } catch (err) {
+          reason = (err as { structured?: { reason?: string } }).structured?.reason;
+        }
+        expect(reason, bad).toBe('invalid_color');
+      }
+      const after = run({ get_volume_settings: { volume_id: 1 } });
+      expect(after.layout.accent_color).toBe('#7A1F5C');
+      expect(accentPresetFor(after.layout.accent_color)).toBeNull();
+    } finally {
+      s.free();
+    }
+  });
+
   it('runs browser asset-library keys and rules through the quire-core WASM exports', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const cases = JSON.parse(
@@ -469,13 +533,35 @@ describe('quire-core mirror parity', () => {
 
   it('matches ImposePreview marks, back-side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
     const markupRust = readRust('crates/quire-core/src/typeset/markup/mod.rs');
-    const bookPreviewSrc = readRust('web/src/features/bookOptions/BookOptionsPreview.tsx');
+    const bookPreviewSrc = [
+      'web/src/features/bookOptions/previewPage.ts',
+      'web/src/features/bookOptions/PagesPreview.tsx',
+    ]
+      .map(readRust)
+      .join('\n');
     expect(bookPreviewSrc).toContain('// mirrors crates/quire-core/src/typeset/markup/mod.rs');
     // Declared mirrors (BO-C2): chapter-opening header suppression, top-outer folio -> bottom-center,
     // and dotted TOC leaders for Classic & Compact (none for Clean).
     expect(markupRust).toContain('TocStyle::Clean');
     expect(markupRust).toContain('PageNumberPosition::TopOuter');
     expect(markupRust).toContain('running_headers');
+
+    // Declared mirrors in the Book Options type preview: the label line derived from the title,
+    // the heading stack rule, and running-head fitting and margins.
+    expect(markupRust).toContain('let label_size = (title_size * 0.52).clamp(8.0, 11.0);');
+    expect(markupRust).toContain('TextCase::AsWritten | TextCase::Uppercase => TextCase::Uppercase');
+    expect(markupRust).toContain('(title_tracking_em + 0.12).min(CHAPTER_TITLE_TRACKING_MAX_EM)');
+    expect(markupRust).toContain('"#line(length: 28mm, stroke: {})",\n            rule_stroke(l, 0.45)');
+    expect(markupRust).toContain('calc.max(0.85, region.width / w)');
+    expect(markupRust).toContain('header-ascent: 28%');
+    expect(markupRust).toContain('footer-descent: 32%');
+    const pageSrc = readRust('web/src/features/bookOptions/previewPage.ts');
+    expect(pageSrc).toContain('const HEADER_ASCENT = 0.28;');
+    expect(pageSrc).toContain('const FOOTER_DESCENT = 0.32;');
+    expect(pageSrc).toContain('const HEAD_MIN_SCALE = 0.85;');
+    const chapterSrc = readRust('web/src/features/bookOptions/chapterPreview.ts');
+    expect(chapterSrc).toContain('const HEADING_RULE_MM = 28;');
+    expect(chapterSrc).toContain('const HEADING_RULE_PT = 0.45;');
 
     const impRust = readRust('crates/quire-core/src/model/imposition.rs');
     expect(impRust).toContain('Self::Black => 0.0');
@@ -635,34 +721,69 @@ describe('quire-core mirror parity', () => {
       );
     };
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
       'input-chapter-top-space',
       'bounds.chapter_top_space_mm',
     );
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
       'input-chapter-break-space',
       'bounds.chapter_break_space_mm',
     );
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
       'input-heading-ornament-height',
       'bounds.chapter_heading_ornament_height_mm',
     );
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/OpeningsSection.tsx',
       'input-scene-break-height',
       'bounds.scene_break_height_mm',
     );
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/OpeningsSection.tsx',
       'input-drop-cap-lines',
       'bounds.drop_cap_lines',
     );
     assertReadsContractBound(
-      'web/src/features/bookOptions/BookOptionsBody.tsx',
+      'web/src/features/bookOptions/OpeningsSection.tsx',
       'input-drop-cap-gap',
       'bounds.drop_cap_gap_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
+      'input-chapter-after-space',
+      'bounds.chapter_after_space_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
+      'input-chapter-title-size',
+      'bounds.chapter_title_size_pt',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
+      'input-chapter-title-tracking',
+      'bounds.chapter_title_tracking_em',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/ChapterOpenerSection.tsx',
+      'input-chapter-ornament-gap',
+      'bounds.chapter_ornament_gap_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/RunningHeadSection.tsx',
+      'input-running-head-size',
+      'bounds.running_head_size_pt',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/RunningHeadSection.tsx',
+      'input-running-head-tracking',
+      'bounds.running_head_tracking_em',
+    );
+    assertReadsContractBound(
+      'web/src/features/bookOptions/OpeningsSection.tsx',
+      'input-lead-in-words',
+      'bounds.opening_lead_in_words',
     );
     assertReadsContractBound(
       'web/src/features/inspector/InspectorTrailingSection.tsx',

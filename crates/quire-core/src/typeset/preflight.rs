@@ -13,7 +13,7 @@ use crate::model::{
 };
 
 use super::fonts::FontRegistry;
-use super::markup::resolve_end_page_lines_for_work;
+use super::markup::{chapter_label, chapter_ordinals, resolve_end_page_lines_for_work};
 use super::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
 fn first_alphabetic_char(inlines: &[Inline]) -> Option<char> {
@@ -596,6 +596,7 @@ pub(super) fn collect_content_warnings(
     }
 
     let mut skipped_cursive_drop_cap = false;
+    let ordinals = chapter_ordinals(work);
     for node in nodes {
         let display_title = resolved_titles
             .get(&node.id)
@@ -604,6 +605,15 @@ pub(super) fn collect_content_warnings(
         scan.scan_str(display_title, false);
         if let Some(ref mut hg) = heading_glyphs {
             hg.scan_str(fonts, display_title);
+        }
+        if let Some(label) = ordinals
+            .get(&node.id)
+            .and_then(|&n| chapter_label(layout, work.effective_language(), n, display_title))
+        {
+            scan.scan_str(&label, false);
+            if let Some(ref mut hg) = heading_glyphs {
+                hg.scan_str(fonts, &label);
+            }
         }
         scan.scan_blocks(node.id, display_title, &[], &node.blocks);
         let has_dc = !matches!(layout.drop_cap, DropCapStyle::None)
@@ -628,12 +638,16 @@ pub(super) fn collect_content_warnings(
     if scan.uses_scene_break && layout.scene_break_asset.is_none() {
         scan.scan_str(&layout.scene_break_glyph, false);
     }
-    if scan.uses_preformatted
-        && let Some(code_font) = layout.code_font()
-        && !fonts.has_family(code_font)
-    {
-        scan.warnings
-            .push(StructuredWarning::code_font_fallback(code_font.to_string()));
+    if scan.uses_preformatted {
+        match layout.monospace_font() {
+            Some(mono) if !fonts.has_family(mono) => scan
+                .warnings
+                .push(StructuredWarning::monospace_font_fallback(mono.to_string())),
+            Some(_) => {}
+            None => scan
+                .warnings
+                .push(StructuredWarning::preformatted_without_monospace_font()),
+        }
     }
 
     let mut out = scan.warnings;

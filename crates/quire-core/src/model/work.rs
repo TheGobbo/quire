@@ -845,6 +845,64 @@ pub struct Work {
     pub structure_decision: Option<Box<crate::importer::StructureDecision>>,
 }
 
+/// How a language names a chapter by number: text set before and after the numeral, as in
+/// `Chapter 3` (`"Chapter "`, `""`) or `第3章` (`"第"`, `"章"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ChapterLabelWord {
+    pub before: String,
+    pub after: String,
+}
+
+impl ChapterLabelWord {
+    /// A word typed by the author, printed before the numeral with one space.
+    pub fn custom(word: &str) -> Self {
+        Self {
+            before: format!("{} ", word.trim()),
+            after: String::new(),
+        }
+    }
+
+    /// The word the book's language uses, or English when the language has no entry.
+    pub fn for_language(lang: Option<&str>) -> Self {
+        let (before, after) = chapter_word_parts(lang).unwrap_or(("Chapter ", ""));
+        Self {
+            before: before.into(),
+            after: after.into(),
+        }
+    }
+
+    /// The label for one numeral, such as `Chapter 3` or `第III章`.
+    pub fn label(&self, numeral: &str) -> String {
+        format!("{}{numeral}{}", self.before, self.after)
+    }
+}
+
+/// Chapter numbering words by primary language subtag, shared by the chapter label line and the
+/// fallback title of an untitled chapter. A language outside the table has no word.
+const CHAPTER_WORDS: &[(&[&str], &str, &str)] = &[
+    (&["", "en", "eng"], "Chapter ", ""),
+    (&["pt", "por", "es", "spa"], "Capítulo ", ""),
+    (&["fr", "fra", "fre"], "Chapitre ", ""),
+    (&["de", "deu", "ger"], "Kapitel ", ""),
+    (&["it", "ita"], "Capitolo ", ""),
+    (&["nl", "nld", "dut"], "Hoofdstuk ", ""),
+    (&["ar", "ara"], "الفصل ", ""),
+    (&["ru", "rus"], "Глава ", ""),
+    (&["pl", "pol"], "Rozdział ", ""),
+    (&["he", "heb"], "פרק ", ""),
+    (&["ja", "jpn", "zh", "zho", "chi"], "第", "章"),
+    (&["ko", "kor"], "제", "장"),
+];
+
+fn chapter_word_parts(lang: Option<&str>) -> Option<(&'static str, &'static str)> {
+    let primary = lang.map(primary_lang_subtag).unwrap_or_default();
+    CHAPTER_WORDS
+        .iter()
+        .find(|(tags, _, _)| tags.contains(&primary.as_str()))
+        .map(|&(_, before, after)| (before, after))
+}
+
 /// Derives a language-localized fallback display/typeset label for an untitled literary node
 /// (`node.title.trim().is_empty()`) without mutating the canonical AST (`DA-12`).
 pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usize) -> String {
@@ -882,16 +940,9 @@ pub fn localized_untitled_label(lang: Option<&str>, kind: NodeKind, ordinal: usi
             "" | "en" | "eng" => format!("Book {ordinal}"),
             _ => ordinal.to_string(),
         },
-        NodeKind::Chapter => match primary.as_str() {
-            "pt" | "por" | "es" | "spa" => format!("Capítulo {ordinal}"),
-            "fr" | "fra" | "fre" => format!("Chapitre {ordinal}"),
-            "de" | "deu" | "ger" => format!("Kapitel {ordinal}"),
-            "it" | "ita" => format!("Capitolo {ordinal}"),
-            "nl" | "nld" | "dut" => format!("Hoofdstuk {ordinal}"),
-            "ja" | "jpn" | "zh" | "zho" | "chi" => format!("第{ordinal}章"),
-            "ko" | "kor" => format!("제{ordinal}장"),
-            "" | "en" | "eng" => format!("Chapter {ordinal}"),
-            _ => ordinal.to_string(),
+        NodeKind::Chapter => match chapter_word_parts(lang) {
+            Some((before, after)) => format!("{before}{ordinal}{after}"),
+            None => ordinal.to_string(),
         },
         NodeKind::FrontMatter | NodeKind::BackMatter => match primary.as_str() {
             "pt" | "por" => format!("Seção {ordinal}"),

@@ -3,6 +3,7 @@ mod common;
 
 mod artwork;
 mod book_assets;
+mod chapter_craft;
 mod drop_caps_alignment;
 mod font_safety;
 mod images;

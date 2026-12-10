@@ -68,7 +68,6 @@ pub(super) struct ImportManuscriptsMcpArgs {
     /// Grouping mode (default: `auto`).
     #[serde(default)]
     pub(super) combine_mode: Option<CombineMode>,
-    /// Book title override.
     #[serde(default)]
     pub(super) title: Option<String>,
     /// Heading policy (default: `auto`).
@@ -329,7 +328,6 @@ pub(super) struct ReplaceTextMcpArgs {
     pub(super) case_sensitive: bool,
     #[serde(default)]
     pub(super) whole_word: bool,
-    /// Also replace in node titles.
     #[serde(default)]
     pub(super) include_titles: bool,
     #[serde(default)]
@@ -592,6 +590,7 @@ pub(super) struct ExportTestPrintMcpArgs {
 #[serde(deny_unknown_fields)]
 pub(super) struct ExportManuscriptMcpArgs {
     /// Output format.
+    #[schemars(description = "")]
     pub(super) format: ExportManuscriptFormat,
     /// `work` or `volume` (`typst_bundle` is always one volume).
     #[serde(default)]
@@ -609,7 +608,6 @@ pub(super) struct ExportManuscriptMcpArgs {
     /// Bundle license-permitted OS fonts in `typst_bundle`.
     #[serde(default = "default_true")]
     pub(super) include_system_fonts: bool,
-    /// Include hidden illustrations.
     #[serde(default)]
     pub(super) include_hidden_images: bool,
     /// RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
@@ -642,7 +640,6 @@ pub(super) struct ExportPresetMcpArgs {
     pub(super) name: Option<String>,
     #[serde(default)]
     pub(super) description: Option<String>,
-    /// Include text/page direction.
     #[serde(default)]
     pub(super) include_direction: bool,
     /// Local `.quire-preset.json` output path.
@@ -716,7 +713,6 @@ pub(super) struct ProjectIdMcpArgs {
 pub(super) struct RegisterFontMcpArgs {
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Replace an existing font.
     #[serde(default)]
     pub(super) overwrite: bool,
 }
@@ -746,7 +742,6 @@ pub(super) struct RegisterLocalAssetMcpArgs {
     pub(super) asset_id: String,
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Replace an existing asset.
     #[serde(default)]
     pub(super) overwrite: bool,
 }

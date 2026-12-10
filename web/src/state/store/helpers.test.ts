@@ -12,8 +12,10 @@ import {
   sniffDroppedFileKind,
   typographyNeedsStructureInspect,
 } from './helpers';
+import type { LayoutSpec, TypographyPatch } from '@/client/types';
+import { ornamentPositionPatch } from '@/features/bookOptions/bookOptionsModel';
 import { remapDeletedBlockKey } from './runtimeHelpers';
-import { makeTestVolumeSettings } from './testFixtures';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 
 describe('studioStore helpers', () => {
   it('slugifies filenames and formats imposed sheet suffixes', () => {
@@ -90,6 +92,60 @@ describe('studioStore helpers', () => {
     );
     expect(cleared.clear_chapter_overrides).toBe(true);
     expect(cleared.chapter_overrides).toEqual({ '3': { tracking_em: 0.01 } });
+  });
+
+  it('shows every chapter-craft setting in a patch at once, merging accent targets field by field', () => {
+    const base = makeTestVolumeSettings();
+    const scalars = {
+      chapter_heading_ornament_position: 'behind',
+      chapter_heading_ornament_opacity: 0.3,
+      chapter_title_size_pt: 24,
+      chapter_title_case: 'small_caps',
+      chapter_title_tracking_em: 0.1,
+      accent_color: '#7A1F5C',
+      chapter_label_mode: 'labeled_roman',
+      chapter_label_text: 'Book',
+      chapter_ornament_gap_mm: 4,
+      chapter_after_space_mm: 12,
+      opening_lead_in: 'words',
+      opening_lead_in_words: 3,
+      opening_lead_in_style: 'bold_uppercase',
+      running_head_size_pt: 9,
+      running_head_case: 'small_caps',
+      running_head_italic: false,
+      running_head_tracking_em: 0.05,
+      running_head_recto: 'book',
+    } as const satisfies TypographyPatch;
+    for (const [key, value] of Object.entries(scalars)) {
+      expect(base.layout[key as keyof LayoutSpec], key).not.toEqual(value);
+    }
+    const next = applyOptimisticTypography(base, {
+      ...scalars,
+      accent_targets: { running_head: true },
+    });
+    for (const [key, value] of Object.entries(scalars)) {
+      expect(next.layout[key as keyof LayoutSpec], key).toEqual(value);
+    }
+    expect(next.layout.accent_targets).toEqual({ ...base.layout.accent_targets, running_head: true });
+
+    // Moving art behind fades it in the same frame, so the title never shows dark art over it.
+    const art = { ...base, layout: { ...base.layout, chapter_heading_ornament_asset: 'vine' } };
+    const behind = applyOptimisticTypography(
+      art,
+      ornamentPositionPatch('behind', 1, TEST_CONTRACT_BOUNDS.layout),
+    );
+    expect(behind.layout.chapter_heading_ornament_position).toBe('behind');
+    expect(behind.layout.chapter_heading_ornament_opacity).toBe(0.3);
+
+    const cleared = applyOptimisticTypography(next, { accent_color: null, chapter_label_text: '  ' });
+    expect(cleared.layout.accent_color).toBeNull();
+    expect(cleared.layout.chapter_label_text).toBeNull();
+
+    // Queued partial target patches keep every field they name.
+    expect(
+      mergeTypographyPatch({ accent_targets: { headings: false } }, { accent_targets: { rules: false } })
+        .accent_targets,
+    ).toEqual({ headings: false, rules: false });
   });
 
   it('applies optimistic typography and imposition updates synchronously', () => {

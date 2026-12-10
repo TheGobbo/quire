@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::images::{
-    FramedImageGeometry, compute_framed_geometry, image_mime_to_ext, page_artwork_frame_mm,
-    prepare_image_for_print, sniff_safe_image_mime, validate_image_intrinsic_dims,
+    FramedImageGeometry, compute_framed_geometry, fade_image_for_print, image_mime_to_ext,
+    page_artwork_frame_mm, prepare_image_for_print, sniff_safe_image_mime,
+    validate_image_intrinsic_dims,
 };
 use crate::model::{
-    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, ImageRotation, ImageSpec, LayoutSpec,
-    LiteraryNode, PageArtworkFit, PageArtworkFraming, PhysicalBook,
+    AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle, ImagePlacement,
+    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit, PageArtworkFraming,
+    PhysicalBook,
 };
 
 use super::inlines::escape_typst_string;
@@ -19,6 +21,9 @@ pub struct PreparedAsset {
     pub height_px: Option<u32>,
     /// Intrinsic aspect dimensions (pixels for raster, viewBox units for SVG).
     pub intrinsic_size: Option<(f64, f64)>,
+    /// Copy printed behind chapter headings at `chapter_heading_ornament_opacity`, present only
+    /// for that ornament when it prints behind and is not fully opaque.
+    pub faded_vpath: Option<String>,
 }
 
 impl PreparedAsset {
@@ -136,6 +141,10 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
     asset_prefix: &str,
 ) -> PreparedAssetsBundle {
     let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
+    let faded_ornament = layout.chapter_heading_ornament_asset.as_ref().filter(|_| {
+        layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
+            && layout.chapter_heading_ornament_opacity < 1.0
+    });
     let mut virtual_files: HashMap<String, Vec<u8>> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
@@ -169,6 +178,23 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
             seq += 1;
             let vpath = format!("{asset_prefix}a{seq:04}.{ext}");
             let raster_px = dims.raster_px();
+            let faded_vpath = (faded_ornament == Some(id))
+                .then(|| {
+                    fade_image_for_print(
+                        effective_mime,
+                        &bytes,
+                        layout.chapter_heading_ornament_opacity,
+                    )
+                })
+                .flatten()
+                .map(|(faded_mime, faded_bytes)| {
+                    let faded_path = format!(
+                        "{asset_prefix}a{seq:04}-faded.{}",
+                        image_mime_to_ext(&faded_mime)
+                    );
+                    virtual_files.insert(faded_path.clone(), faded_bytes);
+                    faded_path
+                });
             prepared.insert(
                 id.clone(),
                 PreparedAsset {
@@ -176,6 +202,7 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
                     width_px: raster_px.map(|(w, _)| w),
                     height_px: raster_px.map(|(_, h)| h),
                     intrinsic_size: Some(dims.aspect_dims()),
+                    faded_vpath,
                 },
             );
             virtual_files.insert(vpath, bytes);

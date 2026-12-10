@@ -719,6 +719,7 @@ fn custom_pages_ornament_height_toc_bold_and_scene_break_sticky() {
             width_px: None,
             height_px: None,
             intrinsic_size: None,
+            faded_vpath: None,
         },
     );
     let typst_src = quire_core::typeset::generate_typst_source(

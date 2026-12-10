@@ -133,7 +133,7 @@ function patchFontFamilies(patch: TypographyPatch): string[] {
   const families = [
     patch.font_family,
     patch.chapter_heading_font,
-    patch.code_font_family,
+    patch.monospace_font,
     patch.drop_cap?.mode === 'typographic' ? patch.drop_cap.font_family : undefined,
   ];
   return families.filter((f): f is string => typeof f === 'string' && f.trim() !== '');

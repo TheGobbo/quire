@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::importer::postprocess::is_collapsible_ws;
-use crate::model::{AssetId, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, TextDirection};
+use crate::model::{
+    AssetId, Block, DropCapStyle, Inline, LayoutSpec, LiteraryNode, TextDirection,
+    is_verse_paragraph,
+};
 use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 
 /// Returns the uppercased opening drop-cap letter of a chapter/node's first eligible paragraph,
@@ -10,7 +13,7 @@ use crate::typeset::script_fonts::{is_cursive_joining_char, is_rtl_script_char};
 pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
     for block in &node.blocks {
         if let Block::Paragraph { content, .. } = block
-            && let Some((ch, _)) = extract_drop_cap_tokens(content)
+            && let Some((Some(ch), _)) = extract_tokens(content, true)
         {
             return Some(ch.to_string());
         }
@@ -19,6 +22,7 @@ pub fn chapter_opening_letter(node: &LiteraryNode) -> Option<String> {
 }
 
 use super::assets::PreparedAsset;
+use super::craft::Opening;
 use super::inlines::{
     emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap, escape_typst_string,
 };
@@ -28,12 +32,82 @@ enum DropCapToken {
     LineBreak,
 }
 
+/// Whether an opening that starts with `initial` can be split from the rest of its word: a
+/// cursive-joining letter (Arabic, Syriac) must stay joined, and a letter whose script runs
+/// against the book's `text_direction` would land at the wrong end of its word.
+fn initial_can_split(initial: char, layout: &LayoutSpec) -> bool {
+    let dir_mismatch = match layout.text_direction {
+        TextDirection::Ltr => is_rtl_script_char(initial),
+        TextDirection::Rtl => !is_rtl_script_char(initial),
+    };
+    !is_cursive_joining_char(initial) && !dir_mismatch
+}
+
+/// Whether the opening lead-in may restyle this paragraph: capitals mean nothing to
+/// right-to-left and cursive-joining scripts, and verse keeps its own lines.
+fn lead_in_applies(inlines: &[Inline], initial: Option<char>, layout: &LayoutSpec) -> bool {
+    layout.text_direction == TextDirection::Ltr
+        && !is_verse_paragraph(inlines)
+        && initial.is_none_or(|ch| initial_can_split(ch, layout))
+}
+
+fn write_tokens(out: &mut String, tokens: &[DropCapToken]) {
+    out.push('(');
+    for token in tokens {
+        match token {
+            DropCapToken::Word { plain, markup } => {
+                let _ = write!(out, "(\"{}\", [{}]), ", escape_typst_string(plain), markup);
+            }
+            DropCapToken::LineBreak => {
+                out.push_str("none, ");
+            }
+        }
+    }
+    out.push(')');
+}
+
+/// Emits a chapter's opening paragraph with its lead-in words styled, when no drop cap took it.
+pub(super) fn try_emit_lead_in_paragraph(
+    out: &mut String,
+    inlines: &[Inline],
+    layout: &LayoutSpec,
+    opening: &Opening,
+) -> bool {
+    let Some(ref lead) = opening.lead else {
+        return false;
+    };
+    let Some((_, tokens)) = extract_tokens(inlines, false) else {
+        return false;
+    };
+    let first = inlines_first_letter(inlines);
+    if tokens.is_empty() || !lead_in_applies(inlines, first, layout) {
+        return false;
+    }
+    let _ = write!(
+        out,
+        "#quire-lead-in({lead}, words: {}, ",
+        opening.lead_words
+    );
+    write_tokens(out, &tokens);
+    out.push_str(")\n\n");
+    true
+}
+
+fn inlines_first_letter(inlines: &[Inline]) -> Option<char> {
+    inlines.iter().find_map(|inline| match inline {
+        Inline::Text(t) => t.chars().find(|c| c.is_alphabetic()),
+        Inline::Emphasis(ch) | Inline::Strong(ch) => inlines_first_letter(ch),
+        _ => None,
+    })
+}
+
 pub(super) fn try_emit_drop_cap_paragraph(
     out: &mut String,
     inlines: &[Inline],
     layout: &LayoutSpec,
     override_cfg: Option<&crate::model::ChapterOverride>,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    opening: &Opening,
 ) -> bool {
     let cap_cfg: Option<(String, u8, f64)> =
         if let Some(asset_id) = override_cfg.and_then(|o| o.drop_cap_asset.as_ref()) {
@@ -51,22 +125,14 @@ pub(super) fn try_emit_drop_cap_paragraph(
             None
         };
 
-    let Some((initial_letter, tokens)) = extract_drop_cap_tokens(inlines) else {
+    let Some((Some(initial_letter), tokens)) = extract_tokens(inlines, true) else {
         return false;
     };
     let word_count = tokens
         .iter()
         .filter(|t| matches!(t, DropCapToken::Word { .. }))
         .count();
-    // Never break a cursive-joining initial letter (e.g. Arabic/Syriac) away from its word,
-    // and never split an opening word whose script direction opposes the layout's `text_direction`
-    // (e.g. an RTL Hebrew opening word in an LTR book, where placing the first logical letter on
-    // the left edge would detach it to the visual end of the word).
-    let dir_mismatch = match layout.text_direction {
-        TextDirection::Ltr => is_rtl_script_char(initial_letter),
-        TextDirection::Rtl => !is_rtl_script_char(initial_letter),
-    };
-    if is_cursive_joining_char(initial_letter) || dir_mismatch || word_count < 5 {
+    if !initial_can_split(initial_letter, layout) || word_count < 5 {
         return false;
     }
 
@@ -81,17 +147,18 @@ pub(super) fn try_emit_drop_cap_paragraph(
                 gap_mm,
             } => {
                 let font = font_family.as_deref().unwrap_or(&layout.font_family);
-                let lines = (*lines).clamp(2, 5);
-                let cap_h = layout.leading_pt * f64::from(lines - 1) + layout.font_size_pt * 0.72;
-                let cap_size = cap_h / 0.70;
+                let fill = opening
+                    .cap_fill
+                    .as_deref()
+                    .map(|paint| format!(", fill: {paint}"))
+                    .unwrap_or_default();
                 (
                     format!(
-                        "text(font: \"{}\", size: {:.2}pt, top-edge: \"cap-height\", bottom-edge: \"baseline\")[{}]",
+                        "(letter: [{}], font: \"{}\"{fill})",
+                        escape_typst_markup(&initial_letter.to_string()),
                         escape_typst_string(font),
-                        cap_size,
-                        escape_typst_markup(&initial_letter.to_string())
                     ),
-                    lines,
+                    (*lines).clamp(2, 5),
                     *gap_mm,
                 )
             }
@@ -121,27 +188,28 @@ pub(super) fn try_emit_drop_cap_paragraph(
     // Scale drop-cap lines down gently on very short opening paragraphs so they wrap cleanly.
     let eff_lines = if word_count < 12 { lines.min(2) } else { lines };
 
+    let lead = if lead_in_applies(inlines, Some(initial_letter), layout) {
+        opening.lead_args()
+    } else {
+        String::new()
+    };
     let _ = write!(
         out,
-        "#quire-dropcap({cap_expr}, lines: {eff_lines}, gap: {gap_mm:.2}mm, ("
+        "#quire-dropcap({cap_expr}, lines: {eff_lines}, gap: {gap_mm:.2}mm{lead}, "
     );
-    for token in &tokens {
-        match token {
-            DropCapToken::Word { plain, markup } => {
-                let _ = write!(out, "(\"{}\", [{}]), ", escape_typst_string(plain), markup);
-            }
-            DropCapToken::LineBreak => {
-                out.push_str("none, ");
-            }
-        }
-    }
-    out.push_str("))\n\n");
+    write_tokens(out, &tokens);
+    out.push_str(")\n\n");
     true
 }
 
-/// Extracts the leading alphabetic drop-cap letter and preserves inline emphasis/strong
-/// formatting, non-breaking spaces, and forced line breaks across every remaining token.
-fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken>)> {
+/// Splits a paragraph into word tokens, preserving inline emphasis/strong formatting,
+/// non-breaking spaces, and forced line breaks. With `split_initial`, the leading alphabetic
+/// letter is taken out as the drop-cap initial, and a paragraph that opens with anything else
+/// yields `None`.
+fn extract_tokens(
+    inlines: &[Inline],
+    split_initial: bool,
+) -> Option<(Option<char>, Vec<DropCapToken>)> {
     let mut initial: Option<char> = None;
     let mut aborted = false;
     let mut tokens: Vec<DropCapToken> = Vec::new();
@@ -162,6 +230,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
         inlines: &[Inline],
         em: bool,
         strong: bool,
+        split: bool,
         initial: &mut Option<char>,
         aborted: &mut bool,
         cur_plain: &mut String,
@@ -175,7 +244,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
             match inline {
                 Inline::Text(s) => {
                     let mut chars = s.chars().peekable();
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         while chars.peek().is_some_and(|c| c.is_whitespace()) {
                             chars.next();
                         }
@@ -236,7 +305,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                     push_seg(&mut seg, cur_plain, cur_markup);
                 }
                 Inline::Superscript(s) => {
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         *aborted = true;
                         return;
                     }
@@ -246,7 +315,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                     cur_markup.push(']');
                 }
                 Inline::Subscript(s) => {
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         *aborted = true;
                         return;
                     }
@@ -256,7 +325,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                     cur_markup.push(']');
                 }
                 Inline::Ruby { base, annotation } => {
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         *aborted = true;
                         return;
                     }
@@ -268,7 +337,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                     cur_markup.push(']');
                 }
                 Inline::Footnote(children) => {
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         *aborted = true;
                         return;
                     }
@@ -280,16 +349,17 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
                 }
                 Inline::Emphasis(children) => {
                     walk(
-                        children, true, strong, initial, aborted, cur_plain, cur_markup, tokens,
+                        children, true, strong, split, initial, aborted, cur_plain, cur_markup,
+                        tokens,
                     );
                 }
                 Inline::Strong(children) => {
                     walk(
-                        children, em, true, initial, aborted, cur_plain, cur_markup, tokens,
+                        children, em, true, split, initial, aborted, cur_plain, cur_markup, tokens,
                     );
                 }
                 Inline::LineBreak => {
-                    if initial.is_none() {
+                    if split && initial.is_none() {
                         *aborted = true;
                         return;
                     }
@@ -304,6 +374,7 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
         inlines,
         false,
         false,
+        split_initial,
         &mut initial,
         &mut aborted,
         &mut cur_plain,
@@ -317,7 +388,15 @@ fn extract_drop_cap_tokens(inlines: &[Inline]) -> Option<(char, Vec<DropCapToken
     while matches!(tokens.last(), Some(DropCapToken::LineBreak)) {
         tokens.pop();
     }
-    initial.map(|ch| (ch, tokens))
+    if split_initial {
+        return initial.map(|ch| (Some(ch), tokens));
+    }
+    let lead = tokens
+        .iter()
+        .take_while(|t| matches!(t, DropCapToken::LineBreak))
+        .count();
+    tokens.drain(..lead);
+    Some((None, tokens))
 }
 
 #[cfg(test)]
@@ -326,16 +405,14 @@ mod tests {
 
     #[test]
     fn extract_drop_cap_uppercases_non_ascii_initials_and_preserves_multi_char_casing() {
-        let (ch, _) = extract_drop_cap_tokens(&[Inline::Text("éclair across the hills".into())])
-            .expect("accented initial extracted");
-        assert_eq!(ch, 'É');
-
-        let (ch_de, _) =
-            extract_drop_cap_tokens(&[Inline::Text("über den Wolken".into())]).expect("umlaut");
-        assert_eq!(ch_de, 'Ü');
-
+        let initial = |text: &str| {
+            extract_tokens(&[Inline::Text(text.into())], true)
+                .unwrap()
+                .0
+        };
+        assert_eq!(initial("éclair across the hills"), Some('É'));
+        assert_eq!(initial("über den Wolken"), Some('Ü'));
         // Multi-char uppercase (ß -> SS) keeps original single scalar safely.
-        let (ch_sz, _) = extract_drop_cap_tokens(&[Inline::Text("ßeta".into())]).expect("sharp s");
-        assert_eq!(ch_sz, 'ß');
+        assert_eq!(initial("ßeta"), Some('ß'));
     }
 }

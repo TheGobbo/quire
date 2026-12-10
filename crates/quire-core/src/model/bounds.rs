@@ -51,8 +51,42 @@ pub const CHAPTER_BREAK_SPACE_DEFAULT_MM: f64 = 12.0;
 pub const CHAPTER_BREAK_SPACE_FLOOR_MM: f64 = 2.0;
 
 pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM: f64 = 3.0;
-pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM: f64 = 30.0;
+pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM: f64 = 60.0;
 pub const CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM: f64 = 8.0;
+
+pub const CHAPTER_HEADING_ORNAMENT_OPACITY_MIN: f64 = 0.1;
+pub const CHAPTER_HEADING_ORNAMENT_OPACITY_MAX: f64 = 1.0;
+pub const CHAPTER_HEADING_ORNAMENT_OPACITY_DEFAULT: f64 = 1.0;
+
+pub const CHAPTER_TITLE_SIZE_MIN_PT: f64 = 10.0;
+pub const CHAPTER_TITLE_SIZE_MAX_PT: f64 = 36.0;
+pub const CHAPTER_TITLE_SIZE_DEFAULT_PT: f64 = 15.0;
+
+pub const CHAPTER_TITLE_TRACKING_MIN_EM: f64 = 0.0;
+pub const CHAPTER_TITLE_TRACKING_MAX_EM: f64 = 0.4;
+pub const CHAPTER_TITLE_TRACKING_DEFAULT_EM: f64 = 0.04;
+
+pub const MAX_CHAPTER_LABEL_CHARS: usize = 40;
+
+pub const CHAPTER_ORNAMENT_GAP_MIN_MM: f64 = 1.0;
+pub const CHAPTER_ORNAMENT_GAP_MAX_MM: f64 = 24.0;
+pub const CHAPTER_ORNAMENT_GAP_DEFAULT_MM: f64 = 2.5;
+
+pub const CHAPTER_AFTER_SPACE_MIN_MM: f64 = 2.0;
+pub const CHAPTER_AFTER_SPACE_MAX_MM: f64 = 36.0;
+pub const CHAPTER_AFTER_SPACE_DEFAULT_MM: f64 = 8.0;
+
+pub const OPENING_LEAD_IN_WORDS_MIN: usize = 2;
+pub const OPENING_LEAD_IN_WORDS_MAX: usize = 12;
+pub const OPENING_LEAD_IN_WORDS_DEFAULT: usize = 4;
+
+pub const RUNNING_HEAD_SIZE_MIN_PT: f64 = 6.5;
+pub const RUNNING_HEAD_SIZE_MAX_PT: f64 = 12.0;
+pub const RUNNING_HEAD_SIZE_DEFAULT_PT: f64 = 8.0;
+
+pub const RUNNING_HEAD_TRACKING_MIN_EM: f64 = 0.0;
+pub const RUNNING_HEAD_TRACKING_MAX_EM: f64 = 0.3;
+pub const RUNNING_HEAD_TRACKING_DEFAULT_EM: f64 = 0.0;
 
 pub const SCENE_BREAK_HEIGHT_MIN_MM: f64 = 4.0;
 pub const SCENE_BREAK_HEIGHT_MAX_MM: f64 = 35.0;
@@ -236,6 +270,15 @@ pub struct LayoutBounds {
     pub chapter_top_space_mm: NumericBound,
     pub chapter_break_space_mm: NumericBound,
     pub chapter_heading_ornament_height_mm: NumericBound,
+    pub chapter_heading_ornament_opacity: NumericBound,
+    pub chapter_title_size_pt: NumericBound,
+    pub chapter_title_tracking_em: NumericBound,
+    pub chapter_label_max_chars: usize,
+    pub chapter_ornament_gap_mm: NumericBound,
+    pub chapter_after_space_mm: NumericBound,
+    pub opening_lead_in_words: IntBound,
+    pub running_head_size_pt: NumericBound,
+    pub running_head_tracking_em: NumericBound,
     pub scene_break_height_mm: NumericBound,
     pub drop_cap_lines: IntBound,
     pub drop_cap_gap_mm: NumericBound,
@@ -458,6 +501,47 @@ impl ContractBounds {
                     min: CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
                     max: CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
                     default: CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM,
+                },
+                chapter_heading_ornament_opacity: NumericBound {
+                    min: CHAPTER_HEADING_ORNAMENT_OPACITY_MIN,
+                    max: CHAPTER_HEADING_ORNAMENT_OPACITY_MAX,
+                    default: CHAPTER_HEADING_ORNAMENT_OPACITY_DEFAULT,
+                },
+                chapter_title_size_pt: NumericBound {
+                    min: CHAPTER_TITLE_SIZE_MIN_PT,
+                    max: CHAPTER_TITLE_SIZE_MAX_PT,
+                    default: CHAPTER_TITLE_SIZE_DEFAULT_PT,
+                },
+                chapter_title_tracking_em: NumericBound {
+                    min: CHAPTER_TITLE_TRACKING_MIN_EM,
+                    max: CHAPTER_TITLE_TRACKING_MAX_EM,
+                    default: CHAPTER_TITLE_TRACKING_DEFAULT_EM,
+                },
+                chapter_label_max_chars: MAX_CHAPTER_LABEL_CHARS,
+                chapter_ornament_gap_mm: NumericBound {
+                    min: CHAPTER_ORNAMENT_GAP_MIN_MM,
+                    max: CHAPTER_ORNAMENT_GAP_MAX_MM,
+                    default: CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
+                },
+                chapter_after_space_mm: NumericBound {
+                    min: CHAPTER_AFTER_SPACE_MIN_MM,
+                    max: CHAPTER_AFTER_SPACE_MAX_MM,
+                    default: CHAPTER_AFTER_SPACE_DEFAULT_MM,
+                },
+                opening_lead_in_words: IntBound {
+                    min: OPENING_LEAD_IN_WORDS_MIN,
+                    max: OPENING_LEAD_IN_WORDS_MAX,
+                    default: OPENING_LEAD_IN_WORDS_DEFAULT,
+                },
+                running_head_size_pt: NumericBound {
+                    min: RUNNING_HEAD_SIZE_MIN_PT,
+                    max: RUNNING_HEAD_SIZE_MAX_PT,
+                    default: RUNNING_HEAD_SIZE_DEFAULT_PT,
+                },
+                running_head_tracking_em: NumericBound {
+                    min: RUNNING_HEAD_TRACKING_MIN_EM,
+                    max: RUNNING_HEAD_TRACKING_MAX_EM,
+                    default: RUNNING_HEAD_TRACKING_DEFAULT_EM,
                 },
                 scene_break_height_mm: NumericBound {
                     min: SCENE_BREAK_HEIGHT_MIN_MM,
@@ -707,6 +791,55 @@ mod tests {
             layout.scene_break_height_mm
         );
         assert_eq!(b.layout.toc_depth.default, toc.depth as usize);
+        let pairs: [(NumericBound, f64, &str); 8] = [
+            (
+                b.layout.chapter_heading_ornament_opacity,
+                layout.chapter_heading_ornament_opacity,
+                "chapter_heading_ornament_opacity",
+            ),
+            (
+                b.layout.chapter_title_size_pt,
+                layout.chapter_title_size_pt,
+                "chapter_title_size_pt",
+            ),
+            (
+                b.layout.chapter_title_tracking_em,
+                layout.chapter_title_tracking_em,
+                "chapter_title_tracking_em",
+            ),
+            (
+                b.layout.chapter_ornament_gap_mm,
+                layout.chapter_ornament_gap_mm,
+                "chapter_ornament_gap_mm",
+            ),
+            (
+                b.layout.chapter_after_space_mm,
+                layout.chapter_after_space_mm,
+                "chapter_after_space_mm",
+            ),
+            (
+                b.layout.running_head_size_pt,
+                layout.running_head_size_pt,
+                "running_head_size_pt",
+            ),
+            (
+                b.layout.running_head_tracking_em,
+                layout.running_head_tracking_em,
+                "running_head_tracking_em",
+            ),
+            (
+                b.layout.scene_break_height_mm,
+                layout.scene_break_height_mm,
+                "scene_break_height_mm",
+            ),
+        ];
+        for (bound, model, name) in pairs {
+            assert_eq!(bound.default, model, "{name}");
+        }
+        assert_eq!(
+            b.layout.opening_lead_in_words.default,
+            usize::from(layout.opening_lead_in_words)
+        );
 
         assert_eq!(
             b.chapter_override.leading_delta_pt.default,
@@ -912,6 +1045,79 @@ mod tests {
             |l, v| l.scene_break_height_mm = v,
             "scene_break_height_mm",
         );
+
+        type LayoutF64 = fn(&mut LayoutSpec, f64);
+        let crafted: [(NumericBound, LayoutF64, &str); 7] = [
+            (
+                b.layout.chapter_heading_ornament_opacity,
+                |l, v| l.chapter_heading_ornament_opacity = v,
+                "chapter_heading_ornament_opacity",
+            ),
+            (
+                b.layout.chapter_title_size_pt,
+                |l, v| l.chapter_title_size_pt = v,
+                "chapter_title_size_pt",
+            ),
+            (
+                b.layout.chapter_title_tracking_em,
+                |l, v| l.chapter_title_tracking_em = v,
+                "chapter_title_tracking_em",
+            ),
+            (
+                b.layout.chapter_ornament_gap_mm,
+                |l, v| l.chapter_ornament_gap_mm = v,
+                "chapter_ornament_gap_mm",
+            ),
+            (
+                b.layout.chapter_after_space_mm,
+                |l, v| l.chapter_after_space_mm = v,
+                "chapter_after_space_mm",
+            ),
+            (
+                b.layout.running_head_size_pt,
+                |l, v| l.running_head_size_pt = v,
+                "running_head_size_pt",
+            ),
+            (
+                b.layout.running_head_tracking_em,
+                |l, v| l.running_head_tracking_em = v,
+                "running_head_tracking_em",
+            ),
+        ];
+        for (bound, set, name) in crafted {
+            check_layout_f64(bound, LayoutSpec::default(), set, name);
+        }
+        let words = b.layout.opening_lead_in_words;
+        for (n, expect_ok) in [
+            (words.min, true),
+            (words.min - 1, false),
+            (words.max, true),
+            (words.max + 1, false),
+        ] {
+            let l = LayoutSpec {
+                opening_lead_in_words: n as u8,
+                ..LayoutSpec::default()
+            };
+            assert_eq!(
+                l.validate(None, None).is_ok(),
+                expect_ok,
+                "opening_lead_in_words={n}"
+            );
+        }
+        for (len, expect_ok) in [
+            (b.layout.chapter_label_max_chars, true),
+            (b.layout.chapter_label_max_chars + 1, false),
+        ] {
+            let l = LayoutSpec {
+                chapter_label_text: Some("x".repeat(len)),
+                ..LayoutSpec::default()
+            };
+            assert_eq!(
+                l.validate(None, None).is_ok(),
+                expect_ok,
+                "chapter_label_text length {len}"
+            );
+        }
 
         // DropCap bounds
         for (lines, expect_ok) in [

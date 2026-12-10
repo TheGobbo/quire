@@ -3,12 +3,16 @@ import {
   DRAG_HIT_TARGET_PX,
   QBadge,
   QButton,
+  QCaseSegmented,
   QCheckbox,
   QCollapsibleSection,
   QPreviewStage,
   QSectionHeading,
   QSegmentedControl,
   QSheet,
+  QSubGroup,
+  QToggleChip,
+  type QTextCase,
   useDragFrame,
   useSingleFlightDryRun,
 } from '@/ui';
@@ -25,6 +29,8 @@ export function SharedKitSection() {
   const [sectionOpen, setSectionOpen] = useState(true);
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
   const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
+  const [textCase, setTextCase] = useState<QTextCase>('small_caps');
+  const [chips, setChips] = useState({ headings: true, rules: false });
   const [dragPos, setDragPos] = useState(50);
   const [dragOrigin, setDragOrigin] = useState(50);
   const [dragStatus, setDragStatus] = useState('Idle (drag handle or use Arrow / Shift+Arrow / Home / End)');
@@ -79,7 +85,7 @@ export function SharedKitSection() {
           badge={<QBadge tone="accent">Wave 3</QBadge>}
         />
         <span className={styles.kickerNote}>
-          QPreviewStage · QSheet · QCheckbox indeterminate · useDragFrame · useSingleFlightDryRun · QSectionHeading · QCollapsibleSection
+          QPreviewStage · QSheet · QCheckbox indeterminate · QSubGroup · QCaseSegmented · QToggleChip · useDragFrame · useSingleFlightDryRun · QSectionHeading · QCollapsibleSection
         </span>
       </div>
 
@@ -255,6 +261,35 @@ export function SharedKitSection() {
               Shared sticky collapsible section head with fixed 32px count badge slot.
             </span>
           </QCollapsibleSection>
+
+          <QSectionHeading label="QSubGroup · QCaseSegmented · QToggleChip" ruled />
+          <QSubGroup label="Title" testId="ks-sub-group">
+            <QCaseSegmented
+              label="Case"
+              ariaLabel="Title case"
+              caseLabels={{ asWritten: 'As written', uppercase: 'Uppercase', smallCaps: 'Small caps' }}
+              value={textCase}
+              onChange={setTextCase}
+              testId="ks-case-segmented"
+            />
+            <div className={styles.chipRow}>
+              <QToggleChip
+                label="Headings"
+                pressed={chips.headings}
+                swatch="#8B2626"
+                testId="ks-toggle-chip"
+                onChange={(headings) => setChips((c) => ({ ...c, headings }))}
+              />
+              <QToggleChip
+                label="Rules & ornaments"
+                pressed={chips.rules}
+                swatch="#8B2626"
+                onChange={(rules) => setChips((c) => ({ ...c, rules }))}
+              />
+              <QToggleChip label="Italic" glyph={<em>I</em>} pressed onChange={() => undefined} />
+              <QToggleChip label="Disabled" pressed={false} disabled title="Pick an ink to apply it" onChange={() => undefined} />
+            </div>
+          </QSubGroup>
 
           <QSectionHeading label="QCheckbox (indeterminate) & QSheet" ruled />
           <div className={styles.chipRow}>

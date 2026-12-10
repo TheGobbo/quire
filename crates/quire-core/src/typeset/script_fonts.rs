@@ -956,7 +956,7 @@ pub(crate) fn resolve_volume_font_stack(
             record(fam);
         }
     }
-    if let Some(cf) = book.layout.code_font() {
+    if let Some(cf) = book.layout.monospace_font() {
         for fam in resolve_font_list_families(&[cf, body], eff_lang, fonts, &ext_b_chars) {
             record(fam);
         }

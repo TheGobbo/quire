@@ -63,7 +63,7 @@ describe('buildUnlinkPatch', () => {
       ...base,
       font_family: 'EB Garamond',
       chapter_heading_font: 'EB Garamond',
-      code_font_family: 'EB Garamond',
+      monospace_font: 'EB Garamond',
       drop_cap: { mode: 'typographic' as const, lines: 3, gap_mm: 1.5, font_family: 'EB Garamond' },
       scene_break_asset: 'fleuron',
       chapter_heading_ornament_asset: 'fleuron',
@@ -73,7 +73,7 @@ describe('buildUnlinkPatch', () => {
     expect(buildUnlinkPatch('fonts', ['EBGaramond.ttf'], book2, unsets)).toEqual({
       font_family: 'Liberation Serif',
       chapter_heading_font: null,
-      code_font_family: null,
+      monospace_font: null,
       drop_cap: { mode: 'typographic', lines: 3, gap_mm: 1.5, font_family: null },
     });
     expect(buildUnlinkPatch('ornaments', ['fleuron'], book2, unsets)).toEqual({

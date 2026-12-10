@@ -169,6 +169,28 @@ describe('humanizeError', () => {
     });
   });
 
+  it('labels every numeric layout field the core range-checks in all five locales', () => {
+    const layoutRust = readFileSync(
+      new URL('../../../crates/quire-core/src/model/layout.rs', import.meta.url),
+      'utf8',
+    );
+    const validate = layoutRust.slice(layoutRust.indexOf('fn validate_with_asset_lookup'));
+    const fields = [
+      ...new Set([...validate.matchAll(/\.check\(\s*"([a-z_]+)"/g)].map((m) => m[1])),
+    ];
+    expect(fields).toContain('chapter_title_size_pt');
+    expect(fields).toContain('running_head_tracking_em');
+    for (const field of fields) {
+      const err = new QuireError('x', 'invalid_input', {
+        reason: 'invalid_settings',
+        range: { field, min: 1, max: 2 },
+      });
+      for (const { code, tr } of ALL) {
+        expect(humanizeError(err, tr.t).message, `${code}:${field}`).not.toContain(field);
+      }
+    }
+  });
+
   it('labels MCP schema range errors by the core field their argument path ends in', () => {
     const mcpRange = (r: RangeViolation) =>
       new QuireError(`${r.field} must be between ${r.min} and ${r.max}`, 'invalid_input', {
@@ -353,6 +375,9 @@ describe('humanizeError', () => {
     expectLocalized(new QuireError('x', 'invalid_input', { reason: 'signature_index_min' }), (t) =>
       t('errors.signatureIndexMin'),
     );
+    expectLocalized(new QuireError('x', 'invalid_input', { reason: 'invalid_color' }), (t) =>
+      t('errors.invalidColor'),
+    );
   });
 
   it('localizes image and illustration rejections with the typed size limit', () => {
@@ -488,8 +513,9 @@ describe('humanizeError', () => {
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 3, samples: "'★' (U+2605)" },
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 2, samples: '' },
       { kind: 'drop_cap_font_fallback', requested_font: 'Unifraktur' },
-      { kind: 'code_font_fallback', requested_font: 'Fira Mono' },
+      { kind: 'monospace_font_fallback', requested_font: 'Fira Mono' },
       { kind: 'drop_cap_cursive_skipped' },
+      { kind: 'preformatted_without_monospace_font' },
       { kind: 'verse_paragraphs_set', count: 3 },
       { kind: 'export_markdown_preformatted_flattened', count: 2 },
       { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: false },

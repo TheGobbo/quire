@@ -29,8 +29,8 @@ use quire_core::error::{
 };
 use quire_core::export::{
     ApplyPresetArgs, CraftPreset, ExportManuscriptArgs, ExportManuscriptFormat, ExportPresetArgs,
-    ExportScope, ManuscriptExportReport, PresetApplied, PresetAssetRef, PresetDirectionSpec,
-    PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetLayoutSpec,
+    ExportScope, ManuscriptExportReport, PresetAccentTargets, PresetApplied, PresetAssetRef,
+    PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetLayoutSpec,
     PresetPageArtworkFraming, PresetTocConfig,
 };
 use quire_core::images::{
@@ -49,15 +49,16 @@ use quire_core::impose::{
     SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId,
-    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterOverride, ChapterOverrideBounds,
-    ChapterStart, CompileBounds, CompileLimits, ContractBounds, DropCapStyle, EditBounds,
-    ImageAlignment, ImageBounds, ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch,
-    ImportBounds, ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind,
-    NudgeBounds, NumericBound, PageArtworkBounds, PageArtworkFit, PageArtworkFraming,
+    AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
+    AssetId, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
+    ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterStart, CompileBounds,
+    CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
+    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
+    Inline, IntBound, LayoutBounds, LayoutSpec, NodeId, NodeKind, NudgeBounds, NumericBound,
+    OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds, PageArtworkFit, PageArtworkFraming,
     PageArtworkFramingPatch, PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo,
-    PlainInlineSpan, PlainSpanKind, ProjectCapabilities, SourceFormat, SourceKind,
-    SourceWritingMode, TextAlign, TextDirection, TocConfig, TocStyle,
+    PlainInlineSpan, PlainSpanKind, ProjectCapabilities, RunningHeadRecto, SourceFormat,
+    SourceKind, SourceWritingMode, TextAlign, TextCase, TextDirection, TocConfig, TocStyle,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
@@ -128,6 +129,7 @@ fn render_core_ts() -> String {
     export_decl::<ContractBounds>(&cfg, &mut out);
     export_decl::<TitlePageLines>(&cfg, &mut out);
     export_decl::<EndPageLines>(&cfg, &mut out);
+    export_decl::<ChapterLabelWord>(&cfg, &mut out);
 
     // Layout & typography specs
     export_decl::<PageDirection>(&cfg, &mut out);
@@ -137,6 +139,13 @@ fn render_core_ts() -> String {
     export_decl::<ChapterHeadingStyle>(&cfg, &mut out);
     export_decl::<ChapterHeadingOrnamentPosition>(&cfg, &mut out);
     export_decl::<PageNumberPosition>(&cfg, &mut out);
+    export_decl::<TextCase>(&cfg, &mut out);
+    export_decl::<AccentTargets>(&cfg, &mut out);
+    export_decl::<AccentTargetsPatch>(&cfg, &mut out);
+    export_decl::<ChapterLabelMode>(&cfg, &mut out);
+    export_decl::<OpeningLeadIn>(&cfg, &mut out);
+    export_decl::<OpeningLeadInStyle>(&cfg, &mut out);
+    export_decl::<RunningHeadRecto>(&cfg, &mut out);
     export_decl::<TocStyle>(&cfg, &mut out);
     export_decl::<TocConfig>(&cfg, &mut out);
     export_decl::<DropCapStyle>(&cfg, &mut out);
@@ -269,6 +278,7 @@ fn render_core_ts() -> String {
     export_decl::<PresetAssetRef>(&cfg, &mut out);
     export_decl::<PresetDirectionSpec>(&cfg, &mut out);
     export_decl::<PresetTocConfig>(&cfg, &mut out);
+    export_decl::<PresetAccentTargets>(&cfg, &mut out);
     export_decl::<PresetPageArtworkFraming>(&cfg, &mut out);
     export_decl::<PresetDropCapSpec>(&cfg, &mut out);
     export_decl::<PresetLayoutSpec>(&cfg, &mut out);

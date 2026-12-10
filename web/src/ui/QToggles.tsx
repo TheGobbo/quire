@@ -8,6 +8,7 @@ import {
   SliderTrack,
 } from '@ui-sdk/react/slider';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
+import { Toggle } from '@ui-sdk/react/toggle';
 import { Check, Minus } from './icons';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { scrollElementIntoContainer } from './scroll';
@@ -346,6 +347,110 @@ export function QSegmentedControl<T extends string = string>({
     <div className={styles.field} data-q-slot="segmented-field" data-q-tip={title || undefined}>
       <span className={styles.fieldLabel}>{label}</span>
       {body}
+    </div>
+  );
+}
+
+export interface QToggleChipProps {
+  /** Accessible name; also the visible text unless `glyph` is set. */
+  label: string;
+  pressed: boolean;
+  onChange: (pressed: boolean) => void;
+  /** Compact visible content in place of the label (the label stays the accessible name). */
+  glyph?: React.ReactNode;
+  /** CSS color of the dot shown while pressed, e.g. the ink the chip applies. */
+  swatch?: string | null;
+  disabled?: boolean;
+  title?: string;
+  testId?: string;
+}
+
+/** A compact pressed-state toggle with a visible focus ring; stays focusable while disabled. */
+export function QToggleChip({
+  label,
+  pressed,
+  onChange,
+  glyph,
+  swatch,
+  disabled = false,
+  title,
+  testId,
+}: QToggleChipProps) {
+  return (
+    <Toggle
+      pressed={pressed}
+      onPressedChange={(next) => onChange(Boolean(next))}
+      disabled={disabled}
+      focusableWhenDisabled
+      aria-label={glyph ? label : undefined}
+      data-q-slot="toggle-chip"
+      data-q-tip={title || undefined}
+      data-glyph={glyph ? '' : undefined}
+      data-testid={testId}
+      className={styles.toggleChip}
+      style={swatch ? ({ '--q-chip-swatch': swatch } as React.CSSProperties) : undefined}
+    >
+      {glyph ?? (
+        <>
+          <span className={styles.toggleChipDot} aria-hidden="true" />
+          <span className={styles.toggleChipLabel}>{label}</span>
+        </>
+      )}
+    </Toggle>
+  );
+}
+
+/** Letter case of printed text: as written, all capitals, or small capitals. */
+export type QTextCase = 'as_written' | 'uppercase' | 'small_caps';
+
+export interface QCaseSegmentedProps<T extends QTextCase = QTextCase> {
+  value: T;
+  onChange: (value: T) => void;
+  /** Visible field label above the control. */
+  label: string;
+  /** Accessible group name, e.g. "Chapter title case". */
+  ariaLabel: string;
+  /** Localized names of the three cases; each is its option's accessible name and hover tip. */
+  caseLabels: { asWritten: string; uppercase: string; smallCaps: string };
+  disabled?: boolean;
+  testId?: string;
+}
+
+/**
+ * `Aa / AA / Aᴀ` case picker. The glyphs show the case; the localized names are the accessible
+ * names and hover tips.
+ */
+export function QCaseSegmented<T extends QTextCase = QTextCase>({
+  value,
+  onChange,
+  label,
+  ariaLabel,
+  caseLabels,
+  disabled = false,
+  testId,
+}: QCaseSegmentedProps<T>) {
+  const glyph = (text: string) => <span className={styles.caseGlyph}>{text}</span>;
+  const options = [
+    { value: 'as_written', label: caseLabels.asWritten, icon: glyph('Aa') },
+    { value: 'uppercase', label: caseLabels.uppercase, icon: glyph('AA') },
+    { value: 'small_caps', label: caseLabels.smallCaps, icon: glyph('Aᴀ') },
+  ].map((o) => ({ ...o, value: o.value as T, testId: testId ? `${testId}-${o.value}` : undefined }));
+  return (
+    <div
+      className={`${styles.field} ${styles.caseField}`}
+      data-q-slot="case-field"
+      data-disabled={disabled ? '' : undefined}
+    >
+      <span className={styles.fieldLabel}>{label}</span>
+      <QSegmentedControl<T>
+        value={value}
+        onChange={onChange}
+        options={options}
+        ariaLabel={ariaLabel}
+        disabled={disabled}
+        testId={testId}
+        labels="hide"
+      />
     </div>
   );
 }

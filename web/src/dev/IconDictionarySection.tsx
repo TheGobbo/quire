@@ -43,6 +43,7 @@ const ICON_GROUPS: ReadonlyArray<{ title: string; names: readonly string[] }> = 
       'Fleuron',
       'FoldVertical',
       'Image',
+      'InkDrop',
       'Palette',
       'Pencil',
       'Quote',

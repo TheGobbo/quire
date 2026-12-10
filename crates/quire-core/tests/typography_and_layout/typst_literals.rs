@@ -844,7 +844,7 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
         )
     };
     let code_open = format!(
-        "breakable: true)[#set text(size: 0.9em, hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{}",
+        "breakable: true)[#set text(hyphenate: false, ligatures: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n{}",
         turnover("2em")
     );
     let code_lines = format!(
@@ -879,16 +879,24 @@ fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line()
                 == 3,
         "long line-broken prose keeps the prose path: {src}"
     );
-    assert!(!src.contains("quire-code-font"), "{src}");
+    assert!(!src.contains("quire-monospace-font"), "{src}");
+    assert_eq!(
+        src.matches("#set text(hyphenate: false, ligatures: false)")
+            .count(),
+        2,
+        "preformatted text in the body font keeps body size and drops ligatures: {src}"
+    );
 
-    let with_font = typst_source_for(&work, |l| l.code_font_family = Some(" Fira Mono ".into()));
+    let with_font = typst_source_for(&work, |l| l.monospace_font = Some(" Fira Mono ".into()));
     assert!(
-        with_font.contains("#let quire-code-font = (\"Fira Mono\""),
+        with_font.contains("#let quire-monospace-font = (\"Fira Mono\""),
         "{with_font}"
     );
     assert_eq!(
         with_font
-            .matches("#set text(font: quire-code-font, size: 0.9em, hyphenate: false)")
+            .matches(
+                "#set text(font: quire-monospace-font, size: 0.9em, hyphenate: false, ligatures: false)"
+            )
             .count(),
         2,
         "{with_font}"
@@ -942,7 +950,7 @@ fn a_paragraph_with_one_non_blank_line_keeps_the_prose_emission() {
 }
 
 /// Prose paragraphs without line breaks emit exactly the Typst they emitted before preformatted
-/// text and verse existed, whatever the layout says about code fonts.
+/// text and verse existed, whatever the layout says about monospace fonts.
 #[test]
 fn prose_paragraph_emission_is_unchanged_by_line_structured_blocks() {
     use quire_core::model::TextAlign;
@@ -960,14 +968,14 @@ fn prose_paragraph_emission_is_unchanged_by_line_structured_blocks() {
     let expected = "#par(first-line-indent: 0pt)[#\"First paragraph after the heading.\";]\n\n\
 #\"Second with\"; #emph[#\"emphasis\";]#\".\";\n\n\
 #[#set align(center)\n#par(justify: false, first-line-indent: 0pt)[#\"Centered\";#linebreak()#\"short\";]]\n\n";
-    for code_font in [None, Some("Fira Mono".to_string())] {
-        let src = typst_source_for(&work, |l| l.code_font_family = code_font.clone());
+    for mono in [None, Some("Fira Mono".to_string())] {
+        let src = typst_source_for(&work, |l| l.monospace_font = mono.clone());
         assert!(src.contains(expected), "{src}");
         assert!(!src.contains("hanging-indent"), "{src}");
         assert_eq!(
-            src.contains("quire-code-font"),
-            code_font.is_some(),
-            "only a set code font adds its preamble binding: {src}"
+            src.contains("quire-monospace-font"),
+            mono.is_some(),
+            "only a set monospace font adds its preamble binding: {src}"
         );
     }
 }
@@ -1324,7 +1332,9 @@ fn long_code_and_verse_lines_turn_over_under_their_own_indent_without_splitting_
             l.trim_width_mm = 130.0;
             l.margin_inner_mm = 15.0;
             l.margin_outer_mm = 15.0;
-            l.font_size_pt = 10.0;
+            // Preformatted text without a monospace font prints at the body size; 9pt keeps the
+            // fixture's long names inside the column.
+            l.font_size_pt = 9.0;
             l.clone()
         };
         let book = project.volumes[0].clone();
@@ -1348,7 +1358,8 @@ fn long_code_and_verse_lines_turn_over_under_their_own_indent_without_splitting_
             "{printed:#?}"
         );
 
-        let code_em = 0.9 * layout.font_size_pt;
+        // Without a monospace font, preformatted text keeps the body size.
+        let code_em = layout.font_size_pt;
         let page_left = layout.margin_inner_mm * MM_TO_PT;
         let column = (layout.trim_width_mm - 30.0) * MM_TO_PT;
         let mut turnovers = 0;

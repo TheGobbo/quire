@@ -28,12 +28,14 @@ pub use imposition::{
 };
 pub(crate) use layout::deserialize_double_option;
 pub use layout::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, ChapterHeadingOrnamentPosition,
-    ChapterHeadingStyle, ChapterOverride, ChapterStart, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS,
-    MAX_OCCURRENCE_CAPTION_OVERRIDES, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
-    PageDirection, PageNumberPosition, SourceWritingMode, TextDirection, TocConfig, TocStyle,
-    format_f64_compact, validate_text_field,
+    AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
+    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterOverride,
+    ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
+    ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
+    OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
+    PageDirection, PageNumberPosition, RunningHeadRecto, SourceWritingMode, TextCase,
+    TextDirection, TocConfig, TocStyle, format_f64_compact, normalize_hex_color,
+    validate_text_field,
 };
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
@@ -42,10 +44,10 @@ pub use lines::{
     split_inline_lines, trim_blank_edge_lines,
 };
 pub use work::{
-    Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, MAX_TREE_DEPTH, NodeId,
-    NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work,
-    WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans, count_script_words,
-    has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
+    Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, Inline, LiteraryNode,
+    MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind,
+    SourceFormat, TextAlign, Work, WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans,
+    count_script_words, has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
     is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
     primary_lang_subtag,
 };
@@ -465,12 +467,9 @@ impl Project {
             if !body.is_empty() {
                 fams.insert(body.to_lowercase());
             }
-            for font in [
-                &vol.layout.chapter_heading_font,
-                &vol.layout.code_font_family,
-            ]
-            .into_iter()
-            .flatten()
+            for font in [&vol.layout.chapter_heading_font, &vol.layout.monospace_font]
+                .into_iter()
+                .flatten()
             {
                 let trimmed = font.trim();
                 if !trimmed.is_empty() {

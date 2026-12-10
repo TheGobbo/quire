@@ -875,10 +875,10 @@ test.describe('Dogfooding Craft Pass — Dialogs, Previews, Custom Pages & Perf 
     expect(await dispatchWheel(topSpace, { deltaY: 120, ctrlKey: true })).toBe(true);
     await expect(topSpace).toHaveValue('0');
 
-    // In same_page mode, chapterSink shows its inline note and inlineGap becomes enabled and linked.
+    // Sink and inline gap share one slot: Same page swaps the sink for the inline gap, linked.
     await page.getByTestId('select-chapter-start').click();
     await page.getByRole('option', { name: /Same page/i }).click();
-    await expect(page.getByTestId('book-opt-reason-sink')).toBeVisible();
+    await expect(page.getByTestId('input-chapter-top-space')).toHaveCount(0);
     await expect(page.getByTestId('input-chapter-break-space')).toBeEnabled();
     await page.getByTestId('input-chapter-break-space').hover();
     await expect(previewStage).toHaveAttribute('data-active-link', 'inlineGap');

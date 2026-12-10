@@ -307,8 +307,16 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         ("indent_em", 0.0, 10.0),
         ("chapter_break_space_mm", 0.0, 100.0),
         ("chapter_top_space_mm", 0.0, 120.0),
-        ("chapter_heading_ornament_height_mm", 3.0, 30.0),
+        ("chapter_heading_ornament_height_mm", 3.0, 60.0),
+        ("chapter_heading_ornament_opacity", 0.1, 1.0),
         ("scene_break_height_mm", 4.0, 35.0),
+        ("chapter_title_size_pt", 10.0, 36.0),
+        ("chapter_title_tracking_em", 0.0, 0.4),
+        ("chapter_ornament_gap_mm", 1.0, 24.0),
+        ("chapter_after_space_mm", 2.0, 36.0),
+        ("opening_lead_in_words", 2.0, 12.0),
+        ("running_head_size_pt", 6.5, 12.0),
+        ("running_head_tracking_em", 0.0, 0.3),
     ] {
         assert_bounds(
             &typo_patch[field],
@@ -515,6 +523,30 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }),
         ("scene_break_height_mm", 0.5, |l, v| {
             l.scene_break_height_mm = v
+        }),
+        ("chapter_heading_ornament_opacity", 0.01, |l, v| {
+            l.chapter_heading_ornament_opacity = v
+        }),
+        ("chapter_title_size_pt", 0.5, |l, v| {
+            l.chapter_title_size_pt = v
+        }),
+        ("chapter_title_tracking_em", 0.01, |l, v| {
+            l.chapter_title_tracking_em = v
+        }),
+        ("chapter_ornament_gap_mm", 0.5, |l, v| {
+            l.chapter_ornament_gap_mm = v
+        }),
+        ("chapter_after_space_mm", 0.5, |l, v| {
+            l.chapter_after_space_mm = v
+        }),
+        ("opening_lead_in_words", 1.0, |l, v| {
+            l.opening_lead_in_words = v as u8
+        }),
+        ("running_head_size_pt", 0.5, |l, v| {
+            l.running_head_size_pt = v
+        }),
+        ("running_head_tracking_em", 0.01, |l, v| {
+            l.running_head_tracking_em = v
         }),
     ];
     for (field, eps, set) in layout_cases {

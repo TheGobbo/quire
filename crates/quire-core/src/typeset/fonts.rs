@@ -951,6 +951,21 @@ impl FontRegistry {
         })
     }
 
+    /// Whether a face of `family` carries true small capitals (the OpenType `smcp` feature).
+    pub fn family_has_small_caps(&self, family: &str) -> bool {
+        let smcp = ttf_parser::Tag::from_bytes(b"smcp");
+        self.family_face_indices(family).is_some_and(|indices| {
+            indices.iter().any(|&i| {
+                let font = &self.fonts[i];
+                ttf_parser::Face::parse(font.data().as_slice(), font.index()).is_ok_and(|face| {
+                    face.tables()
+                        .gsub
+                        .is_some_and(|gsub| gsub.features.find(smcp).is_some())
+                })
+            })
+        })
+    }
+
     /// Returns `true` if at least one loaded font face contains a glyph for `ch`.
     pub fn has_glyph(&self, ch: char) -> bool {
         let cp = ch as u32;

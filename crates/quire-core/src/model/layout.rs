@@ -3,14 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::bounds::{
-    BOUNDS, CHAPTER_BREAK_SPACE_DEFAULT_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM,
-    CHAPTER_TOP_SPACE_DEFAULT_MM, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT,
-    FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT, INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT,
-    MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM,
-    MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
-    MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
-    NumericBound, SCENE_BREAK_HEIGHT_DEFAULT_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM,
-    TRIM_WIDTH_DEFAULT_MM,
+    BOUNDS, CHAPTER_AFTER_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_DEFAULT_MM,
+    CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
+    CHAPTER_TITLE_SIZE_DEFAULT_PT, CHAPTER_TITLE_TRACKING_DEFAULT_EM, CHAPTER_TOP_SPACE_DEFAULT_MM,
+    DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT, FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT,
+    INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT, MARGIN_BOTTOM_DEFAULT_MM,
+    MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM, MARGIN_TOP_DEFAULT_MM,
+    MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
+    MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NumericBound,
+    OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
+    TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
 use super::work::{AssetId, AssetStore, Caption, NodeId};
 use crate::error::{RangeUnit, SpecError};
@@ -84,7 +86,7 @@ pub enum ChapterHeadingStyle {
     Ornamental,
 }
 
-/// Vertical placement of a custom chapter-heading ornament relative to the chapter title.
+/// Placement of a custom chapter-heading ornament relative to the chapter title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
@@ -94,6 +96,154 @@ pub enum ChapterHeadingOrnamentPosition {
     Above,
     #[default]
     Below,
+    /// Centered behind the heading stack, faded by `chapter_heading_ornament_opacity`.
+    Behind,
+}
+
+/// Letter case applied to a printed heading or running head. The source text never changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TextCase {
+    #[default]
+    AsWritten,
+    Uppercase,
+    SmallCaps,
+}
+
+/// Printed elements that take `accent_color` when one is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct AccentTargets {
+    /// Chapter titles and label lines, divider titles, and the Contents title.
+    #[serde(default = "default_true")]
+    pub headings: bool,
+    /// Typographic drop caps. Woodcut images keep their own ink.
+    #[serde(default = "default_true")]
+    pub drop_cap: bool,
+    /// Heading and end-page hairlines and the text scene-break glyph. Image ornaments keep their
+    /// own ink.
+    #[serde(default = "default_true")]
+    pub rules: bool,
+    /// Running-head text (page numbers stay black).
+    #[serde(default)]
+    pub running_head: bool,
+}
+
+impl Default for AccentTargets {
+    fn default() -> Self {
+        Self {
+            headings: true,
+            drop_cap: true,
+            rules: true,
+            running_head: false,
+        }
+    }
+}
+
+/// Partial patch for `AccentTargets`; omitted fields keep their value.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct AccentTargetsPatch {
+    pub headings: Option<bool>,
+    pub drop_cap: Option<bool>,
+    pub rules: Option<bool>,
+    pub running_head: Option<bool>,
+}
+
+impl AccentTargets {
+    pub fn apply_patch(&mut self, patch: AccentTargetsPatch) {
+        if let Some(v) = patch.headings {
+            self.headings = v;
+        }
+        if let Some(v) = patch.drop_cap {
+            self.drop_cap = v;
+        }
+        if let Some(v) = patch.rules {
+            self.rules = v;
+        }
+        if let Some(v) = patch.running_head {
+            self.running_head = v;
+        }
+    }
+}
+
+/// Label line printed above each chapter title, derived at typeset time from the chapter's
+/// position among the book's chapters. The source titles never change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterLabelMode {
+    #[default]
+    None,
+    /// `1`
+    Number,
+    /// `I`
+    Roman,
+    /// `Chapter 1`
+    LabeledNumber,
+    /// `Chapter I`
+    LabeledRoman,
+}
+
+/// Opening words of each chapter set in capitals after the drop cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningLeadIn {
+    #[default]
+    None,
+    /// Every word on the first printed line.
+    FirstLine,
+    /// The first `opening_lead_in_words` words.
+    Words,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningLeadInStyle {
+    #[default]
+    SmallCaps,
+    Uppercase,
+    BoldUppercase,
+}
+
+/// What the recto (odd-page) running head prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RunningHeadRecto {
+    #[default]
+    Chapter,
+    /// `Part · Chapter` once a part or book divider has opened; the chapter title before that.
+    PartAndChapter,
+    /// The book title.
+    Book,
+}
+
+/// Parses `#RRGGBB` (any case, surrounding whitespace ignored) into canonical uppercase
+/// `#RRGGBB`. Every other form, including CSS names, short hex, and alpha, is rejected so a
+/// stored color always prints as one exact Typst `rgb()` literal.
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -206,7 +356,7 @@ pub fn format_f64_compact(v: f64) -> String {
 /// User-supplied chapter-initial / drop-cap mechanism (no bundled ornament bloat).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = "Drop-cap style."))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DropCapStyle {
@@ -616,6 +766,30 @@ fn default_scene_break_height_mm() -> f64 {
 
 fn default_chapter_heading_ornament_height_mm() -> f64 {
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM
+}
+
+fn default_chapter_title_size_pt() -> f64 {
+    CHAPTER_TITLE_SIZE_DEFAULT_PT
+}
+
+fn default_chapter_title_tracking_em() -> f64 {
+    CHAPTER_TITLE_TRACKING_DEFAULT_EM
+}
+
+fn default_opening_lead_in_words() -> u8 {
+    OPENING_LEAD_IN_WORDS_DEFAULT as u8
+}
+
+fn default_chapter_ornament_gap_mm() -> f64 {
+    CHAPTER_ORNAMENT_GAP_DEFAULT_MM
+}
+
+fn default_chapter_after_space_mm() -> f64 {
+    CHAPTER_AFTER_SPACE_DEFAULT_MM
+}
+
+fn default_running_head_size_pt() -> f64 {
+    RUNNING_HEAD_SIZE_DEFAULT_PT
 }
 
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
@@ -1212,21 +1386,70 @@ pub struct LayoutSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_font: Option<String>,
-    /// Optional font family for preformatted text (code listings); `None` uses `font_family`.
+    /// Optional monospace font family for preformatted text (code listings, ASCII art, tables
+    /// set in spaces); `None` sets it in `font_family`.
+    #[serde(
+        default,
+        alias = "code_font_family",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub monospace_font: Option<String>,
+    /// Chapter title size in pt.
+    #[serde(default = "default_chapter_title_size_pt")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 10.0, max = 36.0)))]
+    pub chapter_title_size_pt: f64,
+    #[serde(default)]
+    pub chapter_title_case: TextCase,
+    /// Chapter title letterspacing in em (zeroed for right-to-left and cursive-joining scripts).
+    #[serde(default = "default_chapter_title_tracking_em")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.4)))]
+    pub chapter_title_tracking_em: f64,
+    /// Second ink as `#RRGGBB` for the elements `accent_targets` selects; `None` prints all text in
+    /// black.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub code_font_family: Option<String>,
-    /// Optional custom ornament image asset printed above or below chapter headings.
+    pub accent_color: Option<String>,
+    #[serde(default)]
+    pub accent_targets: AccentTargets,
+    #[serde(default)]
+    pub chapter_label_mode: ChapterLabelMode,
+    /// Word printed before the number in labeled modes; `None` uses the book language's word for
+    /// "Chapter".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_label_text: Option<String>,
+    #[serde(default)]
+    pub opening_lead_in: OpeningLeadIn,
+    /// Words set in capitals when `opening_lead_in` is `words`.
+    #[serde(default = "default_opening_lead_in_words")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 12)))]
+    pub opening_lead_in_words: u8,
+    #[serde(default)]
+    pub opening_lead_in_style: OpeningLeadInStyle,
+    /// Space in mm between the stacked label, title, ornament, and rule of a chapter heading.
+    #[serde(default = "default_chapter_ornament_gap_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1.0, max = 24.0)))]
+    pub chapter_ornament_gap_mm: f64,
+    /// Space in mm between the chapter heading and the opening text.
+    #[serde(default = "default_chapter_after_space_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2.0, max = 36.0)))]
+    pub chapter_after_space_mm: f64,
+    /// Optional custom ornament image asset printed above, below, or behind chapter headings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_ornament_asset: Option<AssetId>,
-    /// Vertical placement of `chapter_heading_ornament_asset` relative to chapter titles (`above` or `below`).
+    /// Placement of `chapter_heading_ornament_asset` relative to chapter titles.
     #[serde(default)]
     pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
-    /// Target height in mm for custom chapter-heading ornament images (default `8.0`, range `3.0..=30.0`).
+    /// Target height in mm for custom chapter-heading ornament images (default `8.0`).
     #[serde(default = "default_chapter_heading_ornament_height_mm")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 30.0)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 60.0)))]
     pub chapter_heading_ornament_height_mm: f64,
+    /// Opacity of the ornament when it prints `behind` the heading (default `1.0`).
+    #[serde(default = "default_one_f64")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 1.0)))]
+    pub chapter_heading_ornament_opacity: f64,
     #[serde(default = "default_true")]
     pub include_title_page: bool,
     #[serde(default = "default_true")]
@@ -1240,6 +1463,19 @@ pub struct LayoutSpec {
     /// Where the page number sits on each body page.
     #[serde(default)]
     pub page_number_position: PageNumberPosition,
+    #[serde(default = "default_running_head_size_pt")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12.0)))]
+    pub running_head_size_pt: f64,
+    #[serde(default)]
+    pub running_head_case: TextCase,
+    #[serde(default = "default_true")]
+    pub running_head_italic: bool,
+    /// Running-head letterspacing in em (zeroed for right-to-left and cursive-joining scripts).
+    #[serde(default)]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 0.3)))]
+    pub running_head_tracking_em: f64,
+    #[serde(default)]
+    pub running_head_recto: RunningHeadRecto,
     pub scene_break_glyph: String,
     /// Optional custom fleuron / ornament image asset for scene breaks.
     #[serde(default)]
@@ -1296,13 +1532,18 @@ pub struct LayoutSpec {
 }
 
 impl LayoutSpec {
-    /// The code font family when one is set and not blank; preformatted text otherwise uses the
-    /// body font stack.
-    pub fn code_font(&self) -> Option<&str> {
-        self.code_font_family
+    /// The monospace font family when one is set and not blank; preformatted text otherwise uses
+    /// the body font stack.
+    pub fn monospace_font(&self) -> Option<&str> {
+        self.monospace_font
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// The accent ink when one is set, as canonical `#RRGGBB`.
+    pub fn accent_color(&self) -> Option<String> {
+        self.accent_color.as_deref().and_then(normalize_hex_color)
     }
 
     /// Assets assigned as full-page artwork for the title, divider and end pages. They print as
@@ -1412,13 +1653,68 @@ impl LayoutSpec {
         if let Some(ref heading_font) = self.chapter_heading_font {
             validate_text_field(heading_font, "chapter_heading_font", 160)?;
         }
-        if let Some(ref code_font) = self.code_font_family {
-            validate_text_field(code_font, "code_font_family", 160)?;
+        if let Some(ref mono) = self.monospace_font {
+            validate_text_field(mono, "monospace_font", 160)?;
         }
         b.chapter_heading_ornament_height_mm.check(
             "chapter_heading_ornament_height_mm",
             self.chapter_heading_ornament_height_mm,
             mm,
+        )?;
+        b.chapter_heading_ornament_opacity.check(
+            "chapter_heading_ornament_opacity",
+            self.chapter_heading_ornament_opacity,
+            None,
+        )?;
+        b.chapter_title_size_pt.check(
+            "chapter_title_size_pt",
+            self.chapter_title_size_pt,
+            Some(RangeUnit::Pt),
+        )?;
+        b.chapter_title_tracking_em.check(
+            "chapter_title_tracking_em",
+            self.chapter_title_tracking_em,
+            Some(RangeUnit::Em),
+        )?;
+        if let Some(ref color) = self.accent_color
+            && normalize_hex_color(color).is_none()
+        {
+            return Err(SpecError::Settings(
+                "accent_color must be a 6-digit hex color such as #8B1A1A".into(),
+            ));
+        }
+        if let Some(ref label) = self.chapter_label_text {
+            validate_text_field(label, "chapter_label_text", b.chapter_label_max_chars)?;
+            if label.chars().any(char::is_control) {
+                return Err(SpecError::Settings(
+                    "chapter_label_text must not contain control characters".into(),
+                ));
+            }
+        }
+        b.opening_lead_in_words.check(
+            "opening_lead_in_words",
+            usize::from(self.opening_lead_in_words),
+            None,
+        )?;
+        b.chapter_ornament_gap_mm.check(
+            "chapter_ornament_gap_mm",
+            self.chapter_ornament_gap_mm,
+            mm,
+        )?;
+        b.chapter_after_space_mm.check(
+            "chapter_after_space_mm",
+            self.chapter_after_space_mm,
+            mm,
+        )?;
+        b.running_head_size_pt.check(
+            "running_head_size_pt",
+            self.running_head_size_pt,
+            Some(RangeUnit::Pt),
+        )?;
+        b.running_head_tracking_em.check(
+            "running_head_tracking_em",
+            self.running_head_tracking_em,
+            Some(RangeUnit::Em),
         )?;
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         b.scene_break_height_mm
@@ -1591,16 +1887,34 @@ impl Default for LayoutSpec {
             chapter_top_space_mm: default_chapter_top_space(),
             chapter_heading_style: ChapterHeadingStyle::Centered,
             chapter_heading_font: None,
-            code_font_family: None,
+            monospace_font: None,
+            chapter_title_size_pt: default_chapter_title_size_pt(),
+            chapter_title_case: TextCase::AsWritten,
+            chapter_title_tracking_em: default_chapter_title_tracking_em(),
+            accent_color: None,
+            accent_targets: AccentTargets::default(),
+            chapter_label_mode: ChapterLabelMode::None,
+            chapter_label_text: None,
+            opening_lead_in: OpeningLeadIn::None,
+            opening_lead_in_words: default_opening_lead_in_words(),
+            opening_lead_in_style: OpeningLeadInStyle::SmallCaps,
+            chapter_ornament_gap_mm: default_chapter_ornament_gap_mm(),
+            chapter_after_space_mm: default_chapter_after_space_mm(),
             chapter_heading_ornament_asset: None,
             chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below,
             chapter_heading_ornament_height_mm: default_chapter_heading_ornament_height_mm(),
+            chapter_heading_ornament_opacity: 1.0,
             include_title_page: true,
             justify: true,
             hyphenate: true,
             widow_orphan_control: true,
             running_headers: true,
             page_number_position: PageNumberPosition::BottomCenter,
+            running_head_size_pt: default_running_head_size_pt(),
+            running_head_case: TextCase::AsWritten,
+            running_head_italic: true,
+            running_head_tracking_em: 0.0,
+            running_head_recto: RunningHeadRecto::Chapter,
             scene_break_glyph: "* * *".to_string(),
             scene_break_asset: None,
             scene_break_height_mm: default_scene_break_height_mm(),

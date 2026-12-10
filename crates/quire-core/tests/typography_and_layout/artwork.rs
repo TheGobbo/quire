@@ -727,6 +727,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
+            faded_vpath: None,
         },
     )]);
     let leaf_nodes = [&work.tree[0].children[0], &work.tree[0].children[1]];
@@ -817,6 +818,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(20),
             intrinsic_size: Some((400.0, 20.0)),
+            faded_vpath: None,
         },
     )]);
     let pocket_markup = generate_typst_source(
@@ -839,6 +841,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: None,
             height_px: None,
             intrinsic_size: None,
+            faded_vpath: None,
         },
     )]);
     let novb_markup = generate_typst_source(
@@ -1222,6 +1225,7 @@ fn flow_chapter_heading_ornament_never_splits_across_page_break() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
+            faded_vpath: None,
         },
     )]);
     let probe_markup = generate_typst_source(
@@ -1556,11 +1560,11 @@ fn mixed_script_volume_zero_heading_tracking_parity_across_compile_and_previews(
     );
 }
 
-/// A code font that is not loaded raises one fallback warning, and only for a book that holds
-/// preformatted text; a loaded code font compiles without it. Typst never adds its own untyped
+/// A monospace font that is not loaded raises one fallback warning, and only for a book that holds
+/// preformatted text; a loaded monospace font compiles without it. Typst never adds its own untyped
 /// warning for the same font.
 #[test]
-fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
+fn unloaded_monospace_font_warns_only_when_the_book_has_preformatted_text() {
     use quire_core::diagnostics::WarningDetail;
     let code = Block::Preformatted {
         content: vec![
@@ -1597,7 +1601,7 @@ fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
             .set_typography(
                 1,
                 TypographyPatch {
-                    code_font_family: Some(Some(font.into())),
+                    monospace_font: Some(Some(font.into())),
                     ..Default::default()
                 },
             )
@@ -1606,7 +1610,7 @@ fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
         let warnings: Vec<_> = diag
             .structured_warnings
             .iter()
-            .filter(|w| matches!(&w.detail, Some(WarningDetail::CodeFontFallback { .. })))
+            .filter(|w| matches!(&w.detail, Some(WarningDetail::MonospaceFontFallback { .. })))
             .collect();
         assert_eq!(
             warnings.len(),
@@ -1617,7 +1621,7 @@ fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
         if let Some(w) = warnings.first() {
             assert!(matches!(
                 &w.detail,
-                Some(WarningDetail::CodeFontFallback { requested_font }) if requested_font == font
+                Some(WarningDetail::MonospaceFontFallback { requested_font }) if requested_font == font
             ));
         }
         assert!(
@@ -1631,7 +1635,7 @@ fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
     }
 }
 
-/// Every optional font slot (code, chapter heading, drop cap) set to a family that is not loaded
+/// Every optional font slot (monospace, chapter heading, drop cap) set to a family that is not loaded
 /// raises exactly its own structured fallback warning and nothing else: the text falls back to
 /// the body font without Typst reporting the same cause again as an untyped warning. The same
 /// slot set to the loaded body family raises no warning.
@@ -1677,7 +1681,7 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
             };
             let patch = match slot {
                 Slot::Code => TypographyPatch {
-                    code_font_family: Some(Some(font.into())),
+                    monospace_font: Some(Some(font.into())),
                     ..Default::default()
                 },
                 Slot::ChapterHeading => TypographyPatch {
@@ -1703,7 +1707,7 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
                         || matches!(
                             &w.detail,
                             Some(
-                                WarningDetail::CodeFontFallback { .. }
+                                WarningDetail::MonospaceFontFallback { .. }
                                     | WarningDetail::ChapterHeadingFontFallback { .. }
                                     | WarningDetail::DropCapFontFallback { .. }
                             )
@@ -1713,7 +1717,7 @@ fn an_unloaded_optional_font_raises_exactly_one_structured_warning() {
             let expected = |w: &&quire_core::diagnostics::StructuredWarning| match slot {
                 Slot::Code => matches!(
                     &w.detail,
-                    Some(WarningDetail::CodeFontFallback { requested_font }) if requested_font == font
+                    Some(WarningDetail::MonospaceFontFallback { requested_font }) if requested_font == font
                 ),
                 Slot::ChapterHeading => matches!(
                     &w.detail,
