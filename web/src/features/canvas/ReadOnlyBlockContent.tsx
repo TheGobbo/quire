@@ -47,11 +47,15 @@ export function ReadOnlyBlockContent({
               className={
                 child.kind === 'heading'
                   ? `${styles.msQuoteItem} ${headingClass(child.heading_level)}`
-                  : styles.msQuoteItem
+                  : child.kind === 'preformatted'
+                    ? `${styles.msQuoteItem} ${styles.msPre}`
+                    : styles.msQuoteItem
               }
               data-align={alignAttr(child.align)}
             >
-              {child.kind === 'paragraph' || child.kind === 'heading' ? (
+              {child.kind === 'paragraph' ||
+              child.kind === 'heading' ||
+              child.kind === 'preformatted' ? (
                 <InlineRuns
                   inlines={child.inlines}
                   fallbackText={child.text}

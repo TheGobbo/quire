@@ -54,13 +54,13 @@ pub(crate) fn scan_toc_anchors(
 
 #[derive(Clone, Copy, Default)]
 struct Context {
-    /// Inside a heading, a figure, a blockquote, or a `<pre>` that lowers to a blockquote: text
-    /// there is not direct body text.
+    /// Inside a heading, a figure, a blockquote, or a `<pre>` that lowers to a preformatted
+    /// block: text there is not direct body text.
     exempt: bool,
     /// Inside an `<ol>` or `<ul>`.
     in_list: bool,
     /// Inside a list item or a table, whose text joins one run: a `<pre>` there adds its lines
-    /// to that run instead of lowering to a blockquote.
+    /// to that run instead of lowering to a preformatted block.
     in_run: bool,
 }
 
@@ -80,7 +80,7 @@ fn structural_kind(dom: &Dom, n: NodeId) -> Option<NodeKind> {
 
 /// Walks the document in reading order the way lowering does (no `<head>`, no pruned
 /// elements). Direct body text is any non-blank text outside headings, figures (with their
-/// captions), blockquotes and the `<pre>` blocks that lower to one, that is not a scene-break
+/// captions), blockquotes and preformatted `<pre>` blocks, that is not a scene-break
 /// marker; images count as content but not as body text.
 pub(super) fn measure_anchors(dom: &Dom, ids: &HashSet<&str>) -> ScannedAnchors {
     enum Step {

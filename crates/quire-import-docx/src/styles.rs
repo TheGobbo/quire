@@ -372,6 +372,9 @@ pub(crate) struct ResolvedParagraphStyle {
     pub(crate) is_subtitle: bool,
     pub(crate) is_quote: bool,
     pub(crate) is_caption: bool,
+    /// A code style (`Source Code` as pandoc writes it, `HTML Preformatted`, `Code`): the
+    /// paragraph is preformatted text.
+    pub(crate) is_code: bool,
 }
 
 #[derive(Debug, Default)]
@@ -521,6 +524,9 @@ fn style_name_has_role(raw: &str) -> bool {
             | "caption"
             | "imagecaption"
             | "figurecaption"
+            | "sourcecode"
+            | "htmlpreformatted"
+            | "code"
     )
 }
 
@@ -544,6 +550,7 @@ fn apply_style_name_roles(raw: &str, out: &mut ResolvedParagraphStyle) {
         "caption" | "imagecaption" | "figurecaption" => {
             out.is_caption = true;
         }
+        "sourcecode" | "htmlpreformatted" | "code" => out.is_code = true,
         _ => {}
     }
 }

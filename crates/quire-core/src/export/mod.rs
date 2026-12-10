@@ -332,6 +332,10 @@ pub(crate) enum ExportBlock<'a> {
         alt: &'a str,
         caption: Option<String>,
     },
+    Preformatted {
+        content: &'a [Inline],
+        language: Option<&'a str>,
+    },
 }
 
 /// Resolves a chapter's blocks through the shared manuscript export image & override policy
@@ -421,6 +425,15 @@ fn resolve_export_blocks_inner<'a>(
             }
             Block::Table { headers, rows } => {
                 out.push(ExportBlock::Table { headers, rows });
+                idx += 1;
+            }
+            Block::Preformatted { content, language } => {
+                // Every exporter writes the hint verbatim (a fence info string, a class name), so
+                // only a value that `code_language_hint` keeps unchanged leaves the core.
+                let language = language
+                    .as_deref()
+                    .filter(|l| crate::model::code_language_hint(l).as_deref() == Some(*l));
+                out.push(ExportBlock::Preformatted { content, language });
                 idx += 1;
             }
             Block::Image { asset_id, alt, .. } => {

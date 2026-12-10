@@ -280,6 +280,7 @@ impl Sections {
                         matches!(
                             b,
                             Block::BlockQuote(_)
+                                | Block::Preformatted { .. }
                                 | Block::Image { .. }
                                 | Block::SceneBreak
                                 | Block::Heading { .. }

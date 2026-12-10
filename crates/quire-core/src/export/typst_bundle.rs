@@ -414,7 +414,8 @@ pub(crate) fn prepare_typst_volume(
         Some(fonts),
         &continued_containers,
         zero_heading_tracking,
-    );
+    )
+    .markup;
 
     // Move prepared asset buffers directly into deterministic key order without cloning bytes.
     let assets_sorted: BTreeMap<String, Vec<u8>> = virtual_files.into_iter().collect();

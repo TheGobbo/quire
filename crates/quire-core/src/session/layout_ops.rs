@@ -144,6 +144,9 @@ fn apply_typography_patch(
         next.layout.chapter_heading_font =
             v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     }
+    if let Some(v) = patch.code_font_family {
+        next.layout.code_font_family = v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    }
     if let Some(v) = patch.chapter_heading_ornament_asset {
         next.layout.chapter_heading_ornament_asset = v.and_then(|aid| {
             let trimmed = aid.0.trim().to_string();
@@ -426,12 +429,13 @@ fn apply_typography_patch(
                     if !matches!(
                         blk,
                         Block::Paragraph { .. }
+                            | Block::Preformatted { .. }
                             | Block::Heading { .. }
                             | Block::SceneBreak
                             | Block::Image { .. }
                     ) {
                         return Err(SessionError::InvalidInput(format!(
-                            "keep_with_next block index {idx} on node {} must be a paragraph, heading, scene break, or image",
+                            "keep_with_next block index {idx} on node {} must be a paragraph, preformatted block, heading, scene break, or image",
                             nid.0
                         )));
                     }

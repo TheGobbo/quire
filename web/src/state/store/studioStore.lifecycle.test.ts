@@ -863,6 +863,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
             code: 'general' as const,
             message:
               "system font 'Locked Serif' has restricted embedding permissions and was not embedded in this .quire archive",
+            informational: false,
             detail: {
               kind: 'system_font_not_embedded' as const,
               family: 'Locked Serif',

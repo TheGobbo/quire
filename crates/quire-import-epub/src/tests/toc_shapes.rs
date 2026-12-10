@@ -231,7 +231,9 @@ fn inline_text(inlines: &[Inline]) -> String {
 fn block_words(block: &Block, out: &mut Vec<String>) {
     let mut push = |s: &str| out.extend(s.split_whitespace().map(str::to_string));
     match block {
-        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => {
             push(&inline_text(content));
         }
         Block::List { items, .. } => items.iter().for_each(|i| push(&inline_text(i))),
@@ -825,6 +827,66 @@ fn an_alias_passes_its_children_to_the_entry_that_owns_the_place() {
 }
 
 #[test]
+fn two_entries_at_one_place_make_one_node_titled_by_the_first_in_any_flat_toc() {
+    // Two entries link one file: the whole file, an id that opens it, or a later heading's id.
+    // They share a place when both link the whole file, both name one id, or one links the
+    // whole file and the other an id that opens it. A shared place is one node titled by the
+    // entry that comes first, and the other entry is an alias whose label shows nowhere; a
+    // later id is a node of its own.
+    let whole = "mid.xhtml";
+    let opening = "mid.xhtml#top";
+    let later = "mid.xhtml#later";
+    let pairs = [
+        (whole, opening),
+        (opening, whole),
+        (whole, whole),
+        (opening, opening),
+        (whole, later),
+        (opening, later),
+    ];
+    for doc in [TocDoc::Ncx, TocDoc::Nav] {
+        for (first, second) in pairs {
+            for wrapped in [false, true] {
+                let open = if wrapped {
+                    r#"<section id="top"><h1>Middle</h1>"#
+                } else {
+                    r#"<section><h1 id="top">Middle</h1>"#
+                };
+                let mid = body(&format!(
+                    r#"{open}<p>Lead.</p><h2 id="later">Later</h2><p>More.</p></section>"#
+                ));
+                let shared = second != later;
+                let book = Book::new(
+                    &[
+                        ("a.xhtml", &body("<h1>Alpha</h1><p>Opening pages.</p>")),
+                        ("mid.xhtml", &mid),
+                        ("z.xhtml", &body("<h1>Omega</h1><p>Closing pages.</p>")),
+                    ],
+                    vec![
+                        e(1, "Alpha", "a.xhtml"),
+                        e(1, "Middle", first),
+                        e(1, if shared { "Unused" } else { "Later" }, second),
+                        e(1, "Omega", "z.xhtml"),
+                    ],
+                    doc,
+                );
+                let work = import(&book, StructurePolicy::Auto);
+                let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+                let case = format!("{first} then {second}, wrapped {wrapped}: {titles:?}");
+                if shared {
+                    assert_eq!(titles, ["Alpha", "Middle", "Omega"], "{case}");
+                    assert_eq!(toc_counts(&work).alias_entries, 1, "{case}");
+                } else {
+                    assert_eq!(titles, ["Alpha", "Middle", "Later", "Omega"], "{case}");
+                    assert_eq!(toc_counts(&work).alias_entries, 0, "{case}");
+                }
+                assert_no_text_lost(&book, &work);
+            }
+        }
+    }
+}
+
+#[test]
 fn dangling_fragments_are_removed_and_their_files_keep_one_node_each() {
     for missing_all in [true, false] {
         let second = if missing_all { "#gone2" } else { "#here" };
@@ -1121,6 +1183,7 @@ fn the_direct_text_predicate_agrees_with_the_lowered_blocks() {
                 Block::Heading { .. }
                     | Block::Image { .. }
                     | Block::BlockQuote(_)
+                    | Block::Preformatted { .. }
                     | Block::SceneBreak
             )
         });
@@ -1472,4 +1535,207 @@ fn a_navigation_document_that_holds_the_chapters_keeps_them_as_chapters() {
         .import_with_policy(&bytes, StructurePolicy::Auto)
         .expect("one-file EPUB imports");
     assert_eq!(outline(&work), [r#"Chapter "One" 1"#, r#"Chapter "Two" 1"#]);
+}
+
+/// Text that opens a spine file before the TOC entry pointing into it continues the node the
+/// TOC entry before it started when that node is a chapter or matter of running prose: a
+/// Prologue (front matter), an Epilogue, an Afterword, or About the Author. There it never
+/// becomes the opening of the next chapter. (Lead blocks that are all quotations, images, or
+/// headings stay the next chapter's epigraph.) Other matter (a Contents page, a cover, a
+/// Copyright page, a Glossary, an Index) never takes the text: it opens the next chapter, which
+/// prints, so the text neither hides in excluded matter nor lifts short matter into print. No
+/// text is lost either way. A node the importer made without a TOC entry keeps the lead text out.
+#[test]
+fn lead_text_continues_a_chapter_or_prose_matter_and_never_hides_in_other_matter() {
+    let titles = [
+        ("Prologue", NodeKind::FrontMatter, true),
+        ("Prologue: The Storm", NodeKind::FrontMatter, true),
+        ("Epilogue", NodeKind::BackMatter, true),
+        ("Afterword", NodeKind::BackMatter, true),
+        ("About the Author", NodeKind::BackMatter, true),
+        ("The Storm", NodeKind::Chapter, true),
+        ("Contents", NodeKind::FrontMatter, false),
+        ("Cover", NodeKind::FrontMatter, false),
+        ("Copyright", NodeKind::FrontMatter, false),
+        ("Glossary", NodeKind::BackMatter, false),
+        ("Index", NodeKind::BackMatter, false),
+    ];
+    let leads = [
+        "<p>Tail of the opening.</p>",
+        "<p>Tail one.</p><p>Tail two.</p>",
+        "<p>Tail.</p><blockquote><p>Quoted tail.</p></blockquote>",
+        "<div><p>Wrapped tail.</p></div>",
+    ];
+    let is_lead_word = |w: &String| ["Tail", "Quoted", "Wrapped"].contains(&w.as_str());
+    let node_words = |node: &LiteraryNode| {
+        let mut words = Vec::new();
+        node.blocks.iter().for_each(|b| block_words(b, &mut words));
+        words
+    };
+    for (title, kind, receives) in titles {
+        for lead in leads {
+            for fragment_entry in [false, true] {
+                for doc in [TocDoc::Ncx, TocDoc::Nav] {
+                    let first_href = if fragment_entry {
+                        "m.xhtml#m"
+                    } else {
+                        "m.xhtml"
+                    };
+                    let book = Book::new(
+                        &[
+                            (
+                                "m.xhtml",
+                                &body(&format!(r#"<h1 id="m">{title}</h1><p>Opening words.</p>"#)),
+                            ),
+                            (
+                                "c.xhtml",
+                                &body(&format!(
+                                    r#"{lead}<h1 id="c1">Chapter One</h1><p>Body one.</p>"#
+                                )),
+                            ),
+                        ],
+                        vec![e(1, title, first_href), e(1, "Chapter One", "c.xhtml#c1")],
+                        doc,
+                    );
+                    let work = import(&book, StructurePolicy::Auto);
+                    let ctx = format!("{title} / {lead} / fragment {fragment_entry}");
+                    assert_eq!(work.tree.len(), 2, "{ctx}: {:#?}", outline(&work));
+                    let (matter, chapter) = (&work.tree[0], &work.tree[1]);
+                    assert_eq!((matter.title.as_str(), matter.kind), (title, kind), "{ctx}");
+                    assert_eq!(chapter.title, "Chapter One", "{ctx}");
+                    assert!(
+                        node_words(matter).iter().any(|w| w.starts_with("Opening")),
+                        "{ctx}: {:#?}",
+                        outline(&work)
+                    );
+                    let (receiver, other) = if receives {
+                        (matter, chapter)
+                    } else {
+                        (chapter, matter)
+                    };
+                    assert!(
+                        node_words(receiver).iter().any(is_lead_word)
+                            && !node_words(other).iter().any(is_lead_word),
+                        "{ctx}: {:#?}",
+                        outline(&work)
+                    );
+                    assert!(
+                        work.default_book_node_ids().contains(&receiver.id),
+                        "{ctx}: the lead text does not print {:#?}",
+                        outline(&work)
+                    );
+                    if receives {
+                        assert_no_text_lost(&book, &work);
+                    } else {
+                        // The next chapter also keeps its heading as its first block after the
+                        // lead text, so only check that every source word is still there.
+                        let mut shown = work_words(&work);
+                        for word in source_words(&book) {
+                            let Some(at) = shown.iter().position(|w| *w == word) else {
+                                panic!("{ctx}: {word:?} is lost {:#?}", outline(&work));
+                            };
+                            shown.remove(at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A title page no TOC entry points to is the importer's node, not a TOC entry's.
+    let book = Book::new(
+        &[
+            ("titlepage.xhtml", &body("<p>Title Words</p>")),
+            (
+                "c.xhtml",
+                &body(r#"<p>Lead text.</p><h1 id="c1">Chapter One</h1><p>Body one.</p>"#),
+            ),
+        ],
+        vec![e(1, "Chapter One", "c.xhtml#c1")],
+        TocDoc::Ncx,
+    );
+    let work = import(&book, StructurePolicy::Auto);
+    let first = &work.tree[0];
+    assert_eq!(first.kind, NodeKind::FrontMatter, "{:#?}", outline(&work));
+    assert!(
+        !node_words(first).contains(&"Lead".to_string()),
+        "{:#?}",
+        outline(&work)
+    );
+}
+
+/// One chapter between a Prologue and an Epilogue is a chapter of the story, not a wrapper of
+/// the whole book: its own TOC children stay in-text headings, as they do between two other
+/// chapters. Matter that is not part of the story (a preface, an index) leaves the chapter
+/// alone in the book, and then it still reads as a wrapper whose children are the chapters.
+#[test]
+fn a_lone_chapter_between_story_matter_keeps_its_sections_in_text() {
+    let chapter = r#"<h1>Chapter One</h1><p>Lead.</p><h2 id="s1">Section A</h2><p>A text.</p><h2 id="s2">Section B</h2><p>B text.</p>"#;
+    let story = [
+        ("Prologue", "Epilogue"),
+        ("Prologue: Ashes", "Epilogue"),
+        ("Prologue", "Afterword"),
+    ];
+    for (before, after) in story {
+        for doc in [TocDoc::Ncx, TocDoc::Nav] {
+            let book = Book::new(
+                &[
+                    (
+                        "p.xhtml",
+                        &body(&format!("<h1>{before}</h1><p>Opening.</p>")),
+                    ),
+                    ("c.xhtml", &body(chapter)),
+                    (
+                        "e.xhtml",
+                        &body(&format!("<h1>{after}</h1><p>Closing.</p>")),
+                    ),
+                ],
+                vec![
+                    e(1, before, "p.xhtml"),
+                    e(1, "Chapter One", "c.xhtml"),
+                    e(2, "Section A", "c.xhtml#s1"),
+                    e(2, "Section B", "c.xhtml#s2"),
+                    e(1, after, "e.xhtml"),
+                ],
+                doc,
+            );
+            let work = import(&book, StructurePolicy::Auto);
+            let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+            assert_eq!(
+                titles,
+                [before, "Chapter One", after],
+                "{:#?}",
+                outline(&work)
+            );
+            assert_eq!(work.tree[1].kind, NodeKind::Chapter);
+            assert!(
+                !toc_counts(&work).lone_chapter_unwrapped,
+                "{before} / {after}"
+            );
+            assert_no_text_lost(&book, &work);
+        }
+    }
+
+    let book = Book::new(
+        &[
+            ("preface.xhtml", &body("<h1>Preface</h1><p>Why.</p>")),
+            ("c.xhtml", &body(chapter)),
+            ("index.xhtml", &body("<h1>Index</h1><p>Terms.</p>")),
+        ],
+        vec![
+            e(1, "Preface", "preface.xhtml"),
+            e(1, "Chapter One", "c.xhtml"),
+            e(2, "Section A", "c.xhtml#s1"),
+            e(2, "Section B", "c.xhtml#s2"),
+            e(1, "Index", "index.xhtml"),
+        ],
+        TocDoc::Nav,
+    );
+    let work = import(&book, StructurePolicy::Auto);
+    assert!(
+        toc_counts(&work).lone_chapter_unwrapped,
+        "{:#?}",
+        outline(&work)
+    );
+    assert_no_text_lost(&book, &work);
 }

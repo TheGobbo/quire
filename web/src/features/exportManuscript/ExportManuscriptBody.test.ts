@@ -94,36 +94,43 @@ describe('ExportManuscriptBody helpers', () => {
         {
           code: 'general',
           message: 'raw hidden',
+          informational: false,
           detail: { kind: 'export_hidden_images_omitted', count: 2 },
         },
         {
           code: 'dropped_content',
           message: 'raw missing',
+          informational: false,
           detail: { kind: 'export_image_omitted', asset_id: 'fig-missing.png' },
         },
         {
           code: 'general',
           message: 'raw webp',
+          informational: true,
           detail: { kind: 'export_webp_transcoded_to_png', count: 1 },
         },
         {
           code: 'general',
           message: 'raw svg',
+          informational: false,
           detail: { kind: 'docx_export_svg_compatibility', count: 1 },
         },
         {
           code: 'general',
           message: 'raw md flat',
+          informational: false,
           detail: { kind: 'export_markdown_containers_flattened', count: 2 },
         },
         {
           code: 'general',
           message: 'raw md imgs',
+          informational: false,
           detail: { kind: 'export_markdown_images_omitted', count: 3 },
         },
         {
           code: 'general',
           message: 'raw font license',
+          informational: false,
           detail: {
             kind: 'typst_bundle_font_skipped',
             family: 'Locked Serif',
@@ -133,6 +140,7 @@ describe('ExportManuscriptBody helpers', () => {
         {
           code: 'general',
           message: 'raw font system',
+          informational: false,
           detail: {
             kind: 'typst_bundle_font_skipped',
             family: 'System Sans',
@@ -142,6 +150,7 @@ describe('ExportManuscriptBody helpers', () => {
         {
           code: 'general',
           message: 'raw font large',
+          informational: false,
           detail: {
             kind: 'typst_bundle_font_skipped',
             family: 'Giant CJK',

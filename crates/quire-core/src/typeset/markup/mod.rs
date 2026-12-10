@@ -17,7 +17,8 @@ use crate::model::{
     ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterStart, ImageAlignment,
     ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
     PageArtworkFit, PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, TextAlign,
-    TextDirection, TocStyle, Work, has_visible_text, image_source_caption, primary_lang_subtag,
+    TextDirection, TocStyle, Work, has_visible_text, image_source_caption, is_verse_paragraph,
+    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines,
 };
 
 use super::fonts::FontRegistry;
@@ -221,6 +222,14 @@ pub fn generate_typst_source(
         &BTreeSet::new(),
         zero_heading_tracking,
     )
+    .markup
+}
+
+/// The Typst source of a volume and the typesetting decisions made while writing it.
+pub(crate) struct VolumeSource {
+    pub(crate) markup: String,
+    /// Paragraphs set line by line as verse (`model::is_verse_paragraph`).
+    pub(crate) verse_paragraphs: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,7 +243,7 @@ pub(crate) fn generate_typst_source_with_options(
     fonts: Option<&FontRegistry>,
     continued_containers: &BTreeSet<NodeId>,
     zero_heading_tracking: bool,
-) -> String {
+) -> VolumeSource {
     let l = &book.layout;
     let mut out = String::with_capacity(64 * 1024);
 
@@ -540,6 +549,16 @@ pub(crate) fn generate_typst_source_with_options(
         indent = l.indent_em,
         heading_rules = heading_rules,
     );
+    if let Some(code_font) = l.code_font() {
+        let code_font_expr = build_font_list_expr_with_extras(
+            &[code_font, l.font_family.trim()],
+            work.effective_language(),
+            fonts,
+            &font_stack.ext_b_chars,
+            &font_stack.extra_script_fallbacks,
+        );
+        let _ = writeln!(out, "#let {CODE_FONT_BINDING} = {code_font_expr}");
+    }
 
     let mut emitted_any_body = false;
     let emit_added_at = |out: &mut String, pos: AddedPagePosition, emitted: &mut bool| {
@@ -603,6 +622,7 @@ pub(crate) fn generate_typst_source_with_options(
 
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
+    let mut verse_paragraphs = 0usize;
 
     for (idx, node) in nodes.iter().enumerate() {
         let mut ancestors: Vec<(NodeId, &str)> = if let Some(ref map) = ancestors_map {
@@ -688,6 +708,7 @@ pub(crate) fn generate_typst_source_with_options(
             prepared_assets,
             image_overrides,
             &continued_headings,
+            &mut verse_paragraphs,
         );
         emitted_any_body = true;
     }
@@ -702,7 +723,10 @@ pub(crate) fn generate_typst_source_with_options(
         emit_end_page(&mut out, work, book, emitted_any_body, prepared_assets);
     }
 
-    out
+    VolumeSource {
+        markup: out,
+        verse_paragraphs,
+    }
 }
 
 pub(super) fn emit_title_page(
@@ -1381,6 +1405,7 @@ pub(super) fn emit_chapter(
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_prelude: &str,
+    verse_paragraphs: &mut usize,
 ) -> bool {
     let starts_fresh_page = match layout.chapter_start {
         ChapterStart::Recto => {
@@ -1459,9 +1484,7 @@ pub(super) fn emit_chapter(
     }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
-    let eff_par_gap = (layout.leading_pt + override_cfg.map_or(0.0, |o| o.leading_delta_pt)
-        - layout.font_size_pt)
-        .max(0.0);
+    let eff_par_gap = chapter_par_gap(layout, node.id);
     let mut drop_cap_applied = false;
     let mut suppress_next_indent = true;
     let mut after_plate = false;
@@ -1551,7 +1574,18 @@ pub(super) fn emit_chapter(
                     continue;
                 }
                 finish_plate_before_content(out, &mut after_plate);
-                if keep_with_next {
+                if align.is_none() && is_verse_paragraph(inlines) {
+                    emit_line_block(
+                        out,
+                        inlines,
+                        LineSet::Verse,
+                        layout,
+                        eff_par_gap,
+                        keep_with_next,
+                        follows_verse_paragraph(&node.blocks, bi),
+                    );
+                    *verse_paragraphs += 1;
+                } else if keep_with_next {
                     let breakable = block.word_count() > 40;
                     let _ = writeln!(
                         out,
@@ -1563,6 +1597,21 @@ pub(super) fn emit_chapter(
                     emit_paragraph(out, inlines, *align, suppress_next_indent);
                 }
                 suppress_next_indent = false;
+            }
+            Block::Preformatted { content, .. } => {
+                if has_preformatted_text(content) {
+                    finish_plate_before_content(out, &mut after_plate);
+                    emit_line_block(
+                        out,
+                        content,
+                        LineSet::Code,
+                        layout,
+                        eff_par_gap,
+                        keep_with_next,
+                        false,
+                    );
+                    suppress_next_indent = false;
+                }
             }
             Block::Heading {
                 level,
@@ -1596,6 +1645,7 @@ pub(super) fn emit_chapter(
                     &mut open_pads,
                     1,
                     &mut after_plate,
+                    verse_paragraphs,
                 );
                 close_quote_pads(out, &mut open_pads, 0);
                 suppress_next_indent = false;
@@ -1699,6 +1749,162 @@ fn emit_paragraph(
         out.push_str(&rendered);
         out.push_str("\n\n");
     }
+}
+
+/// Typst binding the preamble defines for the code font stack when `code_font_family` is set.
+const CODE_FONT_BINDING: &str = "quire-code-font";
+
+/// Paragraph spacing inside a chapter: the gap between line boxes, with the chapter's leading
+/// override applied.
+fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
+    let delta = layout
+        .chapter_overrides
+        .get(&node_id)
+        .map_or(0.0, |o| o.leading_delta_pt);
+    (layout.leading_pt + delta - layout.font_size_pt).max(0.0)
+}
+
+fn has_preformatted_text(content: &[Inline]) -> bool {
+    content.iter().any(|i| !matches!(i, Inline::LineBreak))
+}
+
+/// Whether the block at `idx` is the second or a later stanza: the nearest block before it in
+/// the same container that prints anything is a verse paragraph too.
+fn follows_verse_paragraph(blocks: &[Block], idx: usize) -> bool {
+    blocks[..idx]
+        .iter()
+        .rev()
+        .find(|b| {
+            !matches!(b, Block::Paragraph { content, .. } if !inlines_have_visible_content(content))
+        })
+        .is_some_and(|b| {
+            matches!(b, Block::Paragraph { content, align: None } if is_verse_paragraph(content))
+        })
+}
+
+/// How a line-structured block is set. Both kinds print each source line as its own paragraph
+/// with no first-line indent, no justification, no hyphenation, and a hanging indent that marks
+/// turnovers only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineSet {
+    /// Preformatted text: every space keeps its width, set in the code font a little smaller,
+    /// with about half a line of extra space above and below.
+    Code,
+    /// A short-lined paragraph (`model::is_verse_paragraph`): leading spaces keep their width,
+    /// body font and size, ordinary paragraph spacing.
+    Verse,
+}
+
+fn emit_line_block(
+    out: &mut String,
+    content: &[Inline],
+    kind: LineSet,
+    layout: &LayoutSpec,
+    par_gap: f64,
+    sticky: bool,
+    stanza_break: bool,
+) {
+    let (separation, text_rule, hanging) = match kind {
+        LineSet::Code => {
+            let font = if layout.code_font().is_some() {
+                format!("font: {CODE_FONT_BINDING}, ")
+            } else {
+                String::new()
+            };
+            (
+                par_gap + layout.leading_pt * 0.5,
+                format!("#set text({font}size: 0.9em, hyphenate: false)"),
+                "2em",
+            )
+        }
+        LineSet::Verse => (par_gap, "#set text(hyphenate: false)".to_string(), "1em"),
+    };
+    // Adjacent blocks keep the larger of their gaps, so one more line above a stanza that
+    // follows a stanza prints a blank line between them.
+    let above = if stanza_break {
+        separation + layout.leading_pt
+    } else {
+        separation
+    };
+    let sticky = if sticky { ", sticky: true" } else { "" };
+    let _ = writeln!(
+        out,
+        "#block(above: {above:.3}pt, below: {separation:.3}pt, breakable: true{sticky})[{text_rule}\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: {hanging})\n"
+    );
+    let keep_inner_runs = kind == LineSet::Code;
+    // Blank lines at the edges would print as empty lines above or below the block; a break
+    // that ends a line of verse (a trailing `<br/>`) is not a line of its own.
+    for line in trim_blank_edge_lines(split_inline_lines(content)) {
+        let spaced = space_preserving_line(&line, keep_inner_runs);
+        let mut rendered = String::new();
+        emit_inlines(&mut rendered, &spaced);
+        if rendered.is_empty() {
+            // A blank line keeps its height.
+            rendered.push('~');
+        }
+        out.push_str(&rendered);
+        out.push_str("\n\n");
+    }
+    out.push_str("]\n\n");
+}
+
+/// Rewrites the spaces of one line so Typst keeps their width. Code (`keep_inner_runs`): every
+/// leading space becomes a no-break space, and a run of `n` inner spaces becomes `n - 1` no-break
+/// spaces and one ordinary space, which keeps alignment and one break opportunity. Verse: an
+/// ordinary leading space is collapsed source whitespace (a newline after a break inside a styled
+/// run) and is dropped; kept indentation reaches verse as no-break spaces, which stay.
+fn space_preserving_line(line: &[Inline], keep_inner_runs: bool) -> Vec<Inline> {
+    struct State {
+        at_line_start: bool,
+        prev_plain_space: bool,
+        keep_inner_runs: bool,
+    }
+    fn rewrite(text: &str, st: &mut State) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch != ' ' {
+                out.push(ch);
+                st.at_line_start = false;
+                st.prev_plain_space = false;
+                continue;
+            }
+            if st.at_line_start && !st.keep_inner_runs {
+                continue;
+            }
+            let hold_width = st.at_line_start
+                || (st.keep_inner_runs && (chars.peek() == Some(&' ') || st.prev_plain_space));
+            if hold_width {
+                out.push('\u{00A0}');
+                st.prev_plain_space = false;
+            } else {
+                out.push(' ');
+                st.prev_plain_space = true;
+            }
+        }
+        out
+    }
+    fn walk(inlines: &[Inline], st: &mut State) -> Vec<Inline> {
+        inlines
+            .iter()
+            .map(|inline| match inline {
+                Inline::Text(t) => Inline::Text(rewrite(t, st)),
+                Inline::Emphasis(children) => Inline::Emphasis(walk(children, st)),
+                Inline::Strong(children) => Inline::Strong(walk(children, st)),
+                other => {
+                    st.at_line_start = false;
+                    st.prev_plain_space = false;
+                    other.clone()
+                }
+            })
+            .collect()
+    }
+    let mut st = State {
+        at_line_start: true,
+        prev_plain_space: false,
+        keep_inner_runs,
+    };
+    walk(line, &mut st)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1938,6 +2144,7 @@ fn emit_blockquote_blocks(
     open_pads: &mut usize,
     target_pads: usize,
     after_plate: &mut bool,
+    verse_paragraphs: &mut usize,
 ) {
     let mut idx = 0usize;
     while idx < blocks.len() {
@@ -2008,6 +2215,7 @@ fn emit_blockquote_blocks(
                     open_pads,
                     target_pads + 1,
                     after_plate,
+                    verse_paragraphs,
                 );
                 close_quote_pads(out, open_pads, target_pads);
             }
@@ -2021,7 +2229,30 @@ fn emit_blockquote_blocks(
                 }
                 finish_plate_before_content(out, after_plate);
                 open_quote_pads(out, open_pads, target_pads, layout);
-                emit_paragraph(out, inlines, *align, false);
+                if align.is_none() && is_verse_paragraph(inlines) {
+                    let gap = chapter_par_gap(layout, node_id);
+                    let stanza_break = follows_verse_paragraph(blocks, idx);
+                    emit_line_block(
+                        out,
+                        inlines,
+                        LineSet::Verse,
+                        layout,
+                        gap,
+                        false,
+                        stanza_break,
+                    );
+                    *verse_paragraphs += 1;
+                } else {
+                    emit_paragraph(out, inlines, *align, false);
+                }
+            }
+            Block::Preformatted { content, .. } => {
+                if has_preformatted_text(content) {
+                    finish_plate_before_content(out, after_plate);
+                    open_quote_pads(out, open_pads, target_pads, layout);
+                    let gap = chapter_par_gap(layout, node_id);
+                    emit_line_block(out, content, LineSet::Code, layout, gap, false, false);
+                }
             }
             Block::Heading {
                 level,

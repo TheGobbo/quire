@@ -199,8 +199,10 @@ fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_n
 
     let diag = session.compile_and_inspect(1).unwrap();
     let unexpected_warnings: Vec<&String> = diag
-        .warnings
+        .structured_warnings
         .iter()
+        .filter(|w| !w.is_informational())
+        .map(|w| &w.message)
         .filter(|w| !w.contains("no bold face loaded"))
         .collect();
     assert!(
@@ -754,5 +756,522 @@ fn typst_soft_wrap_preserves_mid_word_spans_and_long_words_while_wrapping_urls()
     assert!(
         !raw_text.contains("Donaudampfschifffahrtsgesellschaftsk\u{200B}"),
         "compiled frame must not chop German compound with ZWSP: {raw_text:?}"
+    );
+}
+
+fn line_broken(lines: &[&str]) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push(Inline::LineBreak);
+        }
+        if !l.is_empty() {
+            out.push(Inline::Text((*l).to_string()));
+        }
+    }
+    out
+}
+
+fn one_chapter_work(blocks: Vec<Block>) -> Work {
+    Work {
+        metadata: WorkMetadata {
+            title: "Lines".into(),
+            authors: vec!["Quire".into()],
+            language: Some("en".into()),
+            ..WorkMetadata::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks,
+            children: Vec::new(),
+        }],
+        ..Work::default()
+    }
+}
+
+fn typst_source_for(work: &Work, edit: impl FnOnce(&mut quire_core::model::LayoutSpec)) -> String {
+    use std::collections::HashMap;
+    let mut book = Project::from_work(work.clone()).volumes[0].clone();
+    book.layout.include_title_page = false;
+    edit(&mut book.layout);
+    let nodes = vec![&work.tree[0]];
+    quire_core::typeset::generate_typst_source(
+        work,
+        &book,
+        &nodes,
+        &HashMap::new(),
+        &BTreeMap::new(),
+    )
+}
+
+/// Preformatted text and short-lined paragraphs print one Typst paragraph per source line inside
+/// one block that turns off the first-line indent, justification, and hyphenation and hangs the
+/// turnovers; spaces keep their width and a blank line keeps its height.
+#[test]
+fn preformatted_and_verse_emit_one_unjustified_unhyphenated_paragraph_per_line() {
+    let code = Block::Preformatted {
+        content: line_broken(&["class Teal:", "    def run(self):", "", "        x  = 1"]),
+        language: Some("python".into()),
+    };
+    // Kept indentation reaches verse as no-break spaces; ordinary leading spaces are collapsed
+    // source whitespace (a newline after a break inside a styled run) and print nothing.
+    let verse = Block::paragraph(vec![
+        Inline::Text("Full fathom five".into()),
+        Inline::LineBreak,
+        Inline::Text("\u{00A0}\u{00A0}thy father lies".into()),
+        Inline::LineBreak,
+        Inline::Emphasis(vec![
+            Inline::Text("Of his bones".into()),
+            Inline::LineBreak,
+            Inline::Text(" are coral made".into()),
+        ]),
+    ]);
+    let long_lines = Block::paragraph(line_broken(&[&"long prose ".repeat(12), "tail"]));
+    let work = one_chapter_work(vec![
+        code.clone(),
+        verse,
+        long_lines,
+        Block::BlockQuote(vec![code]),
+    ]);
+
+    let src = typst_source_for(&work, |_| {});
+    let nb = '\u{00A0}';
+    let code_open = "breakable: true)[#set text(size: 0.9em, hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 2em)\n\n";
+    let code_lines = format!(
+        "#\"class Teal:\";\n\n#\"{nb}{nb}{nb}{nb}def run(self):\";\n\n~\n\n#\"{}x{nb} = 1\";\n\n]",
+        nb.to_string().repeat(8)
+    );
+    assert_eq!(
+        src.matches(&format!("{code_open}{code_lines}")).count(),
+        2,
+        "code at top level and inside a blockquote: {src}"
+    );
+    assert!(
+        src.contains(&format!(
+            "breakable: true)[#set text(hyphenate: false)\n#set par(first-line-indent: 0pt, justify: false, hanging-indent: 1em)\n\n#\"Full fathom five\";\n\n#\"{nb}{nb}thy father lies\";\n\n#emph[#\"Of his bones\";]\n\n#emph[#\"are coral made\";]\n\n]"
+        )),
+        "{src}"
+    );
+    assert!(
+        src.contains("#linebreak()") && src.matches("hanging-indent").count() == 3,
+        "long line-broken prose keeps the prose path: {src}"
+    );
+    assert!(!src.contains("quire-code-font"), "{src}");
+
+    let with_font = typst_source_for(&work, |l| l.code_font_family = Some(" Fira Mono ".into()));
+    assert!(
+        with_font.contains("#let quire-code-font = (\"Fira Mono\""),
+        "{with_font}"
+    );
+    assert_eq!(
+        with_font
+            .matches("#set text(font: quire-code-font, size: 0.9em, hyphenate: false)")
+            .count(),
+        2,
+        "{with_font}"
+    );
+}
+
+/// A paragraph with at most one non-blank line (an EPUB `<p>` that ends with `<br/>`, a DOCX
+/// trailing Shift+Enter, breaks inside a styled run) is prose: it keeps the prose path and its
+/// first-line indent, and emits exactly what the same paragraph without its breaks emits, plus
+/// the breaks themselves.
+#[test]
+fn a_paragraph_with_one_non_blank_line_keeps_the_prose_emission() {
+    use quire_core::testkit::run_seeded;
+    run_seeded("one_line_prose_emission", 120, |_, rng| {
+        let text = |s: &str| Inline::Text(s.into());
+        let words = *rng.choose(&["\"Yes,\" she said.", "Short.", "紅樓夢", "a b"]);
+        let line = if rng.bool_pct(30) {
+            Inline::Emphasis(vec![text(words)])
+        } else {
+            text(words)
+        };
+        let mut content = Vec::new();
+        for _ in 0..rng.range(3) {
+            content.push(Inline::LineBreak);
+        }
+        if rng.bool_pct(25) {
+            content.push(Inline::Strong(vec![Inline::LineBreak]));
+        }
+        content.push(line.clone());
+        for _ in 0..rng.range(3) {
+            content.push(Inline::LineBreak);
+        }
+        if !content
+            .iter()
+            .any(|i| matches!(i, Inline::LineBreak | Inline::Strong(_)))
+        {
+            content.push(Inline::LineBreak);
+        }
+        let lead = Block::paragraph(vec![text("Lead paragraph.")]);
+        let with_breaks = one_chapter_work(vec![lead.clone(), Block::paragraph(content.clone())]);
+        let without = one_chapter_work(vec![lead, Block::paragraph(vec![line])]);
+
+        let src = typst_source_for(&with_breaks, |_| {});
+        assert!(!src.contains("hanging-indent"), "{content:?}: {src}");
+        assert_eq!(
+            src.replace("#linebreak()", "").replace("#strong[]", ""),
+            typst_source_for(&without, |_| {}),
+            "{content:?}"
+        );
+    });
+}
+
+/// Prose paragraphs without line breaks emit exactly the Typst they emitted before preformatted
+/// text and verse existed, whatever the layout says about code fonts.
+#[test]
+fn prose_paragraph_emission_is_unchanged_by_line_structured_blocks() {
+    use quire_core::model::TextAlign;
+    let work = one_chapter_work(vec![
+        Block::paragraph(vec![Inline::Text(
+            "First paragraph after the heading.".into(),
+        )]),
+        Block::paragraph(vec![
+            Inline::Text("Second with ".into()),
+            Inline::Emphasis(vec![Inline::Text("emphasis".into())]),
+            Inline::Text(".".into()),
+        ]),
+        Block::aligned_paragraph(line_broken(&["Centered", "short"]), Some(TextAlign::Center)),
+    ]);
+    let expected = "#par(first-line-indent: 0pt)[#\"First paragraph after the heading.\";]\n\n\
+#\"Second with\"; #emph[#\"emphasis\";]#\".\";\n\n\
+#[#set align(center)\n#par(justify: false, first-line-indent: 0pt)[#\"Centered\";#linebreak()#\"short\";]]\n\n";
+    for code_font in [None, Some("Fira Mono".to_string())] {
+        let src = typst_source_for(&work, |l| l.code_font_family = code_font.clone());
+        assert!(src.contains(expected), "{src}");
+        assert!(!src.contains("hanging-indent"), "{src}");
+        assert_eq!(
+            src.contains("quire-code-font"),
+            code_font.is_some(),
+            "only a set code font adds its preamble binding: {src}"
+        );
+    }
+}
+
+/// On the printed page a code line starts at the text edge even with a book-wide indent, its
+/// leading spaces keep their width, a blank code line keeps its height, and a verse line that
+/// wraps turns over with a hanging indent, ragged right and unhyphenated, while justified prose
+/// stays justified.
+#[test]
+fn preformatted_and_verse_lines_keep_their_shape_on_the_page() {
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let prose = "The binder folds each sheet, gathers the signatures, and sews them through the fold \
+                 so the book opens flat and stays together for generations of careful readers.";
+    let long_verse = "Those are pearls that were his eyes, nothing of him that doth fade but doth \
+                      suffer a sea change into something rich and strange, sea nymphs hourly ring his knell";
+    let work = one_chapter_work(vec![
+        Block::paragraph(vec![Inline::Text(prose.into())]),
+        Block::paragraph(vec![Inline::Text(prose.into())]),
+        Block::Preformatted {
+            content: line_broken(&["alpha()", "", "beta()", "    gamma()", "gamma()"]),
+            language: None,
+        },
+        Block::paragraph(line_broken(&[
+            "Full fathom five",
+            "Thy father lies",
+            long_verse,
+        ])),
+    ]);
+    let mut project = Project::from_work(work);
+    {
+        let l = &mut project.volumes[0].layout;
+        l.include_title_page = false;
+        l.justify = true;
+        l.hyphenate = true;
+        l.indent_em = 1.5;
+    }
+    let book = project.volumes[0].clone();
+    let (doc, _, _) = compile_document_with_library(
+        project.work().unwrap(),
+        &book,
+        &fonts,
+        &library,
+        &AssetStore::default(),
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("compile");
+    let lines: Vec<_> = doc
+        .pages()
+        .iter()
+        .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 10_000.0))
+        .collect();
+    let find = |needle: &str| {
+        lines
+            .iter()
+            .find(|l| l.text.trim_start_matches('\u{00A0}').starts_with(needle))
+            .unwrap_or_else(|| panic!("no line starting {needle:?}: {lines:#?}"))
+    };
+    let pt = book.layout.font_size_pt;
+
+    // Justified prose: the first lines of both paragraphs end on one right edge.
+    let prose_lines: Vec<_> = lines
+        .iter()
+        .filter(|l| l.text.contains("binder") || l.text.contains("signatures"))
+        .collect();
+    let right_edge = prose_lines
+        .iter()
+        .map(|l| l.max_x_pt)
+        .fold(f64::MIN, f64::max);
+    let left_edge = lines.iter().map(|l| l.min_x_pt).fold(f64::MAX, f64::min);
+    let indented_prose = find("The binder");
+    assert!(
+        lines
+            .iter()
+            .filter(|l| l.text.starts_with("The binder"))
+            .any(|l| l.min_x_pt > left_edge + pt),
+        "the second prose paragraph keeps its first-line indent: {indented_prose:?}"
+    );
+
+    let alpha = find("alpha()");
+    let beta = find("beta()");
+    let gamma_plain = lines
+        .iter()
+        .find(|l| l.text == "gamma()")
+        .expect("plain gamma");
+    let gamma_indented = lines
+        .iter()
+        .find(|l| l.text.contains("gamma()") && l.text.starts_with('\u{00A0}'))
+        .unwrap_or_else(|| panic!("leading spaces survive as glyphs: {lines:#?}"));
+    assert!(
+        (alpha.min_x_pt - left_edge).abs() < 0.5,
+        "no first-line indent on code: {alpha:?}"
+    );
+    let pitch = gamma_plain.y_pt - gamma_indented.y_pt;
+    assert!(pitch > 0.0);
+    assert!(
+        ((beta.y_pt - alpha.y_pt) - 2.0 * pitch).abs() < 0.5,
+        "a blank code line keeps one line of height: alpha {alpha:?} beta {beta:?} pitch {pitch}"
+    );
+    assert!(
+        gamma_indented.max_x_pt - gamma_plain.max_x_pt > 1.0,
+        "four leading spaces push the line right: {gamma_indented:?} vs {gamma_plain:?}"
+    );
+
+    let first_verse = find("Full fathom five");
+    assert!(
+        (first_verse.min_x_pt - left_edge).abs() < 0.5,
+        "{first_verse:?}"
+    );
+    let pearl_start = find("Those are pearls");
+    let pearl_idx = lines
+        .iter()
+        .position(|l| std::ptr::eq(l, pearl_start))
+        .unwrap();
+    let turnover = &lines[pearl_idx + 1];
+    assert!(
+        turnover.text.contains("sea")
+            || turnover.text.contains("knell")
+            || turnover.text.contains("change"),
+        "the long verse line wraps: {lines:#?}"
+    );
+    assert!(
+        (turnover.min_x_pt - (left_edge + pt)).abs() < 0.5,
+        "verse turnovers hang by 1em: {turnover:?} (edge {left_edge})"
+    );
+    assert!(
+        pearl_start.max_x_pt < right_edge - 0.5,
+        "verse is set ragged right: {pearl_start:?} vs edge {right_edge}"
+    );
+    for l in [pearl_start, turnover] {
+        assert!(!l.text.ends_with('-'), "verse is not hyphenated: {l:?}");
+    }
+}
+
+/// A verse paragraph whose nearest printing neighbour above it in the same container (top level
+/// or one blockquote) is also verse is the next stanza: its block opens one line further down.
+/// Verse after prose, a heading, or a blockquote keeps the ordinary paragraph gap, and a
+/// paragraph that prints nothing does not separate two stanzas.
+#[test]
+fn consecutive_verse_paragraphs_are_separated_by_one_blank_line() {
+    use quire_core::testkit::run_seeded;
+    #[derive(Clone, Copy)]
+    enum Shape {
+        Verse,
+        Prose,
+        Heading,
+        Empty,
+    }
+    fn block(shape: Shape) -> Block {
+        match shape {
+            Shape::Verse => Block::paragraph(line_broken(&["Full fathom five", "thy father lies"])),
+            Shape::Prose => Block::paragraph(vec![Inline::Text("A prose paragraph.".into())]),
+            Shape::Heading => Block::Heading {
+                level: 2,
+                content: vec![Inline::Text("Song".into())],
+                align: None,
+            },
+            Shape::Empty => Block::paragraph(Vec::new()),
+        }
+    }
+    /// Appends the expected stanza flag of every verse block in `shapes`, in emission order.
+    fn expect(shapes: &[Shape], out: &mut Vec<bool>) {
+        let mut prev_verse = false;
+        for shape in shapes {
+            match shape {
+                Shape::Verse => {
+                    out.push(prev_verse);
+                    prev_verse = true;
+                }
+                Shape::Empty => {}
+                Shape::Prose | Shape::Heading => prev_verse = false,
+            }
+        }
+    }
+    let leading = quire_core::model::LayoutSpec::default().leading_pt;
+    run_seeded("verse_stanza_gap", 150, |_, rng| {
+        let pick = |rng: &mut quire_core::testkit::SeededRng, heading: bool| {
+            let shapes: &[Shape] = if heading {
+                &[
+                    Shape::Verse,
+                    Shape::Verse,
+                    Shape::Prose,
+                    Shape::Heading,
+                    Shape::Empty,
+                ]
+            } else {
+                &[Shape::Verse, Shape::Verse, Shape::Prose, Shape::Empty]
+            };
+            *rng.choose(shapes)
+        };
+        // A short lead paragraph keeps any drop cap off the generated blocks.
+        let mut blocks = vec![block(Shape::Prose)];
+        let mut expected = Vec::new();
+        let mut run: Vec<Shape> = Vec::new();
+        for _ in 0..1 + rng.range(8) {
+            if rng.bool_pct(20) {
+                expect(&run, &mut expected);
+                run.clear();
+                let inner: Vec<Shape> = (0..1 + rng.range(4)).map(|_| pick(rng, false)).collect();
+                expect(&inner, &mut expected);
+                blocks.push(Block::BlockQuote(inner.iter().map(|s| block(*s)).collect()));
+            } else {
+                let shape = pick(rng, true);
+                run.push(shape);
+                blocks.push(block(shape));
+            }
+        }
+        expect(&run, &mut expected);
+
+        let src = typst_source_for(&one_chapter_work(blocks.clone()), |_| {});
+        let verse_rule = "breakable: true)[#set text(hyphenate: false)\n";
+        let gaps: Vec<bool> = src
+            .match_indices(verse_rule)
+            .map(|(at, _)| {
+                let open = src[..at].rfind("#block(above: ").expect("block opens");
+                let head = &src[open + "#block(above: ".len()..at];
+                let (above, rest) = head.split_once("pt, below: ").expect("above");
+                let below = rest.trim_end_matches("pt, ").trim_end_matches("pt");
+                let extra = above.parse::<f64>().unwrap() - below.parse::<f64>().unwrap();
+                assert!(
+                    extra.abs() < 0.01 || (extra - leading).abs() < 0.01,
+                    "the extra gap is none or one line: {head}"
+                );
+                extra > 0.01
+            })
+            .collect();
+        assert_eq!(gaps, expected, "{blocks:?}\n{src}");
+    });
+}
+
+/// On the page, the lines of one stanza sit one line pitch apart and two stanzas sit two pitches
+/// apart, at top level and inside a blockquote, while verse right after prose follows at the
+/// ordinary paragraph distance. A compile that sets verse records how many paragraphs took that
+/// path in one informational note; a book without verse gets none.
+#[test]
+fn stanzas_print_a_blank_line_apart_and_the_compile_records_the_verse_paragraphs() {
+    use quire_core::diagnostics::WarningDetail;
+    let Some(fonts) = common::load_test_font() else {
+        return;
+    };
+    let library = new_library();
+    let stanza = |a: &str, b: &str| Block::paragraph(line_broken(&[a, b]));
+    let compile = |blocks: Vec<Block>| {
+        let mut project = Project::from_work(one_chapter_work(blocks));
+        project.volumes[0].layout.include_title_page = false;
+        project.volumes[0].layout.drop_cap = quire_core::model::DropCapStyle::None;
+        let book = project.volumes[0].clone();
+        let (doc, diagnostics, _) = compile_document_with_library(
+            project.work().unwrap(),
+            &book,
+            &fonts,
+            &library,
+            &AssetStore::default(),
+            &project.image_overrides,
+            &book.imposition,
+        )
+        .expect("compile");
+        let lines: Vec<_> = doc
+            .pages()
+            .iter()
+            .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 10_000.0))
+            .collect();
+        (
+            lines,
+            diagnostics.structured_warnings,
+            book.layout.leading_pt,
+        )
+    };
+    let (lines, warnings, pitch) = compile(vec![
+        Block::paragraph(vec![Inline::Text("Prose opens the chapter.".into())]),
+        stanza("Alpha one", "Alpha two"),
+        stanza("Beta one", "Beta two"),
+        Block::paragraph(vec![Inline::Text("Prose between.".into())]),
+        stanza("Gamma one", "Gamma two"),
+        Block::BlockQuote(vec![
+            stanza("Delta one", "Delta two"),
+            stanza("Epsilon one", "Epsilon two"),
+        ]),
+    ]);
+    let y = |needle: &str| {
+        lines
+            .iter()
+            .find(|l| l.text.starts_with(needle))
+            .unwrap_or_else(|| panic!("no line {needle:?}: {lines:#?}"))
+            .y_pt
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 0.5;
+    for (first, second) in [("Alpha one", "Alpha two"), ("Delta one", "Delta two")] {
+        assert!(close(y(second) - y(first), pitch), "{first}: {lines:#?}");
+    }
+    for (last, next) in [("Alpha two", "Beta one"), ("Delta two", "Epsilon one")] {
+        assert!(
+            close(y(next) - y(last), 2.0 * pitch),
+            "a blank line between stanzas {last} and {next}: {lines:#?}"
+        );
+    }
+    for (prose, verse) in [("Prose opens", "Alpha one"), ("Prose between", "Gamma one")] {
+        assert!(
+            close(y(verse) - y(prose), pitch),
+            "verse after prose keeps the paragraph gap: {lines:#?}"
+        );
+    }
+    let notes: Vec<_> = warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(WarningDetail::VerseParagraphsSet { count }) => {
+                assert!(w.is_informational());
+                Some(*count)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, vec![5], "{warnings:#?}");
+
+    let (_, prose_only, _) = compile(vec![
+        Block::paragraph(vec![Inline::Text("Only prose here.".into())]),
+        Block::paragraph(line_broken(&[&"long prose ".repeat(12), "tail"])),
+    ]);
+    assert!(
+        !prose_only
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::VerseParagraphsSet { .. }))),
+        "{prose_only:#?}"
     );
 }

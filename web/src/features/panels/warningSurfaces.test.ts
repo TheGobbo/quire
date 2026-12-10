@@ -35,15 +35,20 @@ const EVERY_CODE: Record<WarningCode, true> = {
   general: true,
 };
 
-/** Every code without detail, plus the typed import notices that sit next to the summary. */
+/**
+ * Every code without detail, plus typed notices. The core sets `informational`; several cases
+ * carry the flag their kind would not get, so the surfaces are shown to follow the flag alone.
+ */
 const CASES: StructuredWarning[] = [
   ...(Object.keys(EVERY_CODE) as WarningCode[]).map((code) => ({
     code,
     message: `sample ${code} notice`,
+    informational: false,
   })),
   {
     code: 'general',
     message: 'Markdown imported as 2 chapters.',
+    informational: true,
     detail: {
       kind: 'import_structure_summary',
       format: 'markdown',
@@ -55,6 +60,7 @@ const CASES: StructuredWarning[] = [
   {
     code: 'general',
     message: 'EPUB imported as 2 parts and 9 chapters.',
+    informational: false,
     detail: {
       kind: 'import_structure_summary',
       format: 'epub',
@@ -66,27 +72,37 @@ const CASES: StructuredWarning[] = [
   {
     code: 'general',
     message: 'no headings',
+    informational: false,
     detail: { kind: 'import_no_headings_single_chapter', format: 'markdown' },
   },
   {
     code: 'general',
     message: 'untitled',
+    informational: false,
     detail: { kind: 'import_untitled_headings', untitled_chapters: 2, untitled_parts: 0 },
   },
   {
     code: 'general',
     message: 'nav lists',
+    informational: true,
     detail: { kind: 'epub_navigation_lists_skipped' },
   },
   {
     code: 'general',
     message: 'html policy',
+    informational: false,
     detail: { kind: 'html_structure_policy_ignored' },
   },
   {
     code: 'general',
     message: 'links',
+    informational: true,
     detail: { kind: 'markdown_links_stripped', count: 2 },
+  },
+  {
+    code: 'line_overflow',
+    message: 'flagged without detail',
+    informational: true,
   },
 ];
 
@@ -123,16 +139,22 @@ describe('warning surfaces', () => {
     for (const h of handles.splice(0)) h.dispose();
   });
 
-  it('treats only the structure summary as informational', () => {
-    const informational = CASES.filter((w) => isInformationalWarning(w)).map((w) => w.detail?.kind);
-    expect(new Set(informational)).toEqual(new Set(['import_structure_summary']));
+  it('reads the core flag and nothing else', () => {
+    for (const warn of CASES) {
+      expect(isInformationalWarning(warn)).toBe(warn.informational);
+    }
+    // The same kind lands on both sides when the flag differs.
+    const summaries = CASES.filter((w) => w.detail?.kind === 'import_structure_summary');
+    expect(new Set(summaries.map(isInformationalWarning))).toEqual(new Set([true, false]));
+    // A warning the Studio makes itself carries no flag and always counts.
+    expect(isInformationalWarning({})).toBe(false);
   });
 
-  it.each(CASES.map((w) => [w.detail?.kind ?? w.code, w] as const))(
-    '%s: the Inspector lists it, and every count, tip, gate, and first-open choice follows the predicate',
+  it.each(CASES.map((w, i) => [`${i} ${w.detail?.kind ?? w.code}`, w] as const))(
+    '%s: the Inspector lists it, and every count, tip, gate, and first-open choice follows the core flag',
     async (_label, warn) => {
       const { tp } = defaultTranslator;
-      const counted = !isInformationalWarning(warn);
+      const counted = !warn.informational;
       const n = counted ? 1 : 0;
       const handle = await storeWithImportWarning(warn);
       handles.push(handle);

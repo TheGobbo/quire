@@ -397,6 +397,24 @@ impl<'a> DocxBuildCtx<'a> {
                 self.body_xml.push_str("</w:p>\n");
                 self.check_xml_growth(close_before)?;
             }
+            ExportBlock::Preformatted { content, .. } => {
+                let before = self.body_xml.len();
+                self.body_xml
+                    .push_str("<w:p><w:pPr><w:pStyle w:val=\"SourceCode\"/>");
+                if self.is_rtl {
+                    self.body_xml.push_str("<w:bidi/>");
+                }
+                if in_quote {
+                    self.body_xml
+                        .push_str("<w:ind w:left=\"720\" w:right=\"720\"/>");
+                }
+                self.body_xml.push_str("</w:pPr>");
+                self.check_xml_growth(before)?;
+                self.emit_inlines(content, false, false, true)?;
+                let close_before = self.body_xml.len();
+                self.body_xml.push_str("</w:p>\n");
+                self.check_xml_growth(close_before)?;
+            }
             ExportBlock::Heading {
                 level,
                 content,
@@ -979,6 +997,7 @@ fn build_styles_xml(
     is_rtl: bool,
 ) -> String {
     let body_half_pt = (layout.font_size_pt * 2.0).round().clamp(14.0, 48.0) as u32;
+    let code_half_pt = (layout.font_size_pt * 1.8).round().clamp(12.0, 44.0) as u32;
     let indent_twips = if layout.indent_em > 0.0 {
         (layout.indent_em * layout.font_size_pt * 20.0)
             .round()
@@ -1122,6 +1141,11 @@ fn build_styles_xml(
            <w:style w:type=\"paragraph\" w:styleId=\"QuireTableCell\">\n\
              <w:name w:val=\"QuireTableCell\"/><w:basedOn w:val=\"Normal\"/>\n\
              <w:pPr><w:spacing w:before=\"0\" w:after=\"40\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"SourceCode\">\n\
+             <w:name w:val=\"Source Code\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:spacing w:before=\"120\" w:after=\"120\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:rPr><w:sz w:val=\"{code_half_pt}\"/><w:szCs w:val=\"{code_half_pt}\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Quote\">\n\
              <w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>\n\
@@ -1645,6 +1669,74 @@ mod tests {
             }
             rest = &after_open[end + "</w:pPr>".len()..];
         }
+    }
+
+    #[test]
+    fn docx_writes_preformatted_text_as_one_source_code_paragraph_with_breaks() {
+        let lines = ["def run(self):", "    return  1 < 2", "", "  # end"];
+        let mut content = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if i > 0 {
+                content.push(Inline::LineBreak);
+            }
+            if !l.is_empty() {
+                content.push(Inline::Text((*l).to_string()));
+            }
+        }
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Code".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::Preformatted {
+                    content,
+                    language: Some("python".into()),
+                }],
+                children: Vec::new(),
+            }],
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let res = export_docx(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export docx");
+        let mut za = ZipArchive::new(Cursor::new(&res.bytes)).unwrap();
+        let mut doc_xml = String::new();
+        za.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut doc_xml)
+            .unwrap();
+        let mut styles = String::new();
+        za.by_name("word/styles.xml")
+            .unwrap()
+            .read_to_string(&mut styles)
+            .unwrap();
+        assert!(styles.contains("w:styleId=\"SourceCode\""), "{styles}");
+        let start = doc_xml
+            .find("<w:pStyle w:val=\"SourceCode\"/>")
+            .expect("code paragraph");
+        let para = &doc_xml[start..start + doc_xml[start..].find("</w:p>").unwrap()];
+        let runs: Vec<String> = para
+            .split("<w:r>")
+            .skip(1)
+            .map(|run| {
+                if run.starts_with("<w:br/>") {
+                    "\n".to_string()
+                } else {
+                    let text = run.split("<w:t xml:space=\"preserve\">").nth(1).unwrap();
+                    text[..text.find("</w:t>").unwrap()].to_string()
+                }
+            })
+            .collect();
+        let escaped: Vec<String> = lines.iter().map(|l| escape_xml_text(l)).collect();
+        assert_eq!(runs.concat(), escaped.join("\n"), "{para}");
+        assert_strict_ppr_order(&doc_xml, "word/document.xml");
     }
 
     #[test]

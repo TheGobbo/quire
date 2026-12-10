@@ -138,7 +138,13 @@ pub enum WarningDetail {
     DropCapFontFallback {
         requested_font: String,
     },
+    CodeFontFallback {
+        requested_font: String,
+    },
     DropCapCursiveSkipped,
+    VerseParagraphsSet {
+        count: usize,
+    },
     FontMissingStyleFace {
         font_family: String,
         italic: bool,
@@ -293,9 +299,11 @@ pub enum WarningDetail {
     MarkdownNestedListsFlattened {
         count: usize,
     },
+    /// No longer emitted (fenced code imports as preformatted text); older archives carry it.
     MarkdownCodeBlocksFlattened {
         count: usize,
     },
+    /// No longer emitted (`<pre>` imports as preformatted text); older archives carry it.
     ImportPreformattedBlocksFlattened {
         count: usize,
     },
@@ -383,6 +391,9 @@ pub enum WarningDetail {
         count: usize,
     },
     ExportMarkdownImagesOmitted {
+        count: usize,
+    },
+    ExportMarkdownPreformattedFlattened {
         count: usize,
     },
     ExportImageOmitted {
@@ -522,8 +533,143 @@ pub enum WarningDetail {
     },
 }
 
+impl WarningDetail {
+    /// Whether the warning only records a decision an import or export made, with nothing for the
+    /// user to fix. Surfaces list these notes beside the warnings but never count them as
+    /// warnings. The match names every kind, so a new kind needs a decision here.
+    pub fn is_informational(&self) -> bool {
+        match self {
+            Self::EpubNavigationListsSkipped
+            | Self::DocxMacrosIgnored
+            | Self::ExportWebpTranscodedToPng { .. }
+            | Self::ImportStructureSummary { .. }
+            | Self::VerseParagraphsSet { .. } => true,
+            Self::TrimMarksSuppressed
+            | Self::PagesScaledDown { .. }
+            | Self::InnerGutterNarrow { .. }
+            | Self::OuterMarginsNarrow { .. }
+            | Self::MissingGlyphs { .. }
+            | Self::FontFallback { .. }
+            | Self::ChapterHeadingFontFallback { .. }
+            | Self::ChapterHeadingFontMissingGlyphs { .. }
+            | Self::DropCapFontFallback { .. }
+            | Self::CodeFontFallback { .. }
+            | Self::DropCapCursiveSkipped
+            | Self::FontMissingStyleFace { .. }
+            | Self::UnreadableLayoutAsset { .. }
+            | Self::CreepExcessive { .. }
+            | Self::PageRangeDuplicates { .. }
+            | Self::PageRangeInvalid { .. }
+            | Self::CustomSignaturesShort { .. }
+            | Self::CustomSignaturesExtra { .. }
+            | Self::LeadingBlanksVersoStart { .. }
+            | Self::SheetOrientationMismatch { .. }
+            | Self::SpineThick { .. }
+            | Self::CollationMarksDense { .. }
+            | Self::VerticalWritingFallback { .. }
+            | Self::StaticIndexPages { .. }
+            | Self::LineOverflow { .. }
+            | Self::LineOverflowSummary { .. }
+            | Self::SourcePdfDamaged { .. }
+            | Self::SourcePdfUnflattenedAnnotations { .. }
+            | Self::SourcePdfUndecodableStreams { .. }
+            | Self::MixedPageSizes { .. }
+            | Self::DroppedContent { .. }
+            | Self::EpubDrmDetected
+            | Self::ArchiveDuplicateEntry { .. }
+            | Self::EpubLegacyEncoding { .. }
+            | Self::EpubDuplicateSpineItem { .. }
+            | Self::EpubMissingSpineFile { .. }
+            | Self::EpubUnknownSpineIdref { .. }
+            | Self::EpubLanguageMismatch { .. }
+            | Self::EpubRtlDirectionConflict
+            | Self::EpubStructurePolicyIgnored
+            | Self::EpubStructurePolicyWithoutToc
+            | Self::HtmlStructurePolicyIgnored
+            | Self::EpubTitleTruncated { .. }
+            | Self::EpubUnrecognizedDirection { .. }
+            | Self::EpubUnrecognizedWritingMode { .. }
+            | Self::EpubMalformedDataImage { .. }
+            | Self::ImportRemoteImageOmitted { .. }
+            | Self::ImportMissingImage { .. }
+            | Self::MarkdownLocalImageOmitted { .. }
+            | Self::MarkdownLinksStripped { .. }
+            | Self::MarkdownNestedListsFlattened { .. }
+            | Self::MarkdownCodeBlocksFlattened { .. }
+            | Self::ImportPreformattedBlocksFlattened { .. }
+            | Self::MarkdownStrikethroughFlattened { .. }
+            | Self::MarkdownUnresolvedFootnote { .. }
+            | Self::MarkdownMalformedFrontmatter
+            | Self::MarkdownComplexTableTruncated { .. }
+            | Self::DocxTrackChangesResolved { .. }
+            | Self::DocxCommentsOmitted { .. }
+            | Self::DocxHeadersFootersOmitted { .. }
+            | Self::DocxFieldsOmitted { .. }
+            | Self::DocxFieldsFlattened { .. }
+            | Self::DocxLinksStripped { .. }
+            | Self::DocxHiddenTextOmitted { .. }
+            | Self::DocxDropCapsFlattened { .. }
+            | Self::DocxBidiOverridesFlattened { .. }
+            | Self::DocxTextCasingFlattened { .. }
+            | Self::DocxSymbolsOmitted { .. }
+            | Self::DocxTextBoxesDropped { .. }
+            | Self::DocxShapesOmitted { .. }
+            | Self::DocxEquationsFlattened { .. }
+            | Self::DocxFloatingImagesInlined { .. }
+            | Self::DocxUnsupportedMedia { .. }
+            | Self::DocxComplexTablesSimplified { .. }
+            | Self::DocxNestedListsFlattened { .. }
+            | Self::DocxStrikethroughFlattened { .. }
+            | Self::DocxExportSvgCompatibility { .. }
+            | Self::ExportHiddenImagesOmitted { .. }
+            | Self::ExportMarkdownContainersFlattened { .. }
+            | Self::ExportMarkdownImagesOmitted { .. }
+            | Self::ExportMarkdownPreformattedFlattened { .. }
+            | Self::ExportImageOmitted { .. }
+            | Self::TypstBundleFontSkipped { .. }
+            | Self::PresetAssetNotLoaded { .. }
+            | Self::PresetAssetHashMismatch { .. }
+            | Self::PresetAssetShadowedByBook { .. }
+            | Self::PresetFontNotLoaded { .. }
+            | Self::PresetNewerVersion { .. }
+            | Self::PresetPdfTypographySkipped
+            | Self::PresetWarningsOmitted { .. }
+            | Self::CombineLanguageMismatch { .. }
+            | Self::CombineDirectionMismatch
+            | Self::UndoBudgetExceeded
+            | Self::EditFallbackPlain
+            | Self::EditLostRuby { .. }
+            | Self::EditLostFootnotes { .. }
+            | Self::EditLostFormatting { .. }
+            | Self::EditCaptionMasked { .. }
+            | Self::EditCaptionHidden { .. }
+            | Self::ImportNoHeadingsSingleChapter { .. }
+            | Self::ImportUntitledHeadings { .. }
+            | Self::EpubRemoteSpineItemOmitted { .. }
+            | Self::EpubComplexCssBudgetReached { .. }
+            | Self::EpubCssRuleLimitReached { .. }
+            | Self::EpubWarningsOmitted { .. }
+            | Self::BookRtlDirectionMismatch { .. }
+            | Self::BookRtlTextDirectionMismatch { .. }
+            | Self::BodyScriptDirectionMismatch { .. }
+            | Self::TextPageDirectionMismatch { .. }
+            | Self::BookCjkDefaultLtr { .. }
+            | Self::PlateCaptionLong { .. }
+            | Self::UnreadableImage { .. }
+            | Self::SvgIgnoresRasterSettings { .. }
+            | Self::UnassignedChapters { .. }
+            | Self::NudgeSamePageSkipped { .. }
+            | Self::SystemFontNotEmbedded { .. }
+            | Self::SplitContainerExceeded { .. }
+            | Self::SplitVolumeOvershoot { .. }
+            | Self::SplitCompileLimitExceeded { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(from = "StoredStructuredWarning")]
 pub struct StructuredWarning {
     pub code: WarningCode,
     pub message: String,
@@ -533,6 +679,27 @@ pub struct StructuredWarning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_file: Option<String>,
+    /// Whether the warning only records a decision, with nothing to fix. Derived from the kind
+    /// of `detail`: set by every constructor and recomputed when a warning is read back, so a
+    /// stored value never decides it.
+    informational: bool,
+}
+
+/// The fields a stored warning is read from; the informational flag is derived, not read.
+#[derive(Deserialize)]
+struct StoredStructuredWarning {
+    code: WarningCode,
+    message: String,
+    #[serde(default)]
+    detail: Option<WarningDetail>,
+    #[serde(default)]
+    source_file: Option<String>,
+}
+
+impl From<StoredStructuredWarning> for StructuredWarning {
+    fn from(stored: StoredStructuredWarning) -> Self {
+        Self::new(stored.code, stored.message, stored.detail).with_source_file(stored.source_file)
+    }
 }
 
 fn round1(v: f64) -> f64 {
@@ -552,9 +719,15 @@ impl StructuredWarning {
         Self {
             code,
             message,
+            informational: detail.as_ref().is_some_and(WarningDetail::is_informational),
             detail,
             source_file: None,
         }
+    }
+
+    /// The warning only records a decision; see [`WarningDetail::is_informational`].
+    pub fn is_informational(&self) -> bool {
+        self.informational
     }
 
     pub fn with_source_file(mut self, source_file: Option<String>) -> Self {
@@ -786,22 +959,6 @@ impl StructuredWarning {
             WarningCode::General,
             format!("{count} nested list item(s) flattened to a single list level"),
             Some(WarningDetail::MarkdownNestedListsFlattened { count }),
-        )
-    }
-
-    pub fn markdown_code_blocks_flattened(count: usize) -> Self {
-        Self::new(
-            WarningCode::General,
-            format!("{count} fenced code block(s) imported as blockquotes"),
-            Some(WarningDetail::MarkdownCodeBlocksFlattened { count }),
-        )
-    }
-
-    pub fn import_preformatted_blocks_flattened(count: usize) -> Self {
-        Self::new(
-            WarningCode::General,
-            format!("{count} preformatted block(s) imported as blockquotes"),
-            Some(WarningDetail::ImportPreformattedBlocksFlattened { count }),
         )
     }
 
@@ -1251,12 +1408,12 @@ impl StructuredWarning {
             round1(cell_h_mm),
         );
         let cell_desc = format.layout().cell_desc_long;
-        Self {
-            code: WarningCode::PagesScaledDown,
-            message: format!(
+        Self::new(
+            WarningCode::PagesScaledDown,
+            format!(
                 "trim size ({page_w_mm:.1}×{page_h_mm:.1} mm) exceeds {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm); imposition will scale pages down instead of printing 1:1"
             ),
-            detail: Some(WarningDetail::PagesScaledDown {
+            Some(WarningDetail::PagesScaledDown {
                 page_w_mm,
                 page_h_mm,
                 cell_w_mm,
@@ -1264,8 +1421,7 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: None,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn pages_scaled_down_pdf(
@@ -1282,12 +1438,12 @@ impl StructuredWarning {
             round1(cell_h_mm),
         );
         let cell_desc = format.layout().cell_desc_long;
-        Self {
-            code: WarningCode::PagesScaledDown,
-            message: format!(
+        Self::new(
+            WarningCode::PagesScaledDown,
+            format!(
                 "PDF page size ({page_w_mm:.1}×{page_h_mm:.1} mm) exceeds {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm); imposition will scale pages down instead of printing 1:1"
             ),
-            detail: Some(WarningDetail::PagesScaledDown {
+            Some(WarningDetail::PagesScaledDown {
                 page_w_mm,
                 page_h_mm,
                 cell_w_mm,
@@ -1295,8 +1451,7 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: None,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn pages_scaled_down_impose(
@@ -1315,12 +1470,12 @@ impl StructuredWarning {
             round2(scale_percent),
         );
         let cell_desc = format.layout().cell_desc_short;
-        Self {
-            code: WarningCode::PagesScaledDown,
-            message: format!(
+        Self::new(
+            WarningCode::PagesScaledDown,
+            format!(
                 "source pages ({page_w_mm:.1}×{page_h_mm:.1} mm) exceed {cell_desc} ({cell_w_mm:.1}×{cell_h_mm:.1} mm) and were scaled down to {scale_percent:.2}%; adjust trim, sheet size, or switch Scaling to Fit"
             ),
-            detail: Some(WarningDetail::PagesScaledDown {
+            Some(WarningDetail::PagesScaledDown {
                 page_w_mm,
                 page_h_mm,
                 cell_w_mm,
@@ -1328,25 +1483,23 @@ impl StructuredWarning {
                 format: Some(format),
                 scale_percent: Some(scale_percent),
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn inner_gutter_narrow(inner_mm: f64, spine_mm: f64, recommended_mm: f64) -> Self {
         let (inner_mm, spine_mm, recommended_mm) =
             (round1(inner_mm), round1(spine_mm), round1(recommended_mm));
-        Self {
-            code: WarningCode::InnerGutterNarrow,
-            message: format!(
+        Self::new(
+            WarningCode::InnerGutterNarrow,
+            format!(
                 "inner gutter margin ({inner_mm:.1} mm) is narrow for a {spine_mm:.1} mm spine (>= {recommended_mm:.1} mm recommended so text stays legible near the fold)"
             ),
-            detail: Some(WarningDetail::InnerGutterNarrow {
+            Some(WarningDetail::InnerGutterNarrow {
                 inner_mm,
                 spine_mm,
                 recommended_mm,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn outer_margins_narrow(
@@ -1361,58 +1514,54 @@ impl StructuredWarning {
             round1(bottom_mm),
             round1(min_mm),
         );
-        Self {
-            code: WarningCode::OuterMarginsNarrow,
-            message: format!(
+        Self::new(
+            WarningCode::OuterMarginsNarrow,
+            format!(
                 "outer/top/bottom margins ({outer_mm:.1}/{top_mm:.1}/{bottom_mm:.1} mm) are below {min_mm:.1} mm; text may reach the trim edge or unprintable printer dead zone"
             ),
-            detail: Some(WarningDetail::OuterMarginsNarrow {
+            Some(WarningDetail::OuterMarginsNarrow {
                 outer_mm,
                 top_mm,
                 bottom_mm,
                 min_mm,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn missing_glyphs(distinct_count: usize, samples: String) -> Self {
-        Self {
-            code: WarningCode::MissingGlyphs,
-            message: format!(
+        Self::new(
+            WarningCode::MissingGlyphs,
+            format!(
                 "{distinct_count} distinct character(s) have no glyph in loaded fonts (e.g. {samples}) and may render blank/tofu; register a font covering these scripts or choose another font family"
             ),
-            detail: Some(WarningDetail::MissingGlyphs {
+            Some(WarningDetail::MissingGlyphs {
                 distinct_count,
                 samples,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn font_fallback(requested_font: String, loaded_fonts: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "requested font '{requested_font}' is not loaded (loaded: {loaded_fonts}); Typst fell back to another font"
             ),
-            detail: Some(WarningDetail::FontFallback {
+            Some(WarningDetail::FontFallback {
                 requested_font,
                 loaded_fonts,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn chapter_heading_font_fallback(requested_font: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "requested chapter-heading font '{requested_font}' is not loaded; Typst fell back to the body font"
             ),
-            detail: Some(WarningDetail::ChapterHeadingFontFallback { requested_font }),
-            source_file: None,
-        }
+            Some(WarningDetail::ChapterHeadingFontFallback { requested_font }),
+        )
     }
 
     pub(crate) fn chapter_heading_font_missing_glyphs(
@@ -1420,38 +1569,51 @@ impl StructuredWarning {
         count: usize,
         samples: String,
     ) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "chapter-heading font '{font_family}' lacks {count} distinct character(s) used in headings (e.g. {samples}); those glyphs fall back to the body font"
             ),
-            detail: Some(WarningDetail::ChapterHeadingFontMissingGlyphs {
+            Some(WarningDetail::ChapterHeadingFontMissingGlyphs {
                 font_family,
                 count,
                 samples,
             }),
-            source_file: None,
-        }
+        )
+    }
+
+    pub(crate) fn code_font_fallback(requested_font: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "requested code font '{requested_font}' is not loaded; preformatted text uses the body font"
+            ),
+            Some(WarningDetail::CodeFontFallback { requested_font }),
+        )
+    }
+
+    pub(crate) fn verse_paragraphs_set(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} paragraph(s) with short line-broken lines were set line by line as verse"
+            ),
+            Some(WarningDetail::VerseParagraphsSet { count }),
+        )
     }
 
     pub(crate) fn drop_cap_font_fallback(requested_font: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "requested drop-cap font '{requested_font}' is not loaded; Typst fell back to another font"
             ),
-            detail: Some(WarningDetail::DropCapFontFallback { requested_font }),
-            source_file: None,
-        }
+            Some(WarningDetail::DropCapFontFallback { requested_font }),
+        )
     }
 
     pub(crate) fn drop_cap_cursive_skipped() -> Self {
-        Self {
-            code: WarningCode::General,
-            message: "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment".into(),
-            detail: Some(WarningDetail::DropCapCursiveSkipped),
-            source_file: None,
-        }
+        Self::new(WarningCode::General, "drop_cap skipped on chapter(s) starting with cursive-joining script (e.g. Arabic) to preserve letter joining and line alignment".into(), Some(WarningDetail::DropCapCursiveSkipped))
     }
 
     pub(crate) fn font_missing_style_face(font_family: String, italic: bool) -> Self {
@@ -1464,15 +1626,14 @@ impl StructuredWarning {
                 "font family '{font_family}' has no bold face loaded; bold text will render in regular weight or fall back to another font"
             )
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::FontMissingStyleFace {
+            Some(WarningDetail::FontMissingStyleFace {
                 font_family,
                 italic,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn unreadable_layout_asset(
@@ -1514,47 +1675,44 @@ impl StructuredWarning {
                 format!("unreadable asset '{asset_id}' ({reason}); skipped with placeholder")
             }
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::UnreadableLayoutAsset {
+            Some(WarningDetail::UnreadableLayoutAsset {
                 role,
                 asset_id,
                 letter,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn creep_excessive(creep_mm: f64, margin_inner_mm: f64) -> Self {
         let (creep_mm, margin_inner_mm) = (round2(creep_mm), round1(margin_inner_mm));
-        Self {
-            code: WarningCode::CreepExcessive,
-            message: format!(
+        Self::new(
+            WarningCode::CreepExcessive,
+            format!(
                 "creep ({creep_mm:.2} mm) approaches or exceeds margin_inner_mm ({margin_inner_mm:.1} mm); innermost sheets are clipped at the spine fold and text near the gutter may clip"
             ),
-            detail: Some(WarningDetail::CreepExcessive {
+            Some(WarningDetail::CreepExcessive {
                 creep_mm,
                 margin_inner_mm,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn page_range_duplicates(duplicate_count: usize, sample_pages: Vec<usize>) -> Self {
         let sample: Vec<String> = sample_pages.iter().map(|p| format!("p. {p}")).collect();
-        Self {
-            code: WarningCode::PageRangeApplied,
-            message: format!(
+        Self::new(
+            WarningCode::PageRangeApplied,
+            format!(
                 "page_range selects {duplicate_count} duplicate page(s) (e.g. {}) which will print more than once",
                 sample.join(", ")
             ),
-            detail: Some(WarningDetail::PageRangeDuplicates {
+            Some(WarningDetail::PageRangeDuplicates {
                 duplicate_count,
                 sample_pages,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn page_range_invalid(
@@ -1562,26 +1720,24 @@ impl StructuredWarning {
         limit: Option<usize>,
         message: String,
     ) -> Self {
-        Self {
-            code: WarningCode::PageRangeInvalid,
+        Self::new(
+            WarningCode::PageRangeInvalid,
             message,
-            detail: Some(WarningDetail::PageRangeInvalid { reason, limit }),
-            source_file: None,
-        }
+            Some(WarningDetail::PageRangeInvalid { reason, limit }),
+        )
     }
 
     pub(crate) fn custom_signatures_short(requested_sheets: usize, needed_sheets: usize) -> Self {
-        Self {
-            code: WarningCode::CustomSignaturesMismatch,
-            message: format!(
+        Self::new(
+            WarningCode::CustomSignaturesMismatch,
+            format!(
                 "custom_signatures sums to {requested_sheets} sheet(s), fewer than the {needed_sheets} sheet(s) required; added trailing signature(s) to fit all pages"
             ),
-            detail: Some(WarningDetail::CustomSignaturesShort {
+            Some(WarningDetail::CustomSignaturesShort {
                 requested_sheets,
                 needed_sheets,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn custom_signatures_extra(
@@ -1590,32 +1746,30 @@ impl StructuredWarning {
         extra_blank_pages: usize,
         needed_sheets: usize,
     ) -> Self {
-        Self {
-            code: WarningCode::CustomSignaturesMismatch,
-            message: format!(
+        Self::new(
+            WarningCode::CustomSignaturesMismatch,
+            format!(
                 "custom_signatures sums to {requested_sheets} sheet(s), adding {extra_sheets} extra blank sheet(s) ({extra_blank_pages} extra blank pages) beyond the {needed_sheets} sheet(s) needed"
             ),
-            detail: Some(WarningDetail::CustomSignaturesExtra {
+            Some(WarningDetail::CustomSignaturesExtra {
                 requested_sheets,
                 extra_sheets,
                 extra_blank_pages,
                 needed_sheets,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn leading_blanks_verso_start(leading_blank_pages: usize) -> Self {
-        Self {
-            code: WarningCode::LeadingBlanksVersoStart,
-            message: format!(
+        Self::new(
+            WarningCode::LeadingBlanksVersoStart,
+            format!(
                 "blank placement puts {leading_blank_pages} leading blank page(s) before page 1, starting page 1 on a verso page; adjust blank placement to keep page 1 on a recto"
             ),
-            detail: Some(WarningDetail::LeadingBlanksVersoStart {
+            Some(WarningDetail::LeadingBlanksVersoStart {
                 leading_blank_pages,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn sheet_orientation_mismatch(
@@ -1637,20 +1791,19 @@ impl StructuredWarning {
             ImpositionFormat::Folio => "Folio (2-up)",
             ImpositionFormat::Octavo => "Octavo (8-up)",
         };
-        Self {
-            code: WarningCode::SheetOrientationMismatch,
-            message: format!(
+        Self::new(
+            WarningCode::SheetOrientationMismatch,
+            format!(
                 "{fmt_name} is configured on a landscape sheet ({sheet_w_mm:.1}×{sheet_h_mm:.1} mm) with portrait pages ({page_w_mm:.1}×{page_h_mm:.1} mm); switch the sheet to portrait orientation for upright folded leaves"
             ),
-            detail: Some(WarningDetail::SheetOrientationMismatch {
+            Some(WarningDetail::SheetOrientationMismatch {
                 format,
                 sheet_w_mm,
                 sheet_h_mm,
                 page_w_mm,
                 page_h_mm,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn spine_thick(spine_mm: f64, limit_mm: f64, is_pdf: bool) -> Self {
@@ -1660,44 +1813,41 @@ impl StructuredWarning {
         } else {
             "consider splitting into smaller physical volumes"
         };
-        Self {
-            code: WarningCode::SpineThick,
-            message: format!(
+        Self::new(
+            WarningCode::SpineThick,
+            format!(
                 "estimated spine thickness ({spine_mm:.1} mm) exceeds {} mm hand-binding comfort limit; {advice}",
                 limit_mm.round() as u32
             ),
-            detail: Some(WarningDetail::SpineThick {
+            Some(WarningDetail::SpineThick {
                 spine_mm,
                 limit_mm,
                 is_pdf,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn collation_marks_dense(signatures: usize, threshold: usize) -> Self {
-        Self {
-            code: WarningCode::CollationMarksDense,
-            message: format!(
+        Self::new(
+            WarningCode::CollationMarksDense,
+            format!(
                 "collation_marks enabled with {signatures} signatures (> {threshold}); stepped spine marks will pack closely and may become hard to distinguish visually"
             ),
-            detail: Some(WarningDetail::CollationMarksDense {
+            Some(WarningDetail::CollationMarksDense {
                 signatures,
                 threshold,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn static_index_pages(node_id: u32, title: String) -> Self {
-        Self {
-            code: WarningCode::StaticIndexPages,
-            message: format!(
+        Self::new(
+            WarningCode::StaticIndexPages,
+            format!(
                 "node {node_id} ('{title}') appears to contain static page numbers from the source edition that will not match newly typeset pages; exclude it or update entries manually"
             ),
-            detail: Some(WarningDetail::StaticIndexPages { node_id, title }),
-            source_file: None,
-        }
+            Some(WarningDetail::StaticIndexPages { node_id, title }),
+        )
     }
 
     pub(crate) fn line_overflow(
@@ -1717,31 +1867,29 @@ impl StructuredWarning {
         } else {
             ""
         };
-        Self {
-            code: WarningCode::LineOverflow,
-            message: format!(
+        Self::new(
+            WarningCode::LineOverflow,
+            format!(
                 "page {page}: line overflows {side_label} margin by {overflow_mm:.1} mm{clipped_suffix}: \"{snippet}\""
             ),
-            detail: Some(WarningDetail::LineOverflow {
+            Some(WarningDetail::LineOverflow {
                 page,
                 overflow_mm,
                 clipped,
                 side,
                 snippet,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn line_overflow_summary(additional_pages: usize, max_reported: usize) -> Self {
-        Self {
-            code: WarningCode::LineOverflow,
-            message: format!(
+        Self::new(
+            WarningCode::LineOverflow,
+            format!(
                 "… and {additional_pages} more page(s) with line overflows (showing first {max_reported})"
             ),
-            detail: Some(WarningDetail::LineOverflowSummary { additional_pages }),
-            source_file: None,
-        }
+            Some(WarningDetail::LineOverflowSummary { additional_pages }),
+        )
     }
 
     pub(crate) fn source_pdf_damaged(
@@ -1749,15 +1897,14 @@ impl StructuredWarning {
         missing_pages: Option<usize>,
         message: String,
     ) -> Self {
-        Self {
-            code: WarningCode::SourcePdfDamaged,
+        Self::new(
+            WarningCode::SourcePdfDamaged,
             message,
-            detail: Some(WarningDetail::SourcePdfDamaged {
+            Some(WarningDetail::SourcePdfDamaged {
                 page,
                 missing_pages,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn mixed_page_sizes(
@@ -1772,41 +1919,38 @@ impl StructuredWarning {
             round1(min_h_mm),
             round1(max_h_mm),
         );
-        Self {
-            code: WarningCode::MixedPageSizes,
-            message: format!(
+        Self::new(
+            WarningCode::MixedPageSizes,
+            format!(
                 "source PDF contains mixed page sizes ({min_w_mm:.1}–{max_w_mm:.1} × {min_h_mm:.1}–{max_h_mm:.1} mm); each page will be scaled/placed individually inside its sheet cell"
             ),
-            detail: Some(WarningDetail::MixedPageSizes {
+            Some(WarningDetail::MixedPageSizes {
                 min_w_mm,
                 max_w_mm,
                 min_h_mm,
                 max_h_mm,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn source_pdf_unflattened_annotations(page: usize, count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "source PDF page {page} has {count} printable annotation(s) without an appearance stream (/AP /N) that could not be flattened"
             ),
-            detail: Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
-            source_file: None,
-        }
+            Some(WarningDetail::SourcePdfUnflattenedAnnotations { page, count }),
+        )
     }
 
     pub(crate) fn source_pdf_undecodable_streams(page: usize, count: usize) -> Self {
-        Self {
-            code: WarningCode::SourcePdfDamaged,
-            message: format!(
+        Self::new(
+            WarningCode::SourcePdfDamaged,
+            format!(
                 "source PDF page {page} contained {count} undecodable content stream(s) that were skipped"
             ),
-            detail: Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
-            source_file: None,
-        }
+            Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
+        )
     }
 
     pub(crate) fn book_rtl_direction_mismatch(
@@ -1815,27 +1959,25 @@ impl StructuredWarning {
         text_rtl: bool,
         page_rtl: bool,
     ) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "book language '{lang}' is right-to-left, but volume {volume_id} is set to text_direction='{}', page_direction='{}'; update typography settings if loaded from an older archive",
                 if text_rtl { "rtl" } else { "ltr" },
                 if page_rtl { "rtl" } else { "ltr" },
             ),
-            detail: Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
-            source_file: None,
-        }
+            Some(WarningDetail::BookRtlDirectionMismatch { lang, volume_id }),
+        )
     }
 
     pub(crate) fn book_rtl_text_direction_mismatch(lang: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "book language '{lang}' is right-to-left, but text_direction is set to 'ltr'; set text_direction: 'rtl' and page_direction: 'rtl' for proper shaping and right-bound binding"
             ),
-            detail: Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
-            source_file: None,
-        }
+            Some(WarningDetail::BookRtlTextDirectionMismatch { lang }),
+        )
     }
 
     pub(crate) fn body_script_direction_mismatch(
@@ -1852,16 +1994,15 @@ impl StructuredWarning {
                 "text_direction is 'rtl', but body text is predominantly left-to-right script ({ltr_letters} LTR vs {rtl_letters} RTL letters); punctuation and alignment may misbehave"
             )
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::BodyScriptDirectionMismatch {
+            Some(WarningDetail::BodyScriptDirectionMismatch {
                 rtl_text,
                 rtl_letters,
                 ltr_letters,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn text_page_direction_mismatch(rtl_text: bool) -> Self {
@@ -1870,86 +2011,79 @@ impl StructuredWarning {
         } else {
             "text_direction is 'ltr' while page_direction is 'rtl' (right-bound); verify this binding direction is intentional".into()
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::TextPageDirectionMismatch { rtl_text }),
-            source_file: None,
-        }
+            Some(WarningDetail::TextPageDirectionMismatch { rtl_text }),
+        )
     }
 
     pub(crate) fn book_cjk_default_ltr(lang: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "book language '{lang}' has no OPF page-progression-direction or vertical CSS; defaulting to horizontal left-bound (LTR) layout; set page_direction: 'rtl' if you prefer right-bound pages"
             ),
-            detail: Some(WarningDetail::BookCjkDefaultLtr { lang }),
-            source_file: None,
-        }
+            Some(WarningDetail::BookCjkDefaultLtr { lang }),
+        )
     }
 
     pub(crate) fn plate_caption_long(asset_id: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "plate caption for '{asset_id}' is very long for this trim size and may clip at the bottom edge; shorten the caption or use a larger trim"
             ),
-            detail: Some(WarningDetail::PlateCaptionLong { asset_id }),
-            source_file: None,
-        }
+            Some(WarningDetail::PlateCaptionLong { asset_id }),
+        )
     }
 
     pub(crate) fn unreadable_image(asset_id: String, chapter_title: String, reason: &str) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "unreadable image '{asset_id}' in '{chapter_title}' ({reason}); skipped with placeholder; replace asset or set placement to 'hidden'"
             ),
-            detail: Some(WarningDetail::UnreadableImage {
+            Some(WarningDetail::UnreadableImage {
                 asset_id,
                 chapter_title,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn svg_ignores_raster_settings(asset_id: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "vector SVG '{asset_id}' ignores grayscale/levels raster settings and will print in its original SVG colors"
             ),
-            detail: Some(WarningDetail::SvgIgnoresRasterSettings { asset_id }),
-            source_file: None,
-        }
+            Some(WarningDetail::SvgIgnoresRasterSettings { asset_id }),
+        )
     }
 
     pub(crate) fn unassigned_chapters(count: usize, sample_ids: &[u32]) -> Self {
         let sample: Vec<String> = sample_ids.iter().take(5).map(u32::to_string).collect();
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "{count} non-boilerplate chapter(s) are not assigned to any physical volume (e.g. node_id: {})",
                 sample.join(", ")
             ),
-            detail: Some(WarningDetail::UnassignedChapters { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::UnassignedChapters { count }),
+        )
     }
 
     pub(crate) fn nudge_same_page_skipped(before_count: usize, after_count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "chapter_start is 'same_page' and nudging did not reduce total short trailing pages ({before_count} -> {after_count}); skipped committing overrides to avoid reshuffling downstream chapters"
             ),
-            detail: Some(WarningDetail::NudgeSamePageSkipped {
+            Some(WarningDetail::NudgeSamePageSkipped {
                 before_count,
                 after_count,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn system_font_not_embedded(family: String, reason: SystemFontSkipReason) -> Self {
@@ -1961,76 +2095,79 @@ impl StructuredWarning {
                 "system font '{family}' could not be embedded without exceeding the archive size limit; other devices without this font installed will fall back to another font"
             ),
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
-            source_file: None,
-        }
+            Some(WarningDetail::SystemFontNotEmbedded { family, reason }),
+        )
     }
 
     pub(crate) fn docx_export_svg_compatibility(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "embedded {count} SVG illustration(s) with raster PNG fallback placeholders for .docx compatibility; Word 2019+, LibreOffice, and Quire use the crisp SVG, while viewers without OOXML SVG support (such as older Word builds, Google Docs, Apple Pages, or Affinity) display the placeholder"
             ),
-            detail: Some(WarningDetail::DocxExportSvgCompatibility { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::DocxExportSvgCompatibility { count }),
+        )
     }
 
     pub(crate) fn export_hidden_images_omitted(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "omitted {count} illustration(s) marked hidden in image settings; enable include_hidden_images to include them"
             ),
-            detail: Some(WarningDetail::ExportHiddenImagesOmitted { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::ExportHiddenImagesOmitted { count }),
+        )
     }
 
     pub(crate) fn export_webp_transcoded_to_png(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "transcoded {count} WebP illustration(s) to lossless PNG for .docx compatibility across Word, LibreOffice, and Affinity Publisher"
             ),
-            detail: Some(WarningDetail::ExportWebpTranscodedToPng { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::ExportWebpTranscodedToPng { count }),
+        )
     }
 
     pub(crate) fn export_markdown_containers_flattened(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "flattened {count} nested container heading(s) into top-level '#' sections because Markdown ATX headings support a single container tier"
             ),
-            detail: Some(WarningDetail::ExportMarkdownContainersFlattened { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::ExportMarkdownContainersFlattened { count }),
+        )
+    }
+
+    pub(crate) fn export_markdown_preformatted_flattened(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} preformatted block(s) lost styling or footnotes in Markdown code fences, which hold plain text only"
+            ),
+            Some(WarningDetail::ExportMarkdownPreformattedFlattened { count }),
+        )
     }
 
     pub(crate) fn export_markdown_images_omitted(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "omitted {count} illustration(s) from single-file Markdown export because image bundling is disabled"
             ),
-            detail: Some(WarningDetail::ExportMarkdownImagesOmitted { count }),
-            source_file: None,
-        }
+            Some(WarningDetail::ExportMarkdownImagesOmitted { count }),
+        )
     }
 
     pub(crate) fn export_image_omitted(asset_id: String, reason: &str) -> Self {
-        Self {
-            code: WarningCode::DroppedContent,
-            message: format!("skipped illustration '{asset_id}' during export ({reason})"),
-            detail: Some(WarningDetail::ExportImageOmitted { asset_id }),
-            source_file: None,
-        }
+        Self::new(
+            WarningCode::DroppedContent,
+            format!("skipped illustration '{asset_id}' during export ({reason})"),
+            Some(WarningDetail::ExportImageOmitted { asset_id }),
+        )
     }
 
     pub(crate) fn typst_bundle_font_skipped(family: String, reason: TypstFontSkipReason) -> Self {
@@ -2045,88 +2182,76 @@ impl StructuredWarning {
                 "font '{family}' could not be bundled in this Typst source archive without exceeding the archive size limit; supply it locally via --font-path"
             ),
         };
-        Self {
-            code: WarningCode::General,
+        Self::new(
+            WarningCode::General,
             message,
-            detail: Some(WarningDetail::TypstBundleFontSkipped { family, reason }),
-            source_file: None,
-        }
+            Some(WarningDetail::TypstBundleFontSkipped { family, reason }),
+        )
     }
 
     pub(crate) fn preset_asset_not_loaded(asset_id: String, role: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "preset artwork '{asset_id}' ({role}) is not loaded in this project's custom assets; cleared to typographic fallback"
             ),
-            detail: Some(WarningDetail::PresetAssetNotLoaded { asset_id, role }),
-            source_file: None,
-        }
+            Some(WarningDetail::PresetAssetNotLoaded { asset_id, role }),
+        )
     }
 
     pub(crate) fn preset_asset_hash_mismatch(asset_id: String, role: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "preset artwork '{asset_id}' ({role}) did not match the loaded asset's SHA-256 digest; skipped to avoid binding wrong artwork"
             ),
-            detail: Some(WarningDetail::PresetAssetHashMismatch { asset_id, role }),
-            source_file: None,
-        }
+            Some(WarningDetail::PresetAssetHashMismatch { asset_id, role }),
+        )
     }
 
     pub(crate) fn preset_asset_shadowed_by_book(asset_id: String, role: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "preset artwork '{asset_id}' ({role}) matched a custom asset shadowed by a book asset with the same ID; skipped to avoid binding book artwork"
             ),
-            detail: Some(WarningDetail::PresetAssetShadowedByBook { asset_id, role }),
-            source_file: None,
-        }
+            Some(WarningDetail::PresetAssetShadowedByBook { asset_id, role }),
+        )
     }
 
     pub(crate) fn preset_font_not_loaded(font_family: String) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "preset font '{font_family}' is not currently loaded; add it in Assets or choose another font"
             ),
-            detail: Some(WarningDetail::PresetFontNotLoaded { font_family }),
-            source_file: None,
-        }
+            Some(WarningDetail::PresetFontNotLoaded { font_family }),
+        )
     }
 
     pub(crate) fn preset_newer_version(schema_version: u32, supported_version: u32) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "preset targets schema version {schema_version} (newer than supported version {supported_version}); unknown fields were ignored"
             ),
-            detail: Some(WarningDetail::PresetNewerVersion {
+            Some(WarningDetail::PresetNewerVersion {
                 schema_version,
                 supported_version,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn preset_pdf_typography_skipped() -> Self {
-        Self {
-            code: WarningCode::General,
-            message: "pre-typeset PDF project: applied imposition and paper caliper settings only; typography and layout fields were skipped".into(),
-            detail: Some(WarningDetail::PresetPdfTypographySkipped),
-            source_file: None,
-        }
+        Self::new(WarningCode::General, "pre-typeset PDF project: applied imposition and paper caliper settings only; typography and layout fields were skipped".into(), Some(WarningDetail::PresetPdfTypographySkipped))
     }
 
     pub(crate) fn preset_warnings_omitted(count: usize) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!("... and {count} additional preset warning(s) omitted"),
-            detail: Some(WarningDetail::PresetWarningsOmitted { count }),
-            source_file: None,
-        }
+        Self::new(
+            WarningCode::General,
+            format!("... and {count} additional preset warning(s) omitted"),
+            Some(WarningDetail::PresetWarningsOmitted { count }),
+        )
     }
 
     pub(crate) fn split_container_exceeded(
@@ -2135,19 +2260,18 @@ impl StructuredWarning {
         target_pages: usize,
         volume_count: usize,
     ) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "respect_containers: container '{container_title}' (~{estimated_pages} est. pages) exceeded target_pages ({target_pages}) and was split across {volume_count} physical volumes"
             ),
-            detail: Some(WarningDetail::SplitContainerExceeded {
+            Some(WarningDetail::SplitContainerExceeded {
                 container_title,
                 estimated_pages,
                 target_pages,
                 volume_count,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn split_volume_overshoot(
@@ -2155,18 +2279,17 @@ impl StructuredWarning {
         estimated_pages: usize,
         target_pages: usize,
     ) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "volume {volume_id} estimated size ({estimated_pages} pages) exceeds target_pages ({target_pages}) by more than 35% (large chapter or container boundary)"
             ),
-            detail: Some(WarningDetail::SplitVolumeOvershoot {
+            Some(WarningDetail::SplitVolumeOvershoot {
                 volume_id,
                 estimated_pages,
                 target_pages,
             }),
-            source_file: None,
-        }
+        )
     }
 
     pub(crate) fn split_compile_limit_exceeded(
@@ -2176,20 +2299,19 @@ impl StructuredWarning {
         max_pages: usize,
         max_words: usize,
     ) -> Self {
-        Self {
-            code: WarningCode::General,
-            message: format!(
+        Self::new(
+            WarningCode::General,
+            format!(
                 "volume {volume_id} estimated size ({words} words, ~{estimated_pages} est. pages) exceeds the active compile limit ({max_words} words / {max_pages} pages)"
             ),
-            detail: Some(WarningDetail::SplitCompileLimitExceeded {
+            Some(WarningDetail::SplitCompileLimitExceeded {
                 volume_id,
                 estimated_pages,
                 words,
                 max_pages,
                 max_words,
             }),
-            source_file: None,
-        }
+        )
     }
 }
 
@@ -2201,6 +2323,244 @@ mod tests {
         plan_signatures_for_document, sheet_orientation_mismatch_structured_warning,
     };
     use crate::model::BlankPlacement;
+
+    /// Builds a sample of `kind` from serde's own errors: each missing field is added and its
+    /// value tried as a number, a string, a boolean, a list, and the first variant an enum names.
+    fn sample_detail(kind: &str) -> WarningDetail {
+        let mut obj = serde_json::Map::new();
+        obj.insert("kind".into(), kind.into());
+        let mut last: Option<(String, usize)> = None;
+        let candidates = [
+            serde_json::json!(0),
+            serde_json::json!(""),
+            serde_json::json!(false),
+            serde_json::json!([]),
+        ];
+        for _ in 0..64 {
+            let err = match serde_json::from_value::<WarningDetail>(obj.clone().into()) {
+                Ok(detail) => return detail,
+                Err(err) => err.to_string(),
+            };
+            let quoted = |after: &str| {
+                let rest = &err[err.find(after)? + after.len()..];
+                Some(rest[..rest.find('`')?].to_string())
+            };
+            if let Some(field) = quoted("missing field `") {
+                obj.insert(field.clone(), candidates[0].clone());
+                last = Some((field, 0));
+            } else if let (Some(variant), Some((field, _))) = (
+                quoted("expected one of `").or_else(|| quoted("unknown variant ``, expected `")),
+                &last,
+            ) {
+                obj.insert(field.clone(), variant.into());
+            } else if let Some((field, idx)) = last.as_mut().filter(|(_, i)| *i + 1 < 4) {
+                *idx += 1;
+                obj.insert(field.clone(), candidates[*idx].clone());
+            } else {
+                panic!("{kind}: {err}");
+            }
+        }
+        panic!("{kind}: no sample")
+    }
+
+    /// Every warning kind's informational value is pinned in this one table, which must name every
+    /// kind serde knows, so a new kind needs a decision here as well as in the exhaustive match.
+    /// The flag follows the kind through every constructor, and reading a warning back recomputes
+    /// it whether the stored value is missing or stale, on the strict and the lenient path alike.
+    #[test]
+    fn informational_flag_is_pinned_for_every_kind_and_recomputed_on_read() {
+        const TABLE: &[(&str, bool)] = &[
+            ("archive_duplicate_entry", false),
+            ("body_script_direction_mismatch", false),
+            ("book_cjk_default_ltr", false),
+            ("book_rtl_direction_mismatch", false),
+            ("book_rtl_text_direction_mismatch", false),
+            ("chapter_heading_font_fallback", false),
+            ("chapter_heading_font_missing_glyphs", false),
+            ("code_font_fallback", false),
+            ("collation_marks_dense", false),
+            ("combine_direction_mismatch", false),
+            ("combine_language_mismatch", false),
+            ("creep_excessive", false),
+            ("custom_signatures_extra", false),
+            ("custom_signatures_short", false),
+            ("docx_bidi_overrides_flattened", false),
+            ("docx_comments_omitted", false),
+            ("docx_complex_tables_simplified", false),
+            ("docx_drop_caps_flattened", false),
+            ("docx_equations_flattened", false),
+            ("docx_export_svg_compatibility", false),
+            ("docx_fields_flattened", false),
+            ("docx_fields_omitted", false),
+            ("docx_floating_images_inlined", false),
+            ("docx_headers_footers_omitted", false),
+            ("docx_hidden_text_omitted", false),
+            ("docx_links_stripped", false),
+            ("docx_macros_ignored", true),
+            ("docx_nested_lists_flattened", false),
+            ("docx_shapes_omitted", false),
+            ("docx_strikethrough_flattened", false),
+            ("docx_symbols_omitted", false),
+            ("docx_text_boxes_dropped", false),
+            ("docx_text_casing_flattened", false),
+            ("docx_track_changes_resolved", false),
+            ("docx_unsupported_media", false),
+            ("drop_cap_cursive_skipped", false),
+            ("drop_cap_font_fallback", false),
+            ("dropped_content", false),
+            ("edit_caption_hidden", false),
+            ("edit_caption_masked", false),
+            ("edit_fallback_plain", false),
+            ("edit_lost_footnotes", false),
+            ("edit_lost_formatting", false),
+            ("edit_lost_ruby", false),
+            ("epub_complex_css_budget_reached", false),
+            ("epub_css_rule_limit_reached", false),
+            ("epub_drm_detected", false),
+            ("epub_duplicate_spine_item", false),
+            ("epub_language_mismatch", false),
+            ("epub_legacy_encoding", false),
+            ("epub_malformed_data_image", false),
+            ("epub_missing_spine_file", false),
+            ("epub_navigation_lists_skipped", true),
+            ("epub_remote_spine_item_omitted", false),
+            ("epub_rtl_direction_conflict", false),
+            ("epub_structure_policy_ignored", false),
+            ("epub_structure_policy_without_toc", false),
+            ("epub_title_truncated", false),
+            ("epub_unknown_spine_idref", false),
+            ("epub_unrecognized_direction", false),
+            ("epub_unrecognized_writing_mode", false),
+            ("epub_warnings_omitted", false),
+            ("export_hidden_images_omitted", false),
+            ("export_image_omitted", false),
+            ("export_markdown_containers_flattened", false),
+            ("export_markdown_images_omitted", false),
+            ("export_markdown_preformatted_flattened", false),
+            ("export_webp_transcoded_to_png", true),
+            ("font_fallback", false),
+            ("font_missing_style_face", false),
+            ("html_structure_policy_ignored", false),
+            ("import_missing_image", false),
+            ("import_no_headings_single_chapter", false),
+            ("import_preformatted_blocks_flattened", false),
+            ("import_remote_image_omitted", false),
+            ("import_structure_summary", true),
+            ("import_untitled_headings", false),
+            ("inner_gutter_narrow", false),
+            ("leading_blanks_verso_start", false),
+            ("line_overflow", false),
+            ("line_overflow_summary", false),
+            ("markdown_code_blocks_flattened", false),
+            ("markdown_complex_table_truncated", false),
+            ("markdown_links_stripped", false),
+            ("markdown_local_image_omitted", false),
+            ("markdown_malformed_frontmatter", false),
+            ("markdown_nested_lists_flattened", false),
+            ("markdown_strikethrough_flattened", false),
+            ("markdown_unresolved_footnote", false),
+            ("missing_glyphs", false),
+            ("mixed_page_sizes", false),
+            ("nudge_same_page_skipped", false),
+            ("outer_margins_narrow", false),
+            ("page_range_duplicates", false),
+            ("page_range_invalid", false),
+            ("pages_scaled_down", false),
+            ("plate_caption_long", false),
+            ("preset_asset_hash_mismatch", false),
+            ("preset_asset_not_loaded", false),
+            ("preset_asset_shadowed_by_book", false),
+            ("preset_font_not_loaded", false),
+            ("preset_newer_version", false),
+            ("preset_pdf_typography_skipped", false),
+            ("preset_warnings_omitted", false),
+            ("sheet_orientation_mismatch", false),
+            ("source_pdf_damaged", false),
+            ("source_pdf_undecodable_streams", false),
+            ("source_pdf_unflattened_annotations", false),
+            ("spine_thick", false),
+            ("split_compile_limit_exceeded", false),
+            ("split_container_exceeded", false),
+            ("split_volume_overshoot", false),
+            ("static_index_pages", false),
+            ("svg_ignores_raster_settings", false),
+            ("system_font_not_embedded", false),
+            ("text_page_direction_mismatch", false),
+            ("trim_marks_suppressed", false),
+            ("typst_bundle_font_skipped", false),
+            ("unassigned_chapters", false),
+            ("undo_budget_exceeded", false),
+            ("unreadable_image", false),
+            ("unreadable_layout_asset", false),
+            ("verse_paragraphs_set", true),
+            ("vertical_writing_fallback", false),
+        ];
+        const LEGACY_ALIASES: &[&str] = &[
+            "epub_duplicate_archive_entry",
+            "epub_missing_image",
+            "epub_remote_image_omitted",
+        ];
+        let unknown = serde_json::from_str::<WarningDetail>(r#"{"kind":"?"}"#)
+            .unwrap_err()
+            .to_string();
+        let all_kinds: std::collections::BTreeSet<&str> = unknown
+            .split('`')
+            .skip(3)
+            .step_by(2)
+            .filter(|k| !LEGACY_ALIASES.contains(k))
+            .collect();
+        let pinned: std::collections::BTreeSet<&str> = TABLE.iter().map(|(k, _)| *k).collect();
+        assert_eq!(pinned, all_kinds, "pin every warning kind");
+        assert!(!StructuredWarning::general("x".into()).is_informational());
+        let mut stored = Vec::new();
+        for &(kind, informational) in TABLE {
+            let detail = sample_detail(kind);
+            assert_eq!(detail.is_informational(), informational, "{kind}");
+            let warning = StructuredWarning::new(WarningCode::General, kind.into(), Some(detail))
+                .with_source_file(Some("ch1.xhtml".into()));
+            assert_eq!(warning.is_informational(), informational, "{kind}");
+            let mut json = serde_json::to_value(&warning).unwrap();
+            assert_eq!(json["informational"], informational, "{kind}");
+            json["informational"] = (!informational).into();
+            let stale: StructuredWarning = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(stale, warning, "{kind}");
+            json.as_object_mut().unwrap().remove("informational");
+            let missing: StructuredWarning = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(missing, warning, "{kind}");
+            json["informational"] = (!informational).into();
+            stored.push((json, warning));
+        }
+        let mut work = serde_json::to_value(crate::model::Work::default()).unwrap();
+        work["structured_import_warnings"] = stored.iter().map(|(json, _)| json.clone()).collect();
+        // The lenient `Work` reader keeps only the kinds an import stores; whatever it keeps
+        // carries the flag its kind gives, never the stale one.
+        let read: crate::model::Work = serde_json::from_value(work).unwrap();
+        assert_eq!(read.structured_import_warnings.len(), stored.len());
+        for (got, (_, built)) in read.structured_import_warnings.iter().zip(&stored) {
+            if got.detail.is_some() {
+                assert_eq!(got, built);
+            } else {
+                assert!(!got.is_informational(), "{}", got.message);
+            }
+        }
+        let flagged = |ws: &mut dyn Iterator<Item = &StructuredWarning>| {
+            ws.filter(|w| w.is_informational())
+                .map(|w| w.message.clone())
+                .collect::<Vec<_>>()
+        };
+        // Notes a compile records on demand are never stored, so no reader meets them.
+        const COMPILE_NOTES: &[&str] = &["verse_paragraphs_set"];
+        assert_eq!(
+            flagged(&mut read.structured_import_warnings.iter()),
+            flagged(
+                &mut stored
+                    .iter()
+                    .map(|(_, w)| w)
+                    .filter(|w| !COMPILE_NOTES.contains(&w.message.as_str()))
+            ),
+            "every informational kind but a compile note is one an import stores"
+        );
+    }
 
     #[test]
     fn imposition_emitters_produce_exact_typed_details() {
@@ -2440,6 +2800,7 @@ mod tests {
             WarningDetail::ExportHiddenImagesOmitted { count: 3 },
             WarningDetail::ExportWebpTranscodedToPng { count: 1 },
             WarningDetail::ExportMarkdownContainersFlattened { count: 2 },
+            WarningDetail::ExportMarkdownPreformattedFlattened { count: 2 },
             WarningDetail::ExportMarkdownImagesOmitted { count: 4 },
             WarningDetail::ExportImageOmitted {
                 asset_id: "missing.png".into(),
@@ -2514,6 +2875,7 @@ mod tests {
             "book_rtl_text_direction_mismatch",
             "chapter_heading_font_fallback",
             "chapter_heading_font_missing_glyphs",
+            "code_font_fallback",
             "collation_marks_dense",
             "creep_excessive",
             "custom_signatures_extra",
@@ -2556,6 +2918,7 @@ mod tests {
             "unassigned_chapters",
             "unreadable_image",
             "unreadable_layout_asset",
+            "verse_paragraphs_set",
         ];
         // serde lists every kind (and alias) in its unknown-variant error, so a new variant fails
         // here until it is either stored with a sample above or listed in `NOT_STORED`.

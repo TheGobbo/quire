@@ -25,7 +25,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { humanizeMarkupError } from '@/client/humanizeError';
-import type { BlockAlignPatch, PlainSpanKind, TextFormat } from '@/client/types';
+import type { BlockAlignPatch, PlainSpanKind, ReadableBlock, TextFormat } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview';
 import { type MessageKey, useI18n } from '@/i18n';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
@@ -40,6 +40,7 @@ import {
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import { InlineRuns } from './InlineRuns';
+import { preformattedEditFormat, preformattedEditorText } from './preformattedText';
 import { alignAttr, headingClass, ReadOnlyBlockContent } from './ReadOnlyBlockContent';
 import {
   chapterHasCjk,
@@ -49,9 +50,9 @@ import {
 } from './textViewCues';
 import styles from './TextEditView.module.css';
 
-const EDITABLE_KINDS = new Set(['paragraph', 'heading']);
+const EDITABLE_KINDS = new Set(['paragraph', 'heading', 'preformatted']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
-const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'scene_break', 'image']);
+const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'preformatted', 'scene_break', 'image']);
 
 let phoneKeyBarHostEl: HTMLElement | null = null;
 const phoneKeyBarHostListeners = new Set<() => void>();
@@ -157,6 +158,7 @@ const NODE_KIND_KEYS: Record<string, MessageKey> = {
 const BLOCK_KIND_KEYS: Record<string, MessageKey> = {
   paragraph: 'edit.blockKind.paragraph',
   heading: 'edit.blockKind.heading',
+  preformatted: 'edit.blockKind.preformatted',
 };
 
 const SPAN_KIND_KEYS: Record<PlainSpanKind, MessageKey> = {
@@ -164,6 +166,25 @@ const SPAN_KIND_KEYS: Record<PlainSpanKind, MessageKey> = {
   ruby: 'edit.richInline.ruby',
   line_break: 'edit.richInline.lineBreak',
 };
+
+/**
+ * The format a block edits in and its unedited editor text in that format. `picked` is the
+ * format the writer chose for this block, if any. Preformatted text follows
+ * `preformattedEditFormat`, and in markup shows its lines as newlines.
+ */
+function blockEditBaseline(
+  block: ReadableBlock,
+  picked: TextFormat | undefined,
+  defaultFormat: TextFormat,
+): { format: TextFormat; markupBaseline: string; baseline: string } {
+  const isPreformatted = block.kind === 'preformatted';
+  const format: TextFormat = isPreformatted
+    ? preformattedEditFormat(block, picked)
+    : (picked ?? defaultFormat);
+  const markup = block.markup ?? block.text;
+  const markupBaseline = isPreformatted ? preformattedEditorText(markup) : markup;
+  return { format, markupBaseline, baseline: format === 'markup' ? markupBaseline : block.text };
+}
 
 /** Computes the scroll offset placing `blockIndex` cleanly below the top padding, or null if unloaded. */
 function computeSyncedBlockTop(stage: HTMLDivElement, blockIndex: number): number | null {
@@ -538,8 +559,11 @@ export function TextEditView({
       if (!EDITABLE_KINDS.has(block.kind)) continue;
       const key = `${activeChapter.node_id}:${block.index}`;
       const draft = textDrafts[key];
-      const fmt: TextFormat = draft?.format ?? blockFormatOverrides[key] ?? textEditFormat;
-      const base = fmt === 'markup' ? (block.markup ?? block.text) : block.text;
+      const { baseline: base } = blockEditBaseline(
+        block,
+        draft?.format ?? blockFormatOverrides[key],
+        textEditFormat,
+      );
       const val = draft ? draft.value : base;
       const dirty = draft !== undefined && draft.value !== base;
       const hasErr = (textBlockErrors[key] ?? null) !== null || plainEnterErrorKey === key;
@@ -777,10 +801,18 @@ export function TextEditView({
               const draft = textDrafts[draftKey];
               const blockError = textBlockErrors[draftKey] ?? null;
               const showPlainEnterError = plainEnterErrorKey === draftKey;
-              const effectiveFormat: TextFormat =
-                draft?.format ?? blockFormatOverrides[draftKey] ?? textEditFormat;
-              const baseline =
-                effectiveFormat === 'markup' ? (block.markup ?? block.text) : block.text;
+              // The core keeps no alignment for preformatted text, so its editor has no format
+              // or alignment switches.
+              const isPreformatted = block.kind === 'preformatted';
+              const {
+                format: effectiveFormat,
+                markupBaseline,
+                baseline,
+              } = blockEditBaseline(
+                block,
+                draft?.format ?? blockFormatOverrides[draftKey],
+                textEditFormat,
+              );
               const draftValue = draft ? draft.value : baseline;
               const isDirty = draft !== undefined && draft.value !== baseline;
               const hasRemoveMe = tourStep !== null && draftValue.includes('REMOVE ME');
@@ -923,7 +955,7 @@ export function TextEditView({
                 let nextSelStart = start;
                 let nextSelEnd = end;
                 if (tool === 'br') {
-                  insertedText = '<br/>';
+                  insertedText = isPreformatted ? '\n' : '<br/>';
                   nextSelStart = start + insertedText.length;
                   nextSelEnd = nextSelStart;
                 } else if (tool === 'ruby') {
@@ -939,7 +971,6 @@ export function TextEditView({
                   nextSelEnd = end + openLen;
                 }
                 const expected = `${el.value.slice(0, start)}${insertedText}${el.value.slice(end)}`;
-                const markupBaseline = block.markup ?? block.text;
                 el.focus();
                 el.setSelectionRange(start, end);
                 const inserted =
@@ -976,7 +1007,7 @@ export function TextEditView({
                   if (isDirty) return;
                   const selStart = ta?.selectionStart ?? 0;
                   const selEnd = ta?.selectionEnd ?? selStart;
-                  const canWrapImmediately = (block.markup ?? block.text) === block.text;
+                  const canWrapImmediately = markupBaseline === block.text;
                   switchBlockFormat('markup');
                   window.requestAnimationFrame(() => {
                     const nextTa = stageRef.current?.querySelector<HTMLTextAreaElement>(
@@ -1027,8 +1058,12 @@ export function TextEditView({
                 },
               ];
 
+              // Plain preformatted text holds only text and line breaks, which it shows as
+              // newlines, so it has no cue to show.
               const richCounts =
-                isActive && effectiveFormat === 'plain' ? findRichInlineKinds(block.inlines) : null;
+                isActive && effectiveFormat === 'plain' && !isPreformatted
+                  ? findRichInlineKinds(block.inlines)
+                  : null;
               const cuePills = richCounts
                 ? [
                     ...(richCounts.footnote > 0
@@ -1066,6 +1101,7 @@ export function TextEditView({
                     selectedIndices.has(block.index) ? styles.msBlockSelected : ''
                   }`}
                   data-block-index={block.index}
+                  data-block-kind={block.kind}
                   data-block-align={alignAttr(block.align)}
                   data-q-active-block-editor={isActive ? 'true' : undefined}
                   data-testid={`block-card-${activeChapter.node_id}-${block.index}`}
@@ -1223,7 +1259,7 @@ export function TextEditView({
                       <div
                         className={`${styles.msEditWrap} ${
                           effectiveFormat === 'markup' ? styles.msEditWrapMarkup : ''
-                        }`}
+                        } ${isPreformatted ? styles.msEditWrapPre : ''}`}
                         data-align={effectiveFormat === 'plain' ? alignAttr(block.align) : 'inherit'}
                       >
                         <div className={styles.msTextareaHost}>
@@ -1264,7 +1300,11 @@ export function TextEditView({
                           >
                             <QTextarea
                               value={draftValue}
-                              rows={Math.min(8, Math.max(2, Math.ceil(draftValue.length / 88)))}
+                              rows={
+                                isPreformatted
+                                  ? Math.min(12, Math.max(2, draftValue.split('\n').length))
+                                  : Math.min(8, Math.max(2, Math.ceil(draftValue.length / 88)))
+                              }
                               dir={bookDir}
                               ariaLabel={t('edit.blockEditorAria', {
                                 index: block.index,
@@ -1274,6 +1314,7 @@ export function TextEditView({
                               onKeyDown={(e) => {
                                 if (
                                   effectiveFormat === 'plain' &&
+                                  !isPreformatted &&
                                   e.key === 'Enter' &&
                                   !e.nativeEvent.isComposing &&
                                   !e.ctrlKey &&
@@ -1309,42 +1350,44 @@ export function TextEditView({
                           className={styles.msEditBar}
                           data-testid={`block-edit-bar-${activeChapter.node_id}-${block.index}`}
                         >
-                          <div
-                            className={styles.msEditBarGroup}
-                            role="group"
-                            aria-label={t('edit.formatGroupAria')}
-                          >
-                            <QButton
-                              variant={effectiveFormat === 'plain' ? 'secondary' : 'ghost'}
-                              size="xs"
-                              pressed={effectiveFormat === 'plain'}
-                              disabled={isDirty && effectiveFormat !== 'plain'}
-                              title={
-                                isDirty && effectiveFormat !== 'plain'
-                                  ? t('edit.formatSwitchDirtyTip')
-                                  : t('edit.formatPlainTip')
-                              }
-                              testId={`block-format-plain-${activeChapter.node_id}-${block.index}`}
-                              onClick={() => switchBlockFormat('plain')}
+                          {!isPreformatted && (
+                            <div
+                              className={styles.msEditBarGroup}
+                              role="group"
+                              aria-label={t('edit.formatGroupAria')}
                             >
-                              {t('edit.formatPlain')}
-                            </QButton>
-                            <QButton
-                              variant={effectiveFormat === 'markup' ? 'secondary' : 'ghost'}
-                              size="xs"
-                              pressed={effectiveFormat === 'markup'}
-                              disabled={isDirty && effectiveFormat !== 'markup'}
-                              title={
-                                isDirty && effectiveFormat !== 'markup'
-                                  ? t('edit.formatSwitchDirtyTip')
-                                  : t('edit.formatMarkupTip')
-                              }
-                              testId={`block-format-markup-${activeChapter.node_id}-${block.index}`}
-                              onClick={() => switchBlockFormat('markup')}
-                            >
-                              {t('edit.formatMarkup')}
-                            </QButton>
-                          </div>
+                              <QButton
+                                variant={effectiveFormat === 'plain' ? 'secondary' : 'ghost'}
+                                size="xs"
+                                pressed={effectiveFormat === 'plain'}
+                                disabled={isDirty && effectiveFormat !== 'plain'}
+                                title={
+                                  isDirty && effectiveFormat !== 'plain'
+                                    ? t('edit.formatSwitchDirtyTip')
+                                    : t('edit.formatPlainTip')
+                                }
+                                testId={`block-format-plain-${activeChapter.node_id}-${block.index}`}
+                                onClick={() => switchBlockFormat('plain')}
+                              >
+                                {t('edit.formatPlain')}
+                              </QButton>
+                              <QButton
+                                variant={effectiveFormat === 'markup' ? 'secondary' : 'ghost'}
+                                size="xs"
+                                pressed={effectiveFormat === 'markup'}
+                                disabled={isDirty && effectiveFormat !== 'markup'}
+                                title={
+                                  isDirty && effectiveFormat !== 'markup'
+                                    ? t('edit.formatSwitchDirtyTip')
+                                    : t('edit.formatMarkupTip')
+                                }
+                                testId={`block-format-markup-${activeChapter.node_id}-${block.index}`}
+                                onClick={() => switchBlockFormat('markup')}
+                              >
+                                {t('edit.formatMarkup')}
+                              </QButton>
+                            </div>
+                          )}
 
                           {!isPhone && (
                             <>
@@ -1381,27 +1424,29 @@ export function TextEditView({
                             </>
                           )}
 
-                          <div
-                            className={styles.msEditBarGroup}
-                            role="group"
-                            aria-label={t('edit.alignGroupAria')}
-                          >
-                            {alignOptions.map((opt) => (
-                              <QButton
-                                key={opt.patch}
-                                variant={opt.active ? 'secondary' : 'ghost'}
-                                size="xs"
-                                pressed={opt.active}
-                                icon={opt.icon}
-                                ariaLabel={opt.icon ? opt.label : undefined}
-                                title={opt.label}
-                                testId={`block-align-${opt.patch}-${activeChapter.node_id}-${block.index}`}
-                                onClick={() => applyAlign(opt.patch)}
-                              >
-                                {opt.icon ? undefined : opt.label}
-                              </QButton>
-                            ))}
-                          </div>
+                          {!isPreformatted && (
+                            <div
+                              className={styles.msEditBarGroup}
+                              role="group"
+                              aria-label={t('edit.alignGroupAria')}
+                            >
+                              {alignOptions.map((opt) => (
+                                <QButton
+                                  key={opt.patch}
+                                  variant={opt.active ? 'secondary' : 'ghost'}
+                                  size="xs"
+                                  pressed={opt.active}
+                                  icon={opt.icon}
+                                  ariaLabel={opt.icon ? opt.label : undefined}
+                                  title={opt.label}
+                                  testId={`block-align-${opt.patch}-${activeChapter.node_id}-${block.index}`}
+                                  onClick={() => applyAlign(opt.patch)}
+                                >
+                                  {opt.icon ? undefined : opt.label}
+                                </QButton>
+                              ))}
+                            </div>
+                          )}
 
                           {touchedKinds.length > 0 && (
                             <span
@@ -1522,7 +1567,7 @@ export function TextEditView({
                       <div
                         className={`${styles.msProse} ${
                           block.kind === 'heading' ? headingClass(block.heading_level) : ''
-                        }`}
+                        } ${isPreformatted ? styles.msPre : ''}`}
                         dir={bookDir}
                         data-align={alignAttr(block.align)}
                         data-testid={`block-prose-${activeChapter.node_id}-${block.index}`}

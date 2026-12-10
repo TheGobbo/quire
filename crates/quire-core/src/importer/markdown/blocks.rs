@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use crate::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
 use crate::importer::postprocess::{is_text_scene_break, strip_leading_list_bullet};
 use crate::importer::{ImportContext, ImportError};
-use crate::model::{Block, Inline, NodeKind};
+use crate::model::{
+    Block, Inline, NodeKind, code_language_hint, expanded_tabs_len, preformatted_inlines,
+};
 use crate::policy::{MAX_FOOTNOTE_DEFS, MAX_TABLE_COLUMNS};
 use crate::warning_classify::StructuredWarning;
 
@@ -196,8 +198,11 @@ impl<'a> MdParseState<'a> {
                 continue;
             }
 
-            // 1. Fenced code block (``` or ~~~) -> BlockQuote of plain paragraphs with LineBreaks.
+            // 1. Fenced code block (``` or ~~~) -> Preformatted, language from the info string.
             if let Some((fch, flen)) = parse_opening_fence(line) {
+                let fence_indent = line.bytes().take_while(|&b| b == b' ').count();
+                let info = strip_up_to_3_spaces(line).map_or("", |s| &s[flen..]);
+                let language = code_language_hint(info);
                 i += 1;
                 let mut code_lines: Vec<&str> = Vec::new();
                 while i < lines.len() {
@@ -205,14 +210,20 @@ impl<'a> MdParseState<'a> {
                         i += 1;
                         break;
                     }
-                    code_lines.push(lines[i]);
+                    let code = strip_fence_indent(lines[i], fence_indent);
+                    // Tabs expand to spaces when the block is built; every byte they add is
+                    // charged before then.
+                    ctx.content_budget.add_text_words(code)?;
+                    ctx.content_budget
+                        .add_text_bytes(expanded_tabs_len(code).saturating_sub(code.len()))?;
+                    code_lines.push(code);
                     i += 1;
                 }
-                self.stats.code_blocks_flattened += 1;
-                let quote_blocks = build_code_quote_blocks(&code_lines, ctx)?;
-                if !quote_blocks.is_empty() {
+                let content = preformatted_inlines(&code_lines);
+                if !content.is_empty() {
                     ctx.content_budget.add_blocks(1)?;
-                    out.push(outline_block(Block::BlockQuote(quote_blocks)));
+                    ctx.content_budget.add_inlines(content.len())?;
+                    out.push(outline_block(Block::Preformatted { content, language }));
                 }
                 continue;
             }
@@ -618,35 +629,11 @@ fn is_pandoc_attr_list(inner: &str) -> bool {
     count > 0
 }
 
-fn build_code_quote_blocks(
-    code_lines: &[&str],
-    ctx: &mut ImportContext<'_>,
-) -> Result<Vec<Block>, ImportError> {
-    let mut blocks: Vec<Block> = Vec::new();
-    let mut cur: Vec<Inline> = Vec::new();
-
-    for &line in code_lines {
-        let trimmed = line.trim_end();
-        if trimmed.trim().is_empty() {
-            if !cur.is_empty() {
-                ctx.content_budget.add_blocks(1)?;
-                blocks.push(Block::paragraph(std::mem::take(&mut cur)));
-            }
-            continue;
-        }
-        if !cur.is_empty() {
-            ctx.content_budget.add_inlines(1)?;
-            cur.push(Inline::LineBreak);
-        }
-        ctx.content_budget.add_inlines(1)?;
-        ctx.content_budget.add_text_words(trimmed)?;
-        cur.push(Inline::Text(trimmed.to_string()));
-    }
-    if !cur.is_empty() {
-        ctx.content_budget.add_blocks(1)?;
-        blocks.push(Block::paragraph(cur));
-    }
-    Ok(blocks)
+/// Removes up to `indent` leading spaces from a fenced code line: CommonMark strips the opening
+/// fence's own indentation from each content line.
+fn strip_fence_indent(line: &str, indent: usize) -> &str {
+    let strip = line.bytes().take(indent).take_while(|&b| b == b' ').count();
+    &line[strip..]
 }
 
 fn strip_up_to_3_spaces(line: &str) -> Option<&str> {

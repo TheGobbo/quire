@@ -476,6 +476,9 @@ fn collect_cjk_ext_b_from_blocks(blocks: &[Block], out: &mut Vec<char>) {
             }
             | Block::Heading {
                 content: inlines, ..
+            }
+            | Block::Preformatted {
+                content: inlines, ..
             } => {
                 collect_cjk_ext_b_from_inlines(inlines, out);
             }
@@ -726,7 +729,9 @@ pub(crate) fn collect_volume_fallback_families(
     fn scan_blocks(blocks: &[Block], scan: &mut impl FnMut(&str)) {
         for b in blocks {
             match b {
-                Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                Block::Paragraph { content, .. }
+                | Block::Heading { content, .. }
+                | Block::Preformatted { content, .. } => {
                     scan_inlines(content, scan);
                 }
                 Block::BlockQuote(inner) => scan_blocks(inner, scan),
@@ -948,6 +953,11 @@ pub(crate) fn resolve_volume_font_stack(
         && !hf.trim().is_empty()
     {
         for fam in resolve_font_list_families(&[hf.trim(), body], eff_lang, fonts, &ext_b_chars) {
+            record(fam);
+        }
+    }
+    if let Some(cf) = book.layout.code_font() {
+        for fam in resolve_font_list_families(&[cf, body], eff_lang, fonts, &ext_b_chars) {
             record(fam);
         }
     }

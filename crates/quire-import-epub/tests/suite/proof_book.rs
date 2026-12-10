@@ -208,6 +208,10 @@ fn record_blocks(blocks: &[Block], cov: &mut KindCoverage) {
                 record_align(*align, cov);
                 record_inlines(content, cov);
             }
+            Block::Preformatted { content, .. } => {
+                cov.blocks.insert("preformatted");
+                record_inlines(content, cov);
+            }
             Block::SceneBreak => {
                 cov.blocks.insert("scene_break");
             }

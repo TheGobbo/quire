@@ -67,11 +67,14 @@ describe('inspectorWarnings', () => {
 
   it('prefers structured warnings over raw string fallbacks', () => {
     expect(
-      toStructuredList([{ code: 'creep_excessive', message: 'Creep high' }], ['fallback']),
-    ).toEqual([{ code: 'creep_excessive', message: 'Creep high' }]);
+      toStructuredList(
+        [{ code: 'creep_excessive', message: 'Creep high', informational: false }],
+        ['fallback'],
+      ),
+    ).toEqual([{ code: 'creep_excessive', message: 'Creep high', informational: false }]);
 
     expect(toStructuredList([], ['plain notice'])).toEqual([
-      { code: 'general', message: 'plain notice' },
+      { code: 'general', message: 'plain notice', informational: false },
     ]);
   });
 
@@ -96,6 +99,25 @@ describe('inspectorWarnings', () => {
     };
     expect(extractOpeningLetter(ch)).toBe('O');
     expect(extractOpeningLetter(null)).toBeNull();
+
+    // Whatever non-paragraph blocks open the chapter, in any order, the letter comes from the
+    // first unaligned paragraph after them.
+    const openers: ChapterView['blocks'] = [
+      { index: 0, kind: 'preformatted', text: 'int main() {' },
+      { index: 0, kind: 'blockquote', text: 'Quoted epigraph' },
+      { index: 0, kind: 'unordered_list', text: 'item one' },
+      { index: 0, kind: 'ordered_list', text: 'numbered' },
+      { index: 0, kind: 'table', text: 'cell' },
+      { index: 0, kind: 'heading', text: 'Heading' },
+      { index: 0, kind: 'paragraph', text: 'Right aligned', align: 'right' },
+    ];
+    for (let mask = 0; mask < 1 << openers.length; mask += 1) {
+      const lead = openers.filter((_, i) => mask & (1 << i));
+      const blocks = [...lead, { index: 0, kind: 'paragraph', text: '“velvet night' }].map(
+        (b, index) => ({ ...b, index }),
+      );
+      expect(extractOpeningLetter({ ...ch, blocks, total_blocks: blocks.length })).toBe('V');
+    }
   });
 
   it('activeImageWarnings uses compiled warnings, else illustrations plus layout artwork', () => {
@@ -171,14 +193,17 @@ describe('inspectorWarnings', () => {
     const scaleDiag = {
       code: 'pages_scaled_down' as const,
       message: 'Pages (148.0 x 210.0 mm) are larger than the sheet cell; scaled down to 70%.',
+      informational: false,
     };
     const scaleImposed = {
       code: 'pages_scaled_down' as const,
       message: 'Pages scaled to 70% to fit A4 Quarto.',
+      informational: false,
     };
     const gutter = {
       code: 'inner_gutter_narrow' as const,
       message: 'Inner gutter is narrow.',
+      informational: false,
     };
     const result = collectEngineWarnings(
       {
@@ -226,6 +251,7 @@ describe('inspectorWarnings', () => {
     const structuredImport = {
       code: 'general' as const,
       message: 'EPUB declares DRM / encryption',
+      informational: false,
       detail: { kind: 'epub_drm_detected' as const },
     };
     const localized = collectEngineWarnings(
@@ -238,6 +264,7 @@ describe('inspectorWarnings', () => {
             {
               code: 'general',
               message: '2 chapters unassigned',
+              informational: false,
               detail: { kind: 'unassigned_chapters', count: 2 },
             },
           ],
@@ -260,11 +287,13 @@ describe('inspectorWarnings', () => {
             {
               code: 'static_index_pages',
               message: 'Index 1',
+              informational: false,
               detail: { kind: 'static_index_pages', node_id: 11, title: 'Index' },
             },
             {
               code: 'static_index_pages',
               message: 'Index 2',
+              informational: false,
               detail: { kind: 'static_index_pages', node_id: 22, title: 'Index' },
             },
           ],
@@ -555,6 +584,7 @@ describe('inspectorWarnings', () => {
         {
           code: 'general' as const,
           message: 'raw',
+          informational: false,
           detail: {
             kind: 'import_no_headings_single_chapter' as const,
             format: 'plain_text' as const,
@@ -563,6 +593,7 @@ describe('inspectorWarnings', () => {
         {
           code: 'general' as const,
           message: 'raw summary',
+          informational: true,
           detail: {
             kind: 'import_structure_summary' as const,
             format: 'plain_text' as const,

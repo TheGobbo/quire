@@ -1555,3 +1555,69 @@ fn mixed_script_volume_zero_heading_tracking_parity_across_compile_and_previews(
         "mixed-script Part divider preview must drop positive tracking compared to all-Latin book"
     );
 }
+
+/// A code font that is not loaded raises one fallback warning, and only for a book that holds
+/// preformatted text; a loaded code font compiles without it.
+#[test]
+fn unloaded_code_font_warns_only_when_the_book_has_preformatted_text() {
+    use quire_core::diagnostics::WarningDetail;
+    let code = Block::Preformatted {
+        content: vec![
+            Inline::Text("let x = 1;".into()),
+            Inline::LineBreak,
+            Inline::Text("    x".into()),
+        ],
+        language: None,
+    };
+    let prose = Block::paragraph(vec![Inline::Text("Prose only.".into())]);
+    for (blocks, font, expect_warning) in [
+        (vec![prose.clone(), code.clone()], "NoSuchMono", true),
+        (vec![prose.clone()], "NoSuchMono", false),
+        (vec![code], "Liberation Serif", false),
+    ] {
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Code Font".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks,
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let Some(mut session) = common::make_session(work, true) else {
+            return;
+        };
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    code_font_family: Some(Some(font.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let diag = session.compile_and_inspect(1).unwrap();
+        let warnings: Vec<_> = diag
+            .structured_warnings
+            .iter()
+            .filter(|w| matches!(&w.detail, Some(WarningDetail::CodeFontFallback { .. })))
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            usize::from(expect_warning),
+            "{font}: {:?}",
+            diag.structured_warnings
+        );
+        if let Some(w) = warnings.first() {
+            assert!(matches!(
+                &w.detail,
+                Some(WarningDetail::CodeFontFallback { requested_font }) if requested_font == font
+            ));
+        }
+    }
+}

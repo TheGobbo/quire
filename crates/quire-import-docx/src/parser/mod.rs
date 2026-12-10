@@ -138,6 +138,8 @@ pub(crate) struct ParsedParagraph {
     pub(crate) is_title: bool,
     pub(crate) is_subtitle: bool,
     pub(crate) is_quote: bool,
+    /// Preformatted text: consecutive code paragraphs make one block, one line per paragraph.
+    pub(crate) is_code: bool,
     pub(crate) list_info: Option<DocxListInfo>,
 }
 
@@ -414,6 +416,7 @@ fn flush_pending_deleted_mark_para<R: Read + std::io::Seek>(
             is_title: false,
             is_subtitle: false,
             is_quote: pending.is_quote,
+            is_code: false,
             list_info: None,
         }));
     }
@@ -444,6 +447,7 @@ fn flush_pending_drop_cap<R: Read + std::io::Seek>(
                 is_title: false,
                 is_subtitle: false,
                 is_quote: false,
+                is_code: false,
                 list_info: None,
             }));
         }

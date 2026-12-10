@@ -597,6 +597,9 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_font !== undefined) {
     nextLayout.chapter_heading_font = patch.chapter_heading_font?.trim() || null;
   }
+  if (patch.code_font_family !== undefined) {
+    nextLayout.code_font_family = patch.code_font_family?.trim() || null;
+  }
   if (patch.chapter_heading_ornament_asset !== undefined) {
     nextLayout.chapter_heading_ornament_asset = patch.chapter_heading_ornament_asset;
   }

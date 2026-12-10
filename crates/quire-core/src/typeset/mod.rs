@@ -538,7 +538,8 @@ pub fn preview_chapter_window(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    );
+    )
+    .markup;
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings = collect_content_warnings(
@@ -715,7 +716,8 @@ pub fn preview_divider_page(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    );
+    )
+    .markup;
     emit_divider_page(
         &mut markup,
         container.id,
@@ -878,7 +880,8 @@ pub fn preview_special_page(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    );
+    )
+    .markup;
     let title = match kind {
         PreviewPageKind::TitlePage => {
             emit_title_page(&mut markup, work, &preview_book, &prepared_assets);
@@ -1040,7 +1043,8 @@ pub fn preview_added_page(
         Some(fonts),
         &BTreeSet::new(),
         zero_heading_tracking,
-    );
+    )
+    .markup;
     emit_added_page(&mut markup, page, false, &book.layout, &prepared_assets);
 
     let world = QuireWorld::new(library, markup, fonts, virtual_files);
@@ -1282,7 +1286,7 @@ pub fn compile_document_with_options(
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
-    let markup = generate_typst_source_with_options(
+    let source = generate_typst_source_with_options(
         work,
         book,
         &nodes,
@@ -1293,7 +1297,7 @@ pub fn compile_document_with_options(
         continued_containers,
         zero_heading_tracking,
     );
-    let world = QuireWorld::new(library, markup, fonts, virtual_files);
+    let world = QuireWorld::new(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
 
     let mut structured_warnings = collect_content_warnings(
@@ -1305,6 +1309,11 @@ pub fn compile_document_with_options(
         image_overrides,
         &bad_assets,
     );
+    if source.verse_paragraphs > 0 {
+        structured_warnings.push(StructuredWarning::verse_paragraphs_set(
+            source.verse_paragraphs,
+        ));
+    }
     push_typst_warnings(&mut structured_warnings, &warned.warnings);
 
     let document = match warned.output {
@@ -1372,7 +1381,8 @@ fn block_text_bytes(block: &crate::model::Block) -> usize {
     }
     match block {
         crate::model::Block::Paragraph { content, .. }
-        | crate::model::Block::Heading { content, .. } => inlines_bytes(content),
+        | crate::model::Block::Heading { content, .. }
+        | crate::model::Block::Preformatted { content, .. } => inlines_bytes(content),
         crate::model::Block::SceneBreak => 0,
         crate::model::Block::BlockQuote(children) => children.iter().map(block_text_bytes).sum(),
         crate::model::Block::List { items, .. } => items.iter().map(|i| inlines_bytes(i)).sum(),
@@ -2319,7 +2329,8 @@ mod tests {
             None,
             &BTreeSet::new(),
             volume_zero_heading_tracking(&work, &vol1),
-        );
+        )
+        .markup;
         let rules_start = preview_markup
             .find("#show heading.where(outlined: true):")
             .unwrap();

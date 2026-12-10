@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 use quire_core::diagnostics::ImportSplitRule;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
-use quire_core::importer::postprocess::classify_node;
+use quire_core::importer::postprocess::{classify_node, names_story_matter};
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, read_zip_into,
 };
@@ -80,8 +80,10 @@ pub(crate) fn spine_file_indices<'o>(
     files
 }
 
-/// Scans the documents that host an entry with children, or a nested fragment entry, for the
-/// facts the structure rules read. A flat TOC needs no scan.
+/// Scans the documents that host an entry with children, a nested fragment entry, or both a
+/// whole-file entry and a fragment entry, for the facts the structure rules read. The last case
+/// tells whether the fragment opens the file, which makes it an alias of the whole-file entry.
+/// A flat TOC that links each file one way needs no scan.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_toc_files<R: Read + Seek>(
     entries: &[TocEntry],
@@ -94,9 +96,6 @@ pub(crate) fn scan_toc_files<R: Read + Seek>(
     warnings: &mut ImportWarningLog,
 ) -> Result<HashMap<usize, ScannedAnchors>, ImportError> {
     let mut scans = HashMap::new();
-    if entries.iter().all(|e| e.parent.is_none()) {
-        return Ok(scans);
-    }
     let mut has_children = vec![false; entries.len()];
     for e in entries {
         if let Some(p) = e.parent {
@@ -111,10 +110,18 @@ pub(crate) fn scan_toc_files<R: Read + Seek>(
         let &file = spine_files.get(link.file_path.as_str())?;
         Some((file, link))
     }
+    let whole_files: HashSet<usize> = entries
+        .iter()
+        .filter_map(|e| link_file(e, spine_files))
+        .filter(|(_, link)| link.fragment().is_none())
+        .map(|(file, _)| file)
+        .collect();
     let mut files: BTreeMap<usize, (&str, HashSet<&str>)> = BTreeMap::new();
     for (i, e) in entries.iter().enumerate() {
         if let Some((file, link)) = link_file(e, spine_files)
-            && (has_children[i] || (e.parent.is_some() && link.fragment().is_some()))
+            && (has_children[i]
+                || (link.fragment().is_some()
+                    && (e.parent.is_some() || whole_files.contains(&file))))
         {
             files
                 .entry(file)
@@ -210,6 +217,7 @@ pub(crate) fn plan_toc<'t>(
                 Some(NodeKind::FrontMatter | NodeKind::BackMatter)
             ) || e.link.as_ref().is_some_and(|link| {
                 classify_node(&link.file_path, &e.label, false) != NodeKind::Chapter
+                    && !names_story_matter(&e.label)
             });
             TocNode {
                 parent: e.parent,

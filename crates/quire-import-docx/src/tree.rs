@@ -68,14 +68,23 @@ struct ActiveDocxList {
     items: Vec<Vec<quire_core::model::Inline>>,
 }
 
-/// Groups consecutive `Block::List` items and consecutive `Block::BlockQuote` paragraphs cleanly
-/// while preserving per-block explicit alignment flags.
+/// Consecutive code paragraphs, one line each, that become one preformatted block.
+struct ActiveCode {
+    content: Vec<quire_core::model::Inline>,
+    lines: usize,
+    /// The paragraphs read as quoted, so the block goes into the blockquote.
+    in_quote: bool,
+}
+
+/// Groups consecutive `Block::List` items, consecutive `Block::BlockQuote` paragraphs, and
+/// consecutive code paragraphs cleanly while preserving per-block explicit alignment flags.
 #[derive(Default)]
 struct BlockAccumulator {
     blocks: Vec<Block>,
     explicit_align_indices: Vec<usize>,
     active_list: Option<ActiveDocxList>,
     active_quote: Vec<Block>,
+    active_code: Option<ActiveCode>,
 }
 
 impl BlockAccumulator {
@@ -91,7 +100,55 @@ impl BlockAccumulator {
         }
     }
 
+    /// Ends the open code block in the stored shape of preformatted text: tabs expanded, blank
+    /// lines at its edges gone.
+    fn flush_code(&mut self) {
+        let Some(code) = self.active_code.take() else {
+            return;
+        };
+        let content = quire_core::model::normalize_preformatted(code.content);
+        if content.is_empty() {
+            return;
+        }
+        let block = Block::Preformatted {
+            content,
+            language: None,
+        };
+        if code.in_quote {
+            self.active_quote.push(block);
+        } else {
+            self.blocks.push(block);
+        }
+    }
+
+    /// Adds a code paragraph as the next line of the open code block.
+    fn push_code(&mut self, p: ParsedParagraph) {
+        use quire_core::model::Inline;
+        self.flush_list();
+        if self
+            .active_code
+            .as_ref()
+            .is_some_and(|c| c.in_quote != p.is_quote)
+        {
+            self.flush_code();
+        }
+        if !p.is_quote && self.active_code.is_none() {
+            self.flush_quote();
+        }
+        let code = self.active_code.get_or_insert_with(|| ActiveCode {
+            content: Vec::new(),
+            lines: 0,
+            in_quote: p.is_quote,
+        });
+        if code.lines > 0 {
+            code.content.push(Inline::LineBreak);
+        }
+        code.content.extend(p.inlines);
+        code.lines += 1;
+    }
+
     fn flush_quote(&mut self) {
+        self.flush_code();
         if !self.active_quote.is_empty() {
             self.blocks
                 .push(Block::BlockQuote(std::mem::take(&mut self.active_quote)));
@@ -104,6 +161,11 @@ impl BlockAccumulator {
         subheading_level: Option<u8>,
         list_counters: &mut HashMap<(String, u8), TrackedListCounter>,
     ) {
+        if p.is_code && subheading_level.is_none() && p.list_info.is_none() {
+            self.push_code(p);
+            return;
+        }
+        self.flush_code();
         if let Some(level) = subheading_level {
             if p.inlines.is_empty() {
                 return;
@@ -287,6 +349,7 @@ fn build_standard_heading_tree(
                     is_title: false,
                     is_subtitle: false,
                     is_quote: false,
+                    is_code: false,
                     list_info: None,
                 }),
             );

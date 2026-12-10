@@ -55,6 +55,7 @@ export const BOOK_OPTIONS_ENUM_DEFAULTS = {
   chapter_start: 'recto',
   chapter_heading_style: 'centered',
   chapter_heading_font: null,
+  code_font_family: null,
   chapter_heading_ornament_asset: null,
   chapter_heading_ornament_position: 'below',
   page_direction: 'ltr',

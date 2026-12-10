@@ -345,6 +345,7 @@ pub(super) fn collect_content_warnings(
         uses_bold: bool,
         uses_italic: bool,
         uses_scene_break: bool,
+        uses_preformatted: bool,
         rtl_letters: usize,
         ltr_letters: usize,
         missing_glyphs: MissingGlyphTracker,
@@ -412,6 +413,10 @@ pub(super) fn collect_content_warnings(
                     | Block::Heading {
                         content: inlines, ..
                     } => self.scan_inlines(inlines),
+                    Block::Preformatted { content, .. } => {
+                        self.uses_preformatted = true;
+                        self.scan_inlines(content);
+                    }
                     Block::SceneBreak => {
                         self.uses_scene_break = true;
                     }
@@ -517,6 +522,7 @@ pub(super) fn collect_content_warnings(
         uses_bold: false,
         uses_italic: false,
         uses_scene_break: false,
+        uses_preformatted: false,
         rtl_letters: 0,
         ltr_letters: 0,
         missing_glyphs: MissingGlyphTracker::new(256),
@@ -621,6 +627,13 @@ pub(super) fn collect_content_warnings(
     }
     if scan.uses_scene_break && layout.scene_break_asset.is_none() {
         scan.scan_str(&layout.scene_break_glyph, false);
+    }
+    if scan.uses_preformatted
+        && let Some(code_font) = layout.code_font()
+        && !fonts.has_family(code_font)
+    {
+        scan.warnings
+            .push(StructuredWarning::code_font_fallback(code_font.to_string()));
     }
 
     let mut out = scan.warnings;

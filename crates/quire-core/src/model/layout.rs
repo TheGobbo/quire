@@ -1212,6 +1212,10 @@ pub struct LayoutSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_font: Option<String>,
+    /// Optional font family for preformatted text (code listings); `None` uses `font_family`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub code_font_family: Option<String>,
     /// Optional custom ornament image asset printed above or below chapter headings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -1292,6 +1296,15 @@ pub struct LayoutSpec {
 }
 
 impl LayoutSpec {
+    /// The code font family when one is set and not blank; preformatted text otherwise uses the
+    /// body font stack.
+    pub fn code_font(&self) -> Option<&str> {
+        self.code_font_family
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// Assets assigned as full-page artwork for the title, divider and end pages. They print as
     /// page artwork whatever their inline `ImageSpec.placement` says.
     pub fn page_artwork_assets(&self) -> impl Iterator<Item = &AssetId> {
@@ -1398,6 +1411,9 @@ impl LayoutSpec {
         validate_text_field(&self.font_family, "font_family", 160)?;
         if let Some(ref heading_font) = self.chapter_heading_font {
             validate_text_field(heading_font, "chapter_heading_font", 160)?;
+        }
+        if let Some(ref code_font) = self.code_font_family {
+            validate_text_field(code_font, "code_font_family", 160)?;
         }
         b.chapter_heading_ornament_height_mm.check(
             "chapter_heading_ornament_height_mm",
@@ -1575,6 +1591,7 @@ impl Default for LayoutSpec {
             chapter_top_space_mm: default_chapter_top_space(),
             chapter_heading_style: ChapterHeadingStyle::Centered,
             chapter_heading_font: None,
+            code_font_family: None,
             chapter_heading_ornament_asset: None,
             chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below,
             chapter_heading_ornament_height_mm: default_chapter_heading_ornament_height_mm(),

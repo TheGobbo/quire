@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { BookDiagnostics } from '@/client/generated/core';
+import type { BookDiagnostics, StructuredWarning } from '@/client/generated/core';
 import { createStudioStore } from './createStudioStore';
 import { BASE_SIGNATURE_PLAN } from './testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from './testHarness';
@@ -28,6 +28,7 @@ function versionedEngine() {
       {
         code: 'missing_glyphs',
         message: 'Missing glyphs',
+        informational: false,
         detail: { kind: 'missing_glyphs', distinct_count: 1, samples: '한' },
       },
     ],
@@ -240,6 +241,57 @@ describe('an Imposed PDF preflight holds the sheets it decided from only while i
 
     await PREFLIGHT_EXITS[exit](store.getState());
     expect(store.getState().exportPreflight).toBeNull();
+    handle.dispose();
+  });
+});
+
+describe('export toasts count warnings, never informational notes', () => {
+  const warning = (informational: boolean): StructuredWarning => ({
+    code: 'general',
+    message: informational ? 'note' : 'warning',
+    informational,
+    detail: informational
+      ? { kind: 'export_webp_transcoded_to_png', count: 1 }
+      : { kind: 'export_hidden_images_omitted', count: 1 },
+  });
+  const MIXES: Array<[number, number]> = [];
+  for (const notes of [0, 1, 2]) for (const warnings of [0, 1, 2]) MIXES.push([notes, warnings]);
+
+  it.each(MIXES)('%i notes and %i warnings', async (notes, warnings) => {
+    const structured = [
+      ...Array.from({ length: notes }, () => warning(true)),
+      ...Array.from({ length: warnings }, () => warning(false)),
+    ];
+    const base = createMockClient();
+    const client = createMockClient({
+      exportManuscript: vi.fn(async (args) => ({
+        ...(await base.exportManuscript(args)),
+        warnings: structured.map((w) => w.message),
+        structured_warnings: structured,
+      })),
+      exportProjectArchiveWithReport: vi.fn(async () => ({
+        bytes: new Uint8Array([1, 2, 3]),
+        warnings: structured.map((w) => w.message),
+        structured_warnings: structured,
+      })),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const { store } = handle;
+    await store.getState().connectClient();
+    await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+    await store.getState().exportManuscript({ format: 'markdown', scope: 'work' });
+    const manuscript = store.getState().toasts.at(-1);
+    expect(manuscript?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
+    if (warnings > 0) expect(manuscript?.message).toContain(String(warnings));
+
+    await store.getState().exportArchive();
+    expect(store.getState().toasts.at(-1)?.tone).toBe(warnings > 0 ? 'warn' : 'ok');
     handle.dispose();
   });
 });

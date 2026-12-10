@@ -535,7 +535,9 @@ impl Landing {
 
     fn block(&mut self, block: &Block) {
         match block {
-            Block::Paragraph { content, .. } => self.unit(content),
+            Block::Paragraph { content, .. } | Block::Preformatted { content, .. } => {
+                self.unit(content)
+            }
             Block::Heading { level, content, .. } => {
                 // Body `<h1>` keeps level 1, as title pages in real books do. Exports clamp it.
                 if !(1..=6).contains(level) {

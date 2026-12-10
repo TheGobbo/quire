@@ -12,6 +12,7 @@ describe('bookOptionsModel', () => {
   it('resets chapter heading font and ornament hooks from ContractBounds and enum defaults', () => {
     const patch = buildBookOptionsResetPatch(TEST_CONTRACT_BOUNDS.layout, false);
     expect(patch.chapter_heading_font).toBeNull();
+    expect(patch.code_font_family).toBeNull();
     expect(patch.chapter_heading_ornament_asset).toBeNull();
     expect(patch.chapter_heading_ornament_position).toBe(
       BOOK_OPTIONS_ENUM_DEFAULTS.chapter_heading_ornament_position,

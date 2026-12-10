@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
-    AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, MAX_IMAGE_CAPTION_CHARS, NodeId,
-    NodeKind, PlainInlineSpan, TextAlign, Work, collect_plain_inline_spans,
-    format_image_plain_text, image_source_caption, is_cover_title, is_sparse_front_boilerplate,
-    validate_text_field,
+    AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LiteraryNode,
+    MAX_IMAGE_CAPTION_CHARS, NodeId, NodeKind, PlainInlineSpan, PlainSpanKind, TextAlign, Work,
+    auto_exclusion_reason, boilerplate_sample, collect_plain_inline_spans, format_image_plain_text,
+    image_source_caption, normalize_preformatted, preformatted_plain_text, validate_text_field,
 };
 
 use crate::diagnostics::StructuredWarning;
@@ -49,10 +49,8 @@ impl From<SpecError> for EditBlockError {
     }
 }
 
-pub use markup::{
-    MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, format_inlines_markup, normalize_inlines,
-    parse_inlines_markup,
-};
+pub use crate::model::normalize_inlines;
+pub use markup::{MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, format_inlines_markup, parse_inlines_markup};
 pub use replace::{
     ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
     ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
@@ -283,6 +281,7 @@ fn build_readable_block(
         Block::List { ordered: false, .. } => "unordered_list",
         Block::Table { .. } => "table",
         Block::Image { .. } => "image",
+        Block::Preformatted { .. } => "preformatted",
     }
     .to_string();
 
@@ -316,6 +315,10 @@ fn build_readable_block(
             markup = want_markup.then(|| format_inlines_markup(content));
             align = *blk_align;
             heading_level = Some(*level);
+            inlines = options.include_inlines.then(|| content.clone());
+        }
+        Block::Preformatted { content, .. } => {
+            markup = want_markup.then(|| format_inlines_markup(content));
             inlines = options.include_inlines.then(|| content.clone());
         }
         Block::BlockQuote(inner) => {
@@ -386,6 +389,24 @@ fn build_readable_block(
         Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
             let (text, spans) = collect_plain_inline_spans(content);
             (None, None, None, text, spans)
+        }
+        Block::Preformatted { content, .. } => {
+            // Lines join with `\n`, which a plain edit takes back as line breaks, so only the
+            // breaks inside a footnote (still spaces there) stay cues.
+            let (_, spans) = collect_plain_inline_spans(content);
+            let notes: Vec<(usize, usize)> = spans
+                .iter()
+                .filter(|s| s.kind == PlainSpanKind::Footnote)
+                .map(|s| (s.start, s.end))
+                .collect();
+            let spans = spans
+                .into_iter()
+                .filter(|s| {
+                    s.kind != PlainSpanKind::LineBreak
+                        || notes.iter().any(|&(a, b)| a <= s.start && s.end <= b)
+                })
+                .collect();
+            (None, None, None, preformatted_plain_text(content), spans)
         }
         _ => (None, None, None, b.plain_text(), Vec::new()),
     };
@@ -669,7 +690,7 @@ pub(crate) fn edit_block_text_with_detail(
         )));
     }
 
-    match &mut node.blocks[block_index] {
+    let (text_changed, align_changed, mut warnings) = match &mut node.blocks[block_index] {
         Block::Paragraph {
             content: inlines,
             align,
@@ -678,68 +699,14 @@ pub(crate) fn edit_block_text_with_detail(
             content: inlines,
             align,
             ..
-        } => {
-            let mut text_changed = false;
-            let mut align_changed = false;
-            let mut warnings = Vec::new();
-
-            if let Some(next_text) = new_text {
-                if next_text.len() > MAX_MARKUP_BYTES {
-                    return Err(EditBlockError::InvalidInput(format!(
-                        "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
-                    )));
-                }
-                match format {
-                    TextFormat::Markup => {
-                        let parsed = parse_inlines_markup(&next_text)?;
-                        let current_norm = normalize_inlines(inlines.clone());
-                        if parsed != current_norm {
-                            *inlines = parsed;
-                            text_changed = true;
-                        }
-                    }
-                    TextFormat::Plain => {
-                        if next_text.contains('\0') {
-                            return Err(EditBlockError::InvalidInput(
-                                "block text must not contain NUL bytes".into(),
-                            ));
-                        }
-                        if next_text.contains(['\n', '\r']) {
-                            return Err(EditBlockError::PlainNewlineUnsupported);
-                        }
-                        let old_plain = plain_text_of_inlines(inlines);
-                        if next_text != old_plain {
-                            warnings =
-                                splice_inlines_preserving_structure(inlines, &old_plain, &next_text);
-                            text_changed = true;
-                        }
-                    }
-                }
+        } => apply_inline_edit(inlines, Some(align), new_text, format, align_patch)?,
+        Block::Preformatted { content, .. } => {
+            if align_patch.is_some() {
+                return Err(EditBlockError::InvalidInput(
+                    "cannot set text alignment on a preformatted block".into(),
+                ));
             }
-
-            if let Some(patch) = align_patch {
-                let next_align = patch.into_option();
-                if *align != next_align {
-                    *align = next_align;
-                    align_changed = true;
-                }
-            }
-            // Decide pairing on the post-edit paragraph so un-pairing never emits a false
-            // warning and editing a paragraph into a masked "Fig. N" caption warns accurately.
-            if text_changed
-                && let Some((asset_id, reason)) =
-                    masked_paired_image_at(node_id, &[], &node.blocks, block_index, image_overrides)
-            {
-                warnings.push(masked_caption_warning(asset_id, reason));
-            }
-
-            Ok((
-                EditBlockResult {
-                    changed: text_changed || align_changed,
-                    warnings,
-                },
-                text_changed,
-            ))
+            apply_preformatted_edit(content, new_text, format)?
         }
         Block::Image {
             asset_id, caption, ..
@@ -786,19 +753,151 @@ pub(crate) fn edit_block_text_with_detail(
                 .map(|reason| masked_caption_warning(asset_id, reason))
                 .into_iter()
                 .collect();
-            Ok((
+            return Ok((
                 EditBlockResult {
                     changed: true,
                     warnings,
                 },
                 true,
-            ))
+            ));
         }
-        _ => Err(EditBlockError::InvalidInput(
-            "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
-                .into(),
-        )),
+        Block::SceneBreak | Block::BlockQuote(_) | Block::List { .. } | Block::Table { .. } => {
+            return Err(EditBlockError::InvalidInput(
+                "cannot edit text or alignment on a scene_break, list, table, or nested blockquote directly"
+                    .into(),
+            ));
+        }
+    };
+    // Decide pairing on the post-edit paragraph so un-pairing never emits a false
+    // warning and editing a paragraph into a masked "Fig. N" caption warns accurately.
+    if text_changed
+        && let Some((asset_id, reason)) =
+            masked_paired_image_at(node_id, &[], &node.blocks, block_index, image_overrides)
+    {
+        warnings.push(masked_caption_warning(asset_id, reason));
     }
+    Ok((
+        EditBlockResult {
+            changed: text_changed || align_changed,
+            warnings,
+        },
+        text_changed,
+    ))
+}
+
+/// Applies a text and/or alignment edit to one inline run. `align` is `None` for block kinds
+/// that carry no alignment. Returns `(text_changed, align_changed, warnings)`.
+fn apply_inline_edit(
+    inlines: &mut Vec<Inline>,
+    align: Option<&mut Option<TextAlign>>,
+    new_text: Option<String>,
+    format: TextFormat,
+    align_patch: Option<BlockAlignPatch>,
+) -> Result<(bool, bool, Vec<StructuredWarning>), EditBlockError> {
+    let mut text_changed = false;
+    let mut align_changed = false;
+    let mut warnings = Vec::new();
+
+    if let Some(next_text) = new_text {
+        if next_text.len() > MAX_MARKUP_BYTES {
+            return Err(EditBlockError::InvalidInput(format!(
+                "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+            )));
+        }
+        match format {
+            TextFormat::Markup => {
+                let parsed = parse_inlines_markup(&next_text)?;
+                let current_norm = normalize_inlines(inlines.clone());
+                if parsed != current_norm {
+                    *inlines = parsed;
+                    text_changed = true;
+                }
+            }
+            TextFormat::Plain => {
+                if next_text.contains('\0') {
+                    return Err(EditBlockError::InvalidInput(
+                        "block text must not contain NUL bytes".into(),
+                    ));
+                }
+                if next_text.contains(['\n', '\r']) {
+                    return Err(EditBlockError::PlainNewlineUnsupported);
+                }
+                let old_plain = plain_text_of_inlines(inlines);
+                if next_text != old_plain {
+                    warnings = splice_inlines_preserving_structure(inlines, &old_plain, &next_text);
+                    text_changed = true;
+                }
+            }
+        }
+    }
+
+    if let (Some(patch), Some(align)) = (align_patch, align) {
+        let next_align = patch.into_option();
+        if *align != next_align {
+            *align = next_align;
+            align_changed = true;
+        }
+    }
+    Ok((text_changed, align_changed, warnings))
+}
+
+/// Applies a text edit to a preformatted block. Both formats take its lines as newlines (markup
+/// also as `<br/>`), and the result always goes through `model::normalize_preformatted`, so the
+/// block keeps its stored shape whatever the text holds. In plain format the plain text is the
+/// block's lines joined with `\n`, which an unstyled block round-trips exactly; styled runs and
+/// footnotes keep the structure-preserving splice that paragraphs use.
+fn apply_preformatted_edit(
+    content: &mut Vec<Inline>,
+    new_text: Option<String>,
+    format: TextFormat,
+) -> Result<(bool, bool, Vec<StructuredWarning>), EditBlockError> {
+    let Some(next_text) = new_text else {
+        return Ok((false, false, Vec::new()));
+    };
+    if next_text.len() > MAX_MARKUP_BYTES {
+        return Err(EditBlockError::InvalidInput(format!(
+            "block text exceeds maximum size of {MAX_MARKUP_BYTES} bytes"
+        )));
+    }
+    let mut warnings = Vec::new();
+    let next = match format {
+        TextFormat::Markup => normalize_preformatted(parse_inlines_markup(&next_text)?),
+        TextFormat::Plain => {
+            if next_text.contains('\0') {
+                return Err(EditBlockError::InvalidInput(
+                    "block text must not contain NUL bytes".into(),
+                ));
+            }
+            let next_plain = next_text.replace("\r\n", "\n").replace('\r', "\n");
+            if next_plain == preformatted_plain_text(content) {
+                return Ok((false, false, Vec::new()));
+            }
+            // Line breaks become newline text first, so an edit across them is a text edit.
+            let mut as_text = normalize_inlines(breaks_as_newline_text(content.clone()));
+            let old_plain = plain_text_of_inlines(&as_text);
+            warnings = splice_inlines_preserving_structure(&mut as_text, &old_plain, &next_plain);
+            normalize_preformatted(as_text)
+        }
+    };
+    if next == *content {
+        return Ok((false, false, Vec::new()));
+    }
+    *content = next;
+    Ok((true, false, warnings))
+}
+
+/// Every line break outside footnotes as newline text, the inverse of what
+/// `model::normalize_preformatted` reads.
+fn breaks_as_newline_text(content: Vec<Inline>) -> Vec<Inline> {
+    content
+        .into_iter()
+        .map(|inline| match inline {
+            Inline::LineBreak => Inline::Text("\n".into()),
+            Inline::Emphasis(children) => Inline::Emphasis(breaks_as_newline_text(children)),
+            Inline::Strong(children) => Inline::Strong(breaks_as_newline_text(children)),
+            other => other,
+        })
+        .collect()
 }
 
 /// Deletes multiple blocks in a node atomically (validates every index before mutating).
@@ -841,68 +940,17 @@ pub fn delete_blocks(
 
 /// Inspects nodes and surfaces suspected boilerplate (Project Gutenberg legal text,
 /// webnovel scraper colophons, generated HTML TOCs) without falsely flagging real story
-/// chapters, Glossaries, Indexes, or illustrated plate pages.
+/// chapters, Glossaries, Indexes, or illustrated plate pages. Every node left out of default
+/// volumes is listed, and a few more that only look like boilerplate are flagged but kept. A half
+/// title or title page is never listed, so excluding the listed boilerplate keeps a title page
+/// the user put back.
 pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     let mut out = Vec::new();
     for node in work.reading_order_nodes() {
-        let title_low = node.title.trim().to_ascii_lowercase();
-        let has_images = node.blocks.iter().any(Block::contains_image);
-        let sample: String = node
-            .blocks
-            .iter()
-            .take(5)
-            .map(Block::plain_text)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase();
-
-        let reason = if !has_images
-            && (title_low.contains("gutenberg")
-                || sample.contains("full project gutenberg")
-                || sample.contains("project gutenberg license")
-                || sample.contains("this ebook is for the use of anyone"))
-        {
-            Some("Project Gutenberg boilerplate / license")
-        } else if node.kind == NodeKind::BackMatter
-            && node.word_count() <= 3
-            && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
-        {
-            Some("Auxiliary lightbox image wrapper page (excluded from default volume)")
-        } else if (title_low == "information" || title_low == "notes" || node.word_count() < 200)
-            && (sample.contains("9kafe.com")
-                || sample.contains("ebook from ")
-                || sample.contains("previous index next"))
-        {
-            Some("E-book scraper colophon / notes")
-        } else if matches!(
-            title_low.as_str(),
-            "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
-        ) {
-            Some(
-                "Source HTML Table of Contents (Quire can generate a print TOC with exact page numbers)",
-            )
-        } else if node.kind == NodeKind::FrontMatter
-            && node.word_count() < 15
-            && !matches!(title_low.as_str(), "half title" | "title page")
-            && (is_cover_title(&title_low)
-                || (!has_images
-                    && (node.word_count() == 0
-                        || is_sparse_front_boilerplate(&title_low, &sample))))
-        {
-            Some("Sparse front-matter wrapper (e.g. cover image wrapper)")
-        } else if title_low.contains("transcriber")
-            || (title_low == "notes"
-                && node.word_count() < 120
-                && (sample.contains("transcrib")
-                    || sample.contains("gutenberg")
-                    || sample.contains("ebook")
-                    || sample.contains("http")))
-        {
-            Some("Transcriber or scraper notes")
-        } else {
-            None
-        };
-
+        if is_title_page_title(&node.title) {
+            continue;
+        }
+        let reason = auto_exclusion_reason(node).or_else(|| suspected_boilerplate_reason(node));
         if let Some(r) = reason {
             out.push(BoilerplateCandidate {
                 node_id: node.id,
@@ -914,6 +962,37 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
         }
     }
     out
+}
+
+/// Whether `title` names a half title or title page, which the boilerplate list never offers.
+fn is_title_page_title(title: &str) -> bool {
+    matches!(
+        title.trim().to_ascii_lowercase().as_str(),
+        "half title" | "title page"
+    )
+}
+
+/// Boilerplate a node only looks like: flagged in the structure report, kept in default volumes.
+fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
+    let title_low = node.title.trim().to_ascii_lowercase();
+    let sample = boilerplate_sample(node);
+    if (title_low == "information" || title_low == "notes" || node.word_count() < 200)
+        && (sample.contains("9kafe.com")
+            || sample.contains("ebook from ")
+            || sample.contains("previous index next"))
+    {
+        return Some("E-book scraper colophon / notes");
+    }
+    if title_low == "notes"
+        && node.word_count() < 120
+        && (sample.contains("transcrib")
+            || sample.contains("gutenberg")
+            || sample.contains("ebook")
+            || sample.contains("http"))
+    {
+        return Some("Transcriber or scraper notes");
+    }
+    None
 }
 
 #[cfg(test)]

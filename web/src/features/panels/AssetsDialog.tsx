@@ -207,6 +207,9 @@ export function buildUnlinkPatch(
     if (fontRemovalUnsets(assetIds, layout.chapter_heading_font)) {
       patch.chapter_heading_font = null;
     }
+    if (fontRemovalUnsets(assetIds, layout.code_font_family)) {
+      patch.code_font_family = null;
+    }
     if (
       layout.drop_cap.mode === 'typographic' &&
       fontRemovalUnsets(assetIds, layout.drop_cap.font_family)
@@ -401,6 +404,9 @@ export function AssetsDialog() {
       }
       if (fontRemovalUnsets(assetIds, layout.chapter_heading_font)) {
         uses.push(t('assets.usageHeadingFont'));
+      }
+      if (fontRemovalUnsets(assetIds, layout.code_font_family)) {
+        uses.push(t('assets.usageCodeFont'));
       }
       if (
         layout.drop_cap.mode === 'typographic' &&

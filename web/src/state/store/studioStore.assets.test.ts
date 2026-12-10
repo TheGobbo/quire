@@ -489,6 +489,7 @@ describe('createStudioStore (assets, fonts & images)', () => {
     const missingCjkWarning = {
       code: 'missing_glyphs' as const,
       message: "2 distinct character(s) have no glyph in loaded fonts (e.g. '漢' (U+6F22))",
+      informational: false,
       detail: { kind: 'missing_glyphs' as const, distinct_count: 2, samples: '漢字' },
     };
     const mockClient = createMockClient({

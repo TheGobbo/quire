@@ -9,7 +9,7 @@ use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
     AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, Work,
-    is_cjk_traditionally_vertical_language,
+    is_cjk_traditionally_vertical_language, split_inline_lines,
 };
 
 use super::{
@@ -42,6 +42,7 @@ struct MdBuildCtx<'a> {
     hidden_images_omitted: usize,
     images_omitted_unbundled: usize,
     containers_flattened: usize,
+    preformatted_flattened: usize,
 }
 
 impl<'a> MdBuildCtx<'a> {
@@ -210,6 +211,27 @@ impl<'a> MdBuildCtx<'a> {
                 let _ = writeln!(self.out, "{quote_prefix}");
                 self.check_out_growth(before)?;
             }
+            ExportBlock::Preformatted { content, language } => {
+                let before = self.out.len();
+                if content
+                    .iter()
+                    .any(|i| !matches!(i, Inline::Text(_) | Inline::LineBreak))
+                {
+                    self.preformatted_flattened = self.preformatted_flattened.saturating_add(1);
+                }
+                let lines = fence_lines(content);
+                // The export boundary keeps only hints that pass `model::code_language_hint`,
+                // which admits no backtick, so a backtick fence never clashes with its info.
+                let fence = code_fence(&lines);
+                let info = language.unwrap_or("");
+                let _ = writeln!(self.out, "{quote_prefix}{fence}{info}");
+                for line in &lines {
+                    let _ = writeln!(self.out, "{quote_prefix}{line}");
+                }
+                let _ = writeln!(self.out, "{quote_prefix}{fence}");
+                let _ = writeln!(self.out, "{quote_prefix}");
+                self.check_out_growth(before)?;
+            }
             ExportBlock::SceneBreak => {
                 let before = self.out.len();
                 let _ = writeln!(self.out, "{quote_prefix}---");
@@ -345,6 +367,42 @@ impl<'a> MdBuildCtx<'a> {
         self.out.push('\n');
         self.check_out_growth(before)
     }
+}
+
+/// The text of each line of a preformatted block as a code fence holds it: a fence prints no
+/// styling, and footnote text stays out of the code.
+fn fence_lines(content: &[Inline]) -> Vec<String> {
+    fn push(inline: &Inline, out: &mut String) {
+        match inline {
+            Inline::Footnote(_) => {}
+            Inline::Emphasis(children) | Inline::Strong(children) => {
+                children.iter().for_each(|c| push(c, out));
+            }
+            other => other.plain_text(out),
+        }
+    }
+    split_inline_lines(content)
+        .iter()
+        .map(|line| {
+            let mut text = String::new();
+            line.iter().for_each(|i| push(i, &mut text));
+            text
+        })
+        .collect()
+}
+
+/// A backtick fence longer than any backtick run inside the block, and at least three long, so
+/// no content line can close it.
+fn code_fence(lines: &[String]) -> String {
+    let mut longest = 0usize;
+    for line in lines {
+        let mut run = 0usize;
+        for ch in line.chars() {
+            run = if ch == '`' { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+    }
+    "`".repeat((longest + 1).max(3))
 }
 
 fn has_containers(nodes: &[ExportNode<'_>]) -> bool {
@@ -736,6 +794,7 @@ fn export_markdown_with_budget(
         hidden_images_omitted: 0,
         images_omitted_unbundled: 0,
         containers_flattened: 0,
+        preformatted_flattened: 0,
     };
 
     ctx.emit_nodes(&selection.nodes, &[])?;
@@ -758,6 +817,11 @@ fn export_markdown_with_budget(
     if ctx.hidden_images_omitted > 0 {
         structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
             ctx.hidden_images_omitted,
+        ));
+    }
+    if ctx.preformatted_flattened > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_preformatted_flattened(
+            ctx.preformatted_flattened,
         ));
     }
     if ctx.containers_flattened > 0 {
@@ -823,6 +887,195 @@ mod tests {
     use crate::importer::Importer;
     use crate::importer::markdown::MarkdownImporter;
     use crate::model::{Block, LiteraryNode, NodeId, NodeKind};
+
+    fn preformatted_of(work: &Work) -> Vec<(Vec<String>, Option<String>)> {
+        fn walk(blocks: &[Block], out: &mut Vec<(Vec<String>, Option<String>)>) {
+            for b in blocks {
+                match b {
+                    Block::Preformatted { content, language } => {
+                        out.push((crate::model::plain_lines(content), language.clone()));
+                    }
+                    Block::BlockQuote(inner) => walk(inner, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for node in &work.tree {
+            walk(&node.blocks, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn fenced_code_round_trips_through_preformatted_and_markdown_export() {
+        const PIECES: &[&str] = &[
+            "let x = 1;",
+            "`tick`",
+            "``double``",
+            "```",
+            "````inner````",
+            "~~~",
+            "# not a heading",
+            "> not a quote",
+            "- not a list",
+            "<b>raw</b> &amp; [^1]",
+            "a  b   c",
+            "trailing  ",
+            "\tx",
+            "*not em*",
+        ];
+        const INFOS: &[&str] = &["", "rust", "c++", "objective-c {.numberLines}", "py3"];
+        crate::testkit::run_seeded("markdown_code_round_trip", 120, |case, rng| {
+            let line_count = 1 + rng.range(6);
+            let mut lines: Vec<String> = Vec::new();
+            for li in 0..line_count {
+                if li > 0 && li + 1 < line_count && rng.bool_pct(20) {
+                    lines.push(String::new());
+                    continue;
+                }
+                let indent = " ".repeat(rng.range(9));
+                let tab = if rng.bool_pct(15) { "\t" } else { "" };
+                let piece = rng.choose(PIECES);
+                lines.push(format!("{tab}{indent}{piece}"));
+            }
+            let info = *rng.choose(INFOS);
+            let quoted = rng.bool_pct(33);
+            let fence_len = lines
+                .iter()
+                .flat_map(|l| l.split(|c| c != '`'))
+                .map(str::len)
+                .max()
+                .unwrap_or(0)
+                .max(2)
+                + 1;
+            let fence = "`".repeat(fence_len);
+            let prefix = if quoted { "> " } else { "" };
+            let mut md = String::from("# Chapter\n\nBefore.\n\n");
+            md.push_str(&format!("{prefix}{fence}{info}\n"));
+            for l in &lines {
+                md.push_str(&format!("{prefix}{l}\n"));
+            }
+            md.push_str(&format!("{prefix}{fence}\n\nAfter.\n"));
+
+            let first = MarkdownImporter.import(md.as_bytes()).expect("import");
+            let expected_lines: Vec<String> = lines
+                .iter()
+                .map(|l| crate::model::expand_tabs(l).into_owned())
+                .collect();
+            let expected_lang = crate::model::code_language_hint(info);
+            let got = preformatted_of(&first);
+            assert_eq!(
+                got,
+                vec![(expected_lines, expected_lang)],
+                "case {case} source:\n{md}"
+            );
+            assert!(
+                !first.structured_import_warnings.iter().any(|w| matches!(
+                    w.detail,
+                    Some(WarningDetail::MarkdownCodeBlocksFlattened { .. })
+                )),
+                "case {case}"
+            );
+
+            let exported = export_markdown(
+                &Project::from_work(first.clone()),
+                &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+            )
+            .expect("export markdown");
+            let again = MarkdownImporter.import(&exported.bytes).expect("reimport");
+            assert_eq!(
+                preformatted_of(&again),
+                got,
+                "case {case} exported:\n{}",
+                String::from_utf8_lossy(&exported.bytes)
+            );
+        });
+    }
+
+    /// A code fence holds plain text: preformatted lines export with their visible text only, a
+    /// footnote's text never lands inside the fence, and the export counts every preformatted
+    /// block that lost styling or footnotes in one warning (none when nothing was lost).
+    #[test]
+    fn preformatted_styling_and_footnotes_never_leak_into_fences_and_are_counted() {
+        crate::testkit::run_seeded("markdown_preformatted_flattened", 120, |case, rng| {
+            let mut blocks = Vec::new();
+            let mut expected_lines = Vec::new();
+            let mut lossy = 0usize;
+            for _ in 0..1 + rng.range(4) {
+                let mut content = Vec::new();
+                let mut lines = Vec::new();
+                let mut lost = false;
+                for li in 0..1 + rng.range(4) {
+                    if li > 0 {
+                        content.push(Inline::LineBreak);
+                    }
+                    let word = format!("code{li}");
+                    let piece = match rng.range(6) {
+                        0 => Inline::Emphasis(vec![Inline::Text(word.clone())]),
+                        1 => Inline::Strong(vec![Inline::Text(word.clone())]),
+                        2 => Inline::Superscript(word.clone()),
+                        _ => Inline::Text(word.clone()),
+                    };
+                    lost |= !matches!(piece, Inline::Text(_));
+                    content.push(Inline::Text("  ".into()));
+                    content.push(piece);
+                    if rng.bool_pct(30) {
+                        content.push(Inline::Footnote(vec![Inline::Text("NOTEWORD".into())]));
+                        lost = true;
+                    }
+                    lines.push(format!("  {word}"));
+                }
+                lossy += usize::from(lost);
+                expected_lines.push((lines, None));
+                let block = Block::Preformatted {
+                    content,
+                    language: None,
+                };
+                blocks.push(if rng.bool_pct(30) {
+                    Block::BlockQuote(vec![block])
+                } else {
+                    block
+                });
+            }
+            let mut work = Work::default();
+            work.tree.push(LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Code".into(),
+                blocks,
+                children: Vec::new(),
+            });
+            let exported = export_markdown(
+                &Project::from_work(work),
+                &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+            )
+            .expect("export markdown");
+            let md = String::from_utf8_lossy(&exported.bytes).into_owned();
+            assert!(
+                !md.contains("NOTEWORD") && !md.contains("[^"),
+                "case {case}:\n{md}"
+            );
+            let again = MarkdownImporter.import(md.as_bytes()).expect("reimport");
+            assert_eq!(
+                preformatted_of(&again),
+                expected_lines,
+                "case {case}:\n{md}"
+            );
+            let counted: Vec<usize> = exported
+                .structured_warnings
+                .iter()
+                .filter_map(|w| match w.detail {
+                    Some(WarningDetail::ExportMarkdownPreformattedFlattened { count }) => {
+                        Some(count)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected: Vec<usize> = (lossy > 0).then_some(lossy).into_iter().collect();
+            assert_eq!(counted, expected, "case {case}:\n{md}");
+        });
+    }
 
     #[test]
     fn markdown_preserves_container_own_prose_and_warns_missing_images() {

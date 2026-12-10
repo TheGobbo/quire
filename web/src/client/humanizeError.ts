@@ -140,6 +140,7 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   indent_em: 'errors.field.indent',
   chapter_top_space_mm: 'typeset.chapterTopSpace',
   chapter_heading_font: 'bookOpt.headingFont',
+  code_font_family: 'bookOpt.codeFont',
   chapter_heading_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
   paper_caliper_mm: 'impose.caliper',
   creep_mm: 'impose.creep',
@@ -436,8 +437,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           });
     case 'drop_cap_font_fallback':
       return t('warn.dropCapFontFallback', { font: detail.requested_font });
+    case 'code_font_fallback':
+      return t('warn.codeFontFallback', { font: detail.requested_font });
     case 'drop_cap_cursive_skipped':
       return t('warn.dropCapCursiveSkipped');
+    case 'verse_paragraphs_set':
+      return tp('warn.verseParagraphsSet', detail.count, { count: fi(detail.count) });
     case 'font_missing_style_face':
       return detail.italic
         ? t('warn.fontMissingItalic', { font: detail.font_family })
@@ -688,6 +693,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.exportImageOmitted', { asset: detail.asset_id });
     case 'export_webp_transcoded_to_png':
       return tp('warn.exportWebpTranscodedToPng', detail.count, { count: fi(detail.count) });
+    case 'export_markdown_preformatted_flattened':
+      return tp('warn.exportMarkdownPreformattedFlattened', detail.count, {
+        count: fi(detail.count),
+      });
     case 'export_markdown_containers_flattened':
       return tp('warn.exportMarkdownContainersFlattened', detail.count, {
         count: fi(detail.count),
@@ -873,20 +882,34 @@ export function toStructuredList(
   if (structured && structured.length > 0) {
     return structured;
   }
-  return (fallbackStrings ?? []).map((message) => ({ code: 'general', message }));
+  return (fallbackStrings ?? []).map((message) => ({
+    code: 'general',
+    message,
+    informational: false,
+  }));
 }
 
-const INFORMATIONAL_WARNING_KINDS: ReadonlySet<WarningDetail['kind']> = new Set([
-  'import_structure_summary',
-]);
+/**
+ * True for a notice the core flags `informational`: it only records what an import or export
+ * did and asks nothing of the user. Such notices stay listed in the Craft Inspector, but no
+ * surface counts them as warnings: not a warning count or tip, not the export gate, and not the
+ * choice of Inspector section to open. A warning the Studio makes itself is never one.
+ */
+export function isInformationalWarning(warn: { informational?: boolean }): boolean {
+  return warn.informational === true;
+}
 
 /**
- * True for a core notice that only describes what an import did and asks nothing of the user.
- * Such notices stay listed in the Craft Inspector, but no surface counts them as warnings: not a
- * warning count or tip, not the export gate, and not the choice of Inspector section to open.
+ * How many warnings a report raises. Informational notes never count; a report without
+ * structured warnings counts its plain messages.
  */
-export function isInformationalWarning(warn: Pick<StructuredWarning, 'detail'>): boolean {
-  return warn.detail != null && INFORMATIONAL_WARNING_KINDS.has(warn.detail.kind);
+export function countReportWarnings(report: {
+  warnings: readonly string[];
+  structured_warnings: readonly { informational?: boolean }[];
+}): number {
+  return report.structured_warnings.length > 0
+    ? report.structured_warnings.filter((w) => !isInformationalWarning(w)).length
+    : report.warnings.length;
 }
 
 /**

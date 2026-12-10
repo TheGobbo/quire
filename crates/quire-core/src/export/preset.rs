@@ -248,6 +248,9 @@ pub struct PresetLayoutSpec {
     pub chapter_heading_font: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub code_font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub chapter_heading_ornament_asset: Option<PresetAssetRef>,
     pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
     pub chapter_heading_ornament_height_mm: f64,
@@ -291,6 +294,7 @@ impl Default for PresetLayoutSpec {
             chapter_top_space_mm: d.chapter_top_space_mm,
             chapter_heading_style: d.chapter_heading_style,
             chapter_heading_font: None,
+            code_font_family: None,
             chapter_heading_ornament_asset: None,
             chapter_heading_ornament_position: d.chapter_heading_ornament_position,
             chapter_heading_ornament_height_mm: d.chapter_heading_ornament_height_mm,
@@ -651,6 +655,7 @@ pub(crate) fn build_craft_preset(
         chapter_top_space_mm: layout.chapter_top_space_mm,
         chapter_heading_style: layout.chapter_heading_style,
         chapter_heading_font: layout.chapter_heading_font.clone(),
+        code_font_family: layout.code_font_family.clone(),
         chapter_heading_ornament_asset: layout
             .chapter_heading_ornament_asset
             .as_ref()
@@ -1053,6 +1058,9 @@ pub(crate) fn prepare_preset_application(
         if let Some(ref hf) = preset.layout.chapter_heading_font {
             check_font(hf);
         }
+        if let Some(ref cf) = preset.layout.code_font_family {
+            check_font(cf);
+        }
         if let DropCapStyle::Typographic {
             font_family: Some(ref dcf),
             ..
@@ -1089,13 +1097,14 @@ pub(crate) fn prepare_preset_application(
                 trimmed.to_string()
             }
         };
-        let normalized_heading_font = preset
-            .layout
-            .chapter_heading_font
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let normalize_optional_font = |font: &Option<String>| {
+            font.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let normalized_heading_font = normalize_optional_font(&preset.layout.chapter_heading_font);
+        let normalized_code_font = normalize_optional_font(&preset.layout.code_font_family);
         let parsed_toc = TocConfig::from(&preset.toc);
 
         for vol in &mut next_volumes {
@@ -1118,6 +1127,7 @@ pub(crate) fn prepare_preset_application(
             l.chapter_top_space_mm = preset.layout.chapter_top_space_mm;
             l.chapter_heading_style = preset.layout.chapter_heading_style;
             l.chapter_heading_font = normalized_heading_font.clone();
+            l.code_font_family = normalized_code_font.clone();
             l.chapter_heading_ornament_asset = resolved_heading_ornament.clone();
             l.chapter_heading_ornament_position = preset.layout.chapter_heading_ornament_position;
             l.chapter_heading_ornament_height_mm = preset.layout.chapter_heading_ornament_height_mm;
@@ -1452,6 +1462,43 @@ mod tests {
 
         assert_eq!(session.state_version(), ver_before);
         assert_eq!(session.undo_depth(), 0);
+    }
+
+    #[test]
+    fn optional_fonts_round_trip_through_presets_normalized_and_flagged_when_unloaded() {
+        type Field = fn(&mut LayoutSpec) -> &mut Option<String>;
+        let fields: [(&str, Field); 2] = [
+            ("chapter_heading_font", |l| &mut l.chapter_heading_font),
+            ("code_font_family", |l| &mut l.code_font_family),
+        ];
+        for (name, field) in fields {
+            for (stored, applied) in [
+                (Some("  Unloaded Face  "), Some("Unloaded Face")),
+                (Some("   "), None),
+                (None, None),
+            ] {
+                let mut src = make_literary_project("Source", 1);
+                *field(&mut src.volumes[0].layout) = stored.map(str::to_string);
+                let exported = session_from_project(&src)
+                    .export_preset(&ExportPresetArgs::default())
+                    .expect("export preset");
+                let mut dst = session_from_project(&make_literary_project("Dest", 1));
+                let result = dst
+                    .apply_preset(&ApplyPresetArgs {
+                        preset_json: exported.preset_json,
+                        volume_id: None,
+                        apply_direction: false,
+                    })
+                    .expect("apply preset");
+                let mut layout = dst.get_volume_settings(1).unwrap().layout;
+                assert_eq!(field(&mut layout).as_deref(), applied, "{name} {stored:?}");
+                let warned = result.structured_warnings.iter().any(|w| matches!(
+                    &w.detail,
+                    Some(WarningDetail::PresetFontNotLoaded { font_family }) if font_family == "Unloaded Face"
+                ));
+                assert_eq!(warned, applied.is_some(), "{name} {stored:?}");
+            }
+        }
     }
 
     #[test]

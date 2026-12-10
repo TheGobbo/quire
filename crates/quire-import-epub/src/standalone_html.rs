@@ -149,6 +149,7 @@ impl Importer for HtmlImporter {
                 has_quire_chapter_title: sec.has_quire_chapter_title,
                 container_id: None,
                 self_container_id: None,
+                toc_entry: false,
             });
         }
 
@@ -197,13 +198,6 @@ impl Importer for HtmlImporter {
         if doc_meta.has_vertical_style {
             ctx.warnings.push_structured_summary(
                 StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
-            );
-        }
-        if doc_meta.preformatted_blocks > 0 {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::import_preformatted_blocks_flattened(
-                    doc_meta.preformatted_blocks,
-                ),
             );
         }
 

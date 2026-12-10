@@ -244,6 +244,7 @@ describe('quire-core mirror parity', () => {
     expect(layoutDefault).toContain('chapter_start: ChapterStart::Recto');
     expect(layoutDefault).toContain('chapter_heading_style: ChapterHeadingStyle::Centered');
     expect(layoutDefault).toContain('chapter_heading_font: None');
+    expect(layoutDefault).toContain('code_font_family: None');
     expect(layoutDefault).toContain('chapter_heading_ornament_asset: None');
     expect(layoutDefault).toContain(
       'chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below',

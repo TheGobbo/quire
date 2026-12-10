@@ -150,6 +150,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       chapter_top_space_mm: 25,
       chapter_heading_style: 'centered',
       chapter_heading_font: null,
+      code_font_family: null,
       chapter_heading_ornament_asset: null,
       chapter_heading_ornament_position: 'below',
       chapter_heading_ornament_height_mm: 8,

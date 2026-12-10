@@ -691,7 +691,8 @@ mod tests {
                 source_digest: stage_reset.source_digest,
             })
             .expect("apply reset nudges");
-        assert_eq!(applied_plus.chapter_count, 5);
+        // The Epilogue is back matter: the book gains a fifth node but keeps four chapters.
+        assert_eq!(applied_plus.chapter_count, 4);
         assert_eq!(applied_plus.volumes.len(), 2);
         let v1_reset = session.get_volume_settings(1).unwrap();
         let ov_reset = v1_reset

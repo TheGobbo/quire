@@ -400,6 +400,14 @@ pub struct TypographyPatch {
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub chapter_heading_font: Option<Option<String>>,
+    /// Optional font family for preformatted text (`null` matches body font).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "Option<String>", description = "Code font (null = body font).")
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
+    pub code_font_family: Option<Option<String>>,
     /// Optional custom ornament image asset printed above or below chapter headings (`null` clears).
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(

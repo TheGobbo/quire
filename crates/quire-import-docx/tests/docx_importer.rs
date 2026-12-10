@@ -3553,3 +3553,281 @@ fn markdown_and_docx_outline_parity_and_docx_export_roundtrip() {
     assert_eq!(flat_h1_reimport.tree[0].title, "One");
     assert_eq!(flat_h1_reimport.tree[1].title, "Two");
 }
+
+/// Paragraphs in a code style (by style id or by name, as pandoc and Word write them) become
+/// preformatted text: consecutive ones merge into one block, one line per paragraph and per
+/// `<w:br/>`, with every leading and inner space kept, tabs expanded to the tab stops, and an
+/// empty one kept as a blank line inside the block. Any other paragraph ends the block, and a
+/// paragraph in a non-code style keeps today's reading.
+#[test]
+fn code_styled_paragraphs_become_one_preformatted_block() {
+    use quire_core::model::plain_lines;
+    use quire_core::testkit::run_seeded;
+    // (style id, style name) pairs that name a code style one way or the other.
+    const CODE_STYLES: &[(&str, &str)] = &[
+        ("SourceCode", "Source Code"),
+        ("HTMLPreformatted", "HTML Preformatted"),
+        ("Code", "Code"),
+        ("Style12", "Source Code"),
+        ("MyListing", "HTML Preformatted"),
+    ];
+    const LINES: &[&str] = &[
+        "public class Customer {",
+        "    private final String id;",
+        "\tif (a < b && c > d) {",
+        "def run(self):",
+        "        return  x  ==  1",
+        "someVeryLongIdentifierNameThatKeepsGoingWithoutAnyBreakOpportunity()",
+        "}",
+    ];
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let run = |text: &str| {
+        format!(
+            r#"<w:r><w:t xml:space="preserve">{}</w:t></w:r>"#,
+            escape(text)
+        )
+    };
+    run_seeded("docx_code_paragraphs", 48, |_seed, rng| {
+        let (style_id, style_name) = *rng.choose(CODE_STYLES);
+        let styles = format!(
+            r#"{}<w:style w:type="paragraph" w:styleId="{style_id}"><w:name w:val="{style_name}"/></w:style>"#,
+            standard_styles_xml()
+        );
+        let mut body = String::from(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Listings</w:t></w:r></w:p><w:p><w:r><w:t>Before.</w:t></w:r></w:p>"#,
+        );
+        let mut expected: Vec<Vec<String>> = Vec::new();
+        for _ in 0..1 + rng.range(3) {
+            let mut lines: Vec<String> = Vec::new();
+            for _ in 0..1 + rng.range(4) {
+                // One paragraph: one or more lines joined by `<w:br/>`, or an empty paragraph.
+                if !lines.is_empty() && rng.bool_pct(15) {
+                    body.push_str(&format!(
+                        r#"<w:p><w:pPr><w:pStyle w:val="{style_id}"/></w:pPr></w:p>"#
+                    ));
+                    lines.push(String::new());
+                    continue;
+                }
+                let count = 1 + rng.range(3);
+                let mut runs = String::new();
+                for idx in 0..count {
+                    if idx > 0 {
+                        runs.push_str("<w:r><w:br/></w:r>");
+                    }
+                    let line = *rng.choose(LINES);
+                    runs.push_str(&run(line));
+                    lines.push(quire_core::model::expand_tabs(line).into_owned());
+                }
+                body.push_str(&format!(
+                    r#"<w:p><w:pPr><w:pStyle w:val="{style_id}"/></w:pPr>{runs}</w:p>"#
+                ));
+            }
+            while lines.last().is_some_and(String::is_empty) {
+                lines.pop();
+            }
+            expected.push(lines);
+            body.push_str("<w:p><w:r><w:t>Between.</w:t></w:r></w:p>");
+        }
+        let mut b = DocxBuilder::new();
+        b.set_styles(&styles);
+        let work = DocxImporter
+            .import(&b.build_with_body(&body))
+            .expect("import code paragraphs");
+        let blocks: Vec<&Block> = work.tree.iter().flat_map(|n| &n.blocks).collect();
+        let got: Vec<Vec<String>> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Preformatted { content, language } => {
+                    assert_eq!(language, &None);
+                    Some(plain_lines(content))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(got, expected, "{style_id}/{style_name}: {blocks:?}");
+        let prose = blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Paragraph { .. }))
+            .count();
+        assert_eq!(prose, 1 + expected.len(), "{blocks:?}");
+    });
+
+    // A non-code style keeps the prose reading: leading spaces trimmed, no preformatted block.
+    let mut b = DocxBuilder::new();
+    b.set_styles(standard_styles_xml());
+    let work = DocxImporter
+        .import(&b.build_with_body(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr>{}</w:p>"#,
+            run("    indented prose")
+        )))
+        .expect("import quote");
+    let blocks: Vec<&Block> = work.tree.iter().flat_map(|n| &n.blocks).collect();
+    assert!(
+        !blocks
+            .iter()
+            .any(|b| matches!(b, Block::Preformatted { .. })),
+        "{blocks:?}"
+    );
+}
+
+/// A preformatted block, at the top level or in a blockquote, exports to DOCX as code paragraphs
+/// and imports back with the same lines, spaces, blank lines, and per-line emphasis. DOCX has no
+/// place for the language, so it comes back empty.
+#[test]
+fn docx_export_round_trips_preformatted_blocks() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, Project, Work};
+    use quire_core::testkit::run_seeded;
+    let words = [
+        "fn main() {",
+        "}",
+        "a < b && c > d",
+        "\"quoted\"",
+        "x  =  1;",
+        "someVeryLongIdentifierNameWithoutAnyBreak",
+    ];
+    run_seeded("docx_preformatted_roundtrip", 32, |_seed, rng| {
+        let mut blocks = vec![Block::paragraph(vec![Inline::Text("Before.".into())])];
+        let mut expected = blocks.clone();
+        for _ in 0..1 + rng.range(3) {
+            let mut content = Vec::new();
+            let line_count = 1 + rng.range(6);
+            for idx in 0..line_count {
+                if idx > 0 {
+                    content.push(Inline::LineBreak);
+                }
+                if idx > 0 && idx + 1 < line_count && rng.bool_pct(20) {
+                    continue;
+                }
+                let indent = " ".repeat(rng.range(9));
+                let word = words[rng.range(words.len())].to_string();
+                if rng.bool_pct(25) {
+                    if !indent.is_empty() {
+                        content.push(Inline::Text(indent));
+                    }
+                    content.push(Inline::Emphasis(vec![Inline::Text(word)]));
+                } else {
+                    content.push(Inline::Text(format!("{indent}{word}")));
+                }
+            }
+            let quoted = rng.bool_pct(30);
+            let wrap = |block: Block| {
+                if quoted {
+                    Block::BlockQuote(vec![block])
+                } else {
+                    block
+                }
+            };
+            blocks.push(wrap(Block::Preformatted {
+                content: content.clone(),
+                language: rng.bool_pct(50).then(|| "rust".to_string()),
+            }));
+            expected.push(wrap(Block::Preformatted {
+                content,
+                language: None,
+            }));
+            let between = Block::paragraph(vec![Inline::Text("Between.".into())]);
+            blocks.push(between.clone());
+            expected.push(between);
+        }
+        let mut work = Work::default();
+        work.metadata.title = "Code Book".into();
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Listings".into(),
+            blocks,
+            children: Vec::new(),
+        });
+        work.next_node_id = Some(2);
+        let exported = export_docx(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export docx");
+        let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
+        assert_eq!(reimported.tree.len(), 1);
+        assert_eq!(reimported.tree[0].blocks, expected);
+    });
+}
+
+/// A Prologue before the Heading 1 Parts and an Epilogue after them are matter, not chapters:
+/// the book stays on the Parts and Chapters rule, and both stay at the top level beside the
+/// Parts (the Epilogue never nests into the last Part).
+#[test]
+fn prologue_and_epilogue_around_parts_stay_top_level_matter() {
+    let para = |style: Option<&str>, text: &str| match style {
+        Some(s) => format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{s}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        ),
+        None => format!(r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"#),
+    };
+    for opening in [None, Some("Prologue"), Some("Prologue: The Storm")] {
+        for closing in [
+            None,
+            Some("Epilogue"),
+            Some("Afterword"),
+            Some("About the Author"),
+        ] {
+            let mut body = String::new();
+            if let Some(title) = opening {
+                body.push_str(&para(Some("Heading1"), title));
+                body.push_str(&para(None, "Opening prose."));
+            }
+            for (part, chapters) in [
+                ("Part I", &["Chapter 1", "Chapter 2"][..]),
+                ("Part II", &["Chapter 3"]),
+            ] {
+                body.push_str(&para(Some("Heading1"), part));
+                for ch in chapters {
+                    body.push_str(&para(Some("Heading2"), ch));
+                    body.push_str(&para(None, "Body."));
+                }
+            }
+            if let Some(title) = closing {
+                body.push_str(&para(Some("Heading1"), title));
+                body.push_str(&para(None, "Closing prose."));
+            }
+            let mut builder = DocxBuilder::new();
+            builder.set_styles(standard_styles_xml());
+            let work = DocxImporter
+                .import(&builder.build_with_body(&body))
+                .expect("docx imports");
+            let shape: Vec<(NodeKind, &str, Vec<&str>)> = work
+                .tree
+                .iter()
+                .map(|n| {
+                    let children = n.children.iter().map(|c| c.title.as_str()).collect();
+                    (n.kind, n.title.as_str(), children)
+                })
+                .collect();
+            let mut expected = Vec::new();
+            if let Some(title) = opening {
+                expected.push((NodeKind::FrontMatter, title, vec![]));
+            }
+            expected.push((NodeKind::Part, "Part I", vec!["Chapter 1", "Chapter 2"]));
+            expected.push((NodeKind::Part, "Part II", vec!["Chapter 3"]));
+            if let Some(title) = closing {
+                expected.push((NodeKind::BackMatter, title, vec![]));
+            }
+            assert_eq!(shape, expected, "{opening:?} {closing:?}");
+            assert!(
+                work.structured_import_warnings.iter().any(|w| matches!(
+                    w.detail,
+                    Some(WarningDetail::ImportStructureSummary {
+                        split_rule: ImportSplitRule::DocxPartsAndChapters,
+                        part_count: 2,
+                        ..
+                    })
+                )),
+                "{opening:?} {closing:?}: {:?}",
+                work.structured_import_warnings
+            );
+        }
+    }
+}

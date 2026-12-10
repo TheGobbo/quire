@@ -500,6 +500,21 @@ pub enum Block {
         alt: String,
         caption: Option<String>,
     },
+    /// Text whose spaces and line breaks are significant (code listings). Lines are separated by
+    /// `Inline::LineBreak`; a blank line is two consecutive breaks, with none leading or
+    /// trailing. Spaces are stored as U+0020 exactly as in the source, tabs already expanded.
+    Preformatted {
+        content: Vec<Inline>,
+        /// Source language hint (Markdown fence info string, EPUB `language-x` class), kept
+        /// only so exports can round-trip it. Always passes `model::code_language_hint`, which
+        /// loading applies.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "super::lines::deserialize_code_language"
+        )]
+        language: Option<String>,
+    },
 }
 
 /// Script-aware word count: counts whitespace-delimited tokens normally for spaced scripts,
@@ -615,6 +630,9 @@ impl Block {
             }
             | Block::Heading {
                 content: inlines, ..
+            }
+            | Block::Preformatted {
+                content: inlines, ..
             } => {
                 for i in inlines {
                     i.plain_text(&mut buf);
@@ -686,6 +704,9 @@ impl Block {
                 content: inlines, ..
             }
             | Block::Heading {
+                content: inlines, ..
+            }
+            | Block::Preformatted {
                 content: inlines, ..
             } => {
                 let mut buf = String::new();
@@ -1294,7 +1315,7 @@ impl Work {
     }
 }
 
-pub(crate) fn is_cover_title(title_low: &str) -> bool {
+fn is_cover_title(title_low: &str) -> bool {
     let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
     trimmed == "cover"
         || trimmed == "cover page"
@@ -1303,7 +1324,7 @@ pub(crate) fn is_cover_title(title_low: &str) -> bool {
         || trimmed.ends_with("_cover")
 }
 
-pub(crate) fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool {
+fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool {
     let trimmed = title_low.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));
     is_cover_title(title_low)
         || trimmed.contains("copyright")
@@ -1327,17 +1348,47 @@ pub(crate) fn is_sparse_front_boilerplate(title_low: &str, sample: &str) -> bool
 /// Author's Note, About This Book, Glossary, Index, Epilogue, Afterword, and illustrated
 /// Frontispiece plates).
 pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
+    auto_exclusion_reason(node).is_some()
+}
+
+/// Why a node is left out of default volumes, or `None` when it stays. The structure report
+/// lists every node this names, so an exclusion never goes unexplained.
+pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     let title_low = node.title.trim().to_ascii_lowercase();
     let has_images = node.blocks.iter().any(Block::contains_image);
-    let sample: String = node
-        .blocks
-        .iter()
-        .take(5)
-        .map(Block::plain_text)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
+    let sample = boilerplate_sample(node);
 
+    // Dedicated Project Gutenberg full license / header block (never exclude real image plates)
+    if !has_images
+        && (title_low.contains("gutenberg")
+            || sample.contains("full project gutenberg")
+            || sample.contains("project gutenberg license")
+            || sample.contains("this ebook is for the use of anyone"))
+    {
+        return Some("Project Gutenberg boilerplate / license");
+    }
+    // Auxiliary click-to-zoom lightbox image wrapper pages (e.g. Gutenberg *.wrap-*.xhtml)
+    if node.kind == NodeKind::BackMatter
+        && node.word_count() <= 3
+        && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
+    {
+        return Some("Auxiliary lightbox image wrapper page (excluded from default volume)");
+    }
+    // Scraper colophon / information page
+    if (title_low == "information" || title_low == "notes" || node.word_count() < 120)
+        && (sample.contains("9kafe.com") || sample.contains("ebook from "))
+    {
+        return Some("E-book scraper colophon / notes");
+    }
+    // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
+    if matches!(
+        title_low.as_str(),
+        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
+    ) {
+        return Some(
+            "Source HTML Table of Contents (Quire can generate a print TOC with exact page numbers)",
+        );
+    }
     // Pure cover wrapper, empty front-matter shell, or tiny non-illustrated navigation/copyright
     // shell (intentional short front matter like Dedication, Epigraph, or About This Book stays).
     if node.kind == NodeKind::FrontMatter
@@ -1346,42 +1397,23 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
             || (!has_images
                 && (node.word_count() == 0 || is_sparse_front_boilerplate(&title_low, &sample))))
     {
-        return true;
+        return Some("Sparse front-matter wrapper (e.g. cover image wrapper)");
     }
-    // Auxiliary click-to-zoom lightbox image wrapper pages (e.g. Gutenberg *.wrap-*.xhtml)
-    if node.kind == NodeKind::BackMatter
-        && node.word_count() <= 3
-        && (title_low.starts_with("image wrapper:") || title_low.contains("gutenberg"))
-    {
-        return true;
-    }
-    // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
-    if matches!(
-        title_low.as_str(),
-        "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
-    ) {
-        return true;
-    }
-    // Transcriber's note (flagged in detect_boilerplate too)
     if title_low.contains("transcriber") {
-        return true;
+        return Some("Transcriber or scraper notes");
     }
-    // Scraper colophon / information page
-    if (title_low == "information" || title_low == "notes" || node.word_count() < 120)
-        && (sample.contains("9kafe.com") || sample.contains("ebook from "))
-    {
-        return true;
-    }
-    // Dedicated Project Gutenberg full license / header block (never exclude real image plates)
-    if !has_images
-        && (title_low.contains("gutenberg")
-            || sample.contains("full project gutenberg")
-            || sample.contains("project gutenberg license")
-            || sample.contains("this ebook is for the use of anyone"))
-    {
-        return true;
-    }
-    false
+    None
+}
+
+/// The lowercased plain text of a node's first five blocks, which the boilerplate checks read.
+pub(crate) fn boilerplate_sample(node: &LiteraryNode) -> String {
+    node.blocks
+        .iter()
+        .take(5)
+        .map(Block::plain_text)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 pub(crate) fn format_image_plain_text(

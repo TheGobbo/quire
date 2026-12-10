@@ -468,9 +468,46 @@ pub fn path_has_cover_token(path: &str) -> bool {
         .any(|tok| COVER_PATH_TOKENS.contains(&tok.as_str()))
 }
 
+/// Titles that name a front-matter section of running prose, matched by [`title_names`].
+const PROSE_FRONT_MATTER_TITLES: &[&str] = &["prologue"];
+/// Titles that name any other front-matter section, matched by [`title_names`].
+const FRONT_MATTER_TITLES: &[&str] = &["copyright"];
+/// Titles that name a back-matter section of running prose, matched by [`title_names`].
+const PROSE_BACK_MATTER_TITLES: &[&str] = &["epilogue", "afterword", "about the author"];
+
+/// Titles of matter that is still part of the story: classified front or back matter for
+/// numbering and placement, but body text when an importer asks whether a lone chapter is the
+/// whole book.
+const STORY_MATTER_TITLES: &[&str] = &["prologue", "epilogue"];
+
+/// Whether `title` names matter that is part of the story (a Prologue, an Epilogue), matched as
+/// [`classify_node`] matches it.
+pub fn names_story_matter(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    STORY_MATTER_TITLES.iter().any(|name| title_names(&t, name))
+}
+
+/// Whether `title` names front or back matter of running prose (a Prologue, an Epilogue, an
+/// Afterword, About the Author), matched as [`classify_node`] matches it. Such matter reads on
+/// like a chapter, so text that runs on from it into the next file still belongs to it.
+pub fn names_prose_matter(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    PROSE_FRONT_MATTER_TITLES
+        .iter()
+        .chain(PROSE_BACK_MATTER_TITLES)
+        .any(|name| title_names(&t, name))
+}
+
+/// Whether lowercase title `t` is `name` itself, or `name` followed by `:` or `.` and a subtitle
+/// ("prologue: the storm"). A title that only contains `name` ("the prologue problem") is not.
+fn title_names(t: &str, name: &str) -> bool {
+    t.strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '.']))
+}
+
 pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
     let p = path.to_ascii_lowercase();
-    let t = title.to_ascii_lowercase();
+    let t = title.trim().to_ascii_lowercase();
     let tokens = path_tokens(path);
     let has_token = |wanted: &[&str]| tokens.iter().any(|tok| wanted.contains(&tok.as_str()));
     let has_table_of_contents_path = p.contains("table-of-contents")
@@ -495,6 +532,10 @@ pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t == "about this book"
         || t.contains("author’s note")
         || t.contains("author's note")
+        || FRONT_MATTER_TITLES
+            .iter()
+            .chain(PROSE_FRONT_MATTER_TITLES)
+            .any(|name| title_names(&t, name))
         || (is_first && has_token(&["wrap"]))
     {
         return NodeKind::FrontMatter;
@@ -518,6 +559,9 @@ pub fn classify_node(path: &str, title: &str, is_first: bool) -> NodeKind {
         || t.starts_with("appendix ")
         || t.starts_with("appendix:")
         || t.contains("transcriber")
+        || PROSE_BACK_MATTER_TITLES
+            .iter()
+            .any(|name| title_names(&t, name))
     {
         return NodeKind::BackMatter;
     }

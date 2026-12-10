@@ -610,6 +610,114 @@ fn boundary_validation_and_tampered_archive_rejection() {
     );
 }
 
+/// The optional font fields share one contract: JSON `null` clears and an omitted key keeps,
+/// validation rejects NUL and more than 160 characters, a session patch trims and turns a blank
+/// name into `None`, and the archive and referenced-font list carry the value.
+#[test]
+fn optional_layout_fonts_share_patch_validation_and_reference_contracts() {
+    use quire_core::model::LayoutSpec;
+    type LayoutField = fn(&mut LayoutSpec) -> &mut Option<String>;
+    type PatchField = fn(&mut TypographyPatch) -> &mut Option<Option<String>>;
+    let fields: [(&str, LayoutField, PatchField); 2] = [
+        (
+            "chapter_heading_font",
+            |l| &mut l.chapter_heading_font,
+            |p| &mut p.chapter_heading_font,
+        ),
+        (
+            "code_font_family",
+            |l| &mut l.code_font_family,
+            |p| &mut p.code_font_family,
+        ),
+    ];
+    for (name, layout_field, patch_field) in fields {
+        let mut cleared: TypographyPatch =
+            serde_json::from_str(&format!(r#"{{"{name}": null}}"#)).unwrap();
+        assert_eq!(*patch_field(&mut cleared), Some(None), "{name}");
+        let mut kept: TypographyPatch = serde_json::from_str("{}").unwrap();
+        assert_eq!(*patch_field(&mut kept), None, "{name}");
+
+        let mut layout = LayoutSpec::default();
+        assert_eq!(*layout_field(&mut layout), None, "{name}");
+        for (value, ok) in [
+            ("Bad\0Font".to_string(), false),
+            ("A".repeat(161), false),
+            ("A".repeat(160), true),
+        ] {
+            *layout_field(&mut layout) = Some(value);
+            assert_eq!(layout.validate(None, None).is_ok(), ok, "{name}");
+        }
+
+        let mut session = common::make_session(make_flat_work(1, 20), false).unwrap();
+        let mut set = TypographyPatch::default();
+        *patch_field(&mut set) = Some(Some("  Fira Mono  ".into()));
+        let mut view = session.set_typography(1, set).unwrap();
+        assert_eq!(
+            layout_field(&mut view.layout).as_deref(),
+            Some("Fira Mono"),
+            "{name}"
+        );
+        let project = session.project().unwrap();
+        assert!(
+            project.referenced_font_families().contains("fira mono"),
+            "{name} is a referenced font family"
+        );
+        let archive = export_project_archive(project).unwrap();
+        let mut reloaded = quire_core::archive::import_project_archive(&archive).unwrap();
+        assert_eq!(
+            layout_field(&mut reloaded.volumes[0].layout).as_deref(),
+            Some("Fira Mono"),
+            "{name}"
+        );
+        let mut blank = TypographyPatch::default();
+        *patch_field(&mut blank) = Some(Some("   ".into()));
+        let mut view = session.set_typography(1, blank).unwrap();
+        assert_eq!(*layout_field(&mut view.layout), None, "{name}");
+    }
+}
+
+/// A preformatted block costs at least one estimated line per source line, blank lines included,
+/// so a long listing never estimates shorter than the same number of one-word paragraphs.
+#[test]
+fn preformatted_page_estimate_counts_every_source_line() {
+    use quire_core::model::LayoutSpec;
+    use quire_core::structure::estimate_node_raw_pages;
+    let layout = LayoutSpec::default();
+    let node = |blocks: Vec<Block>| LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "C".into(),
+        blocks,
+        children: Vec::new(),
+    };
+    for n in [1usize, 2, 10, 80, 400] {
+        // Every third line blank; the last line never is, so no line is trimmed.
+        let lines: Vec<String> = (0..n)
+            .map(|i| {
+                if i % 3 == 1 && i + 1 < n {
+                    String::new()
+                } else {
+                    "x".into()
+                }
+            })
+            .collect();
+        let code = node(vec![Block::Preformatted {
+            content: quire_core::model::preformatted_inlines(&lines),
+            language: None,
+        }]);
+        let paragraphs = node(
+            (0..n)
+                .map(|_| Block::paragraph(vec![Inline::Text("x".into())]))
+                .collect(),
+        );
+        assert!(
+            estimate_node_raw_pages(&code, &layout)
+                >= estimate_node_raw_pages(&paragraphs, &layout),
+            "{n} lines"
+        );
+    }
+}
+
 #[test]
 fn oom_compile_guard_rejects_oversized_extreme_layouts_and_bounds_giant_preview() {
     // 1) 460k words exceeds MAX_COMPILE_WORDS (450k) and must fail BEFORE invoking Typst.
@@ -7105,6 +7213,74 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
     });
 }
 
+/// The label core derives for every untitled chapter, in reading order: its ordinal counts the
+/// `Chapter` nodes before it and nothing else.
+fn expected_chapter_labels(
+    nodes: &[LiteraryNode],
+    lang: Option<&str>,
+    chapters_seen: &mut usize,
+    out: &mut Vec<(NodeId, String)>,
+) {
+    for node in nodes {
+        if node.kind == NodeKind::Chapter {
+            *chapters_seen += 1;
+            if node.title.trim().is_empty() {
+                out.push((
+                    node.id,
+                    quire_core::model::work::localized_untitled_label(
+                        lang,
+                        NodeKind::Chapter,
+                        *chapters_seen,
+                    ),
+                ));
+            }
+        }
+        expected_chapter_labels(&node.children, lang, chapters_seen, out);
+    }
+}
+
+fn tree_display_titles(
+    nodes: &[quire_core::session::NodeSummary],
+    out: &mut std::collections::HashMap<NodeId, Option<String>>,
+) {
+    for n in nodes {
+        out.insert(n.id, n.display_title.clone());
+        tree_display_titles(&n.children, out);
+    }
+}
+
+fn zip_text(bytes: &[u8], wanted: impl Fn(&str) -> bool) -> String {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
+    let mut text = String::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        if file.name().is_ok_and(|name| wanted(&name)) {
+            file.read_to_string(&mut text).unwrap();
+        }
+    }
+    text
+}
+
+/// Each label appears in `text`, in reading order, as a whole label (not a prefix of a
+/// longer number).
+fn assert_labels_in_order(text: &str, labels: &[(NodeId, String)], surface: &str) {
+    let mut from = 0;
+    for (id, label) in labels {
+        let hit = text[from..]
+            .match_indices(label.as_str())
+            .map(|(i, _)| from + i)
+            .find(|&i| {
+                !text[i + label.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit())
+            })
+            .unwrap_or_else(|| panic!("{surface}: {label} for node {} not found in order", id.0));
+        from = hit + label.len();
+    }
+}
+
 /// An untitled chapter is numbered among chapters only: its ordinal is 1 + the number of earlier
 /// `Chapter` nodes in reading order, whatever front matter, back matter, or containers sit
 /// between them. The structure tree, chapter reader, EPUB navigation, and Typst source all show
@@ -7112,9 +7288,7 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
 #[test]
 fn untitled_chapter_ordinal_counts_only_earlier_chapters_on_every_surface_property() {
     use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
-    use quire_core::model::work::localized_untitled_label;
     use quire_core::testkit::{SeededRng, run_seeded};
-    use std::io::Read;
 
     fn gen_nodes(rng: &mut SeededRng, next: &mut u32, depth: usize, out: &mut Vec<LiteraryNode>) {
         let count = 1 + rng.range(if depth == 0 { 7 } else { 3 });
@@ -7150,69 +7324,6 @@ fn untitled_chapter_ordinal_counts_only_earlier_chapters_on_every_surface_proper
                 ))])];
             }
             out.push(node);
-        }
-    }
-
-    fn expected_chapter_labels(
-        nodes: &[LiteraryNode],
-        lang: Option<&str>,
-        chapters_seen: &mut usize,
-        out: &mut Vec<(NodeId, String)>,
-    ) {
-        for node in nodes {
-            if node.kind == NodeKind::Chapter {
-                *chapters_seen += 1;
-                if node.title.trim().is_empty() {
-                    out.push((
-                        node.id,
-                        localized_untitled_label(lang, NodeKind::Chapter, *chapters_seen),
-                    ));
-                }
-            }
-            expected_chapter_labels(&node.children, lang, chapters_seen, out);
-        }
-    }
-
-    fn tree_display_titles(
-        nodes: &[quire_core::session::NodeSummary],
-        out: &mut std::collections::HashMap<NodeId, Option<String>>,
-    ) {
-        for n in nodes {
-            out.insert(n.id, n.display_title.clone());
-            tree_display_titles(&n.children, out);
-        }
-    }
-
-    fn zip_text(bytes: &[u8], wanted: impl Fn(&str) -> bool) -> String {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("zip");
-        let mut text = String::new();
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).unwrap();
-            if file.name().is_ok_and(|name| wanted(&name)) {
-                file.read_to_string(&mut text).unwrap();
-            }
-        }
-        text
-    }
-
-    /// Each label appears in `text`, in reading order, as a whole label (not a prefix of a
-    /// longer number).
-    fn assert_labels_in_order(text: &str, labels: &[(NodeId, String)], surface: &str) {
-        let mut from = 0;
-        for (id, label) in labels {
-            let hit = text[from..]
-                .match_indices(label.as_str())
-                .map(|(i, _)| from + i)
-                .find(|&i| {
-                    !text[i + label.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_digit())
-                })
-                .unwrap_or_else(|| {
-                    panic!("{surface}: {label} for node {} not found in order", id.0)
-                });
-            from = hit + label.len();
         }
     }
 
@@ -7283,4 +7394,317 @@ fn untitled_chapter_ordinal_counts_only_earlier_chapters_on_every_surface_proper
         let typst = zip_text(&bundle.bytes, |name| name.ends_with(".typ"));
         assert_labels_in_order(&typst, &expected, "typst source");
     });
+}
+
+/// Titles that name front or back matter import as matter: Prologue and Copyright before the
+/// story, Epilogue, Afterword, and About the Author after it, in any case, alone or followed by
+/// `:` or `.` and a subtitle, and never when the name is only part of a longer title. An untitled
+/// chapter after them is numbered among chapters only, so the first one is "Chapter 1" in the
+/// structure tree, the chapter reader, the EPUB navigation, the Typst source, the typeset pages,
+/// and a Markdown export that imports back with the same kinds.
+#[test]
+fn named_matter_titles_import_as_matter_and_leave_chapter_numbers_to_chapters_property() {
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::importer::{Importer, MarkdownImporter};
+    use quire_core::testkit::run_seeded;
+    use quire_core::typeset::{compile_document_with_library, new_library};
+
+    const TITLES: &[(&str, NodeKind)] = &[
+        ("Prologue", NodeKind::FrontMatter),
+        ("PROLOGUE", NodeKind::FrontMatter),
+        ("Prologue: The Storm", NodeKind::FrontMatter),
+        ("prologue. Before", NodeKind::FrontMatter),
+        ("Copyright", NodeKind::FrontMatter),
+        ("Epilogue", NodeKind::BackMatter),
+        ("Epilogue: After", NodeKind::BackMatter),
+        ("Afterword", NodeKind::BackMatter),
+        ("About the Author", NodeKind::BackMatter),
+        ("About the Author. Notes", NodeKind::BackMatter),
+        ("The Prologue Problem", NodeKind::Chapter),
+        ("Prologues", NodeKind::Chapter),
+        ("Epilogue Two", NodeKind::Chapter),
+        ("Afterwords and Echoes", NodeKind::Chapter),
+        ("Harbor", NodeKind::Chapter),
+        ("", NodeKind::Chapter),
+    ];
+    let fonts = common::load_test_font();
+    let library = new_library();
+    let laid_out = |sess: &QuireSession| -> String {
+        let fonts = fonts.as_ref().expect("fonts");
+        let project = sess.project().unwrap();
+        let book = project.volume(1).unwrap();
+        let (doc, _, _) = compile_document_with_library(
+            project.work().unwrap(),
+            book,
+            fonts,
+            &library,
+            &AssetStore::default(),
+            &project.image_overrides,
+            &book.imposition,
+        )
+        .expect("compile");
+        doc.pages()
+            .iter()
+            .flat_map(|p| common::extract_frame_lines(&p.frame, 0.0, 10_000.0))
+            .map(|l| l.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // Every eighth case also typesets the book, which is the slow surface.
+    let mut case = 0usize;
+    run_seeded("named-matter-titles", 24, |_seed, rng| {
+        let count = 2 + rng.range(6);
+        let picks: Vec<(&str, NodeKind)> = (0..count).map(|_| *rng.choose(TITLES)).collect();
+        let mut md = String::new();
+        for (k, (title, _)) in picks.iter().enumerate() {
+            md.push_str(&format!("# {title}\n\nProse of section {k}.\n\n"));
+        }
+        let work = MarkdownImporter.import(md.as_bytes()).expect("import");
+        let kinds: Vec<(String, NodeKind)> = work
+            .tree
+            .iter()
+            .map(|n| (n.title.clone(), n.kind))
+            .collect();
+        let expected_kinds: Vec<(String, NodeKind)> =
+            picks.iter().map(|(t, k)| (t.to_string(), *k)).collect();
+        assert_eq!(kinds, expected_kinds, "{md}");
+        let mut expected = Vec::new();
+        expected_chapter_labels(&work.tree, work.effective_language(), &mut 0, &mut expected);
+        let first_untitled = picks.iter().position(|(t, _)| t.is_empty());
+        if let Some(first) = first_untitled {
+            let chapters_before = picks[..first]
+                .iter()
+                .filter(|(_, k)| *k == NodeKind::Chapter)
+                .count();
+            assert_eq!(expected[0].1, format!("Chapter {}", chapters_before + 1));
+        }
+
+        let resolved = work.resolved_titles();
+        for (id, label) in &expected {
+            assert_eq!(resolved.get(id), Some(label), "resolved_titles {md}");
+        }
+        let mut sess = common::make_session(work.clone(), false).unwrap();
+        let report = sess.inspect_structure(0, 1000).unwrap();
+        let mut shown = std::collections::HashMap::new();
+        tree_display_titles(&report.tree, &mut shown);
+        for (id, label) in &expected {
+            assert_eq!(shown.get(id), Some(&Some(label.clone())), "tree {md}");
+            let view = sess.read_chapter(*id, 0, 10).unwrap();
+            assert_eq!(view.display_title.as_ref(), Some(label), "reader {md}");
+        }
+        let epub = sess
+            .export_manuscript(&ExportManuscriptArgs::new(ExportManuscriptFormat::Epub))
+            .expect("export epub");
+        let nav = zip_text(&epub.bytes, |name| name.ends_with("nav.xhtml"));
+        assert_labels_in_order(&nav, &expected, "epub nav");
+        let bundle = sess
+            .export_manuscript(&ExportManuscriptArgs::new(
+                ExportManuscriptFormat::TypstBundle,
+            ))
+            .expect("export typst bundle");
+        let typst = zip_text(&bundle.bytes, |name| name.ends_with(".typ"));
+        assert_labels_in_order(&typst, &expected, "typst source");
+        if fonts.is_some() && case.is_multiple_of(8) {
+            assert_labels_in_order(&laid_out(&sess), &expected, "typeset pages");
+        }
+        case += 1;
+
+        // A Markdown export imports back with the same kinds, so the numbering holds too. A
+        // short Copyright page is auto-excluded boilerplate and stays out of the export.
+        let md_out = sess
+            .export_manuscript(&ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown))
+            .expect("export markdown");
+        let back = MarkdownImporter.import(&md_out.bytes).expect("reimport");
+        let back_kinds: Vec<(String, NodeKind)> = back
+            .tree
+            .iter()
+            .map(|n| (n.title.clone(), n.kind))
+            .collect();
+        let exported_kinds: Vec<(String, NodeKind)> = work
+            .tree
+            .iter()
+            .filter(|n| !quire_core::model::work::is_auto_excluded_boilerplate(n))
+            .map(|n| (n.title.clone(), n.kind))
+            .collect();
+        assert_eq!(
+            back_kinds,
+            exported_kinds,
+            "{}",
+            String::from_utf8_lossy(&md_out.bytes)
+        );
+    });
+}
+
+/// The structure report explains every node left out of the default volume except a half title
+/// or title page: each one is a boilerplate candidate with a reason, and the default volume holds
+/// exactly the other nodes. A half title or title page is never a boilerplate candidate, so
+/// excluding the listed boilerplate keeps one the user put back. The node shapes cover the
+/// boilerplate titles and texts, short and long, with and without an image, under every
+/// top-level kind.
+#[test]
+fn every_node_left_out_of_the_default_volume_is_listed_with_a_reason() {
+    use quire_core::model::AssetId;
+    use quire_core::testkit::run_seeded;
+
+    const TITLES: &[&str] = &[
+        "Copyright",
+        "Imprint",
+        "Title Page",
+        "Half Title",
+        "Cover",
+        "Contents",
+        "Transcriber's Note",
+        "Notes",
+        "Information",
+        "Image Wrapper: plate01",
+        "The Project Gutenberg License",
+        "Dedication",
+        "Preface",
+        "Harbor",
+        "",
+    ];
+    const TEXTS: &[&str] = &[
+        "",
+        "Copyright 2026 Ann Author. All rights reserved.",
+        "Published by Harbor Press.",
+        "ISBN 978-0-00-000000-0",
+        "Ebook from a scraper site.",
+        "Previous index next",
+        "Minor errors were corrected by the transcriber.",
+        "THE FULL PROJECT GUTENBERG LICENSE applies.",
+        "For my mother.",
+        "The wind came off the water and found every open door along the quay that night.",
+    ];
+    const KINDS: &[NodeKind] = &[
+        NodeKind::FrontMatter,
+        NodeKind::Chapter,
+        NodeKind::BackMatter,
+    ];
+
+    run_seeded("boilerplate-listed", 64, |_seed, rng| {
+        let count = 1 + rng.range(8);
+        let tree: Vec<LiteraryNode> = (0..count)
+            .map(|i| {
+                let mut blocks = Vec::new();
+                let text = rng.choose(TEXTS).to_string();
+                if !text.is_empty() {
+                    let repeat = if rng.range(4) == 0 { 4 } else { 1 };
+                    blocks.push(Block::paragraph(vec![Inline::Text(
+                        vec![text; repeat].join(" "),
+                    )]));
+                }
+                if rng.range(4) == 0 {
+                    blocks.push(Block::Image {
+                        asset_id: AssetId(format!("plate{i}")),
+                        alt: String::new(),
+                        caption: None,
+                    });
+                }
+                LiteraryNode {
+                    id: NodeId(i as u32 + 1),
+                    kind: *rng.choose(KINDS),
+                    title: rng.choose(TITLES).to_string(),
+                    blocks,
+                    children: Vec::new(),
+                }
+            })
+            .collect();
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Shapes".into(),
+                ..Default::default()
+            },
+            tree,
+            ..Default::default()
+        };
+        let kept = work.default_book_node_ids();
+        let shapes: Vec<(String, NodeKind, String)> = work
+            .tree
+            .iter()
+            .map(|n| {
+                (
+                    n.title.clone(),
+                    n.kind,
+                    n.blocks.iter().map(Block::plain_text).collect(),
+                )
+            })
+            .collect();
+        let sess = common::make_session(work.clone(), false).unwrap();
+        let report = sess.inspect_structure(0, 1000).unwrap();
+        for node in &work.tree {
+            let listed = report
+                .boilerplate_candidates
+                .iter()
+                .find(|c| c.node_id == node.id);
+            if matches!(node.title.as_str(), "Half Title" | "Title Page") {
+                assert!(
+                    listed.is_none(),
+                    "{:?} is offered as boilerplate: {shapes:?}",
+                    node.title
+                );
+                continue;
+            }
+            if kept.contains(&node.id) {
+                continue;
+            }
+            assert!(
+                listed.is_some_and(|c| !c.reason.is_empty()),
+                "{:?} is left out without a reason: {shapes:?}",
+                node.title
+            );
+        }
+        let volume = &report.volumes[0];
+        let in_volume = if volume.node_ids.is_empty() {
+            work.default_book_node_ids()
+        } else {
+            volume.node_ids.clone()
+        };
+        assert_eq!(in_volume, kept, "{shapes:?}");
+        assert_eq!(volume.node_count, kept.len(), "{shapes:?}");
+    });
+}
+
+/// An imported Copyright page under fifteen words with no image is front matter, stays out of
+/// the default volume, and the structure report says why. A longer one stays in.
+#[test]
+fn a_short_imported_copyright_page_is_left_out_and_the_report_says_why() {
+    use quire_core::importer::{Importer, MarkdownImporter};
+
+    let short = "Copyright 2026 Ann Author. All rights reserved.";
+    let long = "Copyright 2026 Ann Author. All rights reserved. No part of this book may be \
+                reproduced in any form without written permission from the publisher.";
+    let story = "The wind came off the water and found every open door along the quay.";
+    for (body, excluded) in [(short, true), (long, false)] {
+        let md = format!("# Copyright\n\n{body}\n\n# Harbor\n\n{story}\n\n# Quay\n\n{story}\n");
+        let work = MarkdownImporter.import(md.as_bytes()).expect("import");
+        let copyright = work
+            .tree
+            .iter()
+            .find(|n| n.title == "Copyright")
+            .expect("copyright node");
+        assert_eq!(copyright.kind, NodeKind::FrontMatter, "{md}");
+        let sess = common::make_session(work.clone(), false).unwrap();
+        let report = sess.inspect_structure(0, 1000).unwrap();
+        let listed = report
+            .boilerplate_candidates
+            .iter()
+            .find(|c| c.node_id == copyright.id);
+        assert_eq!(
+            work.default_book_node_ids().contains(&copyright.id),
+            !excluded,
+            "{md}"
+        );
+        assert_eq!(
+            report.volumes[0].node_count,
+            if excluded { 2 } else { 3 },
+            "{md}"
+        );
+        if excluded {
+            let listed = listed.expect("the report lists the excluded page");
+            assert_eq!(listed.kind, NodeKind::FrontMatter);
+            assert!(listed.reason.contains("front-matter"), "{}", listed.reason);
+        } else {
+            assert!(listed.is_none(), "{md}");
+        }
+    }
 }

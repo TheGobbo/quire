@@ -354,6 +354,40 @@ export function BookOptionsBody({ fontFamilies, bodyRef, onClose }: BookOptionsB
                 </span>
               </div>
 
+              {/* Same field layout as its siblings; the schematic preview has no code text to link. */}
+              <div className={styles.linkField}>
+                <QSelect
+                  label={t('bookOpt.codeFont')}
+                  title={t('bookOpt.codeFontHint')}
+                  testId="select-code-font"
+                  value={layout.code_font_family ?? '__body__'}
+                  onChange={(val) => {
+                    void updateTypography({
+                      code_font_family: val === '__body__' ? null : val,
+                    });
+                  }}
+                  options={[
+                    { value: '__body__', label: t('bookOpt.matchBodyFont') },
+                    ...fontFamilies.map((f) => ({ value: f, label: f })),
+                    ...(layout.code_font_family && !fontFamilies.includes(layout.code_font_family)
+                      ? [{ value: layout.code_font_family, label: layout.code_font_family }]
+                      : []),
+                  ]}
+                />
+              </div>
+
+              <div className={styles.fieldReasonCellBottom}>
+                <span
+                  className={styles.fieldReason}
+                  role="note"
+                  tabIndex={0}
+                  data-q-tip={t('bookOpt.codeFontNoPreviewTip')}
+                  data-testid="book-opt-reason-code-font"
+                >
+                  {t('bookOpt.headingFontNoPreview')}
+                </span>
+              </div>
+
               <div {...linkProps('chapterHeadingOrnament', true)}>
                 <QSelect
                   label={t('bookOpt.headingOrnament')}

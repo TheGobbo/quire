@@ -143,6 +143,7 @@ describe('PresetBody helpers', () => {
         {
           code: 'general',
           message: 'raw asset not loaded',
+          informational: false,
           detail: {
             kind: 'preset_asset_not_loaded',
             asset_id: 'ornaments/fleuron.svg',
@@ -152,6 +153,7 @@ describe('PresetBody helpers', () => {
         {
           code: 'general',
           message: 'raw hash mismatch',
+          informational: false,
           detail: {
             kind: 'preset_asset_hash_mismatch',
             asset_id: 'initials/A.svg',
@@ -161,6 +163,7 @@ describe('PresetBody helpers', () => {
         {
           code: 'general',
           message: 'raw shadowed by book',
+          informational: false,
           detail: {
             kind: 'preset_asset_shadowed_by_book',
             asset_id: 'ornaments/shadow.svg',
@@ -170,21 +173,25 @@ describe('PresetBody helpers', () => {
         {
           code: 'general',
           message: 'raw missing font',
+          informational: false,
           detail: { kind: 'preset_font_not_loaded', font_family: 'Cormorant Garamond' },
         },
         {
           code: 'general',
           message: 'raw newer version',
+          informational: false,
           detail: { kind: 'preset_newer_version', schema_version: 3, supported_version: 1 },
         },
         {
           code: 'general',
           message: 'raw pdf skipped',
+          informational: false,
           detail: { kind: 'preset_pdf_typography_skipped' },
         },
         {
           code: 'general',
           message: 'raw warnings omitted',
+          informational: false,
           detail: { kind: 'preset_warnings_omitted', count: 4 },
         },
       ],

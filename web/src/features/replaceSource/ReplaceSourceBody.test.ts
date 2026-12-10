@@ -129,11 +129,13 @@ describe('ReplaceSourceBody helpers', () => {
         {
           code: 'general' as const,
           message: 'raw links',
+          informational: false,
           detail: { kind: 'markdown_links_stripped' as const, count: 2 },
         },
         {
           code: 'general' as const,
           message: 'raw budget',
+          informational: false,
           detail: { kind: 'undo_budget_exceeded' as const },
         },
       ],

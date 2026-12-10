@@ -854,6 +854,15 @@ fn smarten_block(
         | Block::Heading {
             content: inlines, ..
         } => smarten_inlines(inlines, pass),
+        // Code keeps its straight quotes and literal dashes: advance the sample cursor only.
+        Block::Preformatted { content, .. } => {
+            let mut text = String::new();
+            for inline in content.iter() {
+                inline.plain_text(&mut text);
+            }
+            pass.literal(&text);
+            0
+        }
         Block::SceneBreak => 0,
         Block::BlockQuote(blocks) => {
             let mut n = 0;

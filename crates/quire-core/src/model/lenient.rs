@@ -233,11 +233,9 @@ impl Compound for StructuredWarning {
             detail: WarningDetail,
             source_file: String,
         );
-        Ok(message.map(|message| StructuredWarning {
-            code: code.unwrap_or(WarningCode::General),
-            message,
-            detail,
-            source_file,
+        Ok(message.map(|message| {
+            StructuredWarning::new(code.unwrap_or(WarningCode::General), message, detail)
+                .with_source_file(source_file)
         }))
     }
 }
@@ -540,6 +538,9 @@ impl Compound for WarningDetail {
             }
             Some("export_markdown_images_omitted") => {
                 count.map(|count| WarningDetail::ExportMarkdownImagesOmitted { count })
+            }
+            Some("export_markdown_preformatted_flattened") => {
+                count.map(|count| WarningDetail::ExportMarkdownPreformattedFlattened { count })
             }
             Some("export_image_omitted") => {
                 asset_id.map(|asset_id| WarningDetail::ExportImageOmitted { asset_id })

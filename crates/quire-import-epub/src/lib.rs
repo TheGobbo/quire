@@ -175,7 +175,6 @@ impl Importer for EpubImporter {
         let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
         let mut data_uri_seq = 0usize;
         let mut raw_buf = Vec::with_capacity(32 * 1024);
-        let mut preformatted_blocks = 0usize;
         let mut nav_lists_skipped = 0usize;
         // Fragment entries the TOC model could not check, found missing while lowering.
         let mut missing_split_anchors = 0usize;
@@ -259,12 +258,12 @@ impl Importer for EpubImporter {
 
             let has_unfragmented_toc = file_toc.is_some_and(|f| f.has_unfragmented_toc);
             let use_fragment_splits = file_toc.is_some_and(|f| !f.frag_splits.is_empty());
-            // A file the TOC points into, but not at its start, continues the chapter before it.
+            // A file the TOC points into, but not at its start, continues the node before it.
             let allow_leading_continuation = file_toc.is_some()
                 && !has_unfragmented_toc
                 && pending_nodes
                     .last()
-                    .is_some_and(|n| n.kind == NodeKind::Chapter);
+                    .is_some_and(PendingNode::accepts_leading_continuation);
 
             let (sections, doc_meta) = match parse_xhtml_sections(
                 doc,
@@ -310,13 +309,15 @@ impl Importer for EpubImporter {
             if doc_meta.has_vertical_style {
                 any_vertical_css = true;
             }
-            preformatted_blocks += doc_meta.preformatted_blocks;
             nav_lists_skipped += doc_meta.skipped_navs;
             missing_split_anchors += doc_meta.missing_split_anchors;
             let has_prose_blocks = sections.iter().any(|s| {
-                s.blocks
-                    .iter()
-                    .any(|b| matches!(b, Block::Paragraph { .. } | Block::BlockQuote(_)))
+                s.blocks.iter().any(|b| {
+                    matches!(
+                        b,
+                        Block::Paragraph { .. } | Block::BlockQuote(_) | Block::Preformatted { .. }
+                    )
+                })
             });
             match doc_meta.dir {
                 Some(TextDirection::Rtl) => rtl_files += 1,
@@ -353,7 +354,7 @@ impl Importer for EpubImporter {
                 if sec.is_continuation
                     && sec_idx == 0
                     && let Some(prev) = pending_nodes.last_mut()
-                    && prev.kind == NodeKind::Chapter
+                    && prev.accepts_leading_continuation()
                 {
                     prev.blocks.extend(sec.blocks);
                     prev.align_origins.extend(sec.align_origins);
@@ -451,6 +452,8 @@ impl Importer for EpubImporter {
                 };
                 seen_titles.insert(title.clone());
 
+                let toc_entry =
+                    sec.matched_fragment.is_some() || (sec_idx == 0 && has_unfragmented_toc);
                 content_budget.add_nodes(1)?;
                 pending_nodes.push(PendingNode {
                     kind,
@@ -460,6 +463,7 @@ impl Importer for EpubImporter {
                     has_quire_chapter_title: sec.has_quire_chapter_title,
                     container_id,
                     self_container_id,
+                    toc_entry,
                 });
             }
         }
@@ -616,12 +620,6 @@ impl Importer for EpubImporter {
             || opf.page_progression_direction == Some(PageDirection::Ltr)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
-        }
-
-        if preformatted_blocks > 0 {
-            import_warnings.push_structured_summary(
-                StructuredWarning::import_preformatted_blocks_flattened(preformatted_blocks),
-            );
         }
 
         if untitled_chapter_count > 0 {

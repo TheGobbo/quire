@@ -43,6 +43,8 @@ export interface InspectorWarning {
   message: string;
   detail?: WarningDetail | null;
   source_file?: string | null;
+  /** The core's `StructuredWarning.informational`; absent on warnings the Studio makes. */
+  informational?: boolean;
   uiKind?: 'oversize' | 'excluded';
 }
 
@@ -467,14 +469,9 @@ export function inferInitialLetter(id: string): string | null {
 export function extractOpeningLetter(ch: ChapterView | null): string | null {
   if (!ch) return null;
   for (const blk of ch.blocks) {
-    if (
-      blk.kind === 'heading' ||
-      blk.kind === 'image' ||
-      blk.kind === 'scene_break' ||
-      blk.align != null
-    ) {
-      continue;
-    }
+    // The typesetter gives the drop cap to an unaligned paragraph only, never to code, a list,
+    // a quote, or a table that opens the chapter.
+    if (blk.kind !== 'paragraph' || blk.align != null) continue;
     const m = /\p{L}/u.exec(blk.text);
     if (m) return m[0].toUpperCase();
   }

@@ -1,4 +1,8 @@
-import { formatStructuredWarning } from '@/client/humanizeError';
+import {
+  countReportWarnings,
+  formatStructuredWarning,
+  isInformationalWarning,
+} from '@/client/humanizeError';
 import type {
   ExportManuscriptInput,
   ExportPresetArgs,
@@ -49,9 +53,9 @@ export function createExportSlice(
           // The downloaded file is at least as new as any shelf copy, so that copy can go.
           rt.savedShelfId = null;
           h.markSaved(revAtStart, depthAtStart);
-          const notes = exported.structured_warnings.map((w) =>
-            formatStructuredWarning(w, deps.i18n),
-          );
+          const notes = exported.structured_warnings
+            .filter((w) => !isInformationalWarning(w))
+            .map((w) => formatStructuredWarning(w, deps.i18n));
           if (notes.length > 0) {
             h.pushToast(
               'warn',
@@ -99,10 +103,7 @@ export function createExportSlice(
           void _filename;
           const report: ManuscriptExportReport = { ...rest, bytes: bytes.byteLength };
           exportedReport = report;
-          const noteCount =
-            report.structured_warnings.length > 0
-              ? report.structured_warnings.length
-              : report.warnings.length;
+          const noteCount = countReportWarnings(report);
           if (noteCount > 0) {
             h.pushToast(
               'warn',
@@ -175,10 +176,7 @@ export function createExportSlice(
             });
           }
           applied = res;
-          const noteCount =
-            res.structured_warnings.length > 0
-              ? res.structured_warnings.length
-              : res.warnings.length;
+          const noteCount = countReportWarnings(res);
           if (noteCount > 0) {
             h.pushToast(
               'warn',

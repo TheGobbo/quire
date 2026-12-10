@@ -17,7 +17,7 @@ use quick_xml::escape::unescape;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::postprocess::{
-    collapse_inline_ws, collapse_ws, duplicate_leading_heading_range,
+    collapse_inline_ws, collapse_ws, duplicate_leading_heading_range, names_prose_matter,
 };
 use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
@@ -51,7 +51,7 @@ impl SpineDoc {
 }
 
 /// The inline formatting that encloses a text run.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct TextStyle {
     pub(super) em: bool,
     pub(super) strong: bool,
@@ -66,8 +66,6 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) has_vertical_style: bool,
     pub(crate) title: Option<String>,
     pub(crate) authors: Vec<String>,
-    /// `<pre>` elements whose lines went into the flow, for the book-level summary warning.
-    pub(crate) preformatted_blocks: usize,
     /// Reading-system `<nav>` lists left out of the navigation document.
     pub(crate) skipped_navs: usize,
     /// TOC fragment splits whose anchor the document lacks; the TOC entries dangle.
@@ -112,6 +110,20 @@ pub(crate) struct PendingNode {
     pub(crate) has_quire_chapter_title: bool,
     pub(crate) container_id: Option<usize>,
     pub(crate) self_container_id: Option<usize>,
+    /// A TOC entry started the node, rather than the importer (a cover, a navigation document,
+    /// a spine file no entry points into).
+    pub(crate) toc_entry: bool,
+}
+
+impl PendingNode {
+    /// Whether text that opens the next spine file, before the TOC entry that points into it,
+    /// continues this node: a chapter, or matter of running prose that a TOC entry started (a
+    /// Prologue is front matter, an Epilogue back matter). Other matter (a Contents page, a
+    /// Copyright page, a Glossary) does not take it, so the text never hides in an excluded node
+    /// or lifts a short one into print.
+    pub(crate) fn accepts_leading_continuation(&self) -> bool {
+        self.kind == NodeKind::Chapter || (self.toc_entry && names_prose_matter(&self.title))
+    }
 }
 
 /// Strips duplicate leading heading blocks from each pending node while keeping parallel
@@ -355,7 +367,6 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         },
     )?;
     let mut meta = head.meta;
-    meta.preformatted_blocks = counts.preformatted_blocks;
     meta.skipped_navs = counts.skipped_navs;
     meta.missing_split_anchors = counts.missing_split_anchors;
     let title = collapse_ws(&head.title);

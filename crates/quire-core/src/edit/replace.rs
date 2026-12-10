@@ -60,6 +60,7 @@ pub enum SampleLocationKind {
     Blockquote,
     List,
     Table,
+    Preformatted,
     Caption,
     CaptionOverride,
 }
@@ -76,6 +77,7 @@ pub(super) fn sample_location_kind_for_block(
         Block::BlockQuote(_) => SampleLocationKind::Blockquote,
         Block::List { .. } => SampleLocationKind::List,
         Block::Table { .. } => SampleLocationKind::Table,
+        Block::Preformatted { .. } => SampleLocationKind::Preformatted,
         Block::Image { asset_id, .. } => {
             let occ_key = ImageSpec::occurrence_key(node_id, bidx);
             match image_caption_state(image_overrides, asset_id, &occ_key) {
@@ -1000,7 +1002,9 @@ fn validate_replace_limits(
                     )?;
                 }
             }
-            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+            Block::Paragraph { content, .. }
+            | Block::Heading { content, .. }
+            | Block::Preformatted { content, .. } => {
                 if grows_bytes || must_advance_ord {
                     let matches =
                         count_selected_in_inlines(content, find, opts, node_id, bidx, filter, ord);
@@ -1520,7 +1524,9 @@ fn replace_block_segments_inner(
     in_blockquote: bool,
 ) -> Vec<DiffSegment> {
     match block {
-        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => {
             replace_inlines_segments(
                 content,
                 find,
@@ -1823,7 +1829,9 @@ fn count_selected_in_block(
     ordinal_cursor: &mut usize,
 ) -> usize {
     match block {
-        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+        Block::Paragraph { content, .. }
+        | Block::Heading { content, .. }
+        | Block::Preformatted { content, .. } => {
             count_selected_in_inlines(content, find, opts, node_id, bidx, filter, ordinal_cursor)
         }
         Block::BlockQuote(blocks) => {
@@ -1965,6 +1973,23 @@ fn replace_selected_in_block(
             filter,
             ordinal_cursor,
         ),
+        Block::Preformatted { content, .. } => {
+            let replaced = replace_selected_in_inlines(
+                content,
+                find,
+                replace,
+                opts,
+                node_id,
+                bidx,
+                filter,
+                ordinal_cursor,
+            );
+            // A replacement may bring tabs or newlines; the block keeps its stored shape.
+            if replaced > 0 {
+                *content = crate::model::normalize_preformatted(std::mem::take(content));
+            }
+            replaced
+        }
         Block::BlockQuote(blocks) => {
             let mut total = 0;
             for idx in 0..blocks.len() {

@@ -262,6 +262,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           {
             code: 'general' as const,
             message: 'edited span crossed 1 inline formatting span(s)',
+            informational: false,
             detail: { kind: 'edit_lost_formatting' as const, count: 1 },
           },
         ],

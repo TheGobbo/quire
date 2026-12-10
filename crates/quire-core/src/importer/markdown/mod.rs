@@ -230,12 +230,6 @@ fn import_markdown_bytes(
                 state.stats.nested_lists_flattened,
             ));
     }
-    if state.stats.code_blocks_flattened > 0 {
-        ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_code_blocks_flattened(
-                state.stats.code_blocks_flattened,
-            ));
-    }
     if state.stats.strikethrough_flattened > 0 {
         ctx.warnings
             .push_structured_summary(StructuredWarning::markdown_strikethrough_flattened(
@@ -292,7 +286,6 @@ fn import_markdown_bytes(
 struct MdStats {
     links_stripped: usize,
     nested_lists_flattened: usize,
-    code_blocks_flattened: usize,
     strikethrough_flattened: usize,
 }
 
@@ -469,6 +462,71 @@ Third body paragraph.
         )));
     }
 
+    /// A Prologue before the Parts and an Epilogue after them are matter, not chapters: they keep
+    /// the book on the two-tier Parts and Chapters rule, stay at the top level beside the Parts
+    /// (the Epilogue never nests into the last Part).
+    #[test]
+    fn prologue_and_epilogue_around_parts_stay_top_level_matter() {
+        for opening in [None, Some("Prologue"), Some("Prologue: The Storm")] {
+            for closing in [
+                None,
+                Some("Epilogue"),
+                Some("Afterword"),
+                Some("About the Author"),
+            ] {
+                let mut md = String::new();
+                if let Some(title) = opening {
+                    md.push_str(&format!("# {title}\n\nOpening prose.\n\n"));
+                }
+                md.push_str(
+                    "# Part I: Dawn\n\n## Chapter 1\n\nOne.\n\n## Chapter 2\n\nTwo.\n\n\
+                     # Part II: Dusk\n\n## Chapter 3\n\nThree.\n\n",
+                );
+                if let Some(title) = closing {
+                    md.push_str(&format!("# {title}\n\nClosing prose.\n"));
+                }
+                let work = import_md(Some("book.md"), &md).unwrap();
+                let shape: Vec<(NodeKind, &str, Vec<&str>)> = work
+                    .tree
+                    .iter()
+                    .map(|n| {
+                        let children = n.children.iter().map(|c| c.title.as_str()).collect();
+                        (n.kind, n.title.as_str(), children)
+                    })
+                    .collect();
+                let mut expected = Vec::new();
+                if let Some(title) = opening {
+                    expected.push((NodeKind::FrontMatter, title, vec![]));
+                }
+                expected.push((
+                    NodeKind::Part,
+                    "Part I: Dawn",
+                    vec!["Chapter 1", "Chapter 2"],
+                ));
+                expected.push((NodeKind::Part, "Part II: Dusk", vec!["Chapter 3"]));
+                if let Some(title) = closing {
+                    expected.push((NodeKind::BackMatter, title, vec![]));
+                }
+                assert_eq!(shape, expected, "{md}");
+                // The decision counts every leaf section, matter included.
+                let leaves = 3 + usize::from(opening.is_some()) + usize::from(closing.is_some());
+                assert!(
+                    work.structured_import_warnings.iter().any(|w| matches!(
+                        w.detail,
+                        Some(WarningDetail::ImportStructureSummary {
+                            split_rule: ImportSplitRule::MarkdownPartsAndChapters,
+                            part_count: 2,
+                            chapter_count,
+                            ..
+                        }) if chapter_count == leaves
+                    )),
+                    "{md}\n{:?}",
+                    work.structured_import_warnings
+                );
+            }
+        }
+    }
+
     #[test]
     fn markdown_golden_constructs_setext_tabs_tables_footnotes_ruby_images_and_warnings() {
         use base64::Engine as _;
@@ -569,8 +627,12 @@ Third body paragraph.
             matches!(&blocks[6], Block::Table { headers, rows } if headers.len() == 2 && rows.len() == 1)
         );
 
-        // Fenced code block -> BlockQuote
-        assert!(matches!(&blocks[7], Block::BlockQuote(_)));
+        // Fenced code block -> Preformatted with the info string as its language
+        assert!(matches!(
+            &blocks[7],
+            Block::Preformatted { content, language: Some(lang) }
+                if lang == "txt" && crate::model::plain_lines(content) == ["verse line 1", "verse line 2"]
+        ));
 
         // Embedded data: image ingested; remote and local omitted with typed warnings!
         assert_eq!(work.assets.len(), 1);
@@ -587,9 +649,9 @@ Third body paragraph.
             w.detail,
             Some(WarningDetail::MarkdownNestedListsFlattened { count: 1 })
         )));
-        assert!(work.structured_import_warnings.iter().any(|w| matches!(
+        assert!(!work.structured_import_warnings.iter().any(|w| matches!(
             w.detail,
-            Some(WarningDetail::MarkdownCodeBlocksFlattened { count: 1 })
+            Some(WarningDetail::MarkdownCodeBlocksFlattened { .. })
         )));
         assert!(work.structured_import_warnings.iter().any(|w| matches!(
             w.detail,
@@ -796,6 +858,31 @@ Third body paragraph.
             .charge_steps(memo.line_step_limit + 1, &mut ctx)
             .expect_err("exceeding per-line inline step limit must fail loud");
         assert!(err.to_string().contains("exceeds import content limit"));
+    }
+
+    /// A tab in a code fence expands to as many as eight spaces, so a source under the text
+    /// limit can store many times its size. The expansion is charged line by line before the
+    /// block is built: a fence whose expansion passes the limit fails with the content limit,
+    /// at a line's start and inside a line, at top level and in a quotation, and a small fence
+    /// with tabs still imports.
+    #[test]
+    fn fenced_code_tab_expansion_is_charged_before_it_is_stored() {
+        use crate::importer::budget::MAX_IMPORT_TEXT_BYTES;
+        let tabs = "\t".repeat(MAX_IMPORT_TEXT_BYTES / 8 + 1);
+        for prefix in ["", "> "] {
+            for (lead, tail) in [("", "x"), ("x", "y")] {
+                let md =
+                    format!("# Code\n\n{prefix}```\n{prefix}{lead}{tabs}{tail}\n{prefix}```\n");
+                let err = import_md(Some("bomb.md"), &md).expect_err("expansion passes the limit");
+                assert!(
+                    matches!(err, ImportError::ContentLimit(_)),
+                    "{prefix:?} {err:?}"
+                );
+            }
+            let md = format!("# Code\n\n{prefix}```\n{prefix}\tx\n{prefix}```\n");
+            let work = import_md(Some("small.md"), &md).expect("a small fence imports");
+            assert!(format!("{:?}", work.tree[0].blocks).contains("        x"));
+        }
     }
 
     #[test]
@@ -1429,6 +1516,20 @@ Chapter 4 also starts straight with a subheading.
                 .as_ref()
                 .map(|d| d.untitled_chapters),
             Some(2)
+        );
+        // The Prologue is front matter, so the untitled chapters after it number from 1.
+        assert_eq!(
+            mixed_work.tree.iter().map(|n| n.kind).collect::<Vec<_>>(),
+            [NodeKind::FrontMatter, NodeKind::Chapter, NodeKind::Chapter]
+        );
+        let labels = mixed_work.resolved_titles();
+        assert_eq!(
+            mixed_work
+                .tree
+                .iter()
+                .map(|n| labels[&n.id].as_str())
+                .collect::<Vec<_>>(),
+            ["Prologue", "Chapter 1", "Chapter 2"]
         );
 
         // F2 (b): stray empty `#` before intro in an H2-chaptered book must preserve front matter

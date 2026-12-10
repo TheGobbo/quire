@@ -992,8 +992,19 @@ fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
             format!(r#"<item id="{id}" href="{id}.xhtml" media-type="application/xhtml+xml"/>"#)
         })
         .collect();
-    let import = |spine: &[&str]| {
-        let itemrefs: String = spine.iter().map(|r| format!("<itemref {r}/>")).collect();
+    // An itemref is an empty element or a start and end tag pair; quick-xml reads them as
+    // different events.
+    let import = |spine: &[&str], paired: bool| {
+        let itemrefs: String = spine
+            .iter()
+            .map(|r| {
+                if paired {
+                    format!("<itemref {r}></itemref>")
+                } else {
+                    format!("<itemref {r}/>")
+                }
+            })
+            .collect();
         let opf = format!(
             r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Ghosts</dc:title><dc:language>en</dc:language></metadata><manifest>{manifest}</manifest><spine>{itemrefs}</spine></package>"#
         );
@@ -1013,8 +1024,18 @@ fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
         EpubImporter.import(&build_epub(&entries))
     };
     let real = [r#"idref="c1""#, r#"idref="c2""#, r#"idref="c3""#];
-    let ghosts = [r#"idref="ghost-a""#, r#"idref="ghost-b" linear="no""#];
-    for ghost in ghosts {
+    // A blank or missing idref names no manifest item either, and warns with an empty idref.
+    let ghosts = [
+        r#"idref="ghost-a""#,
+        r#"idref="ghost-b" linear="no""#,
+        r#"idref="""#,
+        r#"linear="yes""#,
+    ];
+    let idref = |r: &str| match r.split_once(r#"idref=""#) {
+        Some((_, rest)) => rest.split('"').next().unwrap_or_default().to_string(),
+        None => String::new(),
+    };
+    for (ghost, paired) in ghosts.into_iter().flat_map(|g| [(g, false), (g, true)]) {
         for at in 0..=real.len() {
             for extra in [false, true] {
                 let mut spine: Vec<&str> = real.to_vec();
@@ -1022,7 +1043,8 @@ fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
                 if extra {
                     spine.insert(0, r#"idref="ghost-c""#);
                 }
-                let work = import(&spine).unwrap_or_else(|e| panic!("{spine:?}: {e}"));
+                let work = import(&spine, paired)
+                    .unwrap_or_else(|e| panic!("{spine:?} paired {paired}: {e}"));
                 let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
                 assert_eq!(titles, ["One", "Two", "Three"], "{spine:?}");
                 let mut skipped: Vec<String> = work
@@ -1036,16 +1058,18 @@ fn spine_items_missing_from_the_manifest_are_skipped_with_one_warning_each() {
                 skipped.sort();
                 let mut expected: Vec<String> = spine
                     .iter()
-                    .filter(|r| r.contains("ghost"))
-                    .map(|r| r.split('"').nth(1).unwrap().to_string())
+                    .filter(|r| !real.contains(r))
+                    .map(|r| idref(r))
                     .collect();
                 expected.sort();
                 assert_eq!(skipped, expected, "{spine:?}");
             }
         }
     }
-    assert!(matches!(
-        import(&ghosts),
-        Err(quire_core::importer::ImportError::NoContent(_))
-    ));
+    for paired in [false, true] {
+        assert!(matches!(
+            import(&ghosts, paired),
+            Err(quire_core::importer::ImportError::NoContent(_))
+        ));
+    }
 }

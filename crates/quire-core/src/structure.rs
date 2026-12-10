@@ -6,13 +6,13 @@ use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, Block, ChapterStart,
-    ContractBounds, DEFAULT_PAPER_CALIPER_MM, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, NodeKind,
-    PhysicalBook, Project, TocConfig, TocStyle, Work,
+    ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId,
+    NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
     },
-    validate_text_field,
+    plain_lines, validate_text_field,
 };
 use crate::policy::MAX_TITLE_CHARS;
 
@@ -1120,9 +1120,13 @@ impl BodyMetrics {
                 let q_cpl = (self.chars_per_line * 0.85).max(1.0);
                 inner
                     .iter()
-                    .map(|b| (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0))
+                    .map(|b| match b {
+                        Block::Preformatted { content, .. } => self.preformatted_lines(content),
+                        _ => (visual_char_units(&b.plain_text()) / q_cpl).ceil().max(1.0),
+                    })
                     .sum()
             }
+            Block::Preformatted { content, .. } => self.preformatted_lines(content),
             Block::List { items, .. } => {
                 let l_cpl = (self.chars_per_line * 0.90).max(1.0);
                 items
@@ -1156,6 +1160,17 @@ impl BodyMetrics {
             }
             Block::Image { .. } => self.lines_per_page * 0.45,
         }
+    }
+
+    /// At least one line per source line (blank lines included), plus about one line for the
+    /// separation above and below. The 0.85 factor covers a smaller but wider code face.
+    fn preformatted_lines(&self, content: &[Inline]) -> f64 {
+        let cpl = (self.chars_per_line * 0.85).max(1.0);
+        let body: f64 = plain_lines(content)
+            .iter()
+            .map(|line| (visual_char_units(line) / cpl).ceil().max(1.0))
+            .sum();
+        body + 1.0
     }
 }
 

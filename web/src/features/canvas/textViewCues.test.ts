@@ -62,16 +62,19 @@ describe('Browser WASM CJK fallback hint', () => {
   const cjkWarning: StructuredWarning = {
     code: 'missing_glyphs',
     message: "2 distinct character(s) have no glyph in loaded fonts (e.g. '漢' (U+6F22))",
+    informational: false,
     detail: { kind: 'missing_glyphs', distinct_count: 2, samples: '漢字' },
   };
   const arabicWarning: StructuredWarning = {
     code: 'missing_glyphs',
     message: "2 distinct character(s) have no glyph in loaded fonts (e.g. 'م' (U+0645))",
+    informational: false,
     detail: { kind: 'missing_glyphs', distinct_count: 2, samples: 'مرحبا' },
   };
   const cappedNonCjkSamplesWarning: StructuredWarning = {
     code: 'missing_glyphs',
     message: '9 distinct character(s) have no glyph in loaded fonts',
+    informational: false,
     detail: { kind: 'missing_glyphs', distinct_count: 9, samples: 'αβγδεζ' },
   };
 
@@ -90,13 +93,14 @@ describe('Browser WASM CJK fallback hint', () => {
     expect(hasCjkMissingGlyphWarning([arabicWarning])).toBe(false);
     // Mixed-script warnings with >6 distinct missing glyphs may truncate CJK out of `samples`.
     expect(hasCjkMissingGlyphWarning([cappedNonCjkSamplesWarning])).toBe(true);
-    expect(hasCjkMissingGlyphWarning([{ code: 'general', message: '漢字' }])).toBe(false);
+    expect(hasCjkMissingGlyphWarning([{ code: 'general', message: '漢字', informational: false }])).toBe(false);
     expect(
       hasCjkMissingGlyphWarning([
         {
           code: 'general',
           message:
             "chapter-heading font 'Cinzel' lacks 2 distinct character(s) used in headings (e.g. '漢' (U+6F22)); those glyphs fall back to the body font",
+          informational: false,
           detail: {
             kind: 'chapter_heading_font_missing_glyphs',
             font_family: 'Cinzel',

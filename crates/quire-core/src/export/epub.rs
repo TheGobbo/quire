@@ -315,6 +315,37 @@ impl<'a> EpubBuildCtx<'a> {
                 let _ = writeln!(out, "</h{lvl}>");
                 self.charge_bytes(out.len() - close_before)?;
             }
+            ExportBlock::Preformatted { content, language } => {
+                let before = out.len();
+                out.push_str("  <pre");
+                if let Some(lang) = language {
+                    let _ = write!(out, " class=\"language-{}\"", escape_xml_attr(lang));
+                }
+                out.push('>');
+                self.charge_bytes(out.len() - before)?;
+                // Top-level breaks become newlines inside `<pre>`. A break nested in a styled run
+                // stays `<br/>`, which also breaks the line there, and keeps the borrowed
+                // footnote content tied to the book.
+                for (idx, line) in content
+                    .split(|inline| matches!(inline, Inline::LineBreak))
+                    .enumerate()
+                {
+                    if idx > 0 {
+                        out.push('\n');
+                        self.charge_bytes(1)?;
+                    }
+                    emit_inlines(
+                        out,
+                        line,
+                        footnotes,
+                        &mut self.total_bytes_budget,
+                        self.max_total_bytes,
+                    )?;
+                }
+                let close_before = out.len();
+                out.push_str("</pre>\n");
+                self.charge_bytes(out.len() - close_before)?;
+            }
             ExportBlock::SceneBreak => {
                 let before = out.len();
                 out.push_str("  <hr class=\"quire-scene-break\"/>\n");
@@ -781,7 +812,8 @@ fn build_style_css(is_vertical_rl: bool) -> String {
          figure img { max-width: 100%; height: auto; }\n\
          figcaption { font-size: 0.9em; font-style: italic; margin-top: 0.4em; }\n\
          table { border-collapse: collapse; width: 100%; margin: 1em 0; }\n\
-         th, td { border: 1px solid currentColor; padding: 0.35em 0.5em; text-align: start; }\n",
+         th, td { border: 1px solid currentColor; padding: 0.35em 0.5em; text-align: start; }\n\
+         pre { white-space: pre-wrap; font-size: 0.9em; margin: 1em 0; }\n",
     );
     if is_vertical_rl {
         css.push_str(
@@ -1030,6 +1062,68 @@ mod tests {
             .read_to_string(&mut s)
             .expect("read utf8");
         s
+    }
+
+    #[test]
+    fn epub_writes_preformatted_text_as_pre_with_every_line_and_space_intact() {
+        let lines = ["fn main() {", "    let  x = \"<a>\";", "", "  }"];
+        let mut content = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            if i > 0 {
+                content.push(Inline::LineBreak);
+            }
+            if !l.is_empty() {
+                content.push(Inline::Text((*l).to_string()));
+            }
+        }
+        let mut work = Work::default();
+        work.metadata.title = "Code".into();
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![
+                Block::Preformatted {
+                    content: content.clone(),
+                    language: Some("rust".into()),
+                },
+                Block::BlockQuote(vec![Block::Preformatted {
+                    content,
+                    language: None,
+                }]),
+            ],
+            children: Vec::new(),
+        });
+        work.next_node_id = Some(2);
+        let exported = export_epub(
+            &Project::from_work(work),
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+        )
+        .expect("export epub");
+        let mut zr = zip::ZipArchive::new(Cursor::new(&exported.bytes)).expect("open epub");
+        let names: Vec<String> = (0..zr.len())
+            .map(|i| zr.by_index(i).unwrap().name().unwrap().to_string())
+            .collect();
+        let mut xhtml = String::new();
+        for name in names
+            .iter()
+            .filter(|n| n.ends_with(".xhtml") && !n.ends_with("nav.xhtml"))
+        {
+            zr.by_name(name)
+                .unwrap()
+                .read_to_string(&mut xhtml)
+                .unwrap();
+        }
+        let escaped: Vec<String> = lines.iter().map(|l| escape_xml_text(l)).collect();
+        let body = escaped.join("\n");
+        assert!(
+            xhtml.contains(&format!("<pre class=\"language-rust\">{body}</pre>")),
+            "{xhtml}"
+        );
+        assert!(
+            xhtml.contains(&format!("<blockquote>\n  <pre>{body}</pre>")),
+            "{xhtml}"
+        );
     }
 
     #[test]

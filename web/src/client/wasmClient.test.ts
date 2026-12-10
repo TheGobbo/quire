@@ -1082,11 +1082,12 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       await client.previewTypographyImpact(2, {
         font_family: 'Crashy',
         chapter_heading_font: '',
+        code_font_family: 'Mono Listing',
         drop_cap: { mode: 'typographic', font_family: 'Initials Display' } as never,
       });
       const lookups = sent.filter((m) => m.method === 'activeUserFontRefs');
       expect(lookups).toHaveLength(1);
-      expect(lookups[0].args).toEqual([2, ['Crashy', 'Initials Display']]);
+      expect(lookups[0].args).toEqual([2, ['Crashy', 'Mono Listing', 'Initials Display']]);
 
       refs = [CRASHY];
       await client.imposePdf(3);

@@ -1705,6 +1705,10 @@ fn estimate_block_bytes(block: &Block) -> usize {
         Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
             base + content.iter().map(estimate_inline_bytes).sum::<usize>()
         }
+        Block::Preformatted { content, language } => {
+            base + content.iter().map(estimate_inline_bytes).sum::<usize>()
+                + language.as_ref().map_or(0, String::len)
+        }
         Block::SceneBreak => base,
         Block::BlockQuote(children) => {
             base + children.iter().map(estimate_block_bytes).sum::<usize>()

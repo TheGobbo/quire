@@ -1602,6 +1602,25 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
             let refs = "&lt;a&amp;".repeat(n);
             hostile_doc("", &format!("<p>{refs}</p><p><em>{refs}</em></p>"))
         }),
+        ("character references on one preformatted line", &[], |n| {
+            hostile_doc("", &format!("<pre>{}</pre>", "&lt;a&amp;".repeat(n)))
+        }),
+        ("character references on one pre-wrap line", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r#"<p style="white-space:pre-wrap">{}</p>"#,
+                    "&lt;a&amp;".repeat(n)
+                ),
+            )
+        }),
+        ("styled runs on one preserved line", &[], |n| {
+            let runs = "<b>a</b><span>&lt;</span>\t".repeat(n);
+            hostile_doc(
+                "",
+                &format!(r#"<pre>{runs}</pre><p style="white-space:pre-wrap">{runs}</p>"#),
+            )
+        }),
         ("every formatting name reopened in many blocks", &[], |n| {
             hostile_doc(
                 "",
@@ -1706,32 +1725,39 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
     }
 }
 
-/// Preformatted whitespace expands to no-break spaces, two bytes per column a tab reaches, so a
-/// source under the text limit can store many times its size. Every expanded byte is charged
-/// before it is stored: a block whose expansion passes the limit fails with the content limit,
-/// at a line's start (indentation) and inside a line alike, and a small block still imports.
+/// Preserved whitespace expands to one stored character per column a tab reaches: an ordinary
+/// space in a `<pre>`, a two-byte no-break space in prose under `pre-wrap`. A source under the text
+/// limit can so store many times its size. Every expanded byte is charged before it is stored: a
+/// block whose expansion passes the limit fails with the content limit, at a line's start
+/// (indentation) and inside a line alike, and a small block still imports.
 #[test]
 fn preformatted_whitespace_expansion_is_charged_before_it_is_stored() {
     let tabs = "\t".repeat(budget::MAX_IMPORT_TEXT_BYTES / 8 + 1);
-    for (lead, tail) in [("", "x"), ("x", "y")] {
-        let html = format!("<pre>{lead}{tabs}{tail}</pre>");
-        let err = EpubImporter
-            .import(&build_single_chapter_epub(&html, false))
-            .expect_err("the expansion passes the text limit");
-        assert!(matches!(err, ImportError::ContentLimit(_)), "{err:?}");
-    }
-    fn text(blocks: &[Block], out: &mut String) {
-        for b in blocks {
-            match b {
-                Block::Paragraph { content, .. } => content.iter().for_each(|i| i.plain_text(out)),
-                Block::BlockQuote(inner) => text(inner, out),
-                _ => {}
-            }
+    for (open, close) in [
+        ("<pre>", "</pre>"),
+        (r#"<p style="white-space: pre-wrap">"#, "</p>"),
+    ] {
+        for (lead, tail) in [("", "x"), ("x", "y")] {
+            let html = format!("{open}{lead}{tabs}{tail}{close}");
+            let err = EpubImporter
+                .import(&build_single_chapter_epub(&html, false))
+                .expect_err("the expansion passes the text limit");
+            assert!(
+                matches!(err, ImportError::ContentLimit(_)),
+                "{open} {err:?}"
+            );
         }
     }
-    let mut kept = String::new();
-    text(&import_chapter_blocks("<pre>\tx\ty</pre>"), &mut kept);
-    assert_eq!(kept.matches('\u{a0}').count(), 8 + 6, "{kept:?}");
+    let text = |html: &str| -> String {
+        import_chapter_blocks(html)
+            .iter()
+            .map(Block::plain_text)
+            .collect()
+    };
+    let code = text("<pre>\tx\ty</pre>");
+    assert_eq!(code, format!("{}x{}y", " ".repeat(8), " ".repeat(7)));
+    let prose = text("<p style=\"white-space: pre-wrap\">\tx\ty</p>");
+    assert_eq!(prose.matches('\u{a0}').count(), 8 + 6, "{prose:?}");
 }
 
 /// Finding the entry a TOC item hangs under costs the same however deep the TOC nests: reading

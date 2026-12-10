@@ -131,6 +131,23 @@ pub const MAX_REPLACE_REVIEW_ROWS: usize = 200;
 /// invalidates.
 pub const MAX_HISTORY_SCOPE_NODES: usize = 256;
 
+/// Maximum characters kept from a code block's language hint (a Markdown fence info string or an
+/// EPUB `language-x` class); a longer hint is dropped.
+///
+/// Calibration: real language tags stay under 20 characters (`objective-c`, `docker-compose`).
+/// 64 keeps three times that while bounding a value that is only carried for round trips.
+pub const MAX_CODE_LANGUAGE_CHARS: usize = 64;
+
+/// Median display width, in columns, at or under which a line-broken paragraph is set line by
+/// line as verse (no justification, no hyphenation, hanging turnovers). This is a typesetting
+/// threshold, not a resource bound; East Asian wide characters count two columns.
+///
+/// Calibration (72-EPUB corpus plus a pandoc Tempest): verse and epigraph lines have a median of
+/// at most about 58 columns (Tempest pentameter about 45, Gitanjali 21, Hong Lou Meng poems up to
+/// 58 at two columns per wide character); line-broken prose sits well above (One Thousand and One
+/// Nights 1,938, web-novel author notes 226 to 244).
+pub const VERSE_MAX_MEDIAN_LINE_COLUMNS: usize = 60;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

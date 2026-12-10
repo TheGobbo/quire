@@ -171,6 +171,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         .filter(|id| !id.is_empty() && *id != "0");
     let ilvl = eff_p_pr.ilvl.unwrap_or(0);
     let is_list = !is_structural_heading && active_num_id.is_some();
+    let is_code = resolved.is_code && !is_structural_heading && !is_list;
     let is_quote = !is_structural_heading
         && !is_list
         && (resolved.is_quote
@@ -185,6 +186,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         && !resolved.is_title
         && !resolved.is_subtitle
         && !resolved.is_caption
+        && !is_code
         && !raw.is_drop_cap
         && !(raw.inlines.is_empty() && raw.images.is_empty());
 
@@ -232,7 +234,11 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         flush_pending_deleted_mark_para(ctx, items)?;
     }
 
-    let mut inlines = trim_inlines(merge_inlines(raw.inlines));
+    let mut inlines = if is_code {
+        code_inlines(merge_inlines(raw.inlines))
+    } else {
+        trim_inlines(merge_inlines(raw.inlines))
+    };
     if raw.has_page_or_column_break {
         while matches!(inlines.first(), Some(Inline::LineBreak)) {
             inlines.remove(0);
@@ -292,7 +298,8 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
                 quire_style,
                 Some(QuireStyle::Container(_) | QuireStyle::Leaf(_))
             );
-        if !keep_empty_heading || raw.para_mark_deleted {
+        // An empty code paragraph is a blank line of the code block it sits in.
+        if !(keep_empty_heading || is_code) || raw.para_mark_deleted {
             return Ok(());
         }
     }
@@ -326,8 +333,11 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     }
 
     // Merge held drop-cap frame runs onto the start of this regular prose paragraph.
-    let can_accept_drop_cap =
-        !is_structural_heading && !is_list && !resolved.is_title && !resolved.is_subtitle;
+    let can_accept_drop_cap = !is_structural_heading
+        && !is_list
+        && !is_code
+        && !resolved.is_title
+        && !resolved.is_subtitle;
     if can_accept_drop_cap && let Some(mut dc) = ctx.pending_drop_cap.take() {
         ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
         dc.extend(inlines);
@@ -340,6 +350,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     // Standalone typographic scene-break paragraph (e.g. `* * *`, `***`).
     if !is_structural_heading
         && !is_list
+        && !is_code
         && !effective_is_quote
         && !resolved.is_title
         && !resolved.is_subtitle
@@ -406,6 +417,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         is_title: resolved.is_title,
         is_subtitle: resolved.is_subtitle,
         is_quote: effective_is_quote,
+        is_code,
         list_info,
     }));
 
@@ -414,6 +426,24 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         items.push(ParsedItem::Image(img));
     }
     Ok(())
+}
+
+/// The inlines of a code paragraph: every space kept, and the spaces and tabs that end a line
+/// dropped. Its tabs stay; the preformatted block it joins expands them when it closes
+/// (`model::normalize_preformatted`), counting columns across the whole line.
+fn code_inlines(inlines: Vec<Inline>) -> Vec<Inline> {
+    let mut out: Vec<Inline> = Vec::new();
+    for inline in inlines.into_iter().chain([Inline::LineBreak]) {
+        if matches!(inline, Inline::LineBreak)
+            && let Some(Inline::Text(last)) = out.last_mut()
+        {
+            last.truncate(last.trim_end_matches([' ', '\t']).len());
+        }
+        out.push(inline);
+    }
+    out.pop();
+    out.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+    out
 }
 
 pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(

@@ -2106,6 +2106,104 @@ fn lenient_quire_archive_tolerates_future_source_format_and_warning_variants() {
 }
 
 #[test]
+fn preformatted_blocks_survive_the_archive_and_retired_flattening_warnings_still_load() {
+    use quire_core::diagnostics::WarningDetail;
+    use std::io::Write;
+
+    let code = Block::Preformatted {
+        content: vec![
+            Inline::Text("fn main() {".into()),
+            Inline::LineBreak,
+            Inline::Text("    let  x = 1;".into()),
+            Inline::LineBreak,
+            Inline::LineBreak,
+            Inline::Strong(vec![Inline::Text("}".into())]),
+        ],
+        language: Some("rust".into()),
+    };
+    let plain = Block::Preformatted {
+        content: vec![Inline::Text("  indented".into())],
+        language: None,
+    };
+    let json = serde_json::to_value(&plain).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({ "type": "preformatted", "data": { "content": [{ "type": "text", "data": "  indented" }] } }),
+        "an absent language is not serialized"
+    );
+    assert_eq!(serde_json::from_value::<Block>(json).unwrap(), plain);
+
+    let blocks = vec![
+        code.clone(),
+        Block::BlockQuote(vec![plain.clone()]),
+        Block::paragraph(vec![Inline::Text("After.".into())]),
+    ];
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Code".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: blocks.clone(),
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let archive_bytes = export_project_archive(&Project::from_work(work)).unwrap();
+    let loaded = import_project_archive(&archive_bytes).unwrap();
+    assert_eq!(loaded.work().unwrap().tree[0].blocks, blocks);
+
+    // Archives written before code imported as preformatted text carry the retired notices.
+    let mut zip_in = zip::ZipArchive::new(Cursor::new(archive_bytes)).unwrap();
+    let mut manifest_str = String::new();
+    std::io::Read::read_to_string(
+        &mut zip_in.by_name("project.json").unwrap(),
+        &mut manifest_str,
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest_str).unwrap();
+    manifest["work"]["structured_import_warnings"] = serde_json::json!([
+        {
+            "code": "general",
+            "message": "2 fenced code block(s) imported as blockquotes",
+            "detail": { "kind": "markdown_code_blocks_flattened", "count": 2 }
+        },
+        {
+            "code": "general",
+            "message": "1 preformatted block(s) imported as blockquotes",
+            "detail": { "kind": "import_preformatted_blocks_flattened", "count": 1 }
+        }
+    ]);
+    let mut out_buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut out_buf);
+        zw.start_file("project.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    let old = import_project_archive(&out_buf.into_inner()).expect("old archive loads");
+    let details: Vec<_> = old
+        .work()
+        .unwrap()
+        .structured_import_warnings
+        .iter()
+        .map(|w| w.detail.clone())
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            Some(WarningDetail::MarkdownCodeBlocksFlattened { count: 2 }),
+            Some(WarningDetail::ImportPreformattedBlocksFlattened { count: 1 }),
+        ]
+    );
+}
+
+#[test]
 fn wave4e_markdown_export_roundtrip_zip_volume_and_pdf_rejection() {
     use std::io::Read;
 

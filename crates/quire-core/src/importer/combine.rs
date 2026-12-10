@@ -1368,8 +1368,12 @@ mod tests {
             },
         )
         .expect("flat combine");
-        assert!(flat.tree.iter().all(|n| n.kind == NodeKind::Chapter));
-        assert_eq!(flat.tree.len(), 3);
+        let kinds: Vec<NodeKind> = flat.tree.iter().map(|n| n.kind).collect();
+        assert_eq!(
+            kinds,
+            [NodeKind::FrontMatter, NodeKind::Chapter, NodeKind::Chapter],
+            "the Prologue is front matter"
+        );
     }
 
     #[test]

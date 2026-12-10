@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { countReportWarnings } from '@/client/humanizeError';
 import type { ManuscriptExportReport, NodeSummary, VolumeEstimate } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
@@ -128,8 +129,7 @@ export function ExportManuscriptDialog() {
       const payload = buildExportPayload(currentState, showSystemFontsOption);
       const report = await exportManuscript(payload);
       if (!report) return;
-      const hasNotes = report.structured_warnings.length > 0 || report.warnings.length > 0;
-      if (hasNotes) {
+      if (countReportWarnings(report) > 0) {
         setReportEntry({ gen: submitGen, report });
       } else {
         setExportManuscriptOpen(false);

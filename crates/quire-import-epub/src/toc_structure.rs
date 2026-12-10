@@ -61,7 +61,8 @@
 //! `volume` or `book`) is a container at any depth and gives no chapter evidence.
 //!
 //! `Auto` then makes one check: if the roles leave exactly one body chapter (an entry at or below the chapter
-//! depth that is not front or back matter by its declared kind, label or file) and it keeps some
+//! depth that is not front or back matter by its declared kind, label or file; a Prologue or an
+//! Epilogue is part of the story and counts as a body chapter here) and it keeps some
 //! of its own children as in-text headings, the decision is made again with the set holding
 //! that chapter read under rule 3, that chapter as its one member: it becomes a wrapper, and
 //! its children are the next set. A book whose contents list nests every chapter under one
@@ -91,7 +92,8 @@ pub(crate) struct TocNode {
     /// The kind `epub:type` declares on the target element or on an element that opens at the
     /// same place.
     pub(crate) target_kind: Option<NodeKind>,
-    /// The entry's label or file names front or back matter (a cover, contents, notes, ...).
+    /// The entry's label or file names front or back matter (a cover, contents, notes, ...)
+    /// that is not part of the story (a Prologue or an Epilogue is).
     pub(crate) matter: bool,
 }
 

@@ -1984,3 +1984,374 @@ fn plain_edit_wholly_deleting_formatted_span_with_adjacent_space_does_not_warn()
         "When Mr. Hiram B. Otis, the American Minister, bought Canterville Chase."
     );
 }
+
+#[test]
+fn smart_typography_never_changes_preformatted_text_and_still_smartens_prose_around_it() {
+    const CODE: &[&str] = &[
+        "print(\"hi\")",
+        "x = 'a' -- b",
+        "  wait...",
+        "a--b---c",
+        "'90s \"quote\"",
+        "",
+    ];
+    run_seeded("smarten_skips_preformatted", 60, |_, rng| {
+        let mut blocks = Vec::new();
+        for _ in 0..1 + rng.range(5) {
+            let mut content = Vec::new();
+            for i in 0..1 + rng.range(4) {
+                if i > 0 {
+                    content.push(Inline::LineBreak);
+                }
+                let line = rng.choose(CODE);
+                if !line.is_empty() {
+                    content.push(Inline::Text((*line).to_string()));
+                }
+            }
+            let code = Block::Preformatted {
+                content,
+                language: None,
+            };
+            blocks.push(if rng.bool_pct(30) {
+                Block::BlockQuote(vec![code])
+            } else {
+                code
+            });
+            blocks.push(Block::paragraph(vec![Inline::Text(
+                "She said \"wait...\" -- then left.".into(),
+            )]));
+        }
+        let make = |blocks: Vec<Block>| Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks,
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let prose_only: Vec<Block> = blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Paragraph { .. }))
+            .cloned()
+            .collect();
+        let mut work = make(blocks.clone());
+        let mut prose_work = make(prose_only);
+        let opts = SmartTypographyOptions::default();
+        let dry =
+            apply_smart_typography(&mut work.clone(), &mut BTreeMap::new(), None, true, &opts)
+                .unwrap();
+        let res =
+            apply_smart_typography(&mut work, &mut BTreeMap::new(), None, false, &opts).unwrap();
+        let prose_res =
+            apply_smart_typography(&mut prose_work, &mut BTreeMap::new(), None, false, &opts)
+                .unwrap();
+        assert_eq!(res.substitutions, prose_res.substitutions);
+        assert_eq!(dry.substitutions, prose_res.substitutions);
+        assert!(res.substitutions > 0);
+        for (before, after) in blocks.iter().zip(&work.tree[0].blocks) {
+            match before {
+                Block::Paragraph { .. } => assert_ne!(before, after),
+                _ => assert_eq!(before, after, "preformatted text must stay byte-identical"),
+            }
+        }
+    });
+}
+
+#[test]
+fn preformatted_markup_round_trips_spaces_and_line_breaks_through_read_and_edit() {
+    const PIECES: &[&str] = &["x", "a  b", "<tag>", "&amp;", "   ", "\t", "fn() {", "}"];
+    run_seeded("preformatted_markup_round_trip", 80, |_, rng| {
+        let mut lines: Vec<String> = Vec::new();
+        for _ in 0..1 + rng.range(5) {
+            let indent = " ".repeat(rng.range(6));
+            let piece = if rng.bool_pct(15) {
+                ""
+            } else {
+                rng.choose(PIECES)
+            };
+            lines.push(format!("{indent}{piece}"));
+        }
+        let content = crate::model::preformatted_inlines(&lines);
+        if content.is_empty() {
+            return;
+        }
+        let expected_lines = crate::model::plain_lines(&content);
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch".into(),
+                blocks: vec![Block::Preformatted {
+                    content: content.clone(),
+                    language: Some("txt".into()),
+                }],
+                children: vec![],
+            }],
+            ..Work::default()
+        };
+        let view = read_chapter_with(
+            &work,
+            &BTreeMap::new(),
+            NodeId(1),
+            0,
+            1,
+            ReadChapterOptions {
+                format: TextFormat::Markup,
+                include_inlines: true,
+            },
+        )
+        .unwrap();
+        let block = &view.blocks[0];
+        assert_eq!(block.kind, "preformatted");
+        assert_eq!(block.inlines.as_deref(), Some(&content[..]));
+        let markup = block.markup.clone().unwrap();
+        assert_eq!(
+            parse_inlines_markup(&markup).unwrap(),
+            content,
+            "{markup:?}"
+        );
+
+        // Re-submitting the markup is a no-op; an edit keeps kind, language, and every space.
+        let unchanged = edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            Some(markup.clone()),
+            TextFormat::Markup,
+            None,
+        )
+        .unwrap();
+        assert!(!unchanged.changed);
+        let edited_markup = format!("{markup}<br/>  tail  end");
+        edit_block_text_with(
+            &mut work,
+            NodeId(1),
+            0,
+            Some(edited_markup),
+            TextFormat::Markup,
+            None,
+        )
+        .unwrap();
+        let Block::Preformatted { content, language } = &work.tree[0].blocks[0] else {
+            panic!("edit must keep the block kind");
+        };
+        assert_eq!(language.as_deref(), Some("txt"));
+        let mut want = expected_lines.clone();
+        want.push("  tail  end".into());
+        assert_eq!(crate::model::plain_lines(content), want);
+
+        assert!(
+            edit_block_text_with(
+                &mut work,
+                NodeId(1),
+                0,
+                None,
+                TextFormat::Plain,
+                Some(BlockAlignPatch::Center),
+            )
+            .is_err(),
+            "preformatted text has no alignment"
+        );
+    });
+}
+
+fn preformatted_block_of(work: &Work) -> &[Inline] {
+    fn find(blocks: &[Block]) -> Option<&[Inline]> {
+        blocks.iter().find_map(|b| match b {
+            Block::Preformatted { content, .. } => Some(&content[..]),
+            Block::BlockQuote(inner) => find(inner),
+            _ => None,
+        })
+    }
+    work.tree
+        .iter()
+        .find_map(|n| find(&n.blocks))
+        .expect("a preformatted block")
+}
+
+/// The stored shape of a preformatted block: no tab or newline in any text, no line break at
+/// either end.
+fn assert_preformatted_shape(content: &[Inline], ctx: &str) {
+    fn raw_whitespace(content: &[Inline]) -> bool {
+        content.iter().any(|i| match i {
+            Inline::Text(s) => s.contains(['\t', '\r', '\n']),
+            Inline::Emphasis(c) | Inline::Strong(c) | Inline::Footnote(c) => raw_whitespace(c),
+            _ => false,
+        })
+    }
+    assert!(!raw_whitespace(content), "{ctx}: {content:?}");
+    assert!(
+        !matches!(content.first(), Some(Inline::LineBreak)),
+        "{ctx}: {content:?}"
+    );
+    assert!(
+        !matches!(content.last(), Some(Inline::LineBreak)),
+        "{ctx}: {content:?}"
+    );
+}
+
+/// Whatever text an edit (plain or markup) or a replacement brings into a preformatted block
+/// (tabs, CR LF, LF, blank edge lines, styled runs, `<` and `&`), the stored block keeps its
+/// shape, and a plain read gives back exactly the lines the edit meant. Re-submitting what a
+/// read returns, in either format, changes nothing, so an imported block survives an untouched
+/// save.
+#[test]
+fn preformatted_edits_and_replacements_keep_the_stored_shape() {
+    const RAW: &[&str] = &[
+        "x",
+        "if (a < b && c)",
+        "#include <stdio.h>",
+        "\t",
+        "a\tb",
+        "\r\n",
+        "\n",
+        "\r",
+        "  ",
+        "&amp;",
+        "}",
+    ];
+    const MARKUP: &[&str] = &[
+        "x",
+        "if (a &lt; b &amp;&amp; c)",
+        "\t",
+        "\r\n",
+        "\n",
+        "<br/>",
+        "  ",
+        "<i>y\tz</i>",
+        "<b>\nw</b>",
+    ];
+    let source_lines = |text: &str| -> Vec<String> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut lines: Vec<String> = text
+            .split('\n')
+            .map(|l| crate::model::expand_tabs(l).into_owned())
+            .collect();
+        while lines.first().is_some_and(|l| l.trim().is_empty()) {
+            lines.remove(0);
+        }
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines
+    };
+    let read = |work: &Work| {
+        read_chapter_with(
+            work,
+            &BTreeMap::new(),
+            NodeId(1),
+            0,
+            usize::MAX,
+            ReadChapterOptions {
+                format: TextFormat::Markup,
+                include_inlines: true,
+            },
+        )
+        .unwrap()
+        .blocks
+        .into_iter()
+        .find(|b| b.kind == "preformatted")
+        .unwrap()
+    };
+    run_seeded("preformatted_edit_shape", 120, |_, rng| {
+        // Import a fenced block, then save it untouched in both formats.
+        let mut md = String::from("# Ch\n\n```c\n");
+        for _ in 0..1 + rng.range(4) {
+            let tab = if rng.bool_pct(30) { "\t" } else { "" };
+            md.push_str(&format!(
+                "{tab}{}{}\n",
+                " ".repeat(rng.range(5)),
+                rng.choose(RAW).trim()
+            ));
+        }
+        md.push_str("end\n```\n");
+        let mut work = crate::importer::Importer::import(
+            &crate::importer::markdown::MarkdownImporter,
+            md.as_bytes(),
+        )
+        .expect("import");
+        assert_preformatted_shape(preformatted_block_of(&work), "import");
+        let node = work.tree[0].id;
+        let index = work.tree[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Preformatted { .. }))
+            .unwrap();
+        let block = read(&work);
+        for (text, format) in [
+            (block.text.clone(), TextFormat::Plain),
+            (block.markup.clone().unwrap(), TextFormat::Markup),
+        ] {
+            let res =
+                edit_block_text_with(&mut work, node, index, Some(text), format, None).unwrap();
+            assert!(!res.changed, "untouched {format:?} save of {md:?}");
+        }
+
+        // A plain edit stores exactly the lines it meant, with `<` and `&` kept literal.
+        let mut plain = String::new();
+        for _ in 0..1 + rng.range(8) {
+            plain.push_str(rng.choose(RAW));
+        }
+        edit_block_text_with(
+            &mut work,
+            node,
+            index,
+            Some(plain.clone()),
+            TextFormat::Plain,
+            None,
+        )
+        .unwrap();
+        let want = source_lines(&plain);
+        let stored = preformatted_block_of(&work);
+        assert_preformatted_shape(stored, &format!("plain {plain:?}"));
+        if !want.is_empty() {
+            assert_eq!(crate::model::plain_lines(stored), want, "plain {plain:?}");
+            assert_eq!(read(&work).text, want.join("\n"), "plain {plain:?}");
+        }
+
+        // A markup edit with styled runs and real newlines.
+        let mut markup = String::new();
+        for _ in 0..1 + rng.range(8) {
+            markup.push_str(rng.choose(MARKUP));
+        }
+        edit_block_text_with(
+            &mut work,
+            node,
+            index,
+            Some(markup.clone()),
+            TextFormat::Markup,
+            None,
+        )
+        .unwrap();
+        assert_preformatted_shape(preformatted_block_of(&work), &format!("markup {markup:?}"));
+        let block = read(&work);
+        let again = edit_block_text_with(
+            &mut work,
+            node,
+            index,
+            block.markup.clone(),
+            TextFormat::Markup,
+            None,
+        )
+        .unwrap();
+        assert!(!again.changed, "markup read-back of {markup:?}");
+
+        // A replacement that brings tabs and newlines.
+        let replacement = *rng.choose(&["\t", "\n", "\r\n\t", "\n\n", "q"]);
+        let _ = replace_text(
+            &mut work,
+            &mut BTreeMap::new(),
+            None,
+            "x",
+            replacement,
+            &exact(),
+            false,
+        );
+        assert_preformatted_shape(
+            preformatted_block_of(&work),
+            &format!("replace x with {replacement:?}"),
+        );
+    });
+}

@@ -297,19 +297,7 @@ pub(crate) fn parse_opf(
                         &mut manifest_path_bytes,
                         &mut nav_path,
                     )?,
-                    "itemref" => {
-                        if let Some(idref) = attr_value(&e, "idref") {
-                            if spine.len() >= MAX_EPUB_SPINE_ITEMS {
-                                return Err(ImportError::ContentLimit(format!(
-                                    "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
-                                )));
-                            }
-                            if attr_value(&e, "linear").is_some_and(|v| v.trim() == "no") {
-                                non_linear_spine_items += 1;
-                            }
-                            spine.push(idref);
-                        }
-                    }
+                    "itemref" => push_spine_itemref(&e, &mut spine, &mut non_linear_spine_items)?,
                     "meta" if in_metadata => {
                         inspect_writing_mode_meta(
                             &e,
@@ -340,19 +328,7 @@ pub(crate) fn parse_opf(
                         &mut manifest_path_bytes,
                         &mut nav_path,
                     )?,
-                    "itemref" => {
-                        if let Some(idref) = attr_value(&e, "idref") {
-                            if spine.len() >= MAX_EPUB_SPINE_ITEMS {
-                                return Err(ImportError::ContentLimit(format!(
-                                    "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
-                                )));
-                            }
-                            if attr_value(&e, "linear").is_some_and(|v| v.trim() == "no") {
-                                non_linear_spine_items += 1;
-                            }
-                            spine.push(idref);
-                        }
-                    }
+                    "itemref" => push_spine_itemref(&e, &mut spine, &mut non_linear_spine_items)?,
                     "meta" if in_metadata => {
                         inspect_writing_mode_meta(
                             &e,
@@ -472,6 +448,25 @@ pub(crate) fn inspect_writing_mode_meta_attrs(
             });
         }
     }
+}
+
+/// Adds an `<itemref>` to the spine. One with no `idref` attribute goes in with an empty idref,
+/// which names no manifest item, so it gets the unknown-idref warning a blank `idref` gets.
+fn push_spine_itemref(
+    e: &BytesStart<'_>,
+    spine: &mut Vec<String>,
+    non_linear_spine_items: &mut usize,
+) -> Result<(), ImportError> {
+    if spine.len() >= MAX_EPUB_SPINE_ITEMS {
+        return Err(ImportError::ContentLimit(format!(
+            "EPUB exceeds import content limit (maximum {MAX_EPUB_SPINE_ITEMS} spine itemrefs); split the source EPUB into smaller files first"
+        )));
+    }
+    if attr_value(e, "linear").is_some_and(|v| v.trim() == "no") {
+        *non_linear_spine_items += 1;
+    }
+    spine.push(attr_value(e, "idref").unwrap_or_default());
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

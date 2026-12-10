@@ -1,7 +1,7 @@
 use crate::diagnostics::StructuredWarning;
 use crate::model::Inline;
 
-use super::markup::normalize_inlines;
+use crate::model::normalize_inlines;
 
 pub(super) fn plain_text_of_inlines(inlines: &[Inline]) -> String {
     let mut s = String::new();

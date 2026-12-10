@@ -1293,3 +1293,76 @@ fn epub_third_party_epub_type_without_quire_chapter_title_does_not_override_heur
         "Quire-exported chapter with quire-chapter-title named Cover must stay Chapter"
     );
 }
+
+/// A preformatted block, at the top level or in a blockquote, exports as `<pre>` and imports back
+/// unchanged: every line, its indentation and inner space runs, blank lines, markup characters,
+/// per-line emphasis, and the language.
+#[test]
+fn epub_export_round_trips_preformatted_blocks() {
+    use quire_core::testkit::run_seeded;
+    let words = [
+        "fn",
+        "main()",
+        "{",
+        "}",
+        "a < b && c > d",
+        "\"quoted\"",
+        "x  =  1;",
+        "someVeryLongIdentifierNameWithoutAnyBreak",
+    ];
+    run_seeded("epub_preformatted_roundtrip", 40, |_seed, rng| {
+        let mut blocks = vec![Block::paragraph(vec![Inline::Text("Before.".into())])];
+        for _ in 0..1 + rng.range(3) {
+            let mut content = Vec::new();
+            let line_count = 1 + rng.range(6);
+            for idx in 0..line_count {
+                let blank = idx > 0 && idx + 1 < line_count && rng.bool_pct(20);
+                if idx > 0 {
+                    content.push(Inline::LineBreak);
+                }
+                if blank {
+                    continue;
+                }
+                let indent = " ".repeat(rng.range(9));
+                let word = words[rng.range(words.len())].to_string();
+                if rng.bool_pct(25) {
+                    if !indent.is_empty() {
+                        content.push(Inline::Text(indent));
+                    }
+                    content.push(Inline::Emphasis(vec![Inline::Text(word)]));
+                } else {
+                    content.push(Inline::Text(format!("{indent}{word}")));
+                }
+            }
+            let language = rng
+                .bool_pct(50)
+                .then(|| ["rust", "python", "java"][rng.range(3)].to_string());
+            let block = Block::Preformatted { content, language };
+            if rng.bool_pct(30) {
+                blocks.push(Block::BlockQuote(vec![block]));
+            } else {
+                blocks.push(block);
+            }
+            blocks.push(Block::paragraph(vec![Inline::Text("Between.".into())]));
+        }
+        let mut work = Work::default();
+        work.metadata.title = "Code Book".into();
+        work.metadata.language = Some("en".into());
+        work.source_page_direction = Some(PageDirection::Ltr);
+        work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Listings".into(),
+            blocks,
+            children: Vec::new(),
+        });
+        work.next_node_id = Some(2);
+        let (bytes, _, _) = export_epub_from_project(
+            Project::from_work(work.clone()),
+            ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+        );
+        let reimported = EpubImporter.import(&bytes).expect("reimport");
+        assert_work_structurally_eq(&work, &reimported);
+    });
+}

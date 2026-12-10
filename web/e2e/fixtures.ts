@@ -721,3 +721,96 @@ export function buildProofBookEpub(): Buffer {
     })),
   );
 }
+
+/**
+ * An EPUB shaped like `pandoc --toc` output: the navigation document sits first in the spine and
+ * holds the `toc` and `landmarks` navs. Importing it records only informational notes (the
+ * navigation lists left out and the structure summary), never a warning.
+ */
+export function buildPandocNavEpub(): Buffer {
+  const xhtml = (title: string, body: string) =>
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en">
+<head><title>${title}</title></head>
+<body>${body}</body>
+</html>`,
+      'utf8',
+    );
+  const chapters = [1, 2, 3].map((n) => ({
+    href: `ch00${n}.xhtml`,
+    title: `Chapter ${n}`,
+    body: `<section id="chapter-${n}" class="level1"><h1>Chapter ${n}</h1>\n${Array.from(
+      { length: 8 },
+      (_, i) =>
+        `<p>Paragraph ${i + 1} of chapter ${n}. The binder folds each sheet in half, then in half ` +
+        `again, and gathers the folded sheets into a signature ready for sewing along the spine.</p>`,
+    ).join('\n')}</section>`,
+  }));
+  const tocList = chapters
+    .map((c) => `<li><a href="${c.href}#chapter-${c.title.slice(-1)}">${c.title}</a></li>`)
+    .join('');
+  const nav = `<nav epub:type="toc" id="toc"><h1 id="toc-title">Contents</h1><ol class="toc">${tocList}</ol></nav>
+<nav epub:type="landmarks" id="landmarks" hidden="hidden"><ol><li><a href="${chapters[0].href}" epub:type="bodymatter">Start</a></li></ol></nav>`;
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:quire-e2e-pandoc-nav</dc:identifier>
+    <dc:title>Pandoc Folio</dc:title>
+    <dc:creator>Clara Vellum</dc:creator>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    ${chapters.map((c, i) => `<item id="ch${i + 1}" href="${c.href}" media-type="application/xhtml+xml"/>`).join('\n    ')}
+  </manifest>
+  <spine>
+    <itemref idref="nav"/>
+    ${chapters.map((_, i) => `<itemref idref="ch${i + 1}"/>`).join('\n    ')}
+  </spine>
+</package>`;
+  return buildZip([
+    { name: 'mimetype', data: Buffer.from('application/epub+zip', 'ascii') },
+    {
+      name: 'META-INF/container.xml',
+      data: Buffer.from(
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+        'utf8',
+      ),
+    },
+    { name: 'EPUB/content.opf', data: Buffer.from(opf, 'utf8') },
+    { name: 'EPUB/nav.xhtml', data: xhtml('Pandoc Folio', nav) },
+    ...chapters.map((c) => ({ name: `EPUB/${c.href}`, data: xhtml(c.title, c.body) })),
+  ]);
+}
+
+/**
+ * A Markdown manuscript with one fenced code listing (indentation, a blank line, and runs of
+ * spaces inside lines) and one verse paragraph whose lines end in hard line breaks.
+ */
+export const PREFORMATTED_MARKDOWN = [
+  '# Code and Verse',
+  '',
+  '## Chapter 1: The Listing',
+  '',
+  'The bindery keeps its folding routine as a short program.',
+  '',
+  '```python',
+  'def fold(sheets):',
+  '    for sheet in sheets:',
+  '        crease(sheet,  2)',
+  '',
+  '    return  sheets',
+  '```',
+  '',
+  'Full fathom five thy father lies;\\',
+  'Of his bones are coral made;\\',
+  'Those are pearls that were his eyes.',
+  '',
+  'Then the sewing begins along the spine.',
+].join('\n');

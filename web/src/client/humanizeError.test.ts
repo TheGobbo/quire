@@ -8,10 +8,13 @@ import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import {
+  countReportWarnings,
   formatByteLimit,
   formatStructuredWarning,
   humanizeError,
   humanizeMarkupError,
+  isInformationalWarning,
+  toStructuredList,
 } from './humanizeError';
 import {
   QuireError,
@@ -485,7 +488,10 @@ describe('humanizeError', () => {
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 3, samples: "'★' (U+2605)" },
       { kind: 'chapter_heading_font_missing_glyphs', font_family: 'Cinzel', count: 2, samples: '' },
       { kind: 'drop_cap_font_fallback', requested_font: 'Unifraktur' },
+      { kind: 'code_font_fallback', requested_font: 'Fira Mono' },
       { kind: 'drop_cap_cursive_skipped' },
+      { kind: 'verse_paragraphs_set', count: 3 },
+      { kind: 'export_markdown_preformatted_flattened', count: 2 },
       { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: false },
       { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: true },
       { kind: 'unreadable_layout_asset', role: 'title_page', asset_id: 'cover.png' },
@@ -678,6 +684,7 @@ describe('humanizeError', () => {
       const warn: StructuredWarning = {
         code: 'general',
         message: 'unlocalized english fallback prose',
+        informational: false,
         detail,
       };
       const enText = formatStructuredWarning(warn, en);
@@ -698,6 +705,7 @@ describe('humanizeError', () => {
     const scaledWarn: StructuredWarning = {
       code: 'pages_scaled_down',
       message: 'fallback',
+      informational: false,
       detail: {
         kind: 'pages_scaled_down',
         page_w_mm: 210,
@@ -767,6 +775,45 @@ describe('humanizeError', () => {
         en,
       ),
     ).toContain('3 leading blank pages');
+  });
+
+  it('takes informational from the core flag, never from the detail kind', () => {
+    const summary: WarningDetail = {
+      kind: 'import_structure_summary',
+      format: 'epub',
+      split_rule: 'epub_toc_chapters',
+      part_count: 0,
+      chapter_count: 3,
+    };
+    for (const informational of [true, false]) {
+      for (const detail of [summary, { kind: 'epub_drm_detected' } as const, null]) {
+        const warn: StructuredWarning = { code: 'general', message: 'm', informational, detail };
+        expect(isInformationalWarning(warn)).toBe(informational);
+      }
+    }
+    // Plain strings without a typed list stand for warnings the core did not classify.
+    expect(toStructuredList(undefined, ['a', 'b']).map(isInformationalWarning)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('counts a report\'s warnings without its informational notes', () => {
+    const w = (informational: boolean) => ({ informational });
+    for (const notes of [0, 1, 3]) {
+      for (const warnings of [0, 1, 3]) {
+        const structured = [
+          ...Array.from({ length: notes }, () => w(true)),
+          ...Array.from({ length: warnings }, () => w(false)),
+        ];
+        const plain = structured.map(() => 'message');
+        expect(countReportWarnings({ warnings: plain, structured_warnings: structured })).toBe(
+          warnings,
+        );
+      }
+    }
+    // A report with only plain messages counts each one.
+    expect(countReportWarnings({ warnings: ['a', 'b'], structured_warnings: [] })).toBe(2);
   });
 
   it('names untitled chapters, parts, or both with plural counts and no raw engine prose', () => {
@@ -880,6 +927,7 @@ describe('formatSmartTypographyToast', () => {
       const warn: StructuredWarning = {
         code: 'general',
         message: 'edited source caption is masked',
+        informational: false,
         detail: { kind, asset_id: "author's-map.png" },
       };
       for (const { code, tr } of ALL) {
@@ -953,6 +1001,7 @@ describe('formatSmartTypographyToast', () => {
     const addedWarn: StructuredWarning = {
       code: 'general',
       message: 'unreadable added page artwork',
+      informational: false,
       detail: {
         kind: 'unreadable_layout_asset',
         role: 'added_page',

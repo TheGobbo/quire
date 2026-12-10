@@ -17,14 +17,16 @@
 //!   blockquote, table, `<pre>`, or `<dl>` outside its cells, at a heading inside them, at
 //!   visible text in a block container between its rows, and at a TOC anchor outside its cells.
 //! - Nested blockquotes flatten into one, which ends at the first `</blockquote>`.
-//! - A `<pre>` in the flow becomes a blockquote of its paragraphs, as a fenced code block does
-//!   in the Markdown importer; inside a blockquote its paragraphs join that one.
+//! - A `<pre>` in the flow becomes one preformatted block, in the open blockquote when there is
+//!   one. Every newline in it is a line break, so blank lines stay; a block nested in it starts
+//!   a new line, and a list, table, image, or rule nested in it ends the block, and the text
+//!   after that starts another.
 //!
-//! Under a preserving CSS `white-space` (`<pre>`, `pre-wrap`, `pre-line`), a newline ends the
-//! line: a blank line ends the paragraph (a heading, cell, caption, or list item takes a line
-//! break instead), and a single newline is a line break. Newlines are held until the next
-//! visible text, so newlines at the start or end of an element add nothing, and a block
-//! boundary drops them.
+//! Elsewhere under a preserving CSS `white-space` (`pre-wrap`, `pre-line`, or a `<pre>` in a
+//! cell, caption, or list item), a newline ends the line: a blank line ends the paragraph (a
+//! heading, cell, caption, or list item takes a line break instead), and a single newline is a
+//! line break. Newlines are held until the next visible text, so newlines at the start or end of
+//! an element add nothing, and a block boundary drops them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -37,7 +39,7 @@ use quire_core::importer::postprocess::{
     is_text_scene_break, normalize_inlines, strip_leading_list_bullet,
 };
 use quire_core::importer::zip_io::resolve_href;
-use quire_core::model::{Block, Inline, OrderedListStyle, TextDirection};
+use quire_core::model::{Block, Inline, LastLineMeasure, OrderedListStyle, TextDirection};
 
 use crate::css::{OriginId, WhiteSpace};
 
@@ -59,7 +61,8 @@ use super::tags::{
     pg_boilerplate_title,
 };
 use super::white_space::{
-    PendingLine, line_has_content, normalize_newlines, normalize_preformatted, shape_line,
+    KeptSpace, PendingLine, line_has_content, normalize_newlines, shape_line,
+    trim_indented_run_edges,
 };
 use super::{BlockAlignOrigin, ParsedSection, TextStyle, push_styled_inlines, push_styled_text};
 
@@ -106,6 +109,8 @@ struct TextBlock {
     post_images: Vec<Block>,
     /// Preserved indentation opens the first line, which cleaning keeps.
     keeps_indent: bool,
+    /// Where preserved text that joins `inlines` starts on its line.
+    last_line: LastLineMeasure,
 }
 
 impl TextBlock {
@@ -130,6 +135,8 @@ struct Slot {
     literal: bool,
     /// Preserved indentation opens the first line, which cleaning keeps.
     keeps_indent: bool,
+    /// Where preserved text that joins `inlines` starts on its line.
+    last_line: LastLineMeasure,
 }
 
 impl Slot {
@@ -141,7 +148,7 @@ impl Slot {
 
 fn clean_run(inlines: Vec<Inline>, keeps_indent: bool) -> Vec<Inline> {
     if keeps_indent {
-        normalize_preformatted(inlines)
+        trim_indented_run_edges(inlines)
     } else {
         normalize_inlines(inlines)
     }
@@ -377,19 +384,23 @@ impl Scope<'_> {
 
     /// The open cell or caption run, then the open list item.
     fn run(&mut self) -> Option<&mut Vec<Inline>> {
+        self.slot().map(|slot| &mut slot.inlines)
+    }
+
+    /// The open cell, caption, or list item, whose run text joins.
+    fn slot(&mut self) -> Option<&mut Slot> {
         if let Some(t) = self.table.as_deref_mut().filter(|t| t.open) {
             if let Some(cell) = t.cell.as_mut() {
-                return Some(&mut cell.inlines);
+                return Some(cell);
             }
             if let Some((caption, _)) = t.caption.as_mut() {
-                return Some(&mut caption.inlines);
+                return Some(caption);
             }
         }
         self.list
             .as_deref_mut()
             .filter(|l| l.open)
             .and_then(|l| l.item.as_mut())
-            .map(|i| &mut i.inlines)
     }
 }
 
@@ -477,8 +488,8 @@ struct Lowerer<'x, 'a> {
     is_lightbox_wrapper: bool,
     /// Newlines and indentation of preserved text that wait for the next visible text.
     pending_line: PendingLine,
-    /// `<pre>` elements whose lines went into the flow.
-    preformatted_blocks: usize,
+    /// The open `<pre>` in the flow.
+    pre_flow: Option<PreFlow>,
     skipped_navs: usize,
 }
 
@@ -540,7 +551,7 @@ pub(super) fn lower_document(
         is_cover_page: quire_core::importer::postprocess::path_has_cover_token(input.source_path),
         is_lightbox_wrapper: input.source_path.to_ascii_lowercase().contains(".wrap-"),
         pending_line: PendingLine::default(),
-        preformatted_blocks: 0,
+        pre_flow: None,
         skipped_navs: 0,
     };
     lw.scan_note_files()?;
@@ -550,7 +561,6 @@ pub(super) fn lower_document(
         splits.keys().filter(|id| !ids.contains(**id)).count()
     });
     let counts = LoweredCounts {
-        preformatted_blocks: lw.preformatted_blocks,
         skipped_navs: lw.skipped_navs,
         missing_split_anchors,
     };
@@ -559,8 +569,6 @@ pub(super) fn lower_document(
 
 /// What lowering left out or flattened, for the book-level summaries.
 pub(super) struct LoweredCounts {
-    /// `<pre>` elements whose lines went into the flow.
-    pub(super) preformatted_blocks: usize,
     /// Reading-system `<nav>` lists left out (`SectionInput::skip_reading_system_navs`).
     pub(super) skipped_navs: usize,
     /// TOC fragment splits whose id no element of the document carries.
@@ -582,15 +590,21 @@ struct Entered {
     pre: Option<Pre>,
 }
 
-/// Where an open `<pre>` puts its lines, and what was there before it.
+/// Where an open `<pre>` puts its lines.
 #[derive(Clone, Copy)]
 enum Pre {
-    /// Into the open cell, caption, or list item run, or between the cells of a table as stray
-    /// text. Its lines stay line breaks of that run, so it is not a flattened block.
+    /// Into the open cell, caption, or list item run, between the cells of a table as stray
+    /// text, or into the lines of an enclosing `<pre>`. Its lines stay line breaks of that run.
     Joined,
-    /// Into paragraphs of a blockquote that held `len` blocks. `owns_quote`: the `<pre>` opened
-    /// that blockquote, so its end closes it.
-    Flow { owns_quote: bool, len: usize },
+    /// Into a preformatted block, through `Lowerer::pre_flow`.
+    Flow,
+}
+
+/// The lines of the open `<pre>` in the flow that wait to become a preformatted block.
+struct PreFlow {
+    /// Lines separated by `Inline::LineBreak`, with no leading or trailing break.
+    inlines: Vec<Inline>,
+    language: Option<String>,
 }
 
 /// Section wrappers an element opened, which its end closes.
@@ -707,7 +721,7 @@ impl Lowerer<'_, '_> {
         let annotation = self.enter_ruby(n, ctx, &mut inner, &mut owned, sc)?;
         let (lowered, nested_table) = self.open_element(n, tag, ctx, &mut inner, &mut owned, sc)?;
         let pre = if tag == Tag::Pre {
-            Some(self.enter_pre(sc)?)
+            Some(self.enter_pre(n, sc)?)
         } else {
             None
         };
@@ -1004,11 +1018,20 @@ impl Lowerer<'_, '_> {
                 self.pending_line.newline();
             }
             let line_start = self.at_line_start(sc);
+            // Only a preserving mode keeps whitespace columns; tab stops need where it starts.
+            let column = if ctx.white_space == WhiteSpace::Preserve {
+                self.line_column(sc)
+            } else {
+                0
+            };
+            let kept = self.kept_space(sc);
             let budget = &mut *self.budget;
             let line = shape_line(
                 piece,
                 ctx.white_space,
+                kept,
                 line_start,
+                column,
                 pieces.peek().is_none(),
                 &mut |extra| budget.add_text_bytes(extra),
             )?;
@@ -1036,6 +1059,23 @@ impl Lowerer<'_, '_> {
         sc.has_table() || self.text.run.is_none() || !line_has_content(&self.text.inlines)
     }
 
+    /// The column where the next text starts on its line: the indentation that waits before it
+    /// plus what the run it joins already holds on its current line.
+    fn line_column(&mut self, sc: &mut Scope<'_>) -> usize {
+        let indent = self.pending_line.indent;
+        if self.pending_line.newlines > 0 {
+            return indent;
+        }
+        let held = if let Some(slot) = sc.slot() {
+            slot.last_line.measure(&slot.inlines)
+        } else if sc.has_table() || self.text.run.is_none() {
+            0
+        } else {
+            self.text.last_line.measure(&self.text.inlines)
+        };
+        held + indent
+    }
+
     /// Puts the newlines that wait before visible text into the run it joins, and returns the
     /// indentation that opens its line. Newlines with nothing before them on the line add
     /// nothing.
@@ -1050,7 +1090,11 @@ impl Lowerer<'_, '_> {
                 && self.text.run.is_some()
                 && line_has_content(&self.text.inlines)
             {
-                if pending.newlines >= 2
+                if self.pre_flow.is_some() {
+                    for _ in 0..pending.newlines {
+                        push_line_break_inline(&mut self.text.inlines, self.budget)?;
+                    }
+                } else if pending.newlines >= 2
                     && let Some(Run::Para { literal }) = self.text.run
                 {
                     let align = self.text.align;
@@ -1061,7 +1105,17 @@ impl Lowerer<'_, '_> {
                 }
             }
         }
-        Ok(pending.indent_text())
+        Ok(pending.indent_text(self.kept_space(sc)))
+    }
+
+    /// How the kept spaces of preserved text that reaches the open run are stored: as they are
+    /// in the lines of a `<pre>` in the flow, as no-break spaces in prose.
+    fn kept_space(&mut self, sc: &mut Scope<'_>) -> KeptSpace {
+        if self.pre_flow.is_some() && sc.run().is_none() && !sc.has_table() {
+            KeptSpace::Literal
+        } else {
+            KeptSpace::NoBreak
+        }
     }
 
     /// Text that reaches the open run. `collapse` is false for preserved text, which arrives
@@ -1096,6 +1150,9 @@ impl Lowerer<'_, '_> {
                 return Ok(());
             }
             self.begin_para(ctx.block_align, ctx.in_pre);
+        }
+        if !collapse && self.kept_space(sc) == KeptSpace::Literal {
+            return self.preformatted_text(txt, visible, ctx, sc);
         }
         let opens_indented = !collapse && visible && self.pending_line.indent > 0;
         let shaped: String;
@@ -1146,6 +1203,43 @@ impl Lowerer<'_, '_> {
         let text = &mut self.text;
         note_opening_indent(&mut text.keeps_indent, &text.inlines, opens_indented);
         push(&mut text.inlines, budget)
+    }
+
+    /// Shaped text of a `<pre>` in the flow, which joins the open paragraph that gathers its
+    /// lines. Every space stays, at the start of a line too, and the indentation that opens a
+    /// line stays outside the styling of the text after it.
+    fn preformatted_text(
+        &mut self,
+        txt: &str,
+        visible: bool,
+        ctx: Ctx,
+        sc: &mut Scope<'_>,
+    ) -> Result<(), ImportError> {
+        let indent = if visible && !self.pending_line.is_empty() {
+            self.take_pending_line(sc)?
+        } else {
+            String::new()
+        };
+        if visible {
+            self.text.has_visible = true;
+        }
+        let run = &mut self.text.inlines;
+        for (piece, style) in [(indent.as_str(), TextStyle::default()), (txt, ctx.style)] {
+            if piece.is_empty() {
+                continue;
+            }
+            let mut styled = Vec::with_capacity(1);
+            push_styled_inlines(&mut styled, piece.to_string(), style, self.budget)?;
+            for inline in styled {
+                // Text split by an element that adds nothing (`<span>`) stays one run under one styling.
+                let rest = match run.last_mut() {
+                    Some(last) => merge_same_style(last, inline),
+                    None => Some(inline),
+                };
+                run.extend(rest);
+            }
+        }
+        Ok(())
     }
 
     /// Records what `<body>` and a leading `<section>` say about the section they open.
@@ -1497,32 +1591,72 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// Opens a `<pre>`: its lines join the open run, or else become paragraphs of a blockquote.
-    fn enter_pre(&mut self, sc: &mut Scope<'_>) -> Result<Pre, ImportError> {
-        if sc.run().is_some() || sc.has_table() {
+    /// Opens `<pre>` element `n`: its lines join the open run, or else become a preformatted
+    /// block.
+    fn enter_pre(&mut self, n: NodeId, sc: &mut Scope<'_>) -> Result<Pre, ImportError> {
+        if sc.run().is_some() || sc.has_table() || self.pre_flow.is_some() {
             return Ok(Pre::Joined);
         }
         self.flush_text_block()?;
-        let owns_quote = self.quote.is_none();
-        let len = self.quote.get_or_insert_with(Quote::default).blocks.len();
-        Ok(Pre::Flow { owns_quote, len })
+        self.pre_flow = Some(PreFlow {
+            inlines: Vec::new(),
+            language: pre_language(self.dom, n),
+        });
+        Ok(Pre::Flow)
     }
 
-    /// Closes a `<pre>` and counts it when its lines became blockquote paragraphs.
+    /// Closes a `<pre>`; one in the flow puts out its preformatted block.
     fn leave_pre(&mut self, pre: Pre) -> Result<(), ImportError> {
-        let flattened = match pre {
-            Pre::Joined => false,
-            Pre::Flow { owns_quote, len } => {
-                self.flush_text_block()?;
-                let grew = self.quote.as_ref().is_some_and(|q| q.blocks.len() > len);
-                if owns_quote {
-                    self.close_quote()?;
-                }
-                grew
-            }
-        };
-        self.preformatted_blocks += usize::from(flattened);
+        if let Pre::Flow = pre {
+            self.flush_text_block()?;
+            self.push_preformatted();
+            self.pre_flow = None;
+        }
         Ok(())
+    }
+
+    /// Adds a finished paragraph of the open `<pre>` as its next lines.
+    fn append_preformatted_lines(&mut self, mut run: Vec<Inline>) -> Result<(), ImportError> {
+        if let Some(Inline::Text(last)) = run.last_mut() {
+            last.truncate(last.trim_end_matches(' ').len());
+        }
+        run.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
+        while matches!(run.last(), Some(Inline::LineBreak)) {
+            run.pop();
+        }
+        if !has_visible_inlines(&run) {
+            return Ok(());
+        }
+        let Some(flow) = self.pre_flow.as_mut() else {
+            return Ok(());
+        };
+        if flow.inlines.is_empty() {
+            self.budget.add_blocks(1)?;
+        } else {
+            self.budget.add_inlines(1)?;
+            flow.inlines.push(Inline::LineBreak);
+        }
+        let start = run
+            .iter()
+            .position(|i| !matches!(i, Inline::LineBreak))
+            .unwrap_or(run.len());
+        flow.inlines.extend(run.drain(start..));
+        Ok(())
+    }
+
+    /// Puts out the lines the open `<pre>` gathered so far as a preformatted block.
+    fn push_preformatted(&mut self) {
+        let Some(flow) = self.pre_flow.as_mut() else {
+            return;
+        };
+        if flow.inlines.is_empty() {
+            return;
+        }
+        let block = Block::Preformatted {
+            content: quire_core::model::normalize_preformatted(std::mem::take(&mut flow.inlines)),
+            language: flow.language.clone(),
+        };
+        self.push_block_in_place(block, None);
     }
 
     fn push_line_break(&mut self, sc: &mut Scope<'_>) -> Result<(), ImportError> {
@@ -1629,8 +1763,14 @@ impl Lowerer<'_, '_> {
         Ok(())
     }
 
-    /// Appends a finished block to the open blockquote, or to the current section.
+    /// Appends a finished block to the open blockquote, or to the current section. Lines the open
+    /// `<pre>` gathered before it go out first.
     fn push_block(&mut self, block: Block, css_class: Option<OriginId>) {
+        self.push_preformatted();
+        self.push_block_in_place(block, css_class);
+    }
+
+    fn push_block_in_place(&mut self, block: Block, css_class: Option<OriginId>) {
         if let Some(quote) = self.quote.as_mut() {
             quote.blocks.push(block);
             quote.origins.push(css_class);
@@ -1683,6 +1823,9 @@ impl Lowerer<'_, '_> {
                     };
                     self.push_block(blk, css_cls);
                 }
+            }
+            Some(Run::Para { .. }) if self.pre_flow.is_some() => {
+                self.append_preformatted_lines(text.inlines)?;
             }
             Some(Run::Para { literal }) => {
                 let cleaned = clean_run(text.inlines, literal || text.keeps_indent);
@@ -2527,6 +2670,55 @@ fn ends_with_space_or_break(inlines: &[Inline]) -> bool {
         Some(Inline::LineBreak) => true,
         _ => false,
     }
+}
+
+/// Appends `next` to `prev` when both are text under the same styling, and hands `next` back
+/// when they differ.
+fn merge_same_style(prev: &mut Inline, next: Inline) -> Option<Inline> {
+    match (prev, next) {
+        (Inline::Text(a), Inline::Text(b))
+        | (Inline::Superscript(a), Inline::Superscript(b))
+        | (Inline::Subscript(a), Inline::Subscript(b)) => {
+            a.push_str(&b);
+            None
+        }
+        (Inline::Emphasis(a), Inline::Emphasis(b)) | (Inline::Strong(a), Inline::Strong(b))
+            if b.len() == 1 && !a.is_empty() =>
+        {
+            let inner = b.into_iter().next()?;
+            let rest = merge_same_style(a.last_mut()?, inner);
+            a.extend(rest);
+            None
+        }
+        (_, next) => Some(next),
+    }
+}
+
+/// The language a `<pre>` names for its code: a `language-x` or `lang-x` class, or
+/// `data-code-language`, on the `<pre>` or on a `<code>` that opens it.
+fn pre_language(dom: &Dom, pre: NodeId) -> Option<String> {
+    let from = |n: NodeId| {
+        dom.attr(n, "data-code-language")
+            .and_then(quire_core::model::code_language_hint)
+            .or_else(|| {
+                dom.attr(n, "class")?
+                    .split_ascii_whitespace()
+                    .find_map(|class| {
+                        let name = class
+                            .strip_prefix("language-")
+                            .or_else(|| class.strip_prefix("lang-"))?;
+                        quire_core::model::code_language_hint(name)
+                    })
+            })
+    };
+    from(pre).or_else(|| {
+        let first = dom
+            .children(pre)
+            .find(|&c| !(dom.is_text(c) && dom.text(c).trim().is_empty()))?;
+        (dom.is_element(first) && dom.name(first) == "code")
+            .then(|| from(first))
+            .flatten()
+    })
 }
 
 fn has_visible_inlines(inlines: &[Inline]) -> bool {

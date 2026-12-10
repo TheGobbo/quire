@@ -2,6 +2,7 @@ pub mod bounds;
 pub mod imposition;
 pub mod layout;
 mod lenient;
+pub mod lines;
 pub mod work;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,14 +35,21 @@ pub use layout::{
     PageDirection, PageNumberPosition, SourceWritingMode, TextDirection, TocConfig, TocStyle,
     format_f64_compact, validate_text_field,
 };
+pub use lines::{
+    LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
+    expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,
+    normalize_preformatted, plain_lines, preformatted_inlines, preformatted_plain_text,
+    split_inline_lines, trim_blank_edge_lines,
+};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, Inline, LiteraryNode, MAX_TREE_DEPTH, NodeId,
     NodeKind, OrderedListStyle, PlainInlineSpan, PlainSpanKind, SourceFormat, TextAlign, Work,
-    WorkMetadata, collect_plain_inline_spans, count_script_words, has_visible_text,
-    image_source_caption, is_auto_excluded_boilerplate, is_cjk_traditionally_vertical_language,
-    is_rtl_language, is_short_figure_caption, primary_lang_subtag,
+    WorkMetadata, auto_exclusion_reason, collect_plain_inline_spans, count_script_words,
+    has_visible_text, image_source_caption, is_auto_excluded_boilerplate,
+    is_cjk_traditionally_vertical_language, is_rtl_language, is_short_figure_caption,
+    primary_lang_subtag,
 };
-pub(crate) use work::{format_image_plain_text, is_cover_title, is_sparse_front_boilerplate};
+pub(crate) use work::{boilerplate_sample, format_image_plain_text};
 
 /// ISO CalVer display version (`YYYY.MM.DD` or `YYYY.MM.DD.N`), derived by `build.rs` from the
 /// workspace `Cargo.toml` version (`YYYY.M.D` or `YYYY.M.D+N`).
@@ -457,8 +465,14 @@ impl Project {
             if !body.is_empty() {
                 fams.insert(body.to_lowercase());
             }
-            if let Some(ref heading_font) = vol.layout.chapter_heading_font {
-                let trimmed = heading_font.trim();
+            for font in [
+                &vol.layout.chapter_heading_font,
+                &vol.layout.code_font_family,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let trimmed = font.trim();
                 if !trimmed.is_empty() {
                     fams.insert(trimmed.to_lowercase());
                 }
