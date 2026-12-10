@@ -240,7 +240,14 @@ export function CanvasViewSwitch() {
  * Trailing half of the header row: Search, Theme, Settings and (Native) Quit, plus the
  * busy progress thread along the header's bottom edge.
  */
-export function TopBarEnd({ bare = false }: { bare?: boolean }) {
+export function TopBarEnd({
+  bare = false,
+  emptyShell = false,
+}: {
+  bare?: boolean;
+  /** The workspace-less header: no Search, and Quit as a quiet text button. */
+  emptyShell?: boolean;
+}) {
   const { t } = useI18n();
   const { resolved, toggle } = useTheme();
   const {
@@ -261,7 +268,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
   return (
     <>
       <div className={`${styles.topGroup} ${styles.topGroupEnd}`}>
-        {!bare && (
+        {!bare && !emptyShell && (
           <QButton
             variant="ghost"
             size="xs"
@@ -277,7 +284,7 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
         <QButton
           variant="ghost"
           size="xs"
-          className={!bare ? styles.phoneHideTheme : undefined}
+          className={!bare && !emptyShell ? styles.phoneHideTheme : undefined}
           icon={resolved === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
           ariaLabel={t('topbar.toggleTheme')}
           title={t('topbar.toggleTheme')}
@@ -295,7 +302,23 @@ export function TopBarEnd({ bare = false }: { bare?: boolean }) {
         >
           <span className={styles.settingsLabel}>{t('topbar.settings')}</span>
         </QButton>
-        {canShutdown && (
+        {canShutdown && emptyShell && (
+          <>
+            <span className={styles.topDivider} aria-hidden="true" />
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.quietQuit}
+              title={t('topbar.quitNative')}
+              testId="btn-quit-native"
+              agentConfirm={t('topbar.quitConfirmAgent')}
+              onClick={() => setQuitOpen(true)}
+            >
+              {t('topbar.quit')}
+            </QButton>
+          </>
+        )}
+        {canShutdown && !emptyShell && (
           <QButton
             variant="danger"
             size="xs"
@@ -357,6 +380,39 @@ export function BareTopBar() {
       <TopBarStart bare />
       <span className={styles.topSpacer} />
       <TopBarEnd bare />
+    </header>
+  );
+}
+
+/** Header for the empty shell (no book open): brand, the Overview link in the browser, and Settings. */
+export function EmptyShellTopBar() {
+  const { t, locale } = useI18n();
+  const browser = useStudioShallow((s) => (s.runtime?.mode ?? s.detectedRuntimeMode) === 'browser_wasm');
+  return (
+    <header className={`${styles.topBar} ${styles.emptyShellBar}`} data-testid="top-bar" data-empty-shell="">
+      <div className={`${styles.topGroup} ${styles.topGroupStart}`}>
+        <span className={styles.emptyBrand}>
+          <BrandMark variant="glyph" size={18} className={styles.brandLogo} testId="topbar-brand-mark" />
+          <span>{t('app.name')}</span>
+        </span>
+        {browser && (
+          <>
+            <span className={styles.topDivider} aria-hidden="true" />
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.quietLink}
+              href={landingHrefFor(locale)}
+              title={t('topbar.overviewTip')}
+              testId="welcome-back-to-overview"
+            >
+              {t('topbar.overview')}
+            </QButton>
+          </>
+        )}
+      </div>
+      <span className={styles.topSpacer} />
+      <TopBarEnd emptyShell />
     </header>
   );
 }

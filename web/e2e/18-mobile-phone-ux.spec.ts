@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { openStudio, startTutorialFromWelcome } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -28,7 +28,7 @@ async function dismissVisibleToasts(page: Page): Promise<void> {
 /** Tutorial book open, tour closed, Impose & Sewing Options open on its default tab. */
 async function openImposeOptions(page: Page, viewport: { width: number; height: number }) {
   await openStudio(page, viewport);
-  await page.getByTestId('welcome-tutorial-book').click();
+  await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toHaveCount(0);
@@ -86,7 +86,7 @@ test.describe('Mobile & phone UX invariants', () => {
     test.setTimeout(120_000);
     await openStudio(page, { width: 390, height: 844 });
 
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
     // Always-banner on mobile, compact height with inline close X on Row 1 (H1, L1, L4).
@@ -281,7 +281,7 @@ test.describe('Mobile & phone UX invariants', () => {
       localStorage.setItem('quire.locale', 'de');
     });
     await openStudio(page, { width: 360, height: 740 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('tour-exit').click();
 
@@ -393,7 +393,7 @@ test.describe('Mobile & phone UX invariants', () => {
     page,
   }) => {
     await openStudio(page, { width: 844, height: 390 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
     // Single-row landscape tour banner (L1, H4) and toast clears CanvasPill (M6).
@@ -495,7 +495,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const page = await context.newPage();
     try {
       await openStudio(page, { width: 360, height: 740 });
-      await page.getByTestId('welcome-tutorial-book').click();
+      await startTutorialFromWelcome(page);
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
       // L2: coarse-pointer tour copy mentions tapping / swiping instead of clicking / arrow keys,
@@ -648,7 +648,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await openStudio(page, { width: 390, height: 844 });
     // Loading the tutorial book queues an import toast; opening Settings and triggering Copy Report
     // raises a second toast so the phone modal toast cap and footer-lane placement are both exercised.
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toHaveCount(0);
@@ -675,7 +675,7 @@ test.describe('Mobile & phone UX invariants', () => {
   }) => {
     test.setTimeout(90_000);
     await openStudio(page, { width: 412, height: 667 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
     const tourBar = page.getByTestId('tour-bar');
@@ -748,7 +748,7 @@ test.describe('Mobile & phone UX invariants', () => {
   }) => {
     test.setTimeout(90_000);
     await openStudio(page, { width: 412, height: 763 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('tour-exit').click();
 

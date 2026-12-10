@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * Focus-ring geometry and contrast invariants across the Studio shell and dialogs.
@@ -29,7 +29,7 @@ interface FocusRingReport {
 
 async function openTutorial(page: Page, viewport = { width: 1366, height: 768 }) {
   await openStudio(page, viewport);
-  await page.getByTestId('welcome-tutorial-book').click();
+  await startTutorialFromWelcome(page);
   await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toBeHidden();

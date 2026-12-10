@@ -87,7 +87,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'rtl-codex.epub',
       mimeType: 'application/epub+zip',
       buffer: RTL_EPUB,
@@ -121,7 +121,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -197,7 +197,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
 
   test('subscribe reports agent changes until it is released', async ({ page }) => {
     await page.goto('/studio');
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -220,7 +220,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     page,
   }, testInfo) => {
     await page.goto('/studio');
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -320,7 +320,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
   }) => {
     await page.goto('/studio');
     await page.setViewportSize({ width: 1366, height: 768 });
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -390,7 +390,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
 
   test('query({ closed: true }) refuses while a modal is open and leaves it open', async ({ page }) => {
     await page.goto('/studio');
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -430,7 +430,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       }),
     );
 
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'agent-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,

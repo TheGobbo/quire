@@ -1,4 +1,5 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
+import type { TutorialProgress } from '@/features/tutorial/progress';
 import type { BrowserDraftStore } from '@/client/draftStore';
 import type { Shelf, ShelfEntry, ShelfUsage } from '@/client/shelf';
 import type {
@@ -369,6 +370,8 @@ export interface StudioState {
   previewSpreadPage: number;
   /** Index of the active Guided Tour step, or null when the tour is not running. */
   tourStep: number | null;
+  /** Persisted guided-tutorial record, or null when none (or an invalid one) is stored. */
+  tutorialProgress: TutorialProgress | null;
   /** Incremented every time a fresh tutorial starts so tour refs/checklists always reset. */
   tourRunId: number;
   /** One-shot block highlight from diff jumps; `scrolled` prevents re-scrolling on remount. */
@@ -510,6 +513,13 @@ export interface StudioActions {
   requestTutorial: () => void;
   setTutorialConfirmOpen: (open: boolean) => void;
   startTutorial: () => Promise<void>;
+  /**
+   * Reopens the in-progress tutorial book at its saved step, from the shelf or from its recovered
+   * draft, or restarts when the book is gone.
+   */
+  resumeTutorial: () => Promise<boolean>;
+  /** Ends the tour and marks the stored tutorial record done. */
+  finishTutorial: () => void;
   confirmPendingReplace: () => Promise<void>;
   cancelPendingReplace: () => void;
   setTourStep: (step: number | null) => void;
@@ -559,7 +569,8 @@ export interface StudioActions {
   applyReplaceManuscript: (args: ApplyReplaceManuscriptArgs) => Promise<ApplyReplaceManuscriptResult>;
   /** Discards any currently staged manuscript replacement, or only `stageId` when provided. */
   discardReplaceManuscript: (stageId?: string) => Promise<void>;
-  restoreDraft: (draftId?: string) => Promise<void>;
+  /** Opens the recovered draft (or the named one); true once it is the open book. */
+  restoreDraft: (draftId?: string) => Promise<boolean>;
   discardDraft: (draftId?: string) => Promise<void>;
 
   loadMoreTreeNodes: () => Promise<void>;

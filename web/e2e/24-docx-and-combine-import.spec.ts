@@ -174,7 +174,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
       ['Chapter One', 'Type metal gleams along the composing stick.'],
       ['Chapter Two', 'Signature sheets dry across the wooden racks.'],
     ]);
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'pressroom-draft.docx',
       mimeType: DOCX_MIME,
       buffer: docx,
@@ -205,7 +205,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await openStudio(page, { width: 1366, height: 768 });
 
     const docxPart = buildSampleDocx('Book Ten', [['Finale', 'The tenth installment closes.']]);
-    await page.getByTestId('input-import-epub').setInputFiles([
+    await page.getByTestId('input-import-file').setInputFiles([
       { name: 'part-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
       { name: 'part-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Second\n\nTwo.\n') },
       { name: 'part-1.md', mimeType: 'text/markdown', buffer: Buffer.from(PART_ONE_MD) },
@@ -275,7 +275,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
     await page.reload();
     await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await page.getByTestId('input-import-epub').setInputFiles([
+    await page.getByTestId('input-import-file').setInputFiles([
       { name: 'teil-10.docx', mimeType: DOCX_MIME, buffer: docxPart },
       { name: 'teil-2.md', mimeType: 'text/markdown', buffer: Buffer.from('# Zwei\n\nZwei.\n') },
       { name: 'teil-1.md', mimeType: 'text/markdown', buffer: Buffer.from(PART_ONE_MD) },
@@ -355,7 +355,7 @@ test.describe('Wave 4D: Word (.docx) importer & Multi-file CombineImportBody', (
       mimeType: 'text/markdown',
       buffer: Buffer.from(`# Episode ${i + 1}\n\nParagraph for episode ${i + 1}.\n`),
     }));
-    await page.getByTestId('input-import-epub').setInputFiles(nineFiles);
+    await page.getByTestId('input-import-file').setInputFiles(nineFiles);
 
     const dialog = page.getByTestId('combine-import-dialog');
     await expect(dialog).toBeVisible();

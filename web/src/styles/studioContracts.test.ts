@@ -241,6 +241,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/bookPages/BookPagesBody.tsx': 'Confirmation alert dialogs for replacing artwork or removing an added page',
     'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless manuscript export launcher dialog (no unsaved document edits to discard on close)',
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
+    'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
   };
 
   // Window/document keydown listeners that are strictly passive observers, ephemeral dismissers, or active-drag cancellers.

@@ -27,41 +27,43 @@ async function importManuscript(
   expectedTitle?: string,
 ) {
   const buffer = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  await page.getByTestId('input-import-epub').setInputFiles({ name, mimeType, buffer });
+  await page.getByTestId('input-import-file').setInputFiles({ name, mimeType, buffer });
   if (expectedTitle) {
     await expect(page.getByTestId('project-title')).toHaveText(expectedTitle, { timeout: 30_000 });
   }
 }
 
 test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plain Text, HTML)', () => {
-  test('renders dual-door Welcome Screen cleanly across desktop, compact, and phone with expandable Format Guide', async ({
+  test('renders the first-visit pair cleanly across desktop, compact, and phone with a Format Guide dialog', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
 
-    const doorMs = page.getByTestId('welcome-door-manuscript');
-    const doorPdf = page.getByTestId('welcome-door-pdf');
-    await expect(doorMs).toBeVisible();
-    await expect(doorPdf).toBeVisible();
-    await expect(page.getByTestId('welcome-import-manuscript')).toBeVisible();
-    await expect(page.getByTestId('welcome-import-pdf')).toBeVisible();
-    await expect(page.getByTestId('welcome-open-archive')).toBeVisible();
+    const importCard = page.getByTestId('welcome-import-file');
+    const startCard = page.getByTestId('welcome-tutorial-card');
+    await expect(importCard).toBeVisible();
+    await expect(startCard).toBeVisible();
+    // One picker serves every format; the old per-format doors are gone.
+    await expect(page.getByTestId('input-import-file')).toHaveCount(1);
+    await expect(page.getByTestId('input-import-file')).toHaveAttribute('accept', /\.pdf/);
+    await expect(page.getByTestId('input-import-file')).toHaveAttribute('accept', /\.quire/);
 
-    // Desktop: side-by-side equal doors.
-    const msBoxDesktop = (await doorMs.boundingBox())!;
-    const pdfBoxDesktop = (await doorPdf.boundingBox())!;
-    expect(pdfBoxDesktop.x).toBeGreaterThan(msBoxDesktop.x + msBoxDesktop.width * 0.5);
+    // Desktop: Import first, side by side.
+    const importDesktop = (await importCard.boundingBox())!;
+    const startDesktop = (await startCard.boundingBox())!;
+    expect(startDesktop.x).toBeGreaterThan(importDesktop.x + importDesktop.width * 0.5);
 
-    // Format guide toggles cleanly without clipping or overflow.
+    // The Format Guide is a dialog that lists every accepted format and closes with Escape.
     const guideToggle = page.getByTestId('welcome-format-guide-toggle');
     await expect(page.getByTestId('welcome-format-guide')).toHaveCount(0);
     await guideToggle.click();
     const guide = page.getByTestId('welcome-format-guide');
     await expect(guide).toBeVisible();
-    await expect(guide).toContainText('.epub');
-    await expect(guide).toContainText('.md');
-    await expect(guide).toContainText('.txt');
-    await expect(guide).toContainText('.html');
+    for (const ext of ['.epub', '.pdf', '.docx', '.md', '.txt', '.html', '.quire']) {
+      await expect(guide).toContainText(ext);
+    }
+    await page.keyboard.press('Escape');
+    await expect(guide).toHaveCount(0);
 
     for (const vp of [
       { width: 1366, height: 768 },
@@ -69,9 +71,7 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(vp);
-      if (vp.width <= 640) {
-        await expect(page.getByTestId('ribbon-panel-file')).toHaveCount(0);
-      }
+      await expect(page.getByTestId('ribbon-panel-file')).toHaveCount(0);
       const report = await auditLayout(page);
       expect(report.clippedControls, `clipped @ ${vp.width}x${vp.height}`).toEqual([]);
       expect(report.horizontalOverflows, `overflow @ ${vp.width}x${vp.height}`).toEqual([]);
@@ -81,12 +81,12 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
       expect(report.runtimeErrors, `errors @ ${vp.width}x${vp.height}`).toEqual([]);
     }
 
-    // Phone (390x844): stacked single-column doors.
-    const msBoxPhone = (await doorMs.boundingBox())!;
-    const pdfBoxPhone = (await doorPdf.boundingBox())!;
-    expect(pdfBoxPhone.y).toBeGreaterThanOrEqual(msBoxPhone.y + msBoxPhone.height - 1);
+    // Phone (390x844): the pair stacks, Import first.
+    const importPhone = (await importCard.boundingBox())!;
+    const startPhone = (await startCard.boundingBox())!;
+    expect(startPhone.y).toBeGreaterThanOrEqual(importPhone.y + importPhone.height - 1);
 
-    // Audit the Welcome Screen in German (`de`) with expanded Format Guide across all 3 viewports.
+    // Audit the first visit in German (`de`) with the Format Guide open across all 3 viewports.
     await page.evaluate(() => {
       window.localStorage.setItem('quire.locale', 'de');
     });
@@ -97,6 +97,8 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
     const guideDe = page.getByTestId('welcome-format-guide');
     await expect(guideDe).toBeVisible();
     await expect(guideDe).toContainText('AO3-HTML-Downloads');
+    await page.keyboard.press('Escape');
+    await expect(guideDe).toHaveCount(0);
 
     for (const vp of [
       { width: 1366, height: 768 },
@@ -104,9 +106,6 @@ test.describe('Wave 4C: Dual-door Welcome & manuscript importers (Markdown, Plai
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(vp);
-      if (vp.width <= 640) {
-        await expect(page.getByTestId('ribbon-panel-file')).toHaveCount(0);
-      }
       const report = await auditLayout(page);
       expect(report.clippedControls, `de clipped @ ${vp.width}x${vp.height}`).toEqual([]);
       expect(report.horizontalOverflows, `de overflow @ ${vp.width}x${vp.height}`).toEqual([]);

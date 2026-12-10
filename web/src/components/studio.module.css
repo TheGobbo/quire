@@ -126,6 +126,35 @@
   margin-inline: 4px;
 }
 
+/* Empty-shell header: the brand is plain text beside an unboxed glyph, never a link. */
+.emptyShellBar {
+  padding-inline: 16px;
+}
+
+.emptyBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--q-ink-primary);
+}
+
+.topGroup > .quietLink,
+.topGroup > .quietQuit {
+  min-height: 36px;
+  padding-inline: 10px;
+  color: var(--q-ink-secondary);
+  font-weight: 500;
+}
+
+.topGroup > .quietLink:hover,
+.topGroup > .quietQuit:hover {
+  color: var(--q-ink-primary);
+}
+
 /* Ribbon command panel under the header row; folds away to give the canvas more room. */
 .ribbonRoot {
   flex-shrink: 0;
@@ -540,7 +569,7 @@
   }
 }
 
-/* Welcome / Empty Dropzone (Dual-Door Manuscript + Pre-Typeset PDF) */
+/* Server-stopped and init-error screens */
 .welcomeWrap {
   max-width: 1120px;
   width: 100%;
@@ -548,47 +577,6 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.welcomeGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.48fr) minmax(0, 0.9fr);
-  gap: 18px;
-  align-items: stretch;
-}
-
-@media (max-width: 1160px) {
-  .welcomeGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.dropzone {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: center;
-  gap: 16px;
-  padding: 24px;
-  border-radius: var(--q-radius-lg);
-  /* Oklab keeps the accent's hue; an oklch blend with the tan border can swing it to green. */
-  border: 2px dashed color-mix(in oklab, var(--q-accent) 35%, var(--q-border-strong));
-  background: var(--q-bg-surface);
-  box-shadow: var(--q-shadow-md);
-  transition: border-color 140ms ease, background-color 140ms ease;
-}
-
-.dropzoneActive {
-  border-color: var(--q-accent);
-  background: var(--q-accent-subtle);
-}
-
-.welcomeHeader {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 6px;
 }
 
 .welcomeTitle {
@@ -607,221 +595,6 @@
   line-height: 1.5;
   color: var(--q-ink-secondary);
   max-width: 54ch;
-}
-
-.welcomeDoors {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.welcomeDoorCard {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: stretch;
-  gap: 12px;
-  padding: 16px;
-  border-radius: var(--q-radius-md);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface-subtle);
-  text-align: start;
-}
-
-.welcomeDoorMain {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.welcomeDoorHead {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.welcomeDoorIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  border-radius: var(--q-radius-sm);
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-}
-
-.welcomeDoorTitle {
-  margin: 0;
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-md);
-  line-height: 1.25;
-  font-weight: 650;
-  color: var(--q-ink-primary);
-}
-
-.welcomeDoorBody {
-  margin: 0;
-  font-size: var(--q-text-sm);
-  line-height: 1.45;
-  color: var(--q-ink-secondary);
-}
-
-.welcomeDoorCta {
-  width: 100%;
-  justify-content: center;
-}
-
-.welcomeSecondaryRow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.formatGuidePanel {
-  margin: 0;
-  padding: 12px 14px;
-  border-radius: var(--q-radius-md);
-  border: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  text-align: start;
-}
-
-.formatGuideRow {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 8px;
-  align-items: baseline;
-}
-
-.formatGuideExt {
-  margin: 0;
-  font-family: var(--q-font-mono);
-  font-size: var(--q-text-xs);
-  font-weight: 650;
-  color: var(--q-accent);
-}
-
-.formatGuideDesc {
-  margin: 0;
-  font-size: var(--q-text-xs);
-  line-height: 1.45;
-  color: var(--q-ink-secondary);
-}
-
-@media (max-width: 640px) {
-  .dropzone {
-    padding: 18px 14px;
-    gap: 14px;
-  }
-
-  .welcomeDoors {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .welcomeDoorCard {
-    padding: 14px;
-  }
-
-  .formatGuideRow {
-    grid-template-columns: 48px minmax(0, 1fr);
-  }
-}
-
-/* Tutorial book card: a little cloth-bound cover beside the call to action. */
-.tutorialCard {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 24px;
-  border-radius: var(--q-radius-lg);
-  border: 1px solid var(--q-border-subtle);
-  background:
-    radial-gradient(120% 90% at 100% 0%, var(--q-accent-subtle), transparent 60%),
-    var(--q-bg-surface);
-  box-shadow: var(--q-shadow-md);
-  overflow: hidden;
-}
-
-.tutorialCoverImg {
-  width: 96px;
-  height: 124px;
-  object-fit: cover;
-  flex-shrink: 0;
-  border-radius: 3px 7px 7px 3px;
-  box-shadow:
-    inset 6px 0 10px color-mix(in oklch, var(--q-paper-ink) 28%, transparent),
-    3px 3px 0 -1px var(--q-page-edge),
-    4px 4px 0 -1px var(--q-page-edge-line),
-    var(--q-shadow-md);
-  transform: rotate(-2.5deg);
-}
-
-.tutorialTitle {
-  margin: 0;
-  font-family: var(--q-font-serif);
-  font-size: 1.35rem;
-  line-height: 1.25;
-  color: var(--q-ink-primary);
-}
-
-.tutorialHeader {
-  display: flex;
-  gap: 20px;
-  align-items: center;
-}
-
-.tutorialCta {
-  align-self: stretch;
-  border-color: var(--q-accent);
-  color: var(--q-accent);
-}
-
-.tutorialCta:hover:not(:disabled):not([aria-disabled='true']) {
-  background: var(--q-accent-subtle);
-}
-
-.tutorialSteps {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: tour;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 16px;
-  font-size: var(--q-text-sm);
-  color: var(--q-ink-secondary);
-}
-
-.tutorialSteps li {
-  counter-increment: tour;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 28px;
-}
-
-.tutorialSteps li::before {
-  content: counter(tour);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-  font-size: var(--q-text-xs);
-  font-weight: 700;
 }
 
 .banner {
@@ -843,7 +616,6 @@
   background: var(--q-warn-subtle);
 }
 
-/* An offer (restore a draft, an update) rather than a problem. */
 .bannerAccent {
   border-color: var(--q-accent);
   background: var(--q-accent-subtle);
@@ -1099,7 +871,7 @@
    Row 1: brand icon, sidebar, book title, Undo/Redo, Search, Settings (+ Native Quit).
    Row 2: icon-only inactive workflow tabs + active tab text label paired with Text/Spread/Sheets. */
 @media (max-width: 560px) {
-  .topBar:not([data-bare]) {
+  .topBar:not([data-bare], [data-empty-shell]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto auto;
@@ -1109,7 +881,7 @@
     padding-inline: 0;
   }
 
-  .topBar:not([data-bare]) .topGroupStart {
+  .topBar:not([data-bare], [data-empty-shell]) .topGroupStart {
     grid-column: 1;
     grid-row: 1;
     min-width: 0;
@@ -1119,20 +891,20 @@
     padding-block-end: 3px;
   }
 
-  .topBar:not([data-bare]) .brandCompactIcon {
+  .topBar:not([data-bare], [data-empty-shell]) .brandCompactIcon {
     display: block;
   }
 
-  .topBar:not([data-bare]) .brandCompactLabel {
+  .topBar:not([data-bare], [data-empty-shell]) .brandCompactLabel {
     display: none;
   }
 
-  .topBar:not([data-bare]) .brandButton {
+  .topBar:not([data-bare], [data-empty-shell]) .brandButton {
     padding-inline: 5px;
     min-width: 30px;
   }
 
-  .topBar:not([data-bare]) .topGroup > .projectTitle {
+  .topBar:not([data-bare], [data-empty-shell]) .topGroup > .projectTitle {
     flex: 1 1 0;
     min-width: 0;
     max-width: none;
@@ -1140,7 +912,7 @@
     padding-inline: 2px;
   }
 
-  .topBar:not([data-bare]) .topGroupEnd {
+  .topBar:not([data-bare], [data-empty-shell]) .topGroupEnd {
     grid-column: 2;
     grid-row: 1;
     margin-inline-start: 0;
@@ -1149,11 +921,11 @@
     padding-block-end: 3px;
   }
 
-  .topBar:not([data-bare]) .phoneHideTheme {
+  .topBar:not([data-bare], [data-empty-shell]) .phoneHideTheme {
     display: none;
   }
 
-  .topBar:not([data-bare]) > [data-q-slot='tabs-list'] {
+  .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] {
     grid-column: 1;
     grid-row: 2;
     order: initial;
@@ -1170,35 +942,35 @@
     border-block-start: 1px solid var(--q-border-subtle);
   }
 
-  .topBar:not([data-bare]):not(:has(.topViewSwitch)) > [data-q-slot='tabs-list'] {
+  .topBar:not([data-bare], [data-empty-shell]):not(:has(.topViewSwitch)) > [data-q-slot='tabs-list'] {
     grid-column: 1 / -1;
     padding-inline: 6px;
   }
 
-  .topBar:not([data-bare]) > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'] {
+  .topBar:not([data-bare], [data-empty-shell]) > [data-q-slot='tabs-list'] > [data-q-slot='tabs-tab'] {
     height: auto;
     min-height: var(--q-ribbon-tabs-h);
     padding-inline: 6px;
     font-size: var(--q-text-sm);
   }
 
-  .topBar:not([data-bare])
+  .topBar:not([data-bare], [data-empty-shell])
     > [data-q-slot='tabs-list']
     > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true']) {
     min-width: 32px;
     padding-inline: 7px;
   }
 
-  .topBar:not([data-bare])
+  .topBar:not([data-bare], [data-empty-shell])
     > [data-q-slot='tabs-list']
     > [data-q-slot='tabs-tab'][data-selected]::after,
-  .topBar:not([data-bare])
+  .topBar:not([data-bare], [data-empty-shell])
     > [data-q-slot='tabs-list']
     > [data-q-slot='tabs-tab'][aria-selected='true']::after {
     inset-inline: 6px;
   }
 
-  .topBar:not([data-bare]) .topViewSwitch {
+  .topBar:not([data-bare], [data-empty-shell]) .topViewSwitch {
     grid-column: 2;
     grid-row: 2;
     margin-inline-start: 0;
@@ -1210,26 +982,26 @@
 }
 
 @media (max-width: 560px) and (pointer: coarse) {
-  .topBar:not([data-bare]) .brandButton {
+  .topBar:not([data-bare], [data-empty-shell]) .brandButton {
     min-width: 34px;
     min-height: 34px;
     padding-inline: 4px;
   }
 
-  .topBar:not([data-bare]) .topGroup [data-q-slot='button'] {
+  .topBar:not([data-bare], [data-empty-shell]) .topGroup [data-q-slot='button'] {
     min-width: 34px;
     min-height: 34px;
     padding-inline: 6px;
   }
 
-  .topBar:not([data-bare])
+  .topBar:not([data-bare], [data-empty-shell])
     > [data-q-slot='tabs-list']
     > [data-q-slot='tabs-tab'][data-has-icon]:not([data-selected]):not([aria-selected='true']) {
     min-width: 32px;
     padding-inline: 6px;
   }
 
-  .topBar:not([data-bare]) .topViewSwitch [data-q-slot='segmented-item'] {
+  .topBar:not([data-bare], [data-empty-shell]) .topViewSwitch [data-q-slot='segmented-item'] {
     min-height: 32px;
     padding-inline: 7px;
   }
@@ -1477,22 +1249,6 @@
   .guidanceActions {
     gap: 2px;
   }
-}
-
-.textLink {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  font-size: var(--q-text-sm);
-  color: var(--q-accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-.textLink:hover {
-  color: var(--q-accent-hover);
 }
 
 .meterTrack {

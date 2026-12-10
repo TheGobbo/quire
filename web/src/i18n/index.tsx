@@ -254,6 +254,42 @@ export function dateFormat(locale: string): Intl.DateTimeFormat {
   return fmt;
 }
 
+const relativeFormats = new Map<string, Intl.RelativeTimeFormat>();
+
+function relativeFormat(locale: string): Intl.RelativeTimeFormat {
+  let fmt = relativeFormats.get(locale);
+  if (!fmt) {
+    fmt = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    relativeFormats.set(locale, fmt);
+  }
+  return fmt;
+}
+
+const AGE_STEPS: ReadonlyArray<readonly [Intl.RelativeTimeFormatUnit, number]> = [
+  ['minute', 60],
+  ['hour', 3600],
+  ['day', 86_400],
+  ['week', 604_800],
+  ['month', 2_592_000],
+  ['year', 31_536_000],
+];
+
+/**
+ * How long ago `unixSeconds` was, in the largest whole unit ("yesterday", "3 days ago"). Under a
+ * minute, and any future time, reads as "now". Returns '' for a non-finite input.
+ */
+export function formatRelativeAge(locale: string, unixSeconds: number, nowMs: number): string {
+  if (typeof unixSeconds !== 'number' || !Number.isFinite(unixSeconds)) return '';
+  const elapsed = Math.max(0, Math.floor(nowMs / 1000 - unixSeconds));
+  const fmt = relativeFormat(locale);
+  let chosen: readonly [Intl.RelativeTimeFormatUnit, number] | null = null;
+  for (const step of AGE_STEPS) {
+    if (elapsed >= step[1]) chosen = step;
+  }
+  if (!chosen) return fmt.format(0, 'second');
+  return fmt.format(-Math.floor(elapsed / chosen[1]), chosen[0]);
+}
+
 export interface I18nContextValue {
   locale: string;
   dir: 'ltr' | 'rtl';
@@ -263,6 +299,8 @@ export interface I18nContextValue {
   tp: (baseKey: string, count: number, params?: TemplateParams) => string;
   formatNumber: (value: number, maxFractionDigits?: number, minFractionDigits?: number) => string;
   formatDate: (unixSeconds: number) => string;
+  /** Relative time since `unixSeconds` ("3 days ago"); '' for an invalid input. */
+  formatAge: (unixSeconds: number) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -369,6 +407,11 @@ export function I18nProvider({
     [locale],
   );
 
+  const formatAge = useCallback(
+    (unixSeconds: number) => formatRelativeAge(locale, unixSeconds, Date.now()),
+    [locale],
+  );
+
   const value = useMemo<I18nContextValue>(
     () => ({
       locale,
@@ -379,8 +422,9 @@ export function I18nProvider({
       tp,
       formatNumber,
       formatDate,
+      formatAge,
     }),
-    [locale, meta.dir, setLocale, t, tp, formatNumber, formatDate],
+    [locale, meta.dir, setLocale, t, tp, formatNumber, formatDate, formatAge],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

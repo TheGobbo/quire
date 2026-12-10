@@ -41,7 +41,7 @@ function expectCleanAudit(
 }
 
 async function importMarkdownFromWelcome(page: Page, name: string, markdown: string, title: string) {
-  await page.getByTestId('input-import-epub').setInputFiles({
+  await page.getByTestId('input-import-file').setInputFiles({
     name,
     mimeType: 'text/markdown',
     buffer: Buffer.from(markdown, 'utf8'),

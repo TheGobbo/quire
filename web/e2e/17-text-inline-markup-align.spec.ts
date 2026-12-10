@@ -295,7 +295,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     }
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-open-archive').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'typesetter-proof.quire',
       mimeType: 'application/octet-stream',
       buffer: archiveBytes,

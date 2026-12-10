@@ -1,5 +1,5 @@
 import { buildSamplePng } from './fixtures';
-import { openStudio } from './helpers';
+import { openStudio, startTutorialFromWelcome } from './helpers';
 import { expect, test } from './test';
 
 test.describe('Image framing, rotation, alignment, and full-page artwork fit', () => {
@@ -7,7 +7,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
@@ -97,7 +97,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();

@@ -1,0 +1,851 @@
+/* Studio landing: the empty shell's bookshelf and first-visit pair. Colors come from tokens only. */
+
+.root {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 64px 32px;
+  color: var(--q-ink-primary);
+  --landing-dash: color-mix(in oklab, var(--q-accent) 42%, var(--q-border-strong));
+  --landing-book-shadow:
+    0 1px 2px color-mix(in oklab, var(--q-paper-ink) 20%, transparent),
+    0 10px 22px color-mix(in oklab, var(--q-paper-ink) 14%, transparent);
+}
+
+.stage {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.root[data-landing-state='first-visit'] .stage {
+  max-width: 680px;
+}
+
+/* ---------- Head ---------- */
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+}
+
+.headText {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 300px;
+}
+
+.heading {
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-weight: 700;
+  font-size: 2.35rem;
+  line-height: 1.12;
+  letter-spacing: -0.005em;
+  color: var(--q-ink-primary);
+  text-wrap: balance;
+}
+
+.usage {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: var(--q-text-md);
+  color: var(--q-ink-muted);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--q-warn-subtle);
+  color: var(--q-warn);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+}
+
+.actions .quiet {
+  min-height: 36px;
+  padding-inline: 10px;
+  gap: 6px;
+  color: var(--q-ink-secondary);
+  font-weight: 500;
+}
+
+.actions .quiet:hover {
+  color: var(--q-ink-primary);
+}
+
+.actions .pillButton {
+  min-height: 34px;
+  padding-inline: 14px;
+  gap: 7px;
+  border-radius: 999px;
+  background: var(--q-bg-surface);
+  border-color: var(--q-border-strong);
+  color: var(--q-ink-primary);
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.actions .pillButton:hover {
+  background: var(--q-bg-surface-subtle);
+}
+
+/* ---------- Cards: one geometry for every shelf cell ---------- */
+.card {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  box-shadow: var(--q-shadow-sm);
+  transition: border-color 120ms ease;
+}
+
+.card:hover {
+  border-color: var(--q-border-strong);
+}
+
+/* The same 4:5 frame on every card keeps every cover top and height aligned across the row. */
+.cover {
+  position: relative;
+  flex: none;
+  aspect-ratio: 4 / 5;
+  border-radius: 9px;
+  background: var(--q-bg-surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.cover img,
+.leaf {
+  height: 84%;
+  width: auto;
+  aspect-ratio: 450 / 574;
+  box-shadow: var(--landing-book-shadow);
+}
+
+.cover img {
+  object-fit: cover;
+  border-radius: 3px 5px 5px 3px;
+}
+
+.leaf {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 10px 12px 14px;
+  text-align: center;
+  border-radius: 3px 5px 5px 3px;
+  border-inline-start: 6px solid var(--q-accent-fill);
+  background: var(--q-bg-paper);
+  color: var(--q-paper-ink);
+  box-shadow:
+    inset 5px 0 8px -4px color-mix(in oklab, var(--q-paper-ink) 22%, transparent),
+    var(--landing-book-shadow);
+}
+
+.leafTitle {
+  font-family: var(--q-font-serif);
+  font-size: 1rem;
+  line-height: 1.15;
+  font-weight: 700;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.leafRule {
+  width: 24px;
+  height: 1px;
+  background: currentColor;
+  opacity: 0.5;
+}
+
+.leafBy {
+  font-family: var(--q-font-serif);
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--q-paper-ink-muted);
+}
+
+.leafThumb {
+  width: 52px;
+  height: auto;
+  padding: 4px 3px 4px 6px;
+  gap: 4px;
+  border-inline-start-width: 4px;
+}
+
+.leafThumb .leafTitle {
+  font-size: 0.56rem;
+  letter-spacing: 0.01em;
+}
+
+.leafThumb .leafRule {
+  width: 12px;
+}
+
+/* The title button covers the whole card, so the card is one target with one name. */
+.stretch {
+  all: unset;
+  cursor: pointer;
+}
+
+.stretch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+}
+
+.stretch:focus-visible::after {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+/* Two-line foot, one height on every card: the title (or Continue) over one quiet meta line. */
+.foot {
+  flex: none;
+  height: 58px;
+  box-sizing: border-box;
+  padding: 12px 2px 0;
+  display: grid;
+  grid-template-rows: 24px 20px;
+  row-gap: 2px;
+  min-width: 0;
+}
+
+.line,
+.line2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.line2 {
+  gap: 8px;
+}
+
+.bookTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--q-font-serif);
+  font-size: 1.06rem;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--q-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
+}
+
+.meta {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--q-text-sm);
+  line-height: 20px;
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.line2 .meta {
+  flex: 1 1 auto;
+}
+
+.metaWarn {
+  color: var(--q-warn);
+}
+
+.progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: color-mix(in oklab, var(--q-accent) 16%, transparent);
+}
+
+.progress::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--landing-progress) * 100%);
+  background: var(--q-accent);
+}
+
+.continue {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--q-text-sm);
+  font-weight: 650;
+  line-height: 20px;
+  color: var(--q-accent);
+  white-space: nowrap;
+}
+
+.bookCard:hover .continue {
+  color: var(--q-accent-hover);
+}
+
+.line .restart {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  height: 28px;
+  margin-inline-end: -4px;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--q-ink-muted);
+}
+
+.line .restart:hover {
+  color: var(--q-ink-primary);
+}
+
+/* ---------- Shelf grid ---------- */
+.grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 24px;
+}
+
+.grid > li {
+  display: flex;
+  min-width: 0;
+}
+
+/* ---------- Import: dashed door, hero on first visit, cell on the shelf ---------- */
+.importCard {
+  all: unset;
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px 16px;
+  min-width: 0;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 14px;
+  border: 1.5px dashed var(--landing-dash);
+  background: color-mix(in oklab, var(--q-bg-surface) 50%, transparent);
+}
+
+.importCard:hover {
+  background: var(--q-bg-surface);
+}
+
+.importCard:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+.importCard[data-drop-active] {
+  border-style: solid;
+  border-color: var(--q-accent-fill);
+  background: color-mix(in oklab, var(--q-accent-fill) 7%, var(--q-bg-surface));
+}
+
+.importCard[data-drop-active] > :not(.dropMessage) {
+  visibility: hidden;
+}
+
+.dropMessage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--q-accent);
+  font-weight: 650;
+  font-size: var(--q-text-lg);
+}
+
+.plusBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-block-end: 6px;
+  border-radius: 999px;
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
+.importTitle {
+  font-size: var(--q-text-lg);
+  font-weight: 650;
+  color: var(--q-ink-primary);
+}
+
+.importHint {
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-muted);
+}
+
+.fullCell {
+  cursor: not-allowed;
+  border-color: var(--q-border-strong);
+  background: transparent;
+}
+
+.fullCell:hover {
+  background: transparent;
+}
+
+.fullCell .plusBadge {
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-muted);
+}
+
+.fullCell .importTitle {
+  color: var(--q-ink-secondary);
+}
+
+.moreCell {
+  all: unset;
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 16px;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 14px;
+  border: 1px solid var(--q-border-subtle);
+  background: color-mix(in oklab, var(--q-bg-surface) 55%, transparent);
+  color: var(--q-ink-secondary);
+}
+
+.moreCell strong {
+  font-family: var(--q-font-serif);
+  font-size: 1.7rem;
+  line-height: 1.2;
+  color: var(--q-ink-primary);
+}
+
+.moreCell:hover {
+  background: var(--q-bg-surface);
+}
+
+.moreCell:focus-visible {
+  outline: 2px solid var(--q-border-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- First visit: the centred pair ---------- */
+.intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 272px;
+  gap: 28px;
+}
+
+.intro > * {
+  height: 392px;
+}
+
+.hero {
+  gap: 6px;
+  padding: 28px 32px;
+  border-radius: 16px;
+  background: color-mix(in oklab, var(--q-bg-surface) 66%, transparent);
+}
+
+.heroArt {
+  width: 138px;
+  height: 106px;
+  margin-block-end: 14px;
+  overflow: visible;
+}
+
+.artBack {
+  fill: var(--q-bg-surface-subtle);
+  stroke: var(--q-border-strong);
+  stroke-width: 1;
+}
+
+.artFront {
+  fill: var(--q-bg-surface);
+  stroke: var(--q-border-strong);
+  stroke-width: 1;
+}
+
+.artEar {
+  fill: var(--q-bg-surface-subtle);
+  stroke: var(--q-border-strong);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.artRule {
+  fill: none;
+  stroke: var(--q-border-strong);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.artBadge {
+  fill: var(--q-accent-fill);
+}
+
+.artPlus {
+  fill: none;
+  stroke: var(--q-ink-on-accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.heroTitle {
+  font-family: var(--q-font-serif);
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--q-ink-primary);
+}
+
+.hero .importHint {
+  font-size: var(--q-text-md);
+  color: var(--q-ink-secondary);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-block-start: 18px;
+  max-width: 320px;
+}
+
+.chips > span {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--q-border-subtle);
+  background: var(--q-bg-surface);
+  font-family: var(--q-font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--q-ink-secondary);
+}
+
+.startCover {
+  aspect-ratio: auto;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.startFoot {
+  height: 70px;
+  padding-bottom: 12px;
+}
+
+.startButton {
+  min-height: 40px;
+  border-radius: 9px;
+  gap: 7px;
+  font-weight: 600;
+}
+
+/* ---------- Recovery bar ---------- */
+.recovery {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'thumb text actions';
+  align-items: center;
+  gap: 6px 18px;
+  padding: 14px 18px 14px 16px;
+  border-radius: 14px;
+  background: var(--q-bg-surface);
+  border: 1px solid var(--q-border-subtle);
+  border-inline-start: 3px solid var(--q-accent);
+  box-shadow: var(--q-shadow-sm);
+}
+
+.recoveryThumb {
+  grid-area: thumb;
+  width: 52px;
+}
+
+.recoveryText {
+  grid-area: text;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.recoveryTitle {
+  font-family: var(--q-font-serif);
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--q-ink-primary);
+}
+
+.recoveryMeta {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  color: var(--q-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.recoveryMeta b {
+  font-weight: 600;
+  color: var(--q-accent);
+}
+
+.recoveryHint {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: var(--q-text-sm);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+.recoveryHint svg {
+  flex: none;
+  margin-block-start: 2px;
+  color: var(--q-warn);
+}
+
+.textLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--q-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.textLink:hover {
+  color: var(--q-accent-hover);
+}
+
+.recoveryActions {
+  grid-area: actions;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.recoveryActions > * {
+  min-height: 36px;
+  padding-inline: 16px;
+  border-radius: 9px;
+}
+
+/* ---------- Format guide ---------- */
+.guideList {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 9px 14px;
+}
+
+.guideRow {
+  display: contents;
+}
+
+.guideExt {
+  padding-block-start: 2px;
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  color: var(--q-accent);
+}
+
+.guideDesc {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: 1.45;
+  color: var(--q-ink-secondary);
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1100px) {
+  .root {
+    padding-inline: 28px;
+  }
+
+  .grid {
+    gap: 20px;
+  }
+}
+
+@media (max-width: 560px) {
+  .root {
+    padding: 28px 16px 40px;
+  }
+
+  .stage {
+    gap: 22px;
+  }
+
+  .heading {
+    font-size: 1.75rem;
+  }
+
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .card {
+    padding: 10px;
+  }
+
+  /* 10px top + 24px title + 2px gap + 20px meta. */
+  .foot {
+    height: 56px;
+    padding-top: 10px;
+  }
+
+  .bookTitle {
+    font-size: 0.98rem;
+  }
+
+  /* In shelf mode the quiet head actions become icons beside the title; their names stay. */
+  .root[data-landing-state='shelf'] .head {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
+
+  .headText {
+    flex: 1 1 auto;
+  }
+
+  .actions .quiet {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .actions .pillButton {
+    min-height: 40px;
+  }
+
+  .actionLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .intro {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .intro > .hero {
+    height: auto;
+    padding: 22px 16px 20px;
+  }
+
+  .intro > .startCard {
+    height: auto;
+  }
+
+  .startCover {
+    flex: none;
+    height: 216px;
+  }
+
+  .startFoot {
+    height: 66px;
+    padding-bottom: 12px;
+  }
+
+  .startButton {
+    min-height: 44px;
+  }
+
+  .heroArt {
+    width: 92px;
+    height: 70px;
+    margin-block-end: 8px;
+  }
+
+  .heroTitle {
+    font-size: 1.3rem;
+  }
+
+  .chips {
+    margin-block-start: 12px;
+  }
+
+  .recovery {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: 'thumb text' 'actions actions';
+    align-items: start;
+    gap: 14px;
+    padding: 14px 14px 14px 13px;
+  }
+
+  .recoveryActions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .recoveryActions > * {
+    min-height: 42px;
+  }
+}

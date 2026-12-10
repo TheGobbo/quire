@@ -65,7 +65,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openStudio(page, { width: 1366, height: 768 });
 
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'boundary-proof.md',
       mimeType: 'text/markdown',
       buffer: Buffer.from(SAMPLE_OUTLINE_MD, 'utf8'),
@@ -165,7 +165,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       }, locale);
       await page.reload();
       await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-      await page.getByTestId('input-import-epub').setInputFiles({
+      await page.getByTestId('input-import-file').setInputFiles({
         name: 'boundary-proof.md',
         mimeType: 'text/markdown',
         buffer: Buffer.from(SAMPLE_OUTLINE_MD, 'utf8'),

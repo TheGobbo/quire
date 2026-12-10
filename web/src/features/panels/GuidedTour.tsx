@@ -71,10 +71,7 @@ import {
   resolveStep,
   sameFlags,
   STEP,
-  TOUR_STEP_TITLES,
 } from './tourSteps';
-
-export { TOUR_STEP_TITLES };
 
 /** Topmost visible modal dialog element, or null when none is open. */
 function topOpenDialog(): HTMLElement | null {
@@ -645,6 +642,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     tourStep: s.tourStep,
     tourRunId: s.tourRunId,
     setTourStep: s.setTourStep,
+    finishTutorial: s.finishTutorial,
     pushToast: s.pushToast,
     structure: s.structure,
     isPdfProject: s.isPdfProject,
@@ -678,6 +676,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
     tourStep,
     tourRunId,
     setTourStep,
+    finishTutorial,
     pushToast,
     activeChapter,
     activeModal,
@@ -849,7 +848,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
       leaveTour(
         isLast,
         {
-          close: () => setTourStep(null),
+          close: isLast ? finishTutorial : () => setTourStep(null),
           celebrate: () => {
             playConfettiSound();
             onFinishBurst(Date.now());
@@ -858,7 +857,7 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
         },
         prefersReducedMotion(),
       ),
-    [isLast, setTourStep, onFinishBurst, pushToast, t, coarsePointer],
+    [isLast, setTourStep, finishTutorial, onFinishBurst, pushToast, t, coarsePointer],
   );
 
   // The first placement and transitions to or from the full-width top banner appear in place;
@@ -1061,8 +1060,9 @@ function GuidedTourOverlay({ onFinishBurst }: { onFinishBurst: (burstId: number)
 /** Confirms replacing the open book with the tutorial book. */
 export function TutorialConfirmDialog(): ReactNode {
   const { t } = useI18n();
-  const { tutorialConfirmOpen, setTutorialConfirmOpen, startTutorial } = useStudioShallow((s) => ({
+  const { tutorialConfirmOpen, hasBook, setTutorialConfirmOpen, startTutorial } = useStudioShallow((s) => ({
     tutorialConfirmOpen: s.activeModal?.kind === 'tutorialConfirm',
+    hasBook: s.structure !== null,
     setTutorialConfirmOpen: s.setTutorialConfirmOpen,
     startTutorial: s.startTutorial,
   }));
@@ -1070,7 +1070,7 @@ export function TutorialConfirmDialog(): ReactNode {
     <QDialog
       open={tutorialConfirmOpen}
       onOpenChange={setTutorialConfirmOpen}
-      title={t('tour.confirmTitle')}
+      title={t(hasBook ? 'tour.confirmTitle' : 'bookshelf.tutorialRestartTitle')}
       size="sm"
       testId="tutorial-confirm-dialog"
       confirm
@@ -1085,13 +1085,13 @@ export function TutorialConfirmDialog(): ReactNode {
             testId="confirm-open-tutorial"
             onClick={() => void startTutorial()}
           >
-            {t('tour.confirmOpen')}
+            {t(hasBook ? 'tour.confirmOpen' : 'bookshelf.tutorialRestart')}
           </QButton>
         </>
       }
     >
       <p style={{ margin: 0, fontSize: 'var(--q-text-md)', color: 'var(--q-ink-secondary)' }}>
-        {t('tour.confirmBody')}
+        {t(hasBook ? 'tour.confirmBody' : 'bookshelf.tutorialRestartBody')}
       </p>
     </QDialog>
   );

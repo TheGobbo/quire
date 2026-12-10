@@ -15,7 +15,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-runtime', expectedMode);
 
     // 1. Import EPUB -> immediate SVG preview
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'bindery-chronicles.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,

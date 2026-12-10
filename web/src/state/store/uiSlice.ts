@@ -4,6 +4,7 @@ import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
 import {
   activeModalOf,
   closeModalPatch,
+  commitTutorialProgress,
   isDownloadPathname,
   writeCompileLimitOverride,
   writeMemoryProfile,
@@ -38,6 +39,7 @@ export type UiSliceActions = Pick<
   | 'setRoute'
   | 'syncRouteFromLocation'
   | 'setRibbonTab'
+  | 'finishTutorial'
   | 'setRibbonCollapsed'
   | 'setRibbonSheetOpen'
   | 'setPhoneKeyBarActive'
@@ -739,7 +741,25 @@ export function createUiSlice(
       set((s) =>
         open ? { activeModal: { kind: 'tutorialConfirm' } } : closeModalPatch(s, 'tutorialConfirm'),
       ),
-    setTourStep: (step: number | null) => set({ tourStep: step }),
+    setTourStep: (step: number | null) => {
+      set({ tourStep: step });
+      const progress = get().tutorialProgress;
+      if (step === null || progress?.status !== 'active') return;
+      const next = Math.min(Math.max(step + 1, 1), progress.total);
+      if (next === progress.step) return;
+      commitTutorialProgress(deps.localStorage, set, { ...progress, step: next, updatedAt: Date.now() });
+    },
+    finishTutorial: () => {
+      set({ tourStep: null });
+      const progress = get().tutorialProgress;
+      if (!progress) return;
+      commitTutorialProgress(deps.localStorage, set, {
+        ...progress,
+        step: progress.total,
+        status: 'done',
+        updatedAt: Date.now(),
+      });
+    },
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
     setLatestRelease: (manifest) => set({ latestRelease: manifest }),
 

@@ -14,10 +14,12 @@ import {
   STUDIO_READ_CHAPTER_OPTS,
   cacheCompiledVolume,
   closeModalPatch,
+  commitTutorialProgress,
   findFirstLeafNodeId,
   initialEditToolState,
   MEMORY_PROFILE_VIEW,
   sniffDroppedFileKind,
+  TUTORIAL_STEP_COUNT,
   structureSlicePatch,
 } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
@@ -55,6 +57,7 @@ export type ProjectLifecycleSliceActions = Pick<
   | 'loadAllTreeNodes'
   | 'selectVolume'
   | 'startTutorial'
+  | 'resumeTutorial'
   | 'requestTutorial'
 >;
 
@@ -534,6 +537,24 @@ export function createProjectLifecycleSlice(
       (client, bytes) => client.loadProjectArchive(file.name, bytes),
       (report) => h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title })),
     );
+
+  /**
+   * Deletes the tutorial book a fresh tutorial replaced, so the sample never sits on the shelf
+   * twice. Local Native keeps an unsaved tutorial book as a draft and a saved one in the library.
+   * A refusal (another tab holds the book) leaves it in place; nothing is lost either way.
+   */
+  const removeReplacedTutorialBook = async (bookId: string) => {
+    const shelf = rt.shelf;
+    if (!shelf) return;
+    if (shelf.kind === 'browser_storage' || get().bookshelf.some((b) => b.id === bookId)) {
+      await shelf.delete(bookId);
+    }
+    if (shelf.kind === 'local_bookshelf') await deps.browserDraftStore.delete(bookId);
+    set((cur) => ({
+      recoveredDraft: cur.recoveredDraft?.id === bookId ? null : cur.recoveredDraft,
+    }));
+    await h.refreshShelfState();
+  };
 
   const actions: ProjectLifecycleSliceActions = {
     closeProject: async () => {
@@ -1095,6 +1116,7 @@ export function createProjectLifecycleSlice(
             );
             return;
           }
+          const replacedTutorialId = get().tutorialProgress?.bookId || null;
           const previousDocId =
             get().structure && hasUnsavedWork()
               ? (deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId)
@@ -1125,6 +1147,18 @@ export function createProjectLifecycleSlice(
                 tourRunId: s.tourRunId + 1,
                 tourStep: 0,
               }));
+              const bookId = get().activeShelfDocId ?? '';
+              commitTutorialProgress(deps.localStorage, set, {
+                v: 1,
+                bookId,
+                step: 1,
+                total: TUTORIAL_STEP_COUNT,
+                status: 'active',
+                updatedAt: Date.now(),
+              });
+              if (replacedTutorialId && replacedTutorialId !== bookId) {
+                await removeReplacedTutorialBook(replacedTutorialId);
+              }
             }
           } finally {
             if (discardToken && rt.pendingDiscard === discardToken) rt.pendingDiscard = null;
@@ -1134,8 +1168,39 @@ export function createProjectLifecycleSlice(
       );
     },
 
+    resumeTutorial: async () => {
+      const progress = get().tutorialProgress;
+      if (progress?.status !== 'active') return false;
+      const entry = progress.bookId
+        ? get().bookshelf.find((b) => b.id === progress.bookId)
+        : undefined;
+      const recovered = get().recoveredDraft;
+      // Local Native keeps an unsaved tutorial book as a recovery draft, not as a library entry.
+      const fromDraft = !entry && progress.bookId !== '' && recovered?.id === progress.bookId;
+      if (!entry && !fromDraft) {
+        const runBefore = get().tourRunId;
+        await get().startTutorial();
+        return get().tourRunId > runBefore;
+      }
+      const opened = entry
+        ? await get().openFromBookshelf(entry.id, { asCopy: entry.lockState === 'other_tab' })
+        : await get().restoreDraft(progress.bookId);
+      if (!opened) return false;
+      set((s) => ({ tourRunId: s.tourRunId + 1, tourStep: progress.step - 1 }));
+      // A library entry keeps its id while open; the browser shelf and a restored draft open
+      // under the id the open book now autosaves to.
+      const nativeLibraryEntry = entry !== undefined && rt.shelf?.kind === 'local_bookshelf';
+      commitTutorialProgress(deps.localStorage, set, {
+        ...progress,
+        bookId: nativeLibraryEntry ? entry.id : (get().activeShelfDocId ?? progress.bookId),
+        updatedAt: Date.now(),
+      });
+      return true;
+    },
+
     requestTutorial: () => {
-      if (get().structure) {
+      // A fresh tutorial replaces the open book and the earlier tutorial book, so either asks first.
+      if (get().structure || get().tutorialProgress?.bookId) {
         get().setTutorialConfirmOpen(true);
       } else {
         void get().startTutorial();

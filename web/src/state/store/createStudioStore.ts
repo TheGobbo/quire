@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
+import { readTutorialProgress } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createAssetsSlice } from './assetsSlice';
 import { createBookshelfSlice } from './bookshelfSlice';
@@ -227,6 +228,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       downloadOpenedFromStudio: false,
       ribbonTab: 'file',
       ribbonCollapsed: readRibbonCollapsed(deps.localStorage),
+      tutorialProgress: readTutorialProgress(deps.localStorage),
       ribbonSheetOpen: false,
       canvasView: 'spread',
       leftPaneTab: 'literary',

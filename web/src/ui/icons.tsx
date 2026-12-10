@@ -62,6 +62,12 @@ export const ArrowLeft = makeIcon(
     <path d="M19 12H5" />
   </>,
 );
+export const ArrowRight = makeIcon(
+  <>
+    <path d="M5 12h14" />
+    <path d="m12 5 7 7-7 7" />
+  </>,
+);
 export const Book = makeIcon(
   <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />,
 );
@@ -296,6 +302,12 @@ export const Pencil = makeIcon(
   </>,
 );
 export const Play = makeIcon(<polygon points="6 3 20 12 6 21 6 3" />);
+export const Plus = makeIcon(
+  <>
+    <path d="M5 12h14" />
+    <path d="M12 5v14" />
+  </>,
+);
 export const Power = makeIcon(
   <>
     <path d="M12 2v10" />

@@ -1,0 +1,140 @@
+import type { CSSProperties } from 'react';
+import { useI18n } from '@/i18n';
+import { TUTORIAL_BOOK_COVER_URL, useStudioShallow } from '@/state/studioStore';
+import type { TutorialProgress } from '@/features/tutorial/progress';
+import { QButton } from '@/ui';
+import { ArrowRight, BookMarked, RotateCcw } from '@/ui/icons';
+import { entryFact, joinMeta } from './entryMeta';
+import type { GridBook } from './landingModel';
+import styles from './StudioLanding.module.css';
+import { TitleLeaf } from './TitleLeaf';
+
+/** One book on the shelf: cover frame, then a two-line foot whose title button covers the card. */
+export function BookCard({ book }: { book: GridBook }) {
+  const { t, formatNumber, formatAge } = useI18n();
+  const openFromBookshelf = useStudioShallow((s) => s.openFromBookshelf);
+  const { entry } = book;
+  const elsewhere = entry.lockState === 'other_tab';
+  const meta = elsewhere
+    ? t('bookshelf.openInAnotherTab')
+    : joinMeta([entryFact(entry, t, formatNumber), formatAge(entry.savedAtUnix)]);
+  return (
+    <div className={`${styles.card} ${styles.bookCard}`} data-shelf-cell="">
+      <div className={styles.cover} data-shelf-cover="">
+        {book.cover === 'tutorial' ? (
+          <img src={TUTORIAL_BOOK_COVER_URL} alt="" width={450} height={574} />
+        ) : (
+          <TitleLeaf entry={entry} />
+        )}
+      </div>
+      <div className={styles.foot}>
+        <div className={styles.line}>
+          <button
+            type="button"
+            className={`${styles.stretch} ${styles.bookTitle}`}
+            title={entry.title}
+            data-testid={`welcome-shelf-open-${entry.id}`}
+            onClick={() => void openFromBookshelf(entry.id, elsewhere ? { asCopy: true } : undefined)}
+          >
+            {entry.title}
+          </button>
+        </div>
+        <p className={`${styles.meta} ${elsewhere ? styles.metaWarn : ''}`}>{meta}</p>
+      </div>
+    </div>
+  );
+}
+
+/** The tutorial in progress: same geometry as a book, with a progress hairline and Continue. */
+export function TutorialCard({ progress }: { progress: TutorialProgress }) {
+  const { t } = useI18n();
+  const { resumeTutorial, setTutorialConfirmOpen } = useStudioShallow((s) => ({
+    resumeTutorial: s.resumeTutorial,
+    setTutorialConfirmOpen: s.setTutorialConfirmOpen,
+  }));
+  const fraction = Math.min(1, Math.max(0, progress.step / progress.total));
+  return (
+    <div
+      className={`${styles.card} ${styles.bookCard}`}
+      data-shelf-cell=""
+      data-testid="welcome-tutorial-card"
+    >
+      <div className={styles.cover} data-shelf-cover="">
+        <img src={TUTORIAL_BOOK_COVER_URL} alt={t('canvas.tutorialBookTitle')} width={450} height={574} />
+        <span
+          className={styles.progress}
+          style={{ '--landing-progress': fraction } as CSSProperties}
+          aria-hidden="true"
+        />
+      </div>
+      <div className={styles.foot}>
+        <div className={styles.line}>
+          <span className={styles.bookTitle}>{t('bookshelf.tutorialTitle')}</span>
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<RotateCcw size={14} />}
+            className={styles.restart}
+            ariaLabel={t('bookshelf.tutorialRestart')}
+            title={t('bookshelf.tutorialRestart')}
+            testId="welcome-tutorial-restart"
+            onClick={() => setTutorialConfirmOpen(true)}
+          />
+        </div>
+        <div className={styles.line2}>
+          <p className={styles.meta}>
+            {t('bookshelf.tutorialStep', { step: progress.step, total: progress.total })}
+          </p>
+          <button
+            type="button"
+            className={`${styles.stretch} ${styles.continue}`}
+            aria-label={t('bookshelf.tutorialContinueAria')}
+            data-testid="welcome-tutorial-resume"
+            onClick={() => void resumeTutorial()}
+          >
+            {t('bookshelf.tutorialContinue')}
+            <ArrowRight size={14} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The `+N` cell that opens the full shelf when the grid cannot show every book. */
+export function ViewAllCell({ hidden, total }: { hidden: number; total: number }) {
+  const { t, formatNumber } = useI18n();
+  const setBookshelfOpen = useStudioShallow((s) => s.setBookshelfOpen);
+  return (
+    <button
+      type="button"
+      className={styles.moreCell}
+      data-shelf-cell=""
+      data-testid="welcome-shelf-view-all"
+      onClick={() => setBookshelfOpen(true)}
+    >
+      <strong>{`+${formatNumber(hidden, 0)}`}</strong>
+      <span>{t('canvas.shelfViewAll', { count: formatNumber(total, 0) })}</span>
+    </button>
+  );
+}
+
+/** The browser shelf at capacity: focusable for its tip, inert on click and Enter. */
+export function ShelfFullCell({ max }: { max: number }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className={`${styles.importCard} ${styles.fullCell}`}
+      aria-disabled="true"
+      data-shelf-cell=""
+      data-testid="welcome-shelf-full"
+      title={t('canvas.shelfFullTip', { max })}
+    >
+      <span className={styles.plusBadge} aria-hidden="true">
+        <BookMarked size={20} />
+      </span>
+      <span className={styles.importTitle}>{t('canvas.shelfFullTitle')}</span>
+    </button>
+  );
+}

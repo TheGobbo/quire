@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { expectStill } from './helpers';
+import { expectStill, startTutorialFromWelcome } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -133,7 +133,7 @@ async function bootStudio(page: Page) {
 async function openTutorialBook(page: Page, viewport: { width: number; height: number }) {
   await page.setViewportSize(viewport);
   await bootStudio(page);
-  await page.getByTestId('welcome-tutorial-book').click();
+  await startTutorialFromWelcome(page);
   await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
   await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
 }
@@ -199,7 +199,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const studio = page.locator('[data-quire-studio]');
 
     // Welcome screen opens The Canterville Ghost on Step 1.
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await expect(page.getByTestId('tour-bar')).toHaveAttribute('data-quire-tour-step', '1');
     await expect(page.getByTestId('tour-beacon')).toBeVisible();
@@ -991,7 +991,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     page,
   }) => {
     await bootStudio(page);
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'bindery-chronicles.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -1068,7 +1068,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     page,
   }) => {
     await bootStudio(page);
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'broken-book.epub',
       mimeType: 'application/epub+zip',
       buffer: Buffer.from('this is not a zip archive'),
@@ -1129,7 +1129,7 @@ test.describe('Tutorial Mode, fitted spreads, command palette & UX polish', () =
     const studio = page.locator('[data-quire-studio]');
     // ~490k words: over the 450k-word single-volume limit.
     const huge = buildSampleEpub({ title: 'The Endless Ledger', chapters: 48, paragraphsPerChapter: 200 });
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'endless-ledger.epub',
       mimeType: 'application/epub+zip',
       buffer: huge,

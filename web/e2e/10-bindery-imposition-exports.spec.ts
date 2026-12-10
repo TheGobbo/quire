@@ -7,6 +7,7 @@ import {
   importPdfFromWelcome,
   openStudio,
   readDownloadBuffer,
+  startTutorialFromWelcome,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -311,7 +312,7 @@ test.describe('Pass 3 — Bindery Marks, Test Print, Signatures Map Dialog & Bat
 /** Tutorial book open, tour closed, Impose tab shown; the fold is picked on the ribbon. */
 async function openTutorialImpose(page: Page, viewport: { width: number; height: number }, fold?: RegExp) {
   await openStudio(page, viewport);
-  await page.getByTestId('welcome-tutorial-book').click();
+  await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toHaveCount(0);

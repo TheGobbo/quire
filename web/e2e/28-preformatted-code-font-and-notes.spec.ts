@@ -21,7 +21,7 @@ const CODE_LINES = [
 ];
 
 async function importMarkdown(page: Page) {
-  await page.getByTestId('input-import-epub').setInputFiles({
+  await page.getByTestId('input-import-file').setInputFiles({
     name: 'code-and-verse.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from(PREFORMATTED_MARKDOWN, 'utf8'),

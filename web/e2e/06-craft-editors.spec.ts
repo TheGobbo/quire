@@ -6,7 +6,7 @@ import {
   buildSamplePng,
   buildShortTrailingEpub,
 } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, openAssetsFromPalette, openStudio } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 4, paragraphsPerChapter: 4 });
 const SAMPLE_PNG = buildSamplePng(48, 48);
@@ -30,8 +30,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.goto('/studio');
 
     // 1. Bulk A–Z Woodcut Initials Upload + Overwrite Confirmation (Skip Existing & Replace)
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-manage-assets').click();
+    await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
 
     await page.getByTestId('assets-initials-bulk-file').setInputFiles([
@@ -66,7 +65,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 2. Import EPUB -> Per-Chapter Override Editor in Craft Inspector
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'craft-editors-test.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -344,8 +343,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await openStudio(page, { width: 1366, height: 860 });
 
     // 1. Craft Assets & Fonts: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-manage-assets').click();
+    await openAssetsFromPalette(page);
     const assetsDialog = page.getByTestId('assets-dialog');
     await expect(assetsDialog).toBeVisible();
 
@@ -573,8 +571,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       page,
     }) => {
       await openStudio(page, viewport);
-      await page.getByTestId('ribbon-tab-file').click();
-      await page.getByTestId('ribbon-manage-assets').click();
+      await openAssetsFromPalette(page);
       const assetsDialog = page.getByTestId('assets-dialog');
       await expect(assetsDialog).toBeVisible();
       const dialogBefore = await assetsDialog.boundingBox();

@@ -1,6 +1,14 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
+import {
+  failNextWorkerCallWithOom,
+  importEpubFromWelcome,
+  installWorkerOomInjector,
+  openStudio,
+  readDownloadBuffer,
+  seedBrowserShelfEntries,
+  waitForDraftSaved,
+} from './helpers';
 
 const FIRST_EPUB = buildSampleEpub({
   title: 'Bindery Shelf First Book',
@@ -58,46 +66,6 @@ async function expectCleanDialogAudit(
   expect(report.contrastIssues, 'contrast issues').toEqual([]);
   expect(report.disabledParityIssues, 'disabled parity issues').toEqual([]);
   expect(report.runtimeErrors, 'runtime errors').toEqual([]);
-}
-
-/** Seeds `count` valid archive entries directly into IndexedDB to test capacity limits deterministically. */
-async function seedBrowserShelfEntries(page: Page, count: number, sampleQuireBytes: number[]) {
-  await page.evaluate(
-    async ({ count, sampleBytes }) => {
-      const bytes = new Uint8Array(sampleBytes);
-      const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const req = indexedDB.open('quire-browser-drafts', 3);
-        req.onupgradeneeded = () => {
-          const target = req.result;
-          for (const storeName of ['drafts', 'draft_meta', 'draft_snapshots']) {
-            if (!target.objectStoreNames.contains(storeName)) {
-              target.createObjectStore(storeName, { keyPath: 'id' });
-            }
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-      const baseUnix = Math.floor(Date.now() / 1000) - 3600;
-      const tx = db.transaction(['drafts', 'draft_meta'], 'readwrite');
-      const drafts = tx.objectStore('drafts');
-      const metas = tx.objectStore('draft_meta');
-      for (let i = 1; i <= count; i += 1) {
-        const id = `doc-seed-${String(i).padStart(2, '0')}`;
-        const title = `Archived Ledger ${i}`;
-        const savedAtUnix = baseUnix + i * 10;
-        drafts.put({ id, title, savedAtUnix, bytes, sourceKind: 'epub' });
-        metas.put({ id, title, savedAtUnix, sizeBytes: bytes.byteLength, sourceKind: 'epub' });
-      }
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error);
-      });
-      db.close();
-    },
-    { count, sampleBytes: sampleQuireBytes },
-  );
 }
 
 test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', () => {
@@ -161,7 +129,11 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     // Reload to Welcome -> verify Welcome shelf card displays 12/12 and Manage opens the dialog.
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await expect(page.getByTestId('welcome-shelf-card')).toContainText('12 / 12');
+    await expect(page.getByTestId('welcome-shelf-usage')).toContainText('Shelf full · 12 of 12');
+    await expect(page.getByTestId('welcome-shelf-full')).toBeVisible();
+    await expect(page.getByTestId('welcome-import-file')).toHaveCount(0);
+    await expect(page.getByTestId('welcome-shelf-view-all')).toContainText('+10');
+    await expect(page.locator('[data-shelf-cell]')).toHaveCount(4);
     await page.getByTestId('welcome-shelf-manage').click();
     await expect(dialog).toBeVisible();
     await expect(page.getByTestId('bookshelf-usage')).toContainText('12 / 12');
@@ -289,6 +261,82 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     await expect(page.getByTestId('project-title')).toHaveText('Bindery Shelf First Book');
     await page.getByTestId('ribbon-tab-typeset').click();
     await expect(page.getByTestId('input-font-size')).toHaveValue('11.5');
+  });
+
+  test('an out-of-memory crash offers its book once, links Settings, and Dismiss keeps the book on the shelf', async ({
+    page,
+    runtimeErrors,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'browser-wasm', 'Only the browser engine runs out of memory');
+    runtimeErrors.allow(/out of memory/i);
+    await installWorkerOomInjector(page);
+    await openStudio(page, { width: 1366, height: 768 });
+
+    // A genuine archive from the first book seeds 11 more entries: the shelf holds 12 of 12.
+    await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, 'Bindery Shelf First Book');
+    await waitForDraftSaved(page, 'Bindery Shelf First Book');
+    await page.getByTestId('ribbon-tab-file').click();
+    const download = page.waitForEvent('download');
+    await page.getByTestId('ribbon-export-archive').click();
+    const archive = await readDownloadBuffer(await download);
+    await page.getByTestId('ribbon-close-book').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await seedBrowserShelfEntries(page, 11, Array.from(archive));
+    await page.reload();
+    await expect(page.getByTestId('welcome-shelf-usage')).toContainText('12 of 12');
+
+    // Open a shelf book, then let the engine run out of memory on its next call.
+    const opener = page.locator('[data-testid^="welcome-shelf-open-"]').first();
+    const bookId = (await opener.getAttribute('data-testid'))!.replace('welcome-shelf-open-', '');
+    const title = ((await opener.textContent()) ?? '').trim();
+    await opener.click();
+    await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
+    await page.getByTestId('ribbon-tab-file').click();
+    await failNextWorkerCallWithOom(page, 'exportProjectArchive');
+    await page.getByTestId('ribbon-export-archive').click();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible({ timeout: 30_000 });
+
+    // One bar names the book; the grid leaves it out, and the hidden count skips it too.
+    const bar = page.getByTestId('draft-recovery-banner');
+    await expect(bar).toHaveCount(1);
+    await expect(page.locator('#landing-recovery-title')).toHaveText(title);
+    await expect(page.getByTestId(`welcome-shelf-open-${bookId}`)).toHaveCount(0);
+    await expect(page.getByTestId('welcome-shelf-view-all')).toContainText('+9');
+    const titles = await page
+      .locator('[data-testid^="welcome-shelf-open-"], #landing-recovery-title')
+      .evaluateAll((els) => els.map((el) => (el.textContent ?? '').trim()));
+    expect(new Set(titles).size, `visible titles ${JSON.stringify(titles)}`).toBe(titles.length);
+
+    // The memory hint links straight to Settings.
+    const note = page.getByTestId('welcome-oom-note');
+    await expect(note).toHaveCount(1);
+    await expect(note.getByTestId('welcome-oom-settings')).toBeVisible();
+    await note.getByTestId('welcome-oom-settings').click();
+    await expect(page.getByTestId('settings-dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('settings-dialog')).toHaveCount(0);
+
+    // On a phone, Restore sits above the second action.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const restoreBox = (await page.getByTestId('btn-restore-draft').boundingBox())!;
+    const dismissBox = (await page.getByTestId('btn-discard-draft').boundingBox())!;
+    expect(restoreBox.y + restoreBox.height).toBeLessThanOrEqual(dismissBox.y);
+    await page.setViewportSize({ width: 1366, height: 768 });
+
+    // The browser book is already on the shelf, so the second action only hides the bar.
+    const dismiss = page.getByTestId('btn-discard-draft');
+    await expect(dismiss).toHaveText('Dismiss');
+    await expect(dismiss).toHaveAttribute('data-q-tip', /stays on the shelf/);
+    await dismiss.click();
+    await expect(bar).toHaveCount(0);
+    await expect(page.getByTestId('welcome-shelf-view-all')).toContainText('+10');
+    await expect(page.getByTestId('welcome-shelf-usage')).toContainText('12 of 12');
+
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
+    await expect(bar).toHaveCount(0);
+    await expect(page.getByTestId('welcome-shelf-usage')).toContainText('12 of 12');
+    await expect(page.getByTestId('welcome-shelf-view-all')).toContainText('+10');
   });
 
   const MATRIX_CASES = [

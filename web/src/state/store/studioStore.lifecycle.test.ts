@@ -18,8 +18,11 @@ import {
   type StructureReport,
   type VolumeEstimate,
 } from '@/client/types';
+import { readTutorialProgress, TUTORIAL_PROGRESS_KEY } from '@/features/tutorial/progress';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
+import type { StorageLike } from './types';
+import { TUTORIAL_STEP_COUNT } from './helpers';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
 import { createMockClient, makeChapter, makeEpubReport, makeFile } from './testHarness';
 
@@ -1315,10 +1318,9 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().activeShelfDocId).not.toBe('doc-live');
     expect(browser.idb.ids()).toEqual(allIds);
 
-    // Discarding the peer's entry is refused and leaves it intact.
+    // Discarding a Browser Storage recovery draft never deletes the peer's entry.
     await store.getState().discardDraft('doc-live');
     expect(browser.idb.ids()).toEqual(allIds);
-    expect(store.getState().lastToast).toBe(defaultTranslator.t('toast.draftOpenInAnotherTab'));
     expect(await peer.read('doc-live')).toMatchObject({ bytes: new Uint8Array([5, 5]) });
 
     handle.dispose();
@@ -2203,6 +2205,307 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     } finally {
       handle.dispose();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('createStudioStore (guided tutorial progress)', () => {
+  afterEach(() => {
+    for (const store of draftStores.splice(0)) store.dispose();
+  });
+
+  function memoryStorage(): StorageLike & { map: Map<string, string> } {
+    const map = new Map<string, string>();
+    return {
+      map,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+  }
+
+  function tutorialStore(storage: StorageLike, browserDraftStore: BrowserDraftStore) {
+    const mockClient = createMockClient({
+      loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
+    });
+    mockClient.info.capabilities.draftRecovery = true;
+    return createStudioStore({
+      createClient: async () => mockClient,
+      browserDraftStore,
+      localStorage: storage,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      fetchTutorialFile: async () => makeFile('tutorial.epub', [0x50, 0x4b, 0x03, 0x04]),
+    });
+  }
+
+  it('persists an active record on start, follows the step, and marks it done on finish', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      expect(state().tutorialProgress).toBeNull();
+
+      await state().startTutorial();
+      expect(state().tourStep).toBe(0);
+      expect(state().tutorialProgress).toMatchObject({
+        status: 'active',
+        step: 1,
+        total: TUTORIAL_STEP_COUNT,
+      });
+      expect(readTutorialProgress(storage)).toEqual(state().tutorialProgress);
+
+      state().setTourStep(3);
+      expect(state().tutorialProgress?.step).toBe(4);
+      expect(readTutorialProgress(storage)?.step).toBe(4);
+
+      state().setTourStep(TUTORIAL_STEP_COUNT + 5);
+      expect(state().tutorialProgress?.step).toBe(TUTORIAL_STEP_COUNT);
+
+      state().setTourStep(null);
+      expect(state().tutorialProgress?.status).toBe('active');
+
+      state().finishTutorial();
+      expect(state().tourStep).toBeNull();
+      expect(state().tutorialProgress).toMatchObject({
+        status: 'done',
+        step: TUTORIAL_STEP_COUNT,
+      });
+      expect(readTutorialProgress(storage)?.status).toBe('done');
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the stored record untouched when the tutorial download fails', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const mockClient = createMockClient();
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      browserDraftStore,
+      localStorage: storage,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      fetchTutorialFile: async () => {
+        throw new Error('offline');
+      },
+    });
+    try {
+      await handle.store.getState().connectClient();
+      await handle.store.getState().startTutorial();
+      expect(handle.store.getState().tutorialProgress).toBeNull();
+      expect(storage.map.has(TUTORIAL_PROGRESS_KEY)).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('resumes an active record by reopening its shelf book at the saved step', async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      TUTORIAL_PROGRESS_KEY,
+      JSON.stringify({
+        v: 1,
+        bookId: 'tutorial-doc',
+        step: 4,
+        total: TUTORIAL_STEP_COUNT,
+        status: 'active',
+        updatedAt: 1,
+      }),
+    );
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('tutorial-doc', 'Tutorial Book', new Uint8Array([1, 1]), 1_700_000_000);
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      expect(state().tutorialProgress?.step).toBe(4);
+      const runBefore = state().tourRunId;
+
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().activeShelfDocId).toBe('tutorial-doc');
+      expect(state().tourStep).toBe(3);
+      expect(state().tourRunId).toBe(runBefore + 1);
+      expect(state().tutorialProgress).toMatchObject({ bookId: 'tutorial-doc', step: 4 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('restarts from step 1 when the recorded book is no longer on the shelf', async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      TUTORIAL_PROGRESS_KEY,
+      JSON.stringify({
+        v: 1,
+        bookId: 'gone',
+        step: 6,
+        total: TUTORIAL_STEP_COUNT,
+        status: 'active',
+        updatedAt: 1,
+      }),
+    );
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().tourStep).toBe(0);
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', step: 1 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps one tutorial book on the browser shelf when the tutorial starts again', async () => {
+    vi.useFakeTimers();
+    const storage = memoryStorage();
+    const { browser, browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    const startAndAutosave = async () => {
+      await handle.store.getState().startTutorial();
+      await vi.advanceTimersByTimeAsync(1400);
+      await settle();
+      return handle.store.getState().tutorialProgress?.bookId;
+    };
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+
+      const first = await startAndAutosave();
+      expect(first).toBeTruthy();
+      await state().closeProject();
+      expect(browser.idb.ids()).toEqual([first]);
+
+      // The fresh tutorial replaces the earlier tutorial book, so the empty shell asks first.
+      state().requestTutorial();
+      expect(state().activeModal).toEqual({ kind: 'tutorialConfirm' });
+      state().setTutorialConfirmOpen(false);
+
+      const second = await startAndAutosave();
+      expect(second).toBeTruthy();
+      expect(second).not.toBe(first);
+      await state().closeProject();
+      expect(browser.idb.ids()).toEqual([second]);
+      expect(state().bookshelf.map((b) => b.id)).toEqual([second]);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('resumes a Local Native tutorial draft at its step, follows the book into the library, and replaces it on restart', async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      TUTORIAL_PROGRESS_KEY,
+      JSON.stringify({
+        v: 1,
+        bookId: 'tutorial-draft',
+        step: 3,
+        total: TUTORIAL_STEP_COUNT,
+        status: 'active',
+        updatedAt: 1,
+      }),
+    );
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('tutorial-draft', 'Tutorial Book', new Uint8Array([1, 1]), 1_700_000_000);
+    const libraryEntry = (project_id: string) => ({
+      project_id,
+      title: 'Tutorial Book',
+      authors: [],
+      volume_count: 1,
+      total_words: 10,
+      archive_bytes: 2048,
+      saved_at_unix: 1_700_000_000,
+      checkpoints: [],
+    });
+    let library: ReturnType<typeof libraryEntry>[] = [];
+    const deleteFromBookshelf = vi.fn(async (id: string) => {
+      library = library.filter((e) => e.project_id !== id);
+      return true;
+    });
+    const nativeClient = createMockClient({
+      loadProjectArchive: vi.fn(async () => makeEpubReport({ title: 'Tutorial Book' })),
+      listBookshelf: vi.fn(async () => library),
+      saveToBookshelf: vi.fn(async () => {
+        const saved = libraryEntry('lib-tutorial');
+        library = [saved];
+        return saved;
+      }),
+      deleteFromBookshelf,
+    });
+    nativeClient.info.mode = 'local_native';
+    nativeClient.info.capabilities.bookshelf = true;
+    nativeClient.info.capabilities.draftRecovery = true;
+    const handle = createStudioStore({
+      createClient: async () => nativeClient,
+      browserDraftStore,
+      localStorage: storage,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+      fetchTutorialFile: async () => makeFile('tutorial.epub', [0x50, 0x4b, 0x03, 0x04]),
+    });
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      // The unsaved tutorial book comes back as the recovered draft, not as a library entry.
+      expect(state().recoveredDraft?.id).toBe('tutorial-draft');
+      expect(state().bookshelf).toEqual([]);
+
+      expect(await state().resumeTutorial()).toBe(true);
+      expect(state().tourStep).toBe(2);
+      expect(state().activeShelfDocId).toBe('tutorial-draft');
+      expect(state().tutorialProgress).toMatchObject({ bookId: 'tutorial-draft', step: 3 });
+
+      expect(await state().saveToBookshelf()).toBe(true);
+      expect(state().tutorialProgress?.bookId).toBe('lib-tutorial');
+      expect(readTutorialProgress(storage)?.bookId).toBe('lib-tutorial');
+
+      await state().startTutorial();
+      expect(deleteFromBookshelf).toHaveBeenCalledWith('lib-tutorial');
+      expect(state().bookshelf).toEqual([]);
+      expect(state().tutorialProgress?.bookId).not.toBe('lib-tutorial');
+      expect(state().tutorialProgress).toMatchObject({ status: 'active', step: 1 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('refuses to resume without an active record', async () => {
+    const storage = memoryStorage();
+    const { browserDraftStore } = browserStorage();
+    const handle = tutorialStore(storage, browserDraftStore);
+    try {
+      await handle.store.getState().connectClient();
+      expect(await handle.store.getState().resumeTutorial()).toBe(false);
+      expect(handle.store.getState().tourStep).toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the saved book on the shelf when a browser recovery draft is discarded', async () => {
+    const { browser, browserDraftStore } = browserStorage();
+    browser.idb.seedEntry('crash-1', 'Crash Draft', new Uint8Array([1]), 1_700_000_002);
+    const handle = tutorialStore(memoryStorage(), browserDraftStore);
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+      const entry = state().bookshelf.find((b) => b.id === 'crash-1');
+      expect(entry).toBeDefined();
+      handle.store.setState({ recoveredDraft: entry ?? null });
+
+      await state().discardDraft('crash-1');
+      expect(state().recoveredDraft).toBeNull();
+      expect(browser.idb.ids()).toEqual(['crash-1']);
+      expect(state().bookshelf.map((b) => b.id)).toEqual(['crash-1']);
+    } finally {
+      handle.dispose();
     }
   });
 });

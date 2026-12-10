@@ -14,11 +14,13 @@ import type {
   VolumeEstimate,
   VolumeSettingsView,
 } from '@/client/types';
+import { type TutorialProgress, writeTutorialProgress } from '@/features/tutorial/progress';
 import type {
   CachedVolumeCompile,
   EditToolState,
   PageDesignTarget,
   StorageLike,
+  StoreSet,
   StudioModal,
   StudioModalKind,
   StudioState,
@@ -80,6 +82,8 @@ export const TUTORIAL_BOOK_URL = '/samples/canterville-ghost.epub';
 export const TUTORIAL_BOOK_COVER_URL = '/samples/canterville-ghost-cover.jpg';
 /** Must match the STEP table in features/panels/tourSteps.ts. */
 export const TUTORIAL_STEP_COUNT = 10;
+/** Rough minutes the guided tour takes, shown on the landing. */
+export const TUTORIAL_MINUTES = 7;
 /** Problems kept in the in-memory Diagnostics log. */
 export const MAX_PROBLEMS = 50;
 /** Local undo depth ceiling so locally tracked undo depth never overshoots the engine. */
@@ -232,6 +236,16 @@ export function writeRibbonCollapsed(storage: StorageLike | null, collapsed: boo
   } catch {
     // Storage unavailable (private mode, blocked site data): keep in-memory state only.
   }
+}
+
+/** Persists the tutorial record and mirrors it into state so the landing re-renders. */
+export function commitTutorialProgress(
+  storage: StorageLike | null,
+  set: StoreSet,
+  progress: TutorialProgress,
+) {
+  writeTutorialProgress(storage, progress);
+  set({ tutorialProgress: progress });
 }
 
 export function triggerBrowserDownload(bytes: Uint8Array, filename: string, mime: string) {

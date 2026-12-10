@@ -1,5 +1,5 @@
 import { createBrowserShelf } from '@/client/draftStore';
-import { slugFile } from './helpers';
+import { commitTutorialProgress, slugFile } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   StoreGet,
@@ -154,8 +154,17 @@ export function createBookshelfSlice(
           throw res.error ?? new Error(deps.i18n.t('toast.draftStorageUnavailable'));
         }
         if (shelf.kind === 'local_bookshelf') {
-          const activeDraft = deps.browserDraftStore.getActiveDocId();
+          const activeDraft = deps.browserDraftStore.getActiveDocId() ?? get().activeShelfDocId;
           if (activeDraft) await deps.browserDraftStore.delete(activeDraft);
+          // The library entry replaces the draft, so the tutorial record follows the book there.
+          const progress = get().tutorialProgress;
+          if (activeDraft && progress?.bookId === activeDraft) {
+            commitTutorialProgress(deps.localStorage, set, {
+              ...progress,
+              bookId: res.entry.id,
+              updatedAt: Date.now(),
+            });
+          }
           await h.refreshNativeRecoveryDraft();
         } else {
           set({ activeShelfDocId: res.entry.id });
@@ -271,14 +280,13 @@ export function createBookshelfSlice(
         (draftId && state.recoveredDraft?.id === draftId ? state.recoveredDraft : null) ??
         (draftId ? state.bookshelf.find((d) => d.id === draftId) : null) ??
         state.recoveredDraft;
-      if (!target) return;
+      if (!target) return false;
       if (rt.shelf?.kind === 'browser_storage') {
-        await get().openFromBookshelf(target.id, { asCopy: target.lockState === 'other_tab' });
-        return;
+        return get().openFromBookshelf(target.id, { asCopy: target.lockState === 'other_tab' });
       }
       const client = get().client;
-      if (!client) return;
-      await openViaShelf(target.id, target.title, {
+      if (!client) return false;
+      return openViaShelf(target.id, target.title, {
         shelf: createBrowserShelf(client, deps.browserDraftStore),
         busyLabel: deps.i18n.t('busy.restoreDraft'),
         toastKey: 'toast.restoredDraft',
@@ -290,7 +298,8 @@ export function createBookshelfSlice(
       const targetId = draftId ?? get().recoveredDraft?.id;
       if (!targetId) return;
       if (rt.shelf?.kind === 'browser_storage') {
-        await get().deleteFromBookshelf(targetId);
+        // The saved book stays on the shelf; only the recovery banner goes away.
+        set({ recoveredDraft: null });
         return;
       }
       const res = await deps.browserDraftStore.delete(targetId);

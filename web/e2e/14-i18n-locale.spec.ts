@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
+import { startTutorialFromWelcome } from './helpers';
 
 /**
  * Locale coverage for `en`, `pt-BR`, `es`, `fr`, and `de`: static localized landing pages, the
@@ -63,7 +64,7 @@ const EXPECTED_HREFLANGS: Record<string, string> = {
 };
 
 /** Studio strings on the welcome screen; in a non-English locale none of the English ones may show. */
-const WELCOME_KEYS = ['canvas.welcomeTitle', 'canvas.welcomeBody'];
+const WELCOME_KEYS = ['bookshelf.heading', 'canvas.shelfEmpty'];
 
 const savedLocale = (page: Page) =>
   page.evaluate((key) => window.localStorage.getItem(key), STORAGE_KEY);
@@ -174,7 +175,7 @@ test.describe('Locale: static landing pages', () => {
       await expect(page).toHaveURL(/\/studio$/);
       await expect(page.locator('html')).toHaveAttribute('lang', loc.code);
       await expectWelcomeIn(page, loc.studio, en);
-      await expect(page.getByTestId('welcome-back-to-overview')).toHaveText(loc.studio['canvas.backToOverview']);
+      await expect(page.getByTestId('welcome-back-to-overview')).toHaveText(loc.studio['topbar.overview']);
 
       await page.getByTestId('welcome-back-to-overview').click();
       await expect(page).toHaveURL(new RegExp(`${loc.route.replace(/\//g, '\\/')}$`));
@@ -336,7 +337,7 @@ test.describe('Locale: Studio Settings and Command Palette', () => {
     }
 
     // With a book open in German, `ausschiessen` (ss) matches `Ausschießen` (ß) and `satzprufer` matches `Satzprüfer`.
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
@@ -369,7 +370,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expectWelcomeIn(page, pt, en);
 
     // Corrupt EPUB with ZIP magic exercises EpubImporter and surfaces translated framing without English tails.
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'corrompido.epub',
       mimeType: 'application/epub+zip',
       buffer: Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('invalid-epub-payload', 'utf8')]),
@@ -385,7 +386,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(toast).toBeHidden();
 
     // Open the tutorial book and close the tour.
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await page.getByTestId('tour-exit').click();
     await expect(page.getByTestId('tour-bar')).toBeHidden();
@@ -498,7 +499,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
     test('preview tabs fold to icons only when needed and keep the selected tab in view', async ({ page }) => {
       await page.setViewportSize({ width: 1366, height: 768 });
       await page.goto('/studio');
-      await page.getByTestId('welcome-tutorial-book').click();
+      await startTutorialFromWelcome(page);
       await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
       await page.getByTestId('tour-exit').click();
       await page.getByTestId('ribbon-tab-impose').click();
@@ -581,7 +582,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
       };
       await page.setViewportSize({ width: 1366, height: 768 });
       await page.goto('/studio');
-      await page.getByTestId('welcome-tutorial-book').click();
+      await startTutorialFromWelcome(page);
       await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
       await page.getByTestId('tour-exit').click();
 

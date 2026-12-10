@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
-import { openStudio } from './helpers';
+import { openStudio, startTutorialFromWelcome } from './helpers';
 
 /**
  * The ribbon grammar (web/src/ui/QToolbar.tsx), measured on every tab with a book open:
@@ -156,7 +156,7 @@ for (const viewport of [
 ]) {
   test(`ribbon grammar holds on every tab at ${viewport.width}px`, async ({ page }) => {
     await openStudio(page, viewport);
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
 
     let reference: {
@@ -335,7 +335,7 @@ const ALL_LOCALES = ['en', 'pt-BR', 'es', 'fr', 'de'] as const;
 /** Tutorial book open, tour closed: the tour card is meant to cover the canvas. */
 async function openTutorial(page: Page, viewport: { width: number; height: number }) {
   await openStudio(page, viewport);
-  await page.getByTestId('welcome-tutorial-book').click();
+  await startTutorialFromWelcome(page);
   await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
   await page.getByTestId('tour-exit').click();
   await expect(page.getByTestId('tour-bar')).toBeHidden();

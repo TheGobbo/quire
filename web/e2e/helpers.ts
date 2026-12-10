@@ -12,13 +12,41 @@ export async function openStudio(
   return page.locator('[data-quire-studio]');
 }
 
+/**
+ * Opens the asset library through the Command Palette. It is the one route that also exists
+ * on the empty shell, which has no Ribbon.
+ */
+export async function openAssetsFromPalette(page: Page) {
+  await page.keyboard.press('Control+k');
+  await expect(page.getByTestId('command-palette')).toBeVisible();
+  await page.getByTestId('command-palette-input').fill('assets');
+  await page.getByTestId('palette-item-assets').click();
+}
+
+/**
+ * Starts the sample tutorial from the empty shell. A first visit offers Start; once the shelf
+ * holds books the head offers Tutorial instead, which asks first when it would replace an
+ * earlier tutorial book.
+ */
+export async function startTutorialFromWelcome(page: Page) {
+  const tutorialRecorded = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('quire.tutorial');
+    return Boolean(raw && (JSON.parse(raw) as { bookId?: string }).bookId);
+  });
+  await page
+    .getByTestId('welcome-tutorial-book')
+    .or(page.getByTestId('welcome-tutorial-replay'))
+    .click();
+  if (tutorialRecorded) await page.getByTestId('confirm-open-tutorial').click();
+}
+
 export async function importEpubFromWelcome(
   page: Page,
   name: string,
   buffer: Buffer,
   expectedTitle?: string,
 ) {
-  await page.getByTestId('input-import-epub').setInputFiles({
+  await page.getByTestId('input-import-file').setInputFiles({
     name,
     mimeType: 'application/epub+zip',
     buffer,
@@ -34,7 +62,7 @@ export async function importPdfFromWelcome(
   buffer: Buffer,
   expectedTitle?: string,
 ) {
-  await page.getByTestId('input-import-pdf').setInputFiles({
+  await page.getByTestId('input-import-file').setInputFiles({
     name,
     mimeType: 'application/pdf',
     buffer,
@@ -106,7 +134,7 @@ export async function expectStill(locator: Locator) {
 }
 
 /** All draft metadata snapshots kept in IndexedDB (both runtimes keep them in the browser). */
-async function readDraftMetas(page: Page): Promise<Array<{ title: string; savedAtUnix: number }>> {
+export async function readDraftMetas(page: Page): Promise<Array<{ title: string; savedAtUnix: number }>> {
   return page.evaluate(async () => {
     const DB_NAME = 'quire-browser-drafts';
     // Opening a database that does not exist yet would create it at version 1 and block the
@@ -169,4 +197,93 @@ export async function settleEdit(page: Page, title: string, edit: () => Promise<
   await edit();
   // The snapshot lands more than one second after the edit, so an older one never matches.
   await waitForDraftSaved(page, title, startedUnix + 1);
+}
+
+/** Seeds `count` valid archive entries directly into IndexedDB to test capacity limits deterministically. */
+export async function seedBrowserShelfEntries(page: Page, count: number, sampleQuireBytes: number[]) {
+  await page.evaluate(
+    async ({ count, sampleBytes }) => {
+      const bytes = new Uint8Array(sampleBytes);
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const req = indexedDB.open('quire-browser-drafts', 3);
+        req.onupgradeneeded = () => {
+          const target = req.result;
+          for (const storeName of ['drafts', 'draft_meta', 'draft_snapshots']) {
+            if (!target.objectStoreNames.contains(storeName)) {
+              target.createObjectStore(storeName, { keyPath: 'id' });
+            }
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const baseUnix = Math.floor(Date.now() / 1000) - 3600;
+      const tx = db.transaction(['drafts', 'draft_meta'], 'readwrite');
+      const drafts = tx.objectStore('drafts');
+      const metas = tx.objectStore('draft_meta');
+      for (let i = 1; i <= count; i += 1) {
+        const id = `doc-seed-${String(i).padStart(2, '0')}`;
+        const title = `Archived Ledger ${i}`;
+        const savedAtUnix = baseUnix + i * 10;
+        drafts.put({ id, title, savedAtUnix, bytes, sourceKind: 'epub' });
+        metas.put({ id, title, savedAtUnix, sizeBytes: bytes.byteLength, sourceKind: 'epub' });
+      }
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+      db.close();
+    },
+    { count, sampleBytes: sampleQuireBytes },
+  );
+}
+
+/**
+ * Lets a test end the browser engine the way a real out-of-memory abort does. After
+ * `failNextWorkerCallWithOom(page, method)`, the reply to the next worker call of `method`
+ * reaches the client as the worker's own `wasm_oom` failure, so the client, the store, and
+ * storage run their real crash path. Other calls in flight are left alone.
+ */
+export async function installWorkerOomInjector(page: Page) {
+  await page.addInitScript(() => {
+    const state = window as unknown as { __quireOomMethod?: string; __quireOomId?: unknown };
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+      const msg = args[0] as { id?: unknown; method?: unknown } | null;
+      if (state.__quireOomMethod && msg && msg.method === state.__quireOomMethod) {
+        state.__quireOomMethod = undefined;
+        state.__quireOomId = msg.id;
+      }
+      return post.apply(this, args as Parameters<Worker['postMessage']>);
+    };
+    const desc = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!;
+    Object.defineProperty(Worker.prototype, 'onmessage', {
+      configurable: true,
+      get() {
+        return desc.get!.call(this);
+      },
+      set(handler: ((this: Worker, ev: MessageEvent) => unknown) | null) {
+        const wrapped =
+          typeof handler === 'function'
+            ? function (this: Worker, ev: MessageEvent) {
+                const data = ev.data as { id?: unknown } | null;
+                if (state.__quireOomId !== undefined && data && typeof data === 'object' && data.id === state.__quireOomId) {
+                  state.__quireOomId = undefined;
+                  const oom = { id: data.id, ok: false, error: 'WASM out of memory (allocation aborted)', errorCode: 'wasm_oom' };
+                  return handler.call(this, new MessageEvent('message', { data: oom }));
+                }
+                return handler.call(this, ev);
+              }
+            : handler;
+        desc.set!.call(this, wrapped);
+      },
+    });
+  });
+}
+
+export async function failNextWorkerCallWithOom(page: Page, method: string) {
+  await page.evaluate((m) => {
+    (window as unknown as { __quireOomMethod?: string }).__quireOomMethod = m;
+  }, method);
 }

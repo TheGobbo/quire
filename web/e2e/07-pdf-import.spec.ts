@@ -53,7 +53,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(studio).toHaveAttribute('data-quire-runtime', expectedMode);
 
     // 1. Import a 16-page A5 PDF from Welcome Dropzone
-    await page.getByTestId('input-import-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'typeset-monograph.pdf',
       mimeType: 'application/pdf',
       buffer: SAMPLE_PDF_16,
@@ -182,7 +182,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await page.getByTestId('input-open-archive').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'typeset-monograph.quire',
       mimeType: 'application/octet-stream',
       buffer: archiveBytes,
@@ -201,7 +201,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     // 1. Corrupt/non-PDF file produces friendly error toast
-    await page.getByTestId('input-import-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'not-really.pdf',
       mimeType: 'application/pdf',
       buffer: Buffer.from('plain text masquerading as pdf', 'utf8'),
@@ -209,7 +209,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('toast-danger')).toContainText(/not a valid PDF/i);
 
     // 2. Oversized PDF (220×290 mm onto A4 landscape Folio) displays scale warning that opens Impose Options
-    await page.getByTestId('input-import-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'oversize-plate.pdf',
       mimeType: 'application/pdf',
       buffer: OVERSIZE_PDF,
@@ -239,7 +239,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     const studio = page.locator('[data-quire-studio]');
 
     // 1. Open EPUB, open Book Options dialog, then import PDF -> modal closes and stays closed on next EPUB
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'crossmode.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -310,7 +310,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     // EPUB pages are typeset upright: the select is off and says why on hover.
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'crossmode.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -333,7 +333,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     // A landscape PDF on portrait cells: one banner, in the Sheets view, offers the turn.
-    await page.getByTestId('input-import-pdf').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'landscape.pdf',
       mimeType: 'application/pdf',
       buffer: LANDSCAPE_PDF,

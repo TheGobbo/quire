@@ -46,10 +46,12 @@ export default defineConfig({
       timeout: 30_000,
     },
     {
+      // Every test empties this library (see `e2e/test.ts`), so the run always starts its own
+      // server on a throwaway data directory and never reuses one a person started by hand.
       command:
-        'rm -rf /tmp/quire-e2e-data && mkdir -p /tmp/quire-e2e-data && XDG_DATA_HOME=/tmp/quire-e2e-data ../target/debug/quire serve --host 127.0.0.1 --port 7429',
+        'rm -rf /tmp/quire-e2e-data && mkdir -p /tmp/quire-e2e-data && QUIRE_DATA_DIR=/tmp/quire-e2e-data ../target/debug/quire serve --host 127.0.0.1 --port 7429',
       url: 'http://127.0.0.1:7429/health',
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: false,
       timeout: 30_000,
     },
   ],

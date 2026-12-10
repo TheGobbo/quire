@@ -11,6 +11,7 @@ import {
   selectPageDesignTarget,
   TUTORIAL_BOOK_COVER_URL,
   TUTORIAL_BOOK_URL,
+  TUTORIAL_MINUTES,
   TUTORIAL_STEP_COUNT,
 } from './store/helpers';
 import type {
@@ -36,6 +37,7 @@ export {
   selectPageDesignTarget,
   TUTORIAL_BOOK_COVER_URL,
   TUTORIAL_BOOK_URL,
+  TUTORIAL_MINUTES,
   TUTORIAL_STEP_COUNT,
   createStudioStore,
   type AppRoute,

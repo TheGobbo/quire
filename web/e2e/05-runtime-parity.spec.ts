@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { waitForDraftSaved } from './helpers';
+import { openAssetsFromPalette, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
   title: 'Parity Verification Book',
@@ -20,7 +20,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'parity-book.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -51,8 +51,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-manage-assets').click();
+    // The empty shell has no Ribbon; the Command Palette is the way to the asset library.
+    await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
 
     await page.getByTestId('assets-craft-id').fill('fleuron-parity');
@@ -67,8 +67,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     // Reload and verify the ornament persisted in both Local Native and Browser WASM.
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-manage-assets').click();
+    await openAssetsFromPalette(page);
     await expect(page.getByTestId('assets-dialog')).toContainText('fleuron-parity');
 
     // Remove the ornament and verify it disappears.
@@ -86,7 +85,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
     // 1. Reject a corrupt .epub -> identical error message & trace recorded in both runtimes.
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'corrupt.epub',
       mimeType: 'application/epub+zip',
       buffer: Buffer.from('not a real zip archive', 'utf8'),
@@ -94,7 +93,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('toast-danger')).toContainText(/not a valid ZIP\/EPUB archive/i);
 
     // 2. Import a valid EPUB with a non-Latin-1 UTF-8 filename (P1 regression guard!), wait for draft save debounce, and reload WITHOUT saving to Bookshelf.
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: '日本語の本 — العربية.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,
@@ -150,7 +149,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     expect(delResp.status()).toBe(200);
 
     // Triggering a recoverable tool (import) must detect 404, re-run `initialize`, and succeed.
-    await page.getByTestId('input-import-epub').setInputFiles({
+    await page.getByTestId('input-import-file').setInputFiles({
       name: 'after-expiry.epub',
       mimeType: 'application/epub+zip',
       buffer: SAMPLE_EPUB,

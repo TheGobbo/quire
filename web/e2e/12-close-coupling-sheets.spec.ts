@@ -1,7 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { expectStill, importEpubFromWelcome, openStudio, settleEdit } from './helpers';
+import {
+  expectStill,
+  importEpubFromWelcome,
+  openStudio,
+  settleEdit,
+  startTutorialFromWelcome,
+} from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ title: 'The Close Book Test', chapters: 4, paragraphsPerChapter: 10 });
 
@@ -15,15 +21,15 @@ const MANY_CHAPTERS_EPUB = buildSampleEpub({
 const RIBBON_BOOK_TABS = ['structure', 'edit', 'typeset', 'impose'] as const;
 
 test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical Book folders', () => {
-  test('ribbon tabs need a book; Close Book returns to the welcome screen with and without unsaved changes', async ({
+  test('the Ribbon exists only with a book; Close Book returns to the empty shell with and without unsaved changes', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
 
-    // Before import only File is usable.
-    await expect(page.getByTestId('ribbon-tab-file')).toBeEnabled();
+    // Before import the empty shell has no Ribbon at all.
+    await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
     for (const tab of RIBBON_BOOK_TABS) {
-      await expect(page.getByTestId(`ribbon-tab-${tab}`)).toBeDisabled();
+      await expect(page.getByTestId(`ribbon-tab-${tab}`)).toHaveCount(0);
     }
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
 
@@ -36,11 +42,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('replace-book-confirm')).toHaveCount(0);
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await expect(page.getByTestId('project-title')).not.toHaveText('The Close Book Test');
+    await expect(page.getByTestId('project-title')).toHaveCount(0);
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
-    for (const tab of RIBBON_BOOK_TABS) {
-      await expect(page.getByTestId(`ribbon-tab-${tab}`)).toBeDisabled();
-    }
+    await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
 
     // Unsaved changes: the Quire home button asks first; Cancel keeps the book.
     await importEpubFromWelcome(page, 'close.epub', SAMPLE_EPUB, 'The Close Book Test');
@@ -62,9 +66,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await page.getByTestId('btn-close-book-home').click();
     await page.getByTestId('confirm-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
-    await expect(page.getByTestId('project-title')).not.toHaveText('The Close Book Test');
+    await expect(page.getByTestId('project-title')).toHaveCount(0);
     await expect(page.getByTestId('btn-close-book-home')).toHaveCount(0);
-    await expect(page.getByTestId('ribbon-tab-file')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-file')).toHaveCount(0);
   });
 
   test('ribbon tabs and the canvas view switcher drive each other, and Sheets waits on the impose card', async ({
@@ -330,7 +334,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
-    await page.getByTestId('welcome-tutorial-book').click();
+    await startTutorialFromWelcome(page);
     const tour = page.getByTestId('tour-bar');
     await expect(tour).toHaveAttribute('data-quire-tour-step', '1', { timeout: 40_000 });
     await expect(page.getByTestId('tour-prev')).toBeDisabled();

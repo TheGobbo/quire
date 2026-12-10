@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { resetQuireBrowserStorage } from '@/client/browserStorageReset';
 import { humanizeError } from '@/client/humanizeError';
 import { LeftPane } from '@/components/LeftPane';
-import { BareTopBar } from '@/components/TopBar';
+import { BareTopBar, EmptyShellTopBar } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { BookPagesDialog } from '@/features/bookPages';
 import { BusyOverlay } from '@/features/canvas/BusyOverlay';
@@ -10,12 +10,12 @@ import { ImposedSheetView } from '@/features/canvas/ImposedSheetView';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { setPhoneKeyBarHostEl, TextEditView } from '@/features/canvas/TextEditView';
-import { WelcomeDropzone } from '@/features/canvas/WelcomeDropzone';
 import { EditReviewPanel } from '@/features/editReview';
 import { ExportManuscriptDialog } from '@/features/exportManuscript';
 import { IllustrationsDialog } from '@/features/illustrations';
 import { CombineImportDialog } from '@/features/importCombine';
 import { CraftInspectorDock } from '@/features/inspector';
+import { StudioLanding } from '@/features/landing/StudioLanding';
 import { PresetDialog } from '@/features/presets';
 import { ReplaceSourceDialog } from '@/features/replaceSource';
 import { AssetsDialog } from '@/features/panels/AssetsDialog';
@@ -400,17 +400,19 @@ function PhoneReturnBar() {
   );
 }
 
-/** Main workspace area: empty dropzone, or horizontal split of LeftPane and CanvasArea. */
+/** Main workspace area: the landing with no book, or a horizontal split of LeftPane and CanvasArea. */
 function WorkspaceBody({
   hasStructure,
   leftPaneOpen,
   isMobileDrawer,
   setLeftPaneOpen,
+  fileDragActive,
 }: {
   hasStructure: boolean;
   leftPaneOpen: boolean;
   isMobileDrawer: boolean;
   setLeftPaneOpen: (open: boolean) => void;
+  fileDragActive: boolean;
 }) {
   const { t } = useI18n();
   const navSplit = usePinnedPanelWidth('left-nav', hasStructure && leftPaneOpen && !isMobileDrawer);
@@ -517,9 +519,7 @@ function WorkspaceBody({
         {!hasStructure ? (
           <div className={styles.canvasColumn}>
             <QuarantinedFontBanner />
-            <div className={styles.canvasStage}>
-              <WelcomeDropzone />
-            </div>
+            <StudioLanding fileDragActive={fileDragActive} />
             <BusyOverlay />
           </div>
         ) : leftPaneOpen && !isMobileDrawer ? (
@@ -981,34 +981,48 @@ function StudioShell() {
           </div>
         </>
       ) : (
-        <>
-          <Ribbon />
+        hasStructure ? (
+          <>
+            <Ribbon />
 
-          <WorkspaceBody
-            hasStructure={hasStructure}
-            leftPaneOpen={leftPaneOpen}
-            isMobileDrawer={isMobileDrawer}
-            setLeftPaneOpen={setLeftPaneOpen}
-          />
+            <WorkspaceBody
+              hasStructure
+              leftPaneOpen={leftPaneOpen}
+              isMobileDrawer={isMobileDrawer}
+              setLeftPaneOpen={setLeftPaneOpen}
+              fileDragActive={windowDragOver}
+            />
 
-          {isPhone && phoneKeyBarActive ? (
-            <div className={styles.phoneBottomSlot}>
-              <div
-                id="q-phone-keybar-host"
-                ref={setPhoneKeyBarHostEl}
-                className={styles.phoneBottomSlotInner}
-                data-q-sheet-inert-target=""
-              />
-            </div>
-          ) : isPhone && ((rightToolPanel !== null && editPeeking) || inspectorPeekActive) ? (
-            <PhoneReturnBar />
-          ) : isPhone && phoneFindKeyboardOpen ? null : (
-            <StatusBar />
-          )}
-        </>
+            {isPhone && phoneKeyBarActive ? (
+              <div className={styles.phoneBottomSlot}>
+                <div
+                  id="q-phone-keybar-host"
+                  ref={setPhoneKeyBarHostEl}
+                  className={styles.phoneBottomSlotInner}
+                  data-q-sheet-inert-target=""
+                />
+              </div>
+            ) : isPhone && ((rightToolPanel !== null && editPeeking) || inspectorPeekActive) ? (
+              <PhoneReturnBar />
+            ) : isPhone && phoneFindKeyboardOpen ? null : (
+              <StatusBar />
+            )}
+          </>
+        ) : (
+          <>
+            <EmptyShellTopBar />
+            <WorkspaceBody
+              hasStructure={false}
+              leftPaneOpen={leftPaneOpen}
+              isMobileDrawer={isMobileDrawer}
+              setLeftPaneOpen={setLeftPaneOpen}
+              fileDragActive={windowDragOver}
+            />
+          </>
+        )
       )}
 
-      {windowDragOver && (
+      {windowDragOver && hasStructure && (
         <div
           style={{
             position: 'fixed',
