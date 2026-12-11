@@ -29,10 +29,9 @@ export function useBlurCommitField<TScope = void>(
   committedValue: string,
   save: (value: string, scope: TScope) => Promise<boolean>,
   fallbackError: string,
-  options?: BlurCommitOptions<TScope> | ((value: string) => string | null),
+  options: BlurCommitOptions<TScope> = {},
 ): TextCommitField {
-  const opts: BlurCommitOptions<TScope> =
-    typeof options === 'function' ? { validate: options } : (options ?? {});
+  const opts = options;
   const [draft, setDraftState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);

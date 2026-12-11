@@ -72,10 +72,6 @@
   min-width: 0;
 }
 
-.reasonStack {
-  gap: 2px;
-}
-
 .fieldReason[data-tone='warn'] {
   color: var(--q-warn);
 }
@@ -173,23 +169,6 @@
   font-weight: 600;
   color: var(--q-ink-primary);
   overflow-wrap: anywhere;
-}
-
-.applyField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.chipGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 8px;
-}
-
-.chipGrid > * > [data-q-slot='toggle-chip'] {
-  width: 100%;
 }
 
 /* A toggle chip with its own label, aligned with the fields beside it. */
@@ -303,12 +282,6 @@
     text-align: center;
     hyphens: auto;
     overflow-wrap: anywhere;
-  }
-}
-
-@media (max-width: 520px) {
-  .chipGrid {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 

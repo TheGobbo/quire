@@ -302,4 +302,41 @@ describe('QOptionsSheet', () => {
     expect(shownHtml).toContain('data-testid="input-hidden-text"');
     expect(shownHtml).not.toContain('Group disabled once');
   });
+
+  it('suppresses subOff note when the parent field itself is already disabled', () => {
+    const section: OptionsSectionDef<DemoValues> = {
+      id: 'parent-off',
+      label: 'Parent off',
+      items: [
+        {
+          id: 'enabled',
+          label: 'Parent toggle',
+          control: 'switch',
+          off: () => 'Parent unavailable',
+          subLabel: 'Child settings',
+          subOff: () => 'Sub unavailable',
+          sub: [
+            {
+              id: 'sizePt',
+              label: 'Child size',
+              control: 'number',
+              testId: 'input-parent-off-child',
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <QOptionsSheet
+        section={section}
+        values={BASE_VALUES}
+        bounds={BOUNDS}
+        onChange={() => {}}
+      />,
+    );
+    expect(html).toContain('Parent unavailable');
+    expect(html).not.toContain('Sub unavailable');
+    expect(html).toMatch(/data-testid="input-parent-off-child"[^>]*disabled=""/);
+  });
 });

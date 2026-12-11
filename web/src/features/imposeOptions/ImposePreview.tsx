@@ -293,7 +293,7 @@ export function ImposePreview(props: ImposePreviewProps) {
           const link = linkOf(e.target);
           if (link) props.onLinkActivate(link);
         },
-      } as React.HTMLAttributes<HTMLDivElement>}
+      }}
       reasonSlot={
         hasFooter ? (
           <div className={styles.imposePreviewFoot}>

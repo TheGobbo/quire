@@ -8,7 +8,7 @@ import {
   type OptionsSectionDef,
   resolveOffState,
 } from './optionsTypes';
-import styles from './options.module.css';
+import styles from './sheet.module.css';
 
 export interface QOptionsSheetProps<V extends object> {
   section: OptionsSectionDef<V>;
@@ -41,7 +41,7 @@ function renderGroup<V extends object>(
             <QOptionsNote note={off.note} />
           </div>
         )}
-        <div className={styles.sheetGrid}>
+        <div className={styles.sheetGrid} data-q-options-grid="">
           {visibleFields.map((field) => (
             <QOptionsField
               key={field.id}
@@ -95,7 +95,7 @@ export function QOptionsSheet<V extends object>({
 
   return (
     <div
-      className={`${styles.bookOptSection} ${className ?? ''}`}
+      className={`${styles.sheetSection} ${className ?? ''}`}
       data-q-slot="options-sheet"
       data-testid={section.testId}
     >
@@ -114,6 +114,7 @@ export function QOptionsSheet<V extends object>({
           <div
             key={`run-${idx}`}
             className={layout === 'stack' ? styles.sheetStack : styles.sheetGrid}
+            data-q-options-grid={layout === 'stack' ? undefined : ''}
           >
             {visible.map((field) => (
               <QOptionsField

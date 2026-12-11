@@ -93,8 +93,10 @@ export interface QPreviewStageProps<TView extends string = string> {
   stageTestId?: string;
   className?: string;
   stageClassName?: string;
-  /** Event handlers placed on the stage container (e.g. `stageHandlers` from `usePreviewLinks`). */
-  stageProps?: React.HTMLAttributes<HTMLDivElement>;
+  /** Event handlers and data attributes placed on the stage container (e.g. `stageHandlers` from `usePreviewLinks`). */
+  stageProps?:
+    | React.HTMLAttributes<HTMLDivElement>
+    | (React.HTMLAttributes<HTMLDivElement> & { [key: `data-${string}`]: string | undefined });
   children: React.ReactNode;
 }
 

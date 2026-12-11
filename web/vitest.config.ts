@@ -19,6 +19,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // Explicitly include Node `renderToStaticMarkup` `.test.tsx` specs; pre-existing `happy-dom`
+    // `.test.tsx` specs are excluded until `happy-dom` is part of the workspace test setup.
     include: ['src/**/*.test.ts', 'src/ui/options/QOptionsSheet.test.tsx'],
     exclude: ['e2e/**', 'dist/**', 'node_modules/**'],
   },

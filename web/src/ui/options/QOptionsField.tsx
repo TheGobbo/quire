@@ -13,7 +13,7 @@ import {
   type OptionsNote,
   resolveOffState,
 } from './optionsTypes';
-import styles from './options.module.css';
+import styles from './sheet.module.css';
 
 export interface QOptionsNoteProps {
   note: OptionsNote;
@@ -345,12 +345,12 @@ export function QOptionsField<V extends object>({
           testId={field.subTestId}
         >
           <div className={styles.subGroupBody}>
-            {subOff.note && (
+            {!disabled && subOff.note && (
               <div className={styles.subGroupReason}>
                 <QOptionsNote note={subOff.note} />
               </div>
             )}
-            <div className={styles.sheetGrid}>
+            <div className={styles.sheetGrid} data-q-options-grid="">
               {subFields.map((sub) => (
                 <QOptionsField
                   key={sub.id}

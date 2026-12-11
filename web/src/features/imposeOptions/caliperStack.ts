@@ -1,9 +1,6 @@
 /** The caliper a new book starts with, for Reset Defaults and while no volume is loaded. */
 // mirrors crates/quire-core/src/model/mod.rs (DEFAULT_PAPER_CALIPER_MM)
 export const DEFAULT_PAPER_CALIPER_MM = 0.105;
-// mirrors crates/quire-core/src/model/mod.rs (paper_caliper_mm bounds)
-export const CALIPER_MIN_MM = 0.04;
-export const CALIPER_MAX_MM = 0.4;
 export const DEFAULT_STACK_SHEETS = 500;
 
 export interface StackCaliperResult {
@@ -20,7 +17,7 @@ export interface StackCaliperResult {
 export function caliperFromStack(
   stackMm: number,
   sheets: number,
-  bounds: { min: number; max: number } = { min: CALIPER_MIN_MM, max: CALIPER_MAX_MM },
+  bounds: { min: number; max: number },
 ): StackCaliperResult | null {
   if (!Number.isFinite(stackMm) || !Number.isFinite(sheets) || stackMm <= 0 || sheets < 1) {
     return null;

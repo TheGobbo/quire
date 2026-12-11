@@ -58,6 +58,10 @@ type Patch = (patch: ImpositionPatch) => void;
 
 type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 
+/** Named bookbinding gathering presets (distinct from core input bounds/defaults). */
+const PRESET_STANDARD_SHEETS = 4;
+const PRESET_PERFECT_SHEETS = 1;
+
 /** The figure parts each shared mark switch is linked to. */
 const MARK_LINK = {
   fold: 'foldMarks',
@@ -272,8 +276,8 @@ function ImposeOptionsBody({
     totalSheets > 1 &&
     imp.sheets_per_signature >= totalSheets;
   // Presets set the gathering size only; Uniform and Balance belong to the Signatures Map.
-  const isStandard = !hasCustom && imp.sheets_per_signature === bounds.sheets_per_signature.default && !isBooklet;
-  const isPerfect = !hasCustom && imp.sheets_per_signature === bounds.sheets_per_signature.min && !isBooklet;
+  const isStandard = !hasCustom && imp.sheets_per_signature === PRESET_STANDARD_SHEETS && !isBooklet;
+  const isPerfect = !hasCustom && imp.sheets_per_signature === PRESET_PERFECT_SHEETS && !isBooklet;
   const activePreset: SigPresetId = isStandard
     ? 'standard'
     : isBooklet
@@ -292,11 +296,11 @@ function ImposeOptionsBody({
   const applyPreset = (preset: SigPresetId) => {
     const sheetsPerSignature =
       preset === 'standard'
-        ? bounds.sheets_per_signature.default
+        ? PRESET_STANDARD_SHEETS
         : preset === 'booklet' && !bookletDisabled
           ? Math.min(bounds.sheets_per_signature.max, Math.max(bounds.sheets_per_signature.min, totalSheets))
           : preset === 'perfect'
-            ? bounds.sheets_per_signature.min
+            ? PRESET_PERFECT_SHEETS
             : null;
     if (sheetsPerSignature === null) return;
     guardDrafts(() => {

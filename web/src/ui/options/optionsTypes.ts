@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react';
-import type { IntBound, NumericBound } from '@/client/types';
 import type { QSelectOption } from '../QSelect';
 import type { QSegmentedOption } from '../QToggles';
 
-export type OptionsBound = NumericBound | IntBound;
+/** Structural numeric/integer contract bound (compatible with core `NumericBound` and `IntBound`). */
+export interface OptionsBound {
+  min: number;
+  max: number;
+  default: number;
+}
 export type OptionsBoundsMap<V> = Partial<Record<keyof V, OptionsBound>>;
 
 export type OptionsControlKind =

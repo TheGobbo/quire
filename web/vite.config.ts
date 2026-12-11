@@ -149,6 +149,7 @@ function quireHtmlPalettePlugin(): Plugin {
       },
     },
     closeBundle() {
+      if (config.command !== 'build') return;
       const outDir = path.resolve(config.root, config.build.outDir);
       const dist404 = path.join(outDir, '404.html');
       if (!fs.existsSync(dist404)) return;
