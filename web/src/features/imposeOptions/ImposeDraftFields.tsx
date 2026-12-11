@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ImpositionPatch, IntBound } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
-import styles from '@/features/ribbon/OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 import { useReportDirty } from '@/features/useDirtyGuard';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { QButton, QInput } from '@/ui';

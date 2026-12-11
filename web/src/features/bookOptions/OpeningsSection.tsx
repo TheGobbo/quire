@@ -9,7 +9,9 @@ import {
   QSectionHeading,
   QSelect,
   QSubGroup,
+  type TextCommitField,
 } from '@/ui';
+import optStyles from '@/ui/options/options.module.css';
 import { DropCap, Palette } from '@/ui/icons';
 import {
   type BookOptionsSectionProps,
@@ -17,8 +19,6 @@ import {
   fontOptions,
   MATCH_BODY,
 } from './sectionKit';
-import type { TextCommitField } from './useBlurCommitField';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
 import styles from './BookOptions.module.css';
 
 export interface OpeningsSectionProps extends BookOptionsSectionProps {

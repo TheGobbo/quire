@@ -12,7 +12,7 @@ import {
 } from '@/ui';
 import { BookOpen } from '@/ui/icons';
 import { type BookOptionsSectionProps, FieldReason } from './sectionKit';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
+import optStyles from '@/ui/options/options.module.css';
 import styles from './BookOptions.module.css';
 
 /** Page numbers, the running heads switch, and the running head's content and type. */

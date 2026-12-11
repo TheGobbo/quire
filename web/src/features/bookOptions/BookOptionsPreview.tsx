@@ -7,7 +7,7 @@ import type {
   TocConfig,
   TocPreviewEntry,
 } from '@/client/types';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
+import optStyles from '@/ui/options/options.module.css';
 import {
   HitArea,
   PAPER,

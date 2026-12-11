@@ -30,7 +30,7 @@ import {
   pageBlock,
   sampleLadder,
 } from './imposePreviewStage';
-import styles from '@/features/ribbon/OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 
 /** Every creep number the preview prints, at the creep field's 0.001 mm. */
 function creepMmText(formatNumber: I18nContextValue['formatNumber'], mm: number): string {

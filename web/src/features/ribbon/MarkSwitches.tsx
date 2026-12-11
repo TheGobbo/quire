@@ -1,7 +1,7 @@
 import type { ImpositionPatch, ImpositionSpec, ImpositionSummary } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { QSwitch } from '@/ui';
-import styles from './OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 
 export type MarkSwitch = 'fold' | 'trim' | 'collation';
 

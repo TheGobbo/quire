@@ -19,7 +19,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'src/ui/options/QOptionsSheet.test.tsx'],
     exclude: ['e2e/**', 'dist/**', 'node_modules/**'],
   },
 });

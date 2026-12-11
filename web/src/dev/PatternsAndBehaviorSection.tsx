@@ -4,7 +4,7 @@ import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider, ZoomControls } from '@/features/canvas/CanvasPill';
 import { PX_PER_PT, useFitZoom } from '@/features/canvas/canvasHooks';
 import { MarkSwitches } from '@/features/ribbon/MarkSwitches';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
+import optStyles from '@/ui/options/options.module.css';
 import { SheetControls } from '@/features/ribbon/SheetControls';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';

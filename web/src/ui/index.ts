@@ -134,6 +134,33 @@ export {
 } from './QToolbar';
 export { QTree, QTreeItem, type QTreeItemProps, type QTreeProps } from './QTree';
 export {
+  isOptionsGroup,
+  normalizeNotes,
+  QOptionsField,
+  QOptionsNote,
+  QOptionsSheet,
+  resolveOffState,
+  useBlurCommitField,
+  type BlurCommitOptions,
+  type OptionsBound,
+  type OptionsBoundsMap,
+  type OptionsChipItem,
+  type OptionsControlKind,
+  type OptionsCustomRenderContext,
+  type OptionsFieldDef,
+  type OptionsGroupDef,
+  type OptionsLinkAttrs,
+  type OptionsLinkResolver,
+  type OptionsNote,
+  type OptionsOffResult,
+  type OptionsSectionDef,
+  type OptionsSheetItem,
+  type QOptionsFieldProps,
+  type QOptionsNoteProps,
+  type QOptionsSheetProps,
+  type TextCommitField,
+} from './options';
+export {
   QWindowedList,
   type QWindowedListHandle,
   type QWindowedListProps,

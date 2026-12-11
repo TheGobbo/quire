@@ -1,54 +1,60 @@
-import studioStyles from '@/components/studio.module.css';
+import type { LayoutSpec } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { QSectionHeading, QSelect } from '@/ui';
+import { type OptionsSectionDef, QOptionsSheet } from '@/ui';
 import { Code2 } from '@/ui/icons';
-import { type BookOptionsSectionProps, FieldReason, fontOptions, MATCH_BODY } from './sectionKit';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
-import styles from './BookOptions.module.css';
+import { type BookOptionsSectionProps, fontOptions, MATCH_BODY } from './sectionKit';
 
 export interface PreformattedSectionProps extends Pick<BookOptionsSectionProps, 'layout' | 'apply'> {
   fontFamilies: string[];
 }
 
+type PreformattedValues = Pick<LayoutSpec, 'monospace_font'>;
+
 /** The monospace font for preformatted text. The preview prints none, so it says so. */
 export function PreformattedSection({ layout, apply, fontFamilies }: PreformattedSectionProps) {
   const { t } = useI18n();
-  const matchesBody = !layout.monospace_font;
+
+  const section: OptionsSectionDef<PreformattedValues> = {
+    id: 'preformatted',
+    label: t('bookOpt.sectionPreformatted'),
+    icon: <Code2 size={15} aria-hidden="true" />,
+    layout: 'grid',
+    items: [
+      {
+        id: 'monospace_font',
+        label: t('bookOpt.monospaceFont'),
+        title: t('bookOpt.monospaceFontHint'),
+        control: 'select',
+        nullOptionValue: MATCH_BODY,
+        testId: 'select-code-font',
+        options: (v) => fontOptions(fontFamilies, v.monospace_font, t),
+        notePlacement: 'beside',
+        note: (v) => [
+          ...(!v.monospace_font
+            ? [
+                {
+                  text: t('bookOpt.monospaceColumnsWarn'),
+                  tip: t('bookOpt.monospaceColumnsWarnTip'),
+                  tone: 'warn' as const,
+                  testId: 'book-opt-reason-monospace-columns',
+                },
+              ]
+            : []),
+          {
+            text: t('bookOpt.notInPreview'),
+            tip: t('bookOpt.monospaceFontNoPreviewTip'),
+            testId: 'book-opt-reason-code-font',
+          },
+        ],
+      },
+    ],
+  };
+
   return (
-    <div className={optStyles.bookOptSection}>
-      <QSectionHeading ruled icon={<Code2 size={15} aria-hidden="true" />}>
-        {t('bookOpt.sectionPreformatted')}
-      </QSectionHeading>
-      <div className={studioStyles.formGrid}>
-        {/* Same field layout as its siblings; the preview has no preformatted text to link. */}
-        <div className={styles.linkField}>
-          <QSelect
-            label={t('bookOpt.monospaceFont')}
-            title={t('bookOpt.monospaceFontHint')}
-            testId="select-code-font"
-            value={layout.monospace_font ?? MATCH_BODY}
-            options={fontOptions(fontFamilies, layout.monospace_font, t)}
-            onChange={(val) =>
-              apply(null, { monospace_font: val === MATCH_BODY ? null : val })
-            }
-          />
-        </div>
-        <div className={`${styles.fieldReasonCellBottom} ${styles.reasonStack}`}>
-          {matchesBody && (
-            <FieldReason
-              text={t('bookOpt.monospaceColumnsWarn')}
-              tip={t('bookOpt.monospaceColumnsWarnTip')}
-              tone="warn"
-              testId="book-opt-reason-monospace-columns"
-            />
-          )}
-          <FieldReason
-            text={t('bookOpt.notInPreview')}
-            tip={t('bookOpt.monospaceFontNoPreviewTip')}
-            testId="book-opt-reason-code-font"
-          />
-        </div>
-      </div>
-    </div>
+    <QOptionsSheet
+      section={section}
+      values={{ monospace_font: layout.monospace_font }}
+      onChange={(patch) => apply(null, patch)}
+    />
   );
 }

@@ -1,11 +1,15 @@
 import { useState } from 'react';
 import {
   DRAG_HIT_TARGET_PX,
+  type OptionsBoundsMap,
+  type OptionsSectionDef,
   QBadge,
   QButton,
   QCaseSegmented,
   QCheckbox,
   QCollapsibleSection,
+  QInput,
+  QOptionsSheet,
   QPreviewStage,
   QSectionHeading,
   QSegmentedControl,
@@ -13,13 +17,27 @@ import {
   QSubGroup,
   QToggleChip,
   type QTextCase,
+  useBlurCommitField,
   useDragFrame,
   useSingleFlightDryRun,
 } from '@/ui';
-import { Layers, Ruler } from '@/ui/icons';
+import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
 type StageTab = 'chapter' | 'spread' | 'pages';
+
+interface OptionsDemoValues {
+  style: 'classic' | 'modern';
+  runningHeads: boolean;
+  headSizePt: number;
+  headCase: 'as_written' | 'small_caps';
+  ornamentGlyph: string;
+  accentTargets: { headings: boolean; rules: boolean };
+}
+
+const OPTIONS_DEMO_BOUNDS: OptionsBoundsMap<OptionsDemoValues> = {
+  headSizePt: { min: 6.5, max: 12, default: 8 },
+};
 
 export function SharedKitSection() {
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
@@ -34,6 +52,132 @@ export function SharedKitSection() {
   const [dragPos, setDragPos] = useState(50);
   const [dragOrigin, setDragOrigin] = useState(50);
   const [dragStatus, setDragStatus] = useState('Idle (drag handle or use Arrow / Shift+Arrow / Home / End)');
+  const [optValues, setOptValues] = useState<OptionsDemoValues>({
+    style: 'classic',
+    runningHeads: true,
+    headSizePt: 8,
+    headCase: 'small_caps',
+    ornamentGlyph: '* * *',
+    accentTargets: { headings: true, rules: false },
+  });
+  const ornamentCommit = useBlurCommitField(
+    optValues.ornamentGlyph,
+    async (next) => {
+      if (!next.trim()) return false;
+      setOptValues((prev) => ({ ...prev, ornamentGlyph: next.trim() }));
+      return true;
+    },
+    'Enter at least one visible glyph',
+  );
+  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues> = {
+    id: 'ks-options-demo',
+    label: 'QOptionsSheet & QOptionsField (pattern-agnostic sheet)',
+    icon: <SlidersHorizontal size={14} aria-hidden="true" />,
+    testId: 'ks-options-sheet-demo',
+    layout: 'grid',
+    items: [
+      {
+        id: 'style',
+        label: 'Sheet style',
+        control: 'select',
+        testId: 'ks-opt-style',
+        options: [
+          { value: 'classic', label: 'Classic' },
+          { value: 'modern', label: 'Modern' },
+        ],
+        notePlacement: 'beside',
+        note: () => ({
+          text: 'Reads bounds from ContractBounds',
+          tip: 'Numeric fields inherit min/max from the bounds map without hardcoding literals.',
+          testId: 'ks-opt-style-note',
+        }),
+      },
+      {
+        id: 'runningHeads',
+        label: 'Running heads',
+        control: 'switch',
+        wide: true,
+        testId: 'ks-opt-running-heads',
+        subLabel: 'Running head typography',
+        subTestId: 'ks-opt-running-heads-sub',
+        subOff: (v) =>
+          v.runningHeads
+            ? false
+            : {
+                text: 'Turn on Running heads to edit these settings',
+                tip: 'An off parent disables every sub-setting and states the reason once.',
+                testId: 'ks-opt-running-heads-off-reason',
+              },
+        sub: [
+          {
+            id: 'headSizePt',
+            label: 'Font size',
+            control: 'number',
+            step: 0.5,
+            unit: 'pt',
+            testId: 'ks-opt-head-size',
+          },
+          {
+            id: 'headCase',
+            label: 'Letter case',
+            control: 'segment',
+            testId: 'ks-opt-head-case',
+            options: [
+              { value: 'as_written', label: 'As written' },
+              { value: 'small_caps', label: 'Small caps' },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'ornamentGlyph',
+        control: 'custom',
+        wide: true,
+        render: () => (
+          <QInput
+            label="Commit-on-blur glyph (useBlurCommitField)"
+            value={ornamentCommit.draft ?? optValues.ornamentGlyph}
+            invalid={Boolean(ornamentCommit.error)}
+            title={ornamentCommit.error ?? 'Commits on blur or Enter; blank text is rejected.'}
+            testId="ks-opt-ornament-glyph"
+            onChange={(val) => ornamentCommit.setDraft(val)}
+            onBlur={() => void ornamentCommit.commit()}
+            onEnter={() => void ornamentCommit.commit()}
+          />
+        ),
+      },
+      {
+        id: 'accentTargets',
+        label: 'Apply ink to',
+        control: 'chips',
+        wide: true,
+        chips: [
+          {
+            id: 'headings',
+            label: 'Headings',
+            pressed: (v) => v.accentTargets.headings,
+            testId: 'ks-opt-chip-headings',
+            onToggle: (headings) =>
+              setOptValues((prev) => ({
+                ...prev,
+                accentTargets: { ...prev.accentTargets, headings },
+              })),
+          },
+          {
+            id: 'rules',
+            label: 'Rules',
+            pressed: (v) => v.accentTargets.rules,
+            testId: 'ks-opt-chip-rules',
+            onToggle: (rules) =>
+              setOptValues((prev) => ({
+                ...prev,
+                accentTargets: { ...prev.accentTargets, rules },
+              })),
+          },
+        ],
+      },
+    ],
+  };
 
   const dryRun = useSingleFlightDryRun<number, { value: number; state_version: number }>({
     execute: (n) =>
@@ -85,7 +229,7 @@ export function SharedKitSection() {
           badge={<QBadge tone="accent">Wave 3</QBadge>}
         />
         <span className={styles.kickerNote}>
-          QPreviewStage · QSheet · QCheckbox indeterminate · QSubGroup · QCaseSegmented · QToggleChip · useDragFrame · useSingleFlightDryRun · QSectionHeading · QCollapsibleSection
+          QOptionsSheet · QOptionsField · useBlurCommitField · QPreviewStage · QSheet · QCheckbox indeterminate · QSubGroup · QCaseSegmented · QToggleChip · useDragFrame · useSingleFlightDryRun · QSectionHeading · QCollapsibleSection
         </span>
       </div>
 
@@ -350,6 +494,15 @@ export function SharedKitSection() {
               Escape / Back dismissal.
             </p>
           </QSheet>
+        </div>
+
+        <div className={`${styles.patternBox} ${styles.patternBoxFull}`}>
+          <QOptionsSheet
+            section={optionsDemoSection}
+            values={optValues}
+            bounds={OPTIONS_DEMO_BOUNDS}
+            onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+          />
         </div>
       </div>
     </section>

@@ -4,7 +4,7 @@ import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
-import styles from './OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 
 /**
  * One entry per paper size, stored landscape in mm; the orientation pair picks how the sheet

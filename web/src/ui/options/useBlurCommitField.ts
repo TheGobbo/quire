@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useStudioStoreApi } from '@/state/studioStore';
 
 export interface TextCommitField {
   draft: string | null;
@@ -9,32 +8,43 @@ export interface TextCommitField {
   cancel: () => void;
 }
 
+export interface BlurCommitOptions<TScope = void> {
+  /** Checks a draft before it is sent; a message keeps the draft with that reason. */
+  validate?: (value: string) => string | null;
+  /** Captures an async scope token before `save` (e.g. project generation + volume id). */
+  captureScope?: () => TScope;
+  /** Returns false when the captured scope changed while `save` was in flight. */
+  isScopeCurrent?: (scope: TScope) => boolean;
+  /** Reads a localized error message when `save` returns `false`. */
+  readError?: () => string | null;
+}
+
 /**
- * Commit-on-blur / Enter / close text field (`Book Options` spec 2.10):
- * Shows the typed draft live in the preview, commits without a typing debounce, and on a refused
+ * Commit-on-blur / Enter / close text field:
+ * Shows the typed draft live in previews, commits without a typing debounce, and on a refused
  * commit keeps the typed text with an inline reason while reverting the preview to the committed
  * value.
  */
-export function useBlurCommitField(
+export function useBlurCommitField<TScope = void>(
   committedValue: string,
-  save: (value: string, volumeId: number) => Promise<boolean>,
+  save: (value: string, scope: TScope) => Promise<boolean>,
   fallbackError: string,
-  /** Checks a draft before it is sent; a message keeps the draft with that reason. */
-  validate?: (value: string) => string | null,
+  options?: BlurCommitOptions<TScope> | ((value: string) => string | null),
 ): TextCommitField {
-  const storeApi = useStudioStoreApi();
+  const opts: BlurCommitOptions<TScope> =
+    typeof options === 'function' ? { validate: options } : (options ?? {});
   const [draft, setDraftState] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
   const committedRef = useRef(committedValue);
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
-  const validateRef = useRef(validate);
+  const optsRef = useRef(opts);
   useEffect(() => {
     committedRef.current = committedValue;
     saveRef.current = save;
     fallbackErrorRef.current = fallbackError;
-    validateRef.current = validate;
+    optsRef.current = opts;
   });
 
   const setDraft = useCallback((value: string) => {
@@ -58,15 +68,16 @@ export function useBlurCommitField(
       setError(null);
       return;
     }
-    const invalid = validateRef.current?.(val) ?? null;
+    const invalid = optsRef.current.validate?.(val) ?? null;
     if (invalid) {
       setError(invalid);
       return;
     }
-    const { projectGen, activeVolumeId } = storeApi.getState();
-    const ok = await saveRef.current(val, activeVolumeId);
-    const cur = storeApi.getState();
-    if (cur.projectGen !== projectGen || cur.activeVolumeId !== activeVolumeId) return;
+    const scope = optsRef.current.captureScope
+      ? optsRef.current.captureScope()
+      : (undefined as TScope);
+    const ok = await saveRef.current(val, scope);
+    if (optsRef.current.isScopeCurrent && !optsRef.current.isScopeCurrent(scope)) return;
     if (ok) {
       if (draftRef.current === val) {
         draftRef.current = null;
@@ -74,10 +85,9 @@ export function useBlurCommitField(
       }
       setError(null);
     } else {
-      // `lastError` keeps the engine's raw text; the problem log holds its localized message.
-      setError((cur.lastError && cur.problemLog[0]?.message) || fallbackErrorRef.current);
+      setError(optsRef.current.readError?.() || fallbackErrorRef.current);
     }
-  }, [storeApi]);
+  }, []);
 
   return { draft, error, setDraft, commit, cancel };
 }

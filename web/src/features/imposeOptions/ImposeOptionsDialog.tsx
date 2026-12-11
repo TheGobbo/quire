@@ -22,7 +22,7 @@ import type {
 import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { type MarkSwitch, MarkSwitches } from '@/features/ribbon/MarkSwitches';
-import styles from '@/features/ribbon/OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 import { SheetControls } from '@/features/ribbon/SheetControls';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import {

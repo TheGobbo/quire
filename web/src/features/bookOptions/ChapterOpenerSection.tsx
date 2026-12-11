@@ -20,7 +20,9 @@ import {
   QSegmentedControl,
   QSelect,
   QSubGroup,
+  type TextCommitField,
 } from '@/ui';
+import optStyles from '@/ui/options/options.module.css';
 import { FileText, Palette } from '@/ui/icons';
 import { headingStackHasGap, ornamentPositionPatch } from './bookOptionsModel';
 import {
@@ -35,8 +37,6 @@ import {
   fontOptions,
   MATCH_BODY,
 } from './sectionKit';
-import type { TextCommitField } from './useBlurCommitField';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
 import styles from './BookOptions.module.css';
 
 export interface ChapterOpenerSectionProps extends BookOptionsSectionProps {

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { TypographyPatch } from '@/client/types';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
-import { QScrollCue, usePreviewLinks, useVerticalScrollEdges } from '@/ui';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { QScrollCue, useBlurCommitField, usePreviewLinks, useVerticalScrollEdges } from '@/ui';
+import optStyles from '@/ui/options/options.module.css';
 import { AccentInkSection } from './AccentInkSection';
 import {
   BOOK_PREVIEW_LINKS,
@@ -22,7 +22,6 @@ import { OpeningsSection } from './OpeningsSection';
 import { PreformattedSection } from './PreformattedSection';
 import { RunningHeadSection } from './RunningHeadSection';
 import type { BookOptionsSectionProps } from './sectionKit';
-import { useBlurCommitField } from './useBlurCommitField';
 import styles from './BookOptions.module.css';
 
 export interface BookOptionsBodyHandle {
@@ -108,33 +107,59 @@ export function BookOptionsBody({ fontFamilies, bodyRef, onClose }: BookOptionsB
     setStableMaxTocLevel(maxTocLevel);
   }
 
+  const storeApi = useStudioStoreApi();
+  const studioCommitOpts = {
+    captureScope: () => {
+      const { projectGen, activeVolumeId } = storeApi.getState();
+      return { projectGen, activeVolumeId };
+    },
+    isScopeCurrent: (cap: { projectGen: number; activeVolumeId: number }) => {
+      const cur = storeApi.getState();
+      return cur.projectGen === cap.projectGen && cur.activeVolumeId === cap.activeVolumeId;
+    },
+    readError: () => {
+      const cur = storeApi.getState();
+      // `lastError` keeps the engine's raw text; the problem log holds its localized message.
+      return (cur.lastError && cur.problemLog[0]?.message) || null;
+    },
+  };
+
   const fallbackFieldError = t('errors.invalidSettings');
   const sceneBreakField = useBlurCommitField(
     layout?.scene_break_glyph ?? '',
-    (scene_break_glyph, volumeId) => updateTypography({ scene_break_glyph }, true, { volumeId }),
+    (scene_break_glyph, scope) =>
+      updateTypography({ scene_break_glyph }, true, { volumeId: scope.activeVolumeId }),
     fallbackFieldError,
+    studioCommitOpts,
   );
   const tocTitleField = useBlurCommitField(
     toc?.title ?? '',
-    (title, volumeId) => updateTypography({ toc: { title } }, true, { volumeId }),
+    (title, scope) => updateTypography({ toc: { title } }, true, { volumeId: scope.activeVolumeId }),
     fallbackFieldError,
+    studioCommitOpts,
   );
   const labelTextField = useBlurCommitField(
     layout?.chapter_label_text ?? '',
-    (text, volumeId) =>
-      updateTypography({ chapter_label_text: text.trim() ? text : null }, true, { volumeId }),
+    (text, scope) =>
+      updateTypography(
+        { chapter_label_text: text.trim() ? text : null },
+        true,
+        { volumeId: scope.activeVolumeId },
+      ),
     fallbackFieldError,
+    studioCommitOpts,
   );
   const inkField = useBlurCommitField(
     layout?.accent_color ?? '',
     // An emptied box keeps the current ink; black is its own swatch. Core validates the color.
-    (raw, volumeId) => {
+    (raw, scope) => {
       const accent_color = customInkInput(raw);
       return accent_color
-        ? updateTypography({ accent_color }, true, { volumeId })
+        ? updateTypography({ accent_color }, true, { volumeId: scope.activeVolumeId })
         : Promise.resolve(true);
     },
     t('errors.invalidColor'),
+    studioCommitOpts,
   );
   const flushAllTextDrafts = useCallback(async () => {
     await Promise.all(

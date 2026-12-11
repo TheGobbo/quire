@@ -27,7 +27,7 @@ import type {
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { matchesMedia, QButton, QPreviewStage, QSegmentedControl, useMediaQuery } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
-import styles from '@/features/ribbon/OptionsDialog.module.css';
+import styles from '@/ui/options/options.module.css';
 import { drawnBackShift } from './exaggeration';
 import {
   CreepEdge,

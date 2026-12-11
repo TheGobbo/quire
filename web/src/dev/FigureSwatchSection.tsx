@@ -19,7 +19,7 @@ import {
   layoutKey,
   pageBlock,
 } from '@/features/imposeOptions/imposePreviewStage';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
+import optStyles from '@/ui/options/options.module.css';
 import { useI18n } from '@/i18n';
 import {
   QBadge,
@@ -559,7 +559,7 @@ export function FigureSwatchSection() {
         </div>
       </div>
 
-      {/* Motion Rules Sandbox: real OptionsDialog.module.css timing (400 ms delay + 150 ms fade to 0.65) */}
+      {/* Motion Rules Sandbox: shared options.module.css timing (400 ms delay + 150 ms fade to 0.65) */}
       <div className={styles.motionBar}>
         <div className={styles.chipRow}>
           <QButton

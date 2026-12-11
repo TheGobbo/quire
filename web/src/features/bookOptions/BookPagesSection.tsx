@@ -1,11 +1,10 @@
 import type { PageDirection, TextDirection, TocConfig, TocStyle } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
-import { QButton, QInput, QSectionHeading, QSelect, QSwitch } from '@/ui';
+import { QButton, QInput, QSectionHeading, QSelect, QSwitch, type TextCommitField } from '@/ui';
+import optStyles from '@/ui/options/options.module.css';
 import { PageFrame } from '@/ui/icons';
 import { type BookOptionsSectionProps, FieldReason } from './sectionKit';
-import type { TextCommitField } from './useBlurCommitField';
-import optStyles from '@/features/ribbon/OptionsDialog.module.css';
 import styles from './BookOptions.module.css';
 
 export interface BookPagesSectionProps extends BookOptionsSectionProps {
