@@ -275,6 +275,7 @@ export function SharedKitSection() {
 
           <QPreviewStage
             testId="ks-preview-stage"
+            paper
             pending={stagePending || dryRun.pending}
             pendingLabel="Updating preview"
             cornerExtra={
@@ -311,8 +312,8 @@ export function SharedKitSection() {
               </span>
             }
           >
-            <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--q-ink-secondary)' }}>
-              Fixed-height stage body ({stageTab}). Contrast stays 100% while pending.
+            <div style={{ padding: '24px 20px', textAlign: 'center', color: 'var(--q-paper-ink)' }}>
+              Fixed-height stage body ({stageTab}). Uniform cream paper on lit bench; contrast stays 100% while pending.
             </div>
           </QPreviewStage>
         </div>

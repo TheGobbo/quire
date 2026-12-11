@@ -100,11 +100,11 @@ export function QCheckbox({
         className={styles.checkboxRoot}
         onCheckedChange={(next) => onChange(next === true)}
       >
-        <CheckboxIndicator>
+        <CheckboxIndicator className={styles.checkboxIndicator}>
           {indeterminate ? (
-            <Minus size={11} strokeWidth={3} aria-hidden="true" />
+            <Minus size={12} aria-hidden="true" />
           ) : (
-            <Check size={11} strokeWidth={3} aria-hidden="true" />
+            <Check size={12} aria-hidden="true" />
           )}
         </CheckboxIndicator>
       </Checkbox>

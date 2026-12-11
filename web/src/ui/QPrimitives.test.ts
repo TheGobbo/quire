@@ -1,5 +1,9 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { QPreviewStage } from './QPreviewStage';
 import {
+  QSectionHeading,
   TOAST_DOCK_MIN_BODY_PX,
   toastBottomSheetLift,
   toastDockBand,
@@ -212,5 +216,32 @@ describe('toastBottomSheetLift', () => {
         }
       }
     }
+  });
+});
+
+describe('QSectionHeading and QPreviewStage kit contracts', () => {
+  it('renders QSectionHeading as text with hairline rule and omits leading glyphs', () => {
+    const html = renderToStaticMarkup(
+      createElement(QSectionHeading, {
+        label: 'Typography',
+        ruled: true,
+        icon: createElement('svg', { 'data-testid': 'ignored-glyph' }),
+        badge: createElement('span', null, '2'),
+      }),
+    );
+    expect(html).toContain('data-q-slot="section-heading"');
+    expect(html).toContain('data-ruled=""');
+    expect(html).toContain('Typography');
+    expect(html).not.toContain('<svg');
+    expect(html).not.toContain('ignored-glyph');
+  });
+
+  it('wraps QPreviewStage children in the paper pool slot only when paper is set', () => {
+    const plain = renderToStaticMarkup(createElement(QPreviewStage, { children: 'Plain figure' }));
+    expect(plain).not.toContain('data-q-slot="preview-paper"');
+
+    const withPaper = renderToStaticMarkup(createElement(QPreviewStage, { paper: true, children: 'Cream page' }));
+    expect(withPaper).toContain('data-q-slot="preview-paper"');
+    expect(withPaper).toContain('Cream page');
   });
 });

@@ -451,13 +451,13 @@ export function QNumberInput({
             aria-label={labels.increaseValue(fieldName)}
             className={styles.numStepBtn}
           >
-            <ChevronUp size={11} strokeWidth={2.5} aria-hidden="true" />
+            <ChevronUp size={12} aria-hidden="true" />
           </NumberInputIncrement>
           <NumberInputDecrement
             aria-label={labels.decreaseValue(fieldName)}
             className={styles.numStepBtn}
           >
-            <ChevronDown size={11} strokeWidth={2.5} aria-hidden="true" />
+            <ChevronDown size={12} aria-hidden="true" />
           </NumberInputDecrement>
         </span>
       </NumberInputGroup>

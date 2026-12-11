@@ -15,8 +15,9 @@ body,
   background-color: var(--q-bg-workbench);
   color: var(--q-ink-primary);
   font-family: var(--q-font-ui);
-  font-size: 14px;
-  line-height: 1.45;
+  font-size: var(--q-root-size);
+  line-height: var(--q-leading-md);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -29,13 +30,13 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--q-focus-ring);
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
 /* Inline prose links keep breathing room around glyphs rather than hugging text. */
 a:where(:not([data-q-slot])):focus-visible {
-  outline-offset: 2px;
+  outline-offset: var(--q-focus-offset-link);
 }
 
 /* Modal shells receive programmatic tabindex="-1" focus; never draw a focus frame on them. */
@@ -89,7 +90,7 @@ a:where(:not([data-q-slot])):focus-visible {
 
 ::-webkit-scrollbar-thumb {
   background: var(--q-border-strong);
-  border-radius: 999px;
+  border-radius: var(--q-radius-round);
 }
 
 ::-webkit-scrollbar-thumb:hover {

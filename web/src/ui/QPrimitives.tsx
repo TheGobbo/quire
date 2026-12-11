@@ -63,13 +63,12 @@ export interface QSectionHeadingProps {
 }
 
 /**
- * Dialog and panel section header in Quire's serif typography, with an optional leading icon,
- * trailing badge, and trailing hairline rule (`ruled` for S2 option sections).
+ * Dialog and panel section heading: text with an optional trailing badge and hairline rule
+ * (`ruled`). Leading glyphs are omitted by design; `icon` stays accepted for caller compatibility.
  */
 export function QSectionHeading({
   children,
   label,
-  icon,
   badge,
   ruled = false,
   as = 'h3',
@@ -84,7 +83,6 @@ export function QSectionHeading({
       data-ruled={ruled ? '' : undefined}
       className={`${styles.sectionHeading} ${className ?? ''}`}
     >
-      {icon}
       {label ?? children}
       {badge && <span className={styles.sectionHeadingBadge}>{badge}</span>}
     </Tag>

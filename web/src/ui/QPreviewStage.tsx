@@ -87,6 +87,8 @@ export interface QPreviewStageProps<TView extends string = string> {
   reasonSlot?: React.ReactNode;
   /** Hide the stage body (e.g. collapsed preview on compact phones). */
   collapsed?: boolean;
+  /** Wrap stage children in a uniform cream paper sheet carrying the Paper pool-of-light halo. */
+  paper?: boolean;
   /** Mark the pane with `data-agent-watch=""` (default true) so `auditLayout` flags overlaps. */
   agentWatch?: boolean;
   testId?: string;
@@ -117,6 +119,7 @@ export function QPreviewStage<TView extends string = string>({
   cornerExtra,
   reasonSlot,
   collapsed = false,
+  paper = false,
   agentWatch = true,
   testId,
   stageTestId,
@@ -160,12 +163,18 @@ export function QPreviewStage<TView extends string = string>({
       {!collapsed && (
         <div
           {...stageProps}
-          className={`${styles.previewStage} ${stageClassName ?? ''}`}
+          className={`${styles.previewStage} ${paper ? styles.previewStagePaper : ''} ${stageClassName ?? ''}`}
           data-testid={stageTestId}
           data-q-slot="preview-stage"
           aria-busy={pending ? true : undefined}
         >
-          {children}
+          {paper ? (
+            <div className={styles.previewPaper} data-q-slot="preview-paper">
+              {children}
+            </div>
+          ) : (
+            children
+          )}
           <div
             className={`${styles.previewCorner} ${
               spinnerCorner === 'bottom-end' ? styles.previewCornerBottom : ''

@@ -19,9 +19,9 @@
   justify-content: space-between;
   gap: 8px 14px;
   padding: 8px 16px;
-  background: var(--q-bg-chrome);
+  background-color: var(--q-bg-chrome);
+  background-image: var(--q-grad-bar);
   border-block-end: 1px solid var(--q-border-subtle);
-  box-shadow: var(--q-shadow-sm);
 }
 
 .brandGroup {
@@ -34,9 +34,10 @@
 
 .brandTitle {
   margin: 0;
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-display);
   font-size: var(--q-text-lg);
   font-weight: 700;
+  letter-spacing: var(--q-tracking-display);
   color: var(--q-ink-primary);
   white-space: nowrap;
 }
@@ -168,7 +169,6 @@
   border: 1px solid var(--q-border-subtle);
   border-radius: var(--q-radius-md);
   padding: 16px;
-  box-shadow: var(--q-shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -694,7 +694,7 @@
 
 .iconTileRibbon {
   background: var(--q-bg-ribbon);
-  color: var(--q-accent);
+  color: var(--q-ink-primary);
 }
 
 .iconName {

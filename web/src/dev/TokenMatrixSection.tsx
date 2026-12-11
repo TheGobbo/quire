@@ -96,6 +96,7 @@ const SURFACE_TOKENS = [
   ['chrome', '--q-bg-chrome'],
   ['ribbon', '--q-bg-ribbon'],
   ['surface', '--q-bg-surface'],
+  ['card', '--q-bg-card'],
   ['subtle', '--q-bg-surface-subtle'],
   ['warn-surface', '--q-warn-surface'],
   ['paper (constant)', '--q-paper-tint'],
@@ -138,7 +139,7 @@ export function TokenMatrixSection() {
       const fillEl = customFillRef.current;
       const ink = inkEl ? getComputedStyle(inkEl).color : getComputedStyle(document.documentElement).getPropertyValue('--q-accent').trim();
       const fill = fillEl ? getComputedStyle(fillEl).backgroundColor : getComputedStyle(document.documentElement).getPropertyValue('--q-accent-fill').trim();
-      el.textContent = dark ? `ink ${ink} · fill ${fill}` : `clamped ${ink}`;
+      el.textContent = `ink ${ink} · fill ${fill}`;
     });
     return () => window.cancelAnimationFrame(frame);
   }, [isCustomActive, customHex, dark]);
@@ -179,7 +180,7 @@ export function TokenMatrixSection() {
           <thead>
             <tr>
               <th>Preset (click to activate)</th>
-              <th>{dark ? 'Accent Ink / Fill' : 'Accent Ink & Fill'}</th>
+              <th>Accent Ink / Fill</th>
               <th>Status (ok / warn / danger)</th>
               <th>Non-printing guides (paper / bench)</th>
             </tr>

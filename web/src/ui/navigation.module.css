@@ -51,7 +51,7 @@
   background: transparent;
   color: var(--q-ink-secondary);
   font-size: var(--q-text-md);
-  font-weight: 500;
+  font-weight: var(--q-weight-medium);
   height: var(--q-ribbon-tabs-h);
   padding-block: 0;
   padding-inline: 12px;
@@ -59,6 +59,9 @@
   border-radius: var(--q-radius-sm) var(--q-radius-sm) 0 0;
   white-space: nowrap;
   user-select: none;
+  transition-property: background-color, color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 /* Tab icons stay hidden on desktop/tablet so headers remain calm text-only; phone widths reveal them on inactive tabs. */
@@ -84,6 +87,12 @@
 .tabsTab:hover:not([disabled]):not([aria-disabled='true']):not([data-disabled]) {
   color: var(--q-ink-primary);
   background: var(--q-bg-hover);
+  transition-duration: var(--q-dur-in);
+}
+
+.tabsTab:active:not([disabled]):not([aria-disabled='true']):not([data-disabled]) {
+  background: var(--q-bg-active);
+  transition-duration: var(--q-dur-press);
 }
 
 .tabsTab[disabled],
@@ -95,8 +104,8 @@
 
 .tabsTab[data-selected],
 .tabsTab[aria-selected='true'] {
-  color: var(--q-accent);
-  font-weight: 600;
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
 }
 
 /* A zero-height bold copy under the label sets its width, so a tab is as wide selected as not. */
@@ -165,6 +174,7 @@
 }
 
 .treeRow {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -176,30 +186,49 @@
   cursor: pointer;
   user-select: none;
   min-width: 0;
+  transition-property: background-color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
 }
 
 .treeRow > svg {
   flex-shrink: 0;
-  width: 15px;
-  height: 15px;
-  color: var(--q-ink-muted);
+  width: var(--q-icon-size);
+  height: var(--q-icon-size);
+  color: var(--q-ink-secondary);
 }
 
 .treeRow:hover {
-  background: var(--q-bg-hover);
+  background-color: var(--q-bg-hover);
+  transition-duration: var(--q-dur-in);
+}
+
+.treeRow:active {
+  background-color: var(--q-bg-active);
+  transition-duration: var(--q-dur-press);
 }
 
 .treeItem[data-selected] > .treeRow,
 .treeRowActive {
-  background: var(--q-accent-subtle);
-  color: var(--q-accent);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--q-accent);
+  background-image: var(--q-grad-selected);
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+}
+
+.treeItem[data-selected] > .treeRow::before,
+.treeRowActive::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: var(--q-space-1);
+  width: var(--q-border-w-strong);
+  border-radius: var(--q-radius-round);
+  background-color: var(--q-accent);
 }
 
 .treeItem[data-selected] > .treeRow > svg,
 .treeRowActive > svg {
-  color: var(--q-accent);
+  color: var(--q-ink-primary);
 }
 
 .treeIndicator {
@@ -333,77 +362,76 @@
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--q-space-1);
   min-height: 18px;
   padding-block: 1px;
   padding-inline: 7px;
-  border-radius: 999px;
+  border-radius: var(--q-radius-xs);
   font-size: var(--q-text-xs);
-  font-weight: 600;
+  font-weight: var(--q-weight-strong);
   line-height: 1.2;
   white-space: nowrap;
 }
 
 .badge-neutral {
-  background: var(--q-bg-hover);
-  color: var(--q-ink-secondary);
+  background-color: var(--q-bg-active);
+  color: var(--q-ink-primary);
 }
 
 .badge-accent {
-  background: var(--q-accent-subtle);
+  background-color: var(--q-accent-subtle);
   color: var(--q-accent);
 }
 
 .badge-ok {
-  background: var(--q-ok-subtle);
+  background-color: var(--q-ok-subtle);
   color: var(--q-ok);
 }
 
 .badge-warn {
-  background: var(--q-warn-subtle);
+  background-color: var(--q-warn-surface);
+  box-shadow: inset 0 0 0 var(--q-border-w) var(--q-warn-border);
   color: var(--q-warn);
 }
 
 .badge-danger {
-  background: var(--q-danger-subtle);
+  background-color: var(--q-danger-subtle);
   color: var(--q-danger);
 }
 
 .separator {
   background: var(--q-border-subtle);
-  height: 1px;
+  height: var(--q-border-w);
   width: 100%;
-  margin-block: 4px;
+  margin-block: var(--q-space-1);
 }
 
-/* S2 Dialog Section Header: serif heading with optional leading icon and trailing hairline rule. */
+/* Section heading: UI face text with trailing hairline rule, no glyph. */
 .sectionHeading {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: var(--q-space-2);
   margin: 0;
-  font-family: var(--q-font-serif);
+  font-family: var(--q-font-ui);
   font-size: var(--q-text-lg);
-  font-weight: 700;
-  line-height: 1.25;
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-lg);
   color: var(--q-ink-primary);
-}
-
-.sectionHeading > svg {
-  flex-shrink: 0;
 }
 
 .sectionHeading[data-ruled] {
   display: flex;
   width: 100%;
-  gap: 10px;
+  gap: var(--q-space-2);
 }
 
 .sectionHeading[data-ruled]::after {
   content: '';
   flex: 1;
-  height: 1px;
-  background: var(--q-border-subtle);
+  align-self: center;
+  min-width: var(--q-space-4);
+  height: var(--q-border-w);
+  background-color: var(--q-border-subtle);
 }
 
 @media (pointer: coarse) {
@@ -428,7 +456,7 @@
 }
 
 .sectionHeadingBadge {
-  margin-inline-start: auto;
+  align-self: center;
   display: inline-flex;
   align-items: center;
 }

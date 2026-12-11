@@ -37,7 +37,7 @@ export function QScrollCue({ visible, surface = 'surface' }: QScrollCueProps) {
       data-testid="dialog-scroll-cue"
     >
       <span className={styles.scrollCuePill}>
-        <ChevronDown size={12} strokeWidth={2.25} aria-hidden="true" />
+        <ChevronDown size={12} aria-hidden="true" />
       </span>
     </div>
   );
