@@ -1,7 +1,7 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import type { ImposedOutput, QuireClient } from '@/client/types';
 import { activeImageWarnings, exportPreflightEngineWarnings } from '@/features/panels/inspectorWarnings';
-import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
+import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,

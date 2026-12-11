@@ -14,7 +14,7 @@ import {
   PAPER_ACCENT,
   PAPER_RULE,
   STAGE_W,
-} from '@/features/ribbon/imposePreviewStage';
+} from '@/features/imposeOptions/imposePreviewStage';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { isPreviewLinkActive, matchesMedia, QButton, QPreviewStage, useMediaQuery } from '@/ui';

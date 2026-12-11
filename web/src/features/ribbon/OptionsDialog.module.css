@@ -101,6 +101,14 @@
   flex: none;
 }
 
+.imposePreviewFoot {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
 /* Controls that belong to the figure, in its top corner. */
 .previewCorner {
   position: absolute;
@@ -281,12 +289,20 @@
     display: none;
   }
 
+  .bookOptPreviewPane > [data-q-slot='preview-reason'] {
+    min-height: 0;
+  }
+
+  .imposePreviewFoot {
+    gap: 6px;
+  }
+
   /* Keep the pinned phone preview strip compact (<= 240px): single-line caption, hide desktop legend row. */
-  .bookOptPreviewPane > .sheetLegend {
+  .bookOptPreviewPane .sheetLegend {
     display: none;
   }
 
-  .bookOptPreviewPane > .bookOptCaption {
+  .bookOptPreviewPane .bookOptCaption {
     line-height: 1.3;
     white-space: nowrap;
     overflow: hidden;
@@ -361,7 +377,7 @@
   }
 
   /* Impose figures take the room the 240 px strip has left while no caption or note needs it. */
-  .bookOptPreviewPane:not(:has(> .bookOptCaption, > .bookOptNote)) > .bookOptPreviewStage[data-tab] {
+  .bookOptPreviewPane:not(:has(.bookOptCaption, .bookOptNote)) > .bookOptPreviewStage[data-tab] {
     height: 172px;
   }
 }
@@ -372,8 +388,12 @@
    - Two-column form down to 380px.
    - Keyboard open: keep only 50px preview bar pinned at top while stage scrolls off with form. */
 @media (max-width: 640px) and (min-height: 501px) {
-  .bookOptPreviewPane > .bookOptCaption,
-  .bookOptPreviewPane > .sheetLegend {
+  .bookOptPreviewPane .bookOptCaption,
+  .bookOptPreviewPane .sheetLegend {
+    display: none;
+  }
+
+  .bookOptPreviewPane > [data-q-slot='preview-reason']:not(:has(.bookOptNote)) {
     display: none;
   }
 

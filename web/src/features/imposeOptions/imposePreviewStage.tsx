@@ -3,7 +3,7 @@ import type { MarkBox, PlacedCellGeometry, SheetGeometry } from '@/client/types'
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { findPreviewLink } from '@/ui';
-import styles from './OptionsDialog.module.css';
+import styles from '@/features/ribbon/OptionsDialog.module.css';
 
 export type ImposePreviewTab = 'signatures' | 'sheet' | 'duplex' | 'creep';
 export type ImposePreviewSide = 'front' | 'back';

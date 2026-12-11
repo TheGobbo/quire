@@ -1,15 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ImpositionPatch } from '@/client/types';
+import type { ImpositionPatch, IntBound } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
+import styles from '@/features/ribbon/OptionsDialog.module.css';
 import { useReportDirty } from '@/features/useDirtyGuard';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import { QButton, QInput } from '@/ui';
-import styles from './OptionsDialog.module.css';
 
 type Translate = I18nContextValue['t'];
 
 function parseCustomSigDraft(
   raw: string,
+  sheetsBounds: IntBound,
   t: Translate,
 ): { list: number[] | null; error: string | null } {
   const trimmed = raw.trim();
@@ -21,8 +22,7 @@ function parseCustomSigDraft(
       return { list: null, error: t('impose.customSigsError.invalid', { value: p }) };
     }
     const n = Number(p);
-    // mirrors crates/quire-core/src/model/imposition.rs (MAX_SHEETS_PER_SIGNATURE)
-    if (n < 1 || n > 64) {
+    if (n < sheetsBounds.min || n > sheetsBounds.max) {
       return { list: null, error: t('impose.customSigsError.outOfRange', { n }) };
     }
     out.push(n);
@@ -105,10 +105,12 @@ type Patch = (patch: ImpositionPatch) => Promise<boolean>;
 /** Custom signature schedule: a draft list of sheets per signature, applied on demand. */
 export function CustomSigsField({
   savedValue,
+  sheetsBounds,
   onPatch,
   onDirtyChange,
 }: {
   savedValue: number[] | null | undefined;
+  sheetsBounds: IntBound;
   onPatch: Patch;
   onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -129,7 +131,7 @@ export function CustomSigsField({
     setSyncedSaved(savedText);
   }
 
-  const parsed = parseCustomSigDraft(draft, t);
+  const parsed = parseCustomSigDraft(draft, sheetsBounds, t);
   const isDirtyFor = (next: string) => next.trim() !== savedText;
   useReportDirty(isDirtyFor(draft), onDirtyChange);
   const inputId = useId();

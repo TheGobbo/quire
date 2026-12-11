@@ -188,7 +188,9 @@ export function QPreviewStage<TView extends string = string>({
         </div>
       )}
       {!collapsed && reasonSlot !== undefined && (
-        <div className={styles.previewReasonSlot}>{reasonSlot}</div>
+        <div className={styles.previewReasonSlot} data-q-slot="preview-reason">
+          {reasonSlot}
+        </div>
       )}
     </div>
   );

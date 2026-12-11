@@ -1,6 +1,6 @@
 import type { MemoryProfile } from '@/client/types';
 import { collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
-import { DEFAULT_PAPER_CALIPER_MM } from '@/features/ribbon/caliperStack';
+import { DEFAULT_PAPER_CALIPER_MM } from '@/features/imposeOptions/caliperStack';
 import {
   activeModalOf,
   closeModalPatch,

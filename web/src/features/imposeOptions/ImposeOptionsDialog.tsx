@@ -2,6 +2,7 @@ import { CropMarks, Creep, Layers, Printer, RotateCcw, SheetFold } from '@/ui/ic
 import { useState } from 'react';
 import { formatStructuredWarning, isInformationalWarning, toStructuredList } from '@/client/humanizeError';
 import type {
+  ContractBounds,
   CreepMode,
   DuplexMode,
   FlipEdge,
@@ -20,6 +21,9 @@ import type {
 } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { type MarkSwitch, MarkSwitches } from '@/features/ribbon/MarkSwitches';
+import styles from '@/features/ribbon/OptionsDialog.module.css';
+import { SheetControls } from '@/features/ribbon/SheetControls';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import {
   QButton,
@@ -35,12 +39,8 @@ import {
   useVerticalScrollEdges,
 } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
-import styles from './OptionsDialog.module.css';
 import {
-  CALIPER_MAX_MM,
-  CALIPER_MIN_MM,
   caliperFromStack,
-  DEFAULT_PAPER_CALIPER_MM,
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
 } from './caliperStack';
@@ -52,8 +52,6 @@ import {
   type ImposePreviewTab,
 } from './ImposePreview';
 import { IMPOSE_PREVIEW_LINKS } from './imposePreviewStage';
-import { type MarkSwitch, MarkSwitches } from './MarkSwitches';
-import { SheetControls } from './SheetControls';
 import { useImpositionPreview } from './useImpositionPreview';
 
 type Patch = (patch: ImpositionPatch) => void;
@@ -71,17 +69,26 @@ const MARK_LINK = {
 // always selects the exact innermost sheet of the newly planned signature.
 const INNER_SHEET_IN_SIG = 1024;
 
+/** Non-numeric sewing defaults (numeric defaults come from `ContractBounds['imposition']`). */
 // mirrors crates/quire-core/src/model/imposition.rs (SewingMarksSpec::default)
-export const DEFAULT_SEWING = {
+export const IMPOSE_SEWING_ENUM_DEFAULTS = {
   mode: 'none' as SewingMarksMode,
-  stations: 5,
-  margin_mm: 15,
-  tape_width_mm: 0,
   style: 'crosshair' as SewingMarkStyle,
-};
+} as const;
+
+/** Builds full default sewing settings combining enum defaults with core `ContractBounds`. */
+export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
+  return {
+    ...IMPOSE_SEWING_ENUM_DEFAULTS,
+    stations: bounds.sewing_stations.default,
+    margin_mm: bounds.sewing_margin_mm.default,
+    tape_width_mm: bounds.sewing_tape_width_mm.default,
+  };
+}
 
 interface BodyProps {
   imp: ImpositionSpec;
+  bounds: ContractBounds['imposition'];
   fallbackSheetsPerSig: number[];
   fallbackSummary: ImpositionSummary | null;
   logicalPages: number | null;
@@ -106,6 +113,7 @@ interface BodyProps {
 
 function ImposeOptionsBody({
   imp,
+  bounds,
   fallbackSheetsPerSig,
   fallbackSummary,
   logicalPages,
@@ -144,13 +152,13 @@ function ImposeOptionsBody({
     setLastResetNonce(resetNonce);
     setSyncedCaliper(caliperMm);
     if (reset) setStackSheets(sheets);
-    if (reset || caliperFromStack(stackMm, sheets)?.caliperMm !== caliperMm) {
+    if (reset || caliperFromStack(stackMm, sheets, bounds.paper_caliper_mm)?.caliperMm !== caliperMm) {
       setStackMm(stackHeightForCaliper(caliperMm, sheets));
     }
   }
   const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const { canScrollBottom: hasMoreControls } = useVerticalScrollEdges(controlsEl);
-  const stackCalc = caliperFromStack(stackMm, stackSheets);
+  const stackCalc = caliperFromStack(stackMm, stackSheets, bounds.paper_caliper_mm);
   // Front / Back shows most settings at once, so the dialog opens on it.
   const [tab, setTab] = useState<ImposePreviewTab>('sheet');
   const [side, setSide] = useState<ImposePreviewSide>('front');
@@ -206,7 +214,7 @@ function ImposeOptionsBody({
     : fallbackSheetsPerSig;
   const summary = preview?.summary ?? fallbackSummary;
   const duplexMode = imp.duplex_mode ?? 'duplex';
-  const sewing = { ...DEFAULT_SEWING, ...imp.sewing_marks };
+  const sewing = { ...buildDefaultSewing(bounds), ...imp.sewing_marks };
   const sewingFieldsRef = useRevealScroll<HTMLDivElement>(sewing.mode !== 'none');
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || 1;
   const maxSheets = Math.max(1, ...sheetsPerSig);
@@ -237,7 +245,7 @@ function ImposeOptionsBody({
   };
 
   const spineTicksWouldBeSkipped = Boolean(imp.spine_bounds_marks && summary?.spine_bounds_suppressed);
-  const maxSewingStations = summary?.max_sewing_stations ?? 12;
+  const maxSewingStations = summary?.max_sewing_stations ?? bounds.sewing_stations.max;
 
   const creepMode: CreepMode = imp.creep_mode ?? 'manual';
   const autoCreep = creepMode === 'auto';
@@ -247,14 +255,14 @@ function ImposeOptionsBody({
     focus('creep');
     setStackMm(mm);
     setStackSheets(sheets);
-    const calc = caliperFromStack(mm, sheets);
+    const calc = caliperFromStack(mm, sheets, bounds.paper_caliper_mm);
     if (calc?.inRange && calc.caliperMm !== caliperMm) {
       onPatch({ paper_caliper_mm: calc.caliperMm });
     }
   };
 
   const hasCustom = Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
-  const bookletUnsupported = totalSheets > 64;
+  const bookletUnsupported = totalSheets > bounds.sheets_per_signature.max;
   // Gate Booklet on a fresh engine plan so a rapid format switch never writes stale `totalSheets`.
   const bookletDisabled = !previewFresh || bookletUnsupported;
   const isBooklet =
@@ -264,8 +272,8 @@ function ImposeOptionsBody({
     totalSheets > 1 &&
     imp.sheets_per_signature >= totalSheets;
   // Presets set the gathering size only; Uniform and Balance belong to the Signatures Map.
-  const isStandard = !hasCustom && imp.sheets_per_signature === 4 && !isBooklet;
-  const isPerfect = !hasCustom && imp.sheets_per_signature === 1 && !isBooklet;
+  const isStandard = !hasCustom && imp.sheets_per_signature === bounds.sheets_per_signature.default && !isBooklet;
+  const isPerfect = !hasCustom && imp.sheets_per_signature === bounds.sheets_per_signature.min && !isBooklet;
   const activePreset: SigPresetId = isStandard
     ? 'standard'
     : isBooklet
@@ -284,11 +292,11 @@ function ImposeOptionsBody({
   const applyPreset = (preset: SigPresetId) => {
     const sheetsPerSignature =
       preset === 'standard'
-        ? 4
+        ? bounds.sheets_per_signature.default
         : preset === 'booklet' && !bookletDisabled
-          ? Math.min(64, Math.max(1, totalSheets))
+          ? Math.min(bounds.sheets_per_signature.max, Math.max(bounds.sheets_per_signature.min, totalSheets))
           : preset === 'perfect'
-            ? 1
+            ? bounds.sheets_per_signature.min
             : null;
     if (sheetsPerSignature === null) return;
     guardDrafts(() => {
@@ -352,8 +360,8 @@ function ImposeOptionsBody({
                 label={t('impose.sheetsPerSig')}
                 title={hasCustom ? t('tip.sheetsPerSigCustom') : t('tip.sheetsPerSig')}
                 value={imp.sheets_per_signature}
-                min={1}
-                max={64}
+                min={bounds.sheets_per_signature.min}
+                max={bounds.sheets_per_signature.max}
                 step={1}
                 integer
                 disabled={hasCustom}
@@ -368,6 +376,7 @@ function ImposeOptionsBody({
               <CustomSigsField
                 key={`custom-sigs:${draftResetNonce}:${resetNonce}`}
                 savedValue={imp.custom_signatures}
+                sheetsBounds={bounds.sheets_per_signature}
                 onDirtyChange={onCustomSigsDirtyChange}
                 onPatch={(patch) => {
                   focus('signatures');
@@ -433,9 +442,9 @@ function ImposeOptionsBody({
               label={t('impose.sheetMargin')}
               ariaLabel={t('impose.sheetMargin')}
               title={t('impose.sheetMarginHint')}
-              value={imp.sheet_margin_mm ?? 0}
-              min={0}
-              max={40}
+              value={imp.sheet_margin_mm ?? bounds.sheet_margin_mm.default}
+              min={bounds.sheet_margin_mm.min}
+              max={bounds.sheet_margin_mm.max}
               step={0.5}
               unit={t('unit.mm')}
               testId="input-sheet-margin"
@@ -557,9 +566,9 @@ function ImposeOptionsBody({
                 label={t('impose.offsetX')}
                 ariaLabel={t('impose.offsetX')}
                 title={t('tip.offsetX')}
-                value={imp.back_offset_x_mm ?? 0}
-                min={-25}
-                max={25}
+                value={imp.back_offset_x_mm ?? bounds.back_offset_x_mm.default}
+                min={bounds.back_offset_x_mm.min}
+                max={bounds.back_offset_x_mm.max}
                 step={0.25}
                 unit={t('unit.mm')}
                 testId="input-offset-x"
@@ -574,9 +583,9 @@ function ImposeOptionsBody({
                 label={t('impose.offsetY')}
                 ariaLabel={t('impose.offsetY')}
                 title={t('tip.offsetY')}
-                value={imp.back_offset_y_mm ?? 0}
-                min={-25}
-                max={25}
+                value={imp.back_offset_y_mm ?? bounds.back_offset_y_mm.default}
+                min={bounds.back_offset_y_mm.min}
+                max={bounds.back_offset_y_mm.max}
                 step={0.25}
                 unit={t('unit.mm')}
                 testId="input-offset-y"
@@ -624,8 +633,8 @@ function ImposeOptionsBody({
               ariaLabel={t('impose.caliper')}
               title={t('tip.caliper')}
               value={caliperMm}
-              min={CALIPER_MIN_MM}
-              max={CALIPER_MAX_MM}
+              min={bounds.paper_caliper_mm.min}
+              max={bounds.paper_caliper_mm.max}
               step={0.005}
               unit={t('unit.mm')}
               testId="input-caliper"
@@ -644,8 +653,8 @@ function ImposeOptionsBody({
             >
               {t('impose.caliperStackRange', {
                 mm: formatNumber(stackCalc.caliperMm, 3, 3),
-                min: formatNumber(CALIPER_MIN_MM, 2, 2),
-                max: formatNumber(CALIPER_MAX_MM, 2, 2),
+                min: formatNumber(bounds.paper_caliper_mm.min, 2, 2),
+                max: formatNumber(bounds.paper_caliper_mm.max, 2, 2),
               })}
             </span>
           )}
@@ -674,9 +683,9 @@ function ImposeOptionsBody({
                 label={t('impose.creep')}
                 ariaLabel={t('impose.creep')}
                 title={autoCreep ? t('impose.creepModeHint') : t('tip.creep')}
-                value={autoCreep ? (summary?.effective_creep_mm ?? 0) : (imp.creep_mm ?? 0)}
-                min={0}
-                max={15}
+                value={autoCreep ? (summary?.effective_creep_mm ?? 0) : (imp.creep_mm ?? bounds.creep_mm.default)}
+                min={bounds.creep_mm.min}
+                max={bounds.creep_mm.max}
                 step={0.05}
                 unit={t('unit.mm')}
                 readOnly={autoCreep}
@@ -810,7 +819,7 @@ function ImposeOptionsBody({
                 ariaLabel={t('impose.sewingStations')}
                 title={t('impose.sewingStationsHint')}
                 value={sewing.stations}
-                min={2}
+                min={bounds.sewing_stations.min}
                 max={maxSewingStations}
                 step={1}
                 integer
@@ -825,8 +834,8 @@ function ImposeOptionsBody({
                 ariaLabel={t('impose.sewingMargin')}
                 title={t('impose.sewingMarginHint')}
                 value={sewing.margin_mm}
-                min={2}
-                max={60}
+                min={bounds.sewing_margin_mm.min}
+                max={bounds.sewing_margin_mm.max}
                 step={1}
                 unit={t('unit.mm')}
                 testId="input-sewing-margin"
@@ -840,8 +849,8 @@ function ImposeOptionsBody({
                 ariaLabel={t('impose.sewingTape')}
                 title={t('impose.sewingTapeHint')}
                 value={sewing.tape_width_mm}
-                min={0}
-                max={25}
+                min={bounds.sewing_tape_width_mm.min}
+                max={bounds.sewing_tape_width_mm.max}
                 step={0.5}
                 unit={t('unit.mm')}
                 testId="input-sewing-tape"
@@ -881,34 +890,42 @@ function ImposeOptionsBody({
 }
 
 /**
- * Settings the footer's Reset Defaults restores (the `ImpositionSpec::default` values and the
- * default paper caliper). Sheet size, orientation and fold show here too, but they are the
- * press setup shared with the Impose ribbon, so Reset keeps them; so do the fold, trim and
- * collation mark switches, shared with the ribbon too.
+ * Non-numeric defaults for Reset Defaults (numeric defaults come from `ContractBounds['imposition']`).
+ * Sheet size, orientation and fold show here too, but they are the press setup shared with the
+ * Impose ribbon, so Reset keeps them; so do the fold, trim and collation mark switches.
  */
 // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
-export const IMPOSE_DIALOG_DEFAULTS: ImpositionPatch = {
-  sheets_per_signature: 4,
+export const IMPOSE_DIALOG_ENUM_DEFAULTS = {
   custom_signatures: null,
   page_range: null,
   page_direction: 'ltr',
   duplex_mode: 'duplex',
   reverse_manual_backs: true,
   flip_edge: 'short_edge',
-  back_offset_x_mm: 0,
-  back_offset_y_mm: 0,
-  creep_mm: 0,
   creep_mode: 'manual',
-  paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
   scaling_mode: 'original',
   page_positioning: 'spine_aligned',
-  sheet_margin_mm: 0,
   source_rotation: 'none',
   spine_bounds_marks: false,
   mark_tone: 'black',
   mark_line_style: 'solid',
-  sewing_marks: { ...DEFAULT_SEWING },
-};
+} as const satisfies ImpositionPatch;
+
+/** Builds the full Reset Defaults patch combining enum defaults with core `ContractBounds`. */
+export function buildImposeDialogResetPatch(
+  bounds: ContractBounds['imposition'],
+): ImpositionPatch {
+  return {
+    ...IMPOSE_DIALOG_ENUM_DEFAULTS,
+    sheets_per_signature: bounds.sheets_per_signature.default,
+    back_offset_x_mm: bounds.back_offset_x_mm.default,
+    back_offset_y_mm: bounds.back_offset_y_mm.default,
+    creep_mm: bounds.creep_mm.default,
+    paper_caliper_mm: bounds.paper_caliper_mm.default,
+    sheet_margin_mm: bounds.sheet_margin_mm.default,
+    sewing_marks: buildDefaultSewing(bounds),
+  };
+}
 
 export function ImposeOptionsDialog() {
   const { t } = useI18n();
@@ -948,7 +965,8 @@ export function ImposeOptionsDialog() {
   );
 
   const imp = volumeSettings?.imposition;
-  if (!imp) return null;
+  const bounds = volumeSettings?.bounds.imposition;
+  if (!imp || !bounds) return null;
 
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
   const layout = volumeSettings?.layout;
@@ -998,7 +1016,7 @@ export function ImposeOptionsDialog() {
                 setCustomSigsDirty(false);
                 setPageRangeDirty(false);
                 setResetNonce((n) => n + 1);
-                void updateImposition(IMPOSE_DIALOG_DEFAULTS);
+                void updateImposition(buildImposeDialogResetPatch(bounds));
               });
             }}
           >
@@ -1015,12 +1033,13 @@ export function ImposeOptionsDialog() {
           <ImposeOptionsBody
             key={activeVolumeId}
             imp={imp}
+            bounds={bounds}
             fallbackSheetsPerSig={fallbackSheetsPerSig}
             fallbackSummary={volumeSettings.imposition_summary ?? null}
             logicalPages={logicalPages}
             sourcePage={sourcePage}
             uprightSource={!pdf}
-            caliperMm={volumeSettings?.paper_caliper_mm ?? DEFAULT_PAPER_CALIPER_MM}
+            caliperMm={volumeSettings?.paper_caliper_mm ?? bounds.paper_caliper_mm.default}
             marginInnerMm={capabilities.can_typeset && layout ? layout.margin_inner_mm : null}
             compiledTotalPages={diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null}
             // Informational notes ask nothing of the binder, so the warning banner leaves them out.

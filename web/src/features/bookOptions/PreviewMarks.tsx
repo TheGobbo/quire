@@ -7,7 +7,7 @@ import {
   PAPER,
   PAPER_ACCENT,
   PAPER_RULE,
-} from '@/features/ribbon/imposePreviewStage';
+} from '@/features/imposeOptions/imposePreviewStage';
 import type { BookPreviewLink } from './bookOptionsModel';
 import {
   inkFill,

@@ -3,6 +3,7 @@ import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
 import { BookOptionsDialog } from '@/features/bookOptions';
+import { ImposeOptionsDialog } from '@/features/imposeOptions';
 import { TutorialToggle } from '@/features/tutorial';
 import { type MessageKey, useI18n } from '@/i18n';
 import { type RibbonTabId, useStudioShallow } from '@/state/studioStore';
@@ -21,7 +22,6 @@ import {
 } from '@/ui';
 import { EditTab } from './EditTab';
 import { FileImportInputs, type FileImportRefs, FileTab } from './FileTab';
-import { ImposeOptionsDialog } from './ImposeOptionsDialog';
 import { ImpositionTab } from './ImpositionTab';
 import { StructureTab, useStructureDialogController } from './StructureTab';
 import { TypesetTab } from './TypesetTab';

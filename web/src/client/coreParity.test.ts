@@ -15,9 +15,12 @@ import { imageResetDefaults } from '@/features/illustrations';
 import { BOOK_OPTIONS_ENUM_DEFAULTS } from '@/features/bookOptions';
 import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOptionsModel';
 import { chapterLabelText, labelWordFor } from '@/features/bookOptions/previewType';
-import { DEFAULT_SEWING, IMPOSE_DIALOG_DEFAULTS } from '@/features/ribbon/ImposeOptionsDialog';
-import { markDash, markInk } from '@/features/ribbon/ImposePreview';
-import { frameAt } from '@/features/ribbon/imposePreviewStage';
+import {
+  buildDefaultSewing,
+  buildImposeDialogResetPatch,
+} from '@/features/imposeOptions';
+import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
+import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
 import { SHEET_PRESETS } from '@/features/ribbon/SheetControls';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -324,48 +327,50 @@ describe('quire-core mirror parity', () => {
     expect(imageDefault).toContain(`offset_x: ${resetDefaults.offset_x}.0`);
     expect(imageDefault).toContain(`offset_y: ${resetDefaults.offset_y}.0`);
 
+    const defaultSewing = buildDefaultSewing(TEST_CONTRACT_BOUNDS.imposition);
     const sewingDefault = impositionRust.slice(
       impositionRust.indexOf('impl Default for SewingMarksSpec'),
       impositionRust.indexOf('impl SewingMarksSpec'),
     );
     expect(sewingDefault).toContain('mode: SewingMarksMode::None');
-    expect(sewingDefault).toContain(`stations: ${DEFAULT_SEWING.stations}`);
-    expect(sewingDefault).toContain(`margin_mm: ${DEFAULT_SEWING.margin_mm}.0`);
-    expect(sewingDefault).toContain(`tape_width_mm: ${DEFAULT_SEWING.tape_width_mm}.0`);
+    expect(sewingDefault).toContain(`stations: ${defaultSewing.stations}`);
+    expect(sewingDefault).toContain(`margin_mm: ${defaultSewing.margin_mm}.0`);
+    expect(sewingDefault).toContain(`tape_width_mm: ${defaultSewing.tape_width_mm}.0`);
     expect(sewingDefault).toContain('style: SewingMarkStyle::Crosshair');
 
+    const imposeReset = buildImposeDialogResetPatch(TEST_CONTRACT_BOUNDS.imposition);
     const imposeDefault = impositionRust.slice(
       impositionRust.indexOf('impl Default for ImpositionSpec'),
       impositionRust.indexOf('pub struct SignaturePlan'),
     );
     expect(imposeDefault).toContain(
-      `sheets_per_signature: ${IMPOSE_DIALOG_DEFAULTS.sheets_per_signature}`,
+      `sheets_per_signature: ${imposeReset.sheets_per_signature}`,
     );
     expect(imposeDefault).toContain('custom_signatures: None');
     expect(imposeDefault).toContain('page_range: None');
     expect(imposeDefault).toContain('page_direction: PageDirection::Ltr');
     expect(imposeDefault).toContain('duplex_mode: DuplexMode::Duplex');
     expect(imposeDefault).toContain(
-      `reverse_manual_backs: ${IMPOSE_DIALOG_DEFAULTS.reverse_manual_backs}`,
+      `reverse_manual_backs: ${imposeReset.reverse_manual_backs}`,
     );
     expect(imposeDefault).toContain('flip_edge: FlipEdge::ShortEdge');
     expect(imposeDefault).toContain(
-      `back_offset_x_mm: ${IMPOSE_DIALOG_DEFAULTS.back_offset_x_mm}.0`,
+      `back_offset_x_mm: ${imposeReset.back_offset_x_mm}.0`,
     );
     expect(imposeDefault).toContain(
-      `back_offset_y_mm: ${IMPOSE_DIALOG_DEFAULTS.back_offset_y_mm}.0`,
+      `back_offset_y_mm: ${imposeReset.back_offset_y_mm}.0`,
     );
-    expect(imposeDefault).toContain(`creep_mm: ${IMPOSE_DIALOG_DEFAULTS.creep_mm}.0`);
-    expect(IMPOSE_DIALOG_DEFAULTS.creep_mode).toBe('manual');
+    expect(imposeDefault).toContain(`creep_mm: ${imposeReset.creep_mm}.0`);
+    expect(imposeReset.creep_mode).toBe('manual');
     expect(imposeDefault).toContain('creep_mode: CreepMode::Manual');
     expect(imposeDefault).toContain('scaling_mode: ScalingMode::Original');
     expect(imposeDefault).toContain('page_positioning: PagePositioning::SpineAligned');
     expect(imposeDefault).toContain(
-      `sheet_margin_mm: ${IMPOSE_DIALOG_DEFAULTS.sheet_margin_mm}.0`,
+      `sheet_margin_mm: ${imposeReset.sheet_margin_mm}.0`,
     );
     expect(imposeDefault).toContain('source_rotation: SourceRotation::None');
     expect(imposeDefault).toContain(
-      `spine_bounds_marks: ${IMPOSE_DIALOG_DEFAULTS.spine_bounds_marks}`,
+      `spine_bounds_marks: ${imposeReset.spine_bounds_marks}`,
     );
     expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
@@ -828,14 +833,8 @@ describe('quire-core mirror parity', () => {
       /\b(?:value|min|max)=\{[^}]*?\b\d+(?:\.\d+)?\}/,
     );
 
-    // SheetControls.tsx + ImposeOptionsDialog.tsx + ImposeDraftFields.tsx vs ImpositionSpec::validate()
-    const maxSheetsMatch = /pub const MAX_SHEETS_PER_SIGNATURE: usize = (\d+);/.exec(impRust);
-    const maxCreepMatch = /pub const MAX_CREEP_MM: f64 = ([0-9.]+);/.exec(impRust);
-    expect(maxSheetsMatch).not.toBeNull();
-    expect(maxCreepMatch).not.toBeNull();
-    const maxSheets = Number(maxSheetsMatch![1]);
-    const maxCreep = Number(maxCreepMatch![1]);
-
+    // SheetControls.tsx vs ImpositionSpec::validate(), and ImposeOptionsDialog.tsx /
+    // ImposeDraftFields.tsx read numeric bounds directly from ContractBounds['imposition'].
     assertWithin(
       readBounds('web/src/features/ribbon/SheetControls.tsx', 'input-sheet-width'),
       validatedRange(impRust, 'sheet_width_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
@@ -846,33 +845,52 @@ describe('quire-core mirror parity', () => {
       validatedRange(impRust, 'sheet_height_mm', 'SHEET_DIM_MIN_MM', 'SHEET_DIM_MAX_MM'),
       'sheet_height_mm',
     );
-    expect(readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheets-per-sig')).toEqual({
-      min: 1,
-      max: maxSheets,
-    });
-    expect(readRust('web/src/features/ribbon/ImposeDraftFields.tsx')).toContain(
-      `if (n < 1 || n > ${maxSheets})`,
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-sheets-per-sig',
+      'bounds.sheets_per_signature',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-sheet-margin'),
-      validatedRange(impRust, 'sheet_margin_mm', 'SHEET_MARGIN_MIN_MM', 'SHEET_MARGIN_MAX_MM'),
-      'sheet_margin_mm',
+    expect(readRust('web/src/features/imposeOptions/ImposeDraftFields.tsx')).toContain(
+      'if (n < sheetsBounds.min || n > sheetsBounds.max)',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-x'),
-      validatedRange(impRust, 'back_offset_x_mm', 'BACK_OFFSET_MIN_MM', 'BACK_OFFSET_MAX_MM'),
-      'back_offset_x_mm',
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-sheet-margin',
+      'bounds.sheet_margin_mm',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-offset-y'),
-      validatedRange(impRust, 'back_offset_y_mm', 'BACK_OFFSET_MIN_MM', 'BACK_OFFSET_MAX_MM'),
-      'back_offset_y_mm',
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-offset-x',
+      'bounds.back_offset_x_mm',
     );
-    assertWithin(
-      readBounds('web/src/features/ribbon/ImposeOptionsDialog.tsx', 'input-creep-mm'),
-      [0, maxCreep],
-      'creep_mm',
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-offset-y',
+      'bounds.back_offset_y_mm',
     );
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      '"input-caliper"',
+      'bounds.paper_caliper_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-creep-mm',
+      'bounds.creep_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-sewing-margin',
+      'bounds.sewing_margin_mm',
+    );
+    assertReadsContractBound(
+      'web/src/features/imposeOptions/ImposeOptionsDialog.tsx',
+      'input-sewing-tape',
+      'bounds.sewing_tape_width_mm',
+    );
+    const imposeDialogSrc = readRust('web/src/features/imposeOptions/ImposeOptionsDialog.tsx');
+    expect(imposeDialogSrc).toContain('min={bounds.sewing_stations.min}');
+    expect(imposeDialogSrc).toContain('summary?.max_sewing_stations ?? bounds.sewing_stations.max');
 
     // Illustrations & Book Pages read numeric bounds from ContractBounds (no hardcoded mirrors).
     assertReadsContractBound(

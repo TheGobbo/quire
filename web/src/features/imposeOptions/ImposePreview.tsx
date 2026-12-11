@@ -25,8 +25,9 @@ import type {
   SheetGeometry,
 } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
-import { matchesMedia, QButton, QSegmentedControl, useMediaQuery } from '@/ui';
+import { matchesMedia, QButton, QPreviewStage, QSegmentedControl, useMediaQuery } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
+import styles from '@/features/ribbon/OptionsDialog.module.css';
 import { drawnBackShift } from './exaggeration';
 import {
   CreepEdge,
@@ -60,7 +61,6 @@ import {
   minOf,
   pageBlock,
 } from './imposePreviewStage';
-import styles from './OptionsDialog.module.css';
 import { SignatureDiagram3D } from './SignatureDiagram3D';
 
 export {
@@ -176,8 +176,8 @@ export function ImposePreview(props: ImposePreviewProps) {
             ? creepSheetLayout(model).k
             : stackedSpread(model, ladder).k,
   );
-  const rowRef = useRef<HTMLDivElement | null>(null);
-  const chipFitsRow = useRowRoomFor(rowRef, Boolean(notToScale) && !narrowPreview, t('impose.preview.notToScale'));
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const chipFitsRow = useRowRoomFor(toolsRef, Boolean(notToScale) && !narrowPreview, t('impose.preview.notToScale'));
   // Desktop: in the control row's spare width, else in the figure's corner. Narrow: in the corner
   // column beside the figure, under the view switch.
   const chipSpot = !notToScale ? null : !narrowPreview && chipFitsRow ? 'row' : 'corner';
@@ -194,49 +194,56 @@ export function ImposePreview(props: ImposePreviewProps) {
     </span>
   );
 
+  const showSheetCaption = tab === 'sheet';
+  const showDuplexCaption = tab === 'duplex';
+  const showCreepCaption = tab === 'creep' && creepView !== 'edge';
+  const showLegend = tab === 'sheet' || tab === 'duplex' || (tab === 'creep' && creepView !== 'edge');
+  const hasFooter = showSheetCaption || showDuplexCaption || showCreepCaption || showLegend || creepExcessive;
+
   return (
-    <div
+    <QPreviewStage<ImposePreviewTab>
       className={styles.bookOptPreviewPane}
-      data-testid="impose-options-preview"
-      data-collapsed={isCollapsed ? 'true' : undefined}
-      data-agent-watch=""
-    >
-      {/* One row whose width never changes per tab: tools that do not apply are disabled. */}
-      <div className={styles.imposePreviewRow} ref={rowRef}>
-        <QSegmentedControl<ImposePreviewTab>
-          ariaLabel={t('impose.preview.tabsLabel')}
-          value={tab}
-          testId="impose-preview-mode"
-          labels="fit"
-          onChange={onTabChange}
-          options={[
-            {
-              value: 'signatures',
-              label: t('impose.preview.tabSignatures'),
-              icon: <Layers size={15} />,
-              testId: 'impose-preview-folding',
-            },
-            {
-              value: 'sheet',
-              label: t('impose.preview.tabSheet'),
-              icon: <SheetFold size={15} />,
-              testId: 'impose-preview-sheet',
-            },
-            {
-              value: 'duplex',
-              label: t('impose.preview.tabDuplex'),
-              icon: <Printer size={15} />,
-              testId: 'impose-preview-duplex',
-            },
-            {
-              value: 'creep',
-              label: t('impose.preview.tabCreep'),
-              icon: <Creep size={15} />,
-              testId: 'impose-preview-creep-tab',
-            },
-          ]}
-        />
-        <div className={styles.imposePreviewTools}>
+      stageClassName={styles.bookOptPreviewStage}
+      testId="impose-options-preview"
+      stageTestId="impose-preview-stage"
+      pending={stale}
+      pendingLabel={t('status.updating')}
+      spinnerCorner="bottom-end"
+      collapsed={isCollapsed}
+      viewSwitch={{
+        value: tab,
+        onChange: onTabChange,
+        ariaLabel: t('impose.preview.tabsLabel'),
+        testId: 'impose-preview-mode',
+        options: [
+          {
+            value: 'signatures',
+            label: t('impose.preview.tabSignatures'),
+            icon: <Layers size={15} />,
+            testId: 'impose-preview-folding',
+          },
+          {
+            value: 'sheet',
+            label: t('impose.preview.tabSheet'),
+            icon: <SheetFold size={15} />,
+            testId: 'impose-preview-sheet',
+          },
+          {
+            value: 'duplex',
+            label: t('impose.preview.tabDuplex'),
+            icon: <Printer size={15} />,
+            testId: 'impose-preview-duplex',
+          },
+          {
+            value: 'creep',
+            label: t('impose.preview.tabCreep'),
+            icon: <Creep size={15} />,
+            testId: 'impose-preview-creep-tab',
+          },
+        ],
+      }}
+      headerEnd={
+        <div className={styles.imposePreviewTools} ref={toolsRef}>
           {chipSpot === 'row' && chip}
           <QButton
             variant="ghost"
@@ -276,210 +283,211 @@ export function ImposePreview(props: ImposePreviewProps) {
             />
           )}
         </div>
-      </div>
-
-      <div
-        className={styles.bookOptPreviewStage}
-        data-testid="impose-preview-stage"
-        data-tab={tab}
-        data-view={tab === 'creep' ? creepView : undefined}
-        aria-busy={stale ? true : undefined}
-        onPointerOver={(e) => props.onLinkHover(linkOf(e.target))}
-        onPointerLeave={() => props.onLinkHover(null)}
-        onClick={(e) => {
+      }
+      stageProps={{
+        'data-tab': tab,
+        'data-view': tab === 'creep' ? creepView : undefined,
+        onPointerOver: (e) => props.onLinkHover(linkOf(e.target)),
+        onPointerLeave: () => props.onLinkHover(null),
+        onClick: (e) => {
           const link = linkOf(e.target);
           if (link) props.onLinkActivate(link);
-        }}
-      >
-        {props.previewError && !model && tab !== 'signatures' ? (
-          <div
-            className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
-            role="alert"
-            data-testid="impose-preview-error"
-          >
-            {props.previewError}
+        },
+      } as React.HTMLAttributes<HTMLDivElement>}
+      reasonSlot={
+        hasFooter ? (
+          <div className={styles.imposePreviewFoot}>
+            {showSheetCaption && (
+              <div
+                className={styles.bookOptCaption}
+                data-testid={props.innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}
+              >
+                {t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')}
+                {props.innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
+              </div>
+            )}
+            {showDuplexCaption && (
+              <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
+                {t('impose.preview.captionDuplex')}
+              </div>
+            )}
+            {showCreepCaption && (
+              <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
+                {t('impose.preview.captionCreep')}
+              </div>
+            )}
+            {showLegend && (
+              <SheetFigureLegend
+                mode={tab}
+                showTurned={
+                  (model?.rows ?? 1) > 1 ||
+                  Boolean(tab === 'duplex' && effectiveSummary?.back_needs_180)
+                }
+              />
+            )}
+            {creepExcessive && (
+              <span
+                className={styles.bookOptNote}
+                role="note"
+                data-testid="impose-preview-creep-excessive"
+                data-q-tip={t('impose.preview.creepExcessiveTip')}
+              >
+                {t('impose.preview.creepExcessive')}
+              </span>
+            )}
           </div>
-        ) : (
-          <>
-            {tab === 'sheet' && (
-              <SheetFace
-                imp={imp}
-                model={model}
-                side={side}
-                rotated={rotated}
-                showGuides={props.showGuides}
-                linked={linked}
-                ariaLabel={t('impose.preview.sheetAria', { format: formatLabel, side: sideLabel })}
-              />
-            )}
-            {tab === 'duplex' && (
-              <LightTable
-                imp={imp}
-                lightTable={preview?.light_table ?? null}
-                backNeeds180={effectiveSummary?.back_needs_180 ?? false}
-                rotated={rotated}
-                showGuides={props.showGuides}
-                linked={linked}
-                ariaLabel={t('impose.preview.duplexAria')}
-                withScale={withScale}
-                scaleNote={scaleNote}
-              />
-            )}
-            {tab === 'creep' && creepView === 'sheet' && (
-              <CreepSheet
-                imp={imp}
-                model={model}
-                rotated={rotated}
-                showGuides={props.showGuides}
-                linked={linked}
-                ariaLabel={creepAria}
-                withScale={withScale}
-                scaleNote={scaleNote}
-              />
-            )}
-            {tab === 'creep' && creepView === 'stacked' && (
-              <CreepStacked
-                model={model}
-                ladder={ladder}
-                showGuides={props.showGuides}
-                linked={linked}
-                ariaLabel={creepAria}
-                withScale={withScale}
-                scaleNote={scaleNote}
-              />
-            )}
-            {tab === 'creep' && creepView === 'edge' && (
-              <CreepEdge
-                ladder={ladder}
-                spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-                creepMm={effectiveSummary?.effective_creep_mm ?? 0}
-                stepMm={effectiveSummary?.creep_step_mm ?? 0}
-                suggestedCreepMm={effectiveSummary?.suggested_creep_mm ?? null}
-                caliperMm={props.caliperMm}
-                showGuides={props.showGuides}
-                linked={linked}
-                ariaLabel={creepAria}
-              />
-            )}
-          </>
-        )}
-        {tab === 'signatures' && (
-          <SignatureDiagram3D
-            sigCount={numSigs}
-            sheetsPerSig={imp.sheets_per_signature}
-            sheetsPerSigList={sheetsPerSig}
-            totalSheets={totalSheets}
-            format={format}
-            pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
-            spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
-            maxSewingStations={effectiveSummary?.max_sewing_stations ?? 12}
-            gatheringMode={gatheringMode}
-            sewingEnabled={sewingOn}
-            sewingStations={sewing?.stations}
-            sewingMarginMm={sewing?.margin_mm}
-            sewingTapeWidthMm={sewing?.tape_width_mm}
-            spineHeightMm={model?.cells.find((c) => c.h > 0)?.h}
-            collationMarks={imp.collation_marks}
-            collationInk={markInk(imp.mark_tone ?? 'black')}
-            creepMm={effectiveSummary?.effective_creep_mm ?? 0}
-            linked={linked}
-            className={styles.bookOptSvgPlain}
-          />
-        )}
-        {tab === 'sheet' && (
-          <div className={styles.previewCorner} data-testid="impose-preview-corner">
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<FlipSide size={14} />}
-              ariaLabel={t('impose.preview.back')}
-              title={t('impose.preview.back')}
-              pressed={side === 'back'}
-              active={side === 'back'}
-              testId="impose-preview-side"
-              onClick={() => props.onSideChange(side === 'back' ? 'front' : 'back')}
-            />
-          </div>
-        )}
-        {/* Narrow, Duplex keeps the corner column the other sheet tabs have, so the chip never moves the figure. */}
-        {tab === 'duplex' && (narrowPreview || chipSpot === 'corner') && (
-          <div className={styles.previewCorner} data-testid="impose-preview-corner">
-            {chipSpot === 'corner' && chip}
-          </div>
-        )}
-        {tab === 'creep' && (
-          <div className={styles.previewCorner} data-testid="impose-preview-corner">
-            {chipSpot === 'corner' && chip}
-            <QSegmentedControl<CreepView>
-              ariaLabel={t('impose.preview.creepViewLabel')}
-              value={creepView}
-              testId="impose-preview-creep-view"
-              labels="hide"
-              onChange={(view) => setCreepPick({ format, view })}
-              options={[
-                {
-                  value: 'sheet',
-                  label: t('impose.preview.creepViewSheet'),
-                  icon: <SheetFold size={14} />,
-                  testId: 'impose-preview-creep-view-sheet',
-                },
-                {
-                  value: 'stacked',
-                  label: t('impose.preview.creepViewStacked'),
-                  icon: <StackedPages size={14} />,
-                  testId: 'impose-preview-creep-view-stacked',
-                },
-                {
-                  value: 'edge',
-                  label: t('impose.preview.creepViewEdge'),
-                  icon: <Creep size={14} />,
-                  testId: 'impose-preview-creep-view-edge',
-                },
-              ]}
-            />
-          </div>
-        )}
-      </div>
-
-      {tab === 'sheet' && (
+        ) : undefined
+      }
+    >
+      {props.previewError && !model && tab !== 'signatures' ? (
         <div
-          className={styles.bookOptCaption}
-          data-testid={props.innerSheet ? 'impose-preview-inner-caption' : 'impose-preview-caption'}
+          className={`${studioStyles.optHint} ${studioStyles.optHintError}`}
+          role="alert"
+          data-testid="impose-preview-error"
         >
-          {t(side === 'back' ? 'impose.preview.captionSheetBack' : 'impose.preview.captionSheetFront')}
-          {props.innerSheet ? ` · ${t('impose.preview.innerSheet')}` : ''}
+          {props.previewError}
         </div>
+      ) : (
+        <>
+          {tab === 'sheet' && (
+            <SheetFace
+              imp={imp}
+              model={model}
+              side={side}
+              rotated={rotated}
+              showGuides={props.showGuides}
+              linked={linked}
+              ariaLabel={t('impose.preview.sheetAria', { format: formatLabel, side: sideLabel })}
+            />
+          )}
+          {tab === 'duplex' && (
+            <LightTable
+              imp={imp}
+              lightTable={preview?.light_table ?? null}
+              backNeeds180={effectiveSummary?.back_needs_180 ?? false}
+              rotated={rotated}
+              showGuides={props.showGuides}
+              linked={linked}
+              ariaLabel={t('impose.preview.duplexAria')}
+              withScale={withScale}
+              scaleNote={scaleNote}
+            />
+          )}
+          {tab === 'creep' && creepView === 'sheet' && (
+            <CreepSheet
+              imp={imp}
+              model={model}
+              rotated={rotated}
+              showGuides={props.showGuides}
+              linked={linked}
+              ariaLabel={creepAria}
+              withScale={withScale}
+              scaleNote={scaleNote}
+            />
+          )}
+          {tab === 'creep' && creepView === 'stacked' && (
+            <CreepStacked
+              model={model}
+              ladder={ladder}
+              showGuides={props.showGuides}
+              linked={linked}
+              ariaLabel={creepAria}
+              withScale={withScale}
+              scaleNote={scaleNote}
+            />
+          )}
+          {tab === 'creep' && creepView === 'edge' && (
+            <CreepEdge
+              ladder={ladder}
+              spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
+              creepMm={effectiveSummary?.effective_creep_mm ?? 0}
+              stepMm={effectiveSummary?.creep_step_mm ?? 0}
+              suggestedCreepMm={effectiveSummary?.suggested_creep_mm ?? null}
+              caliperMm={props.caliperMm}
+              showGuides={props.showGuides}
+              linked={linked}
+              ariaLabel={creepAria}
+            />
+          )}
+        </>
       )}
-      {tab === 'duplex' && (
-        <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
-          {t('impose.preview.captionDuplex')}
-        </div>
-      )}
-      {tab === 'creep' && creepView !== 'edge' && (
-        <div className={styles.bookOptCaption} data-testid="impose-preview-caption">
-          {t('impose.preview.captionCreep')}
-        </div>
-      )}
-      {(tab === 'sheet' || tab === 'duplex' || (tab === 'creep' && creepView !== 'edge')) && (
-        <SheetFigureLegend
-          mode={tab}
-          showTurned={
-            (model?.rows ?? 1) > 1 ||
-            Boolean(tab === 'duplex' && effectiveSummary?.back_needs_180)
-          }
+      {tab === 'signatures' && (
+        <SignatureDiagram3D
+          sigCount={numSigs}
+          sheetsPerSig={imp.sheets_per_signature}
+          sheetsPerSigList={sheetsPerSig}
+          totalSheets={totalSheets}
+          format={format}
+          pagesPerSheet={effectiveSummary?.pages_per_sheet ?? 4}
+          spineFoldLayers={effectiveSummary?.spine_fold_layers ?? 1}
+          maxSewingStations={effectiveSummary?.max_sewing_stations ?? 12}
+          gatheringMode={gatheringMode}
+          sewingEnabled={sewingOn}
+          sewingStations={sewing?.stations}
+          sewingMarginMm={sewing?.margin_mm}
+          sewingTapeWidthMm={sewing?.tape_width_mm}
+          spineHeightMm={model?.cells.find((c) => c.h > 0)?.h}
+          collationMarks={imp.collation_marks}
+          collationInk={markInk(imp.mark_tone ?? 'black')}
+          creepMm={effectiveSummary?.effective_creep_mm ?? 0}
+          linked={linked}
+          className={styles.bookOptSvgPlain}
         />
       )}
-      {creepExcessive && (
-        <span
-          className={styles.bookOptNote}
-          role="note"
-          data-testid="impose-preview-creep-excessive"
-          data-q-tip={t('impose.preview.creepExcessiveTip')}
-        >
-          {t('impose.preview.creepExcessive')}
-        </span>
+      {tab === 'sheet' && (
+        <div className={styles.previewCorner} data-testid="impose-preview-corner">
+          <QButton
+            variant="ghost"
+            size="xs"
+            icon={<FlipSide size={14} />}
+            ariaLabel={t('impose.preview.back')}
+            title={t('impose.preview.back')}
+            pressed={side === 'back'}
+            active={side === 'back'}
+            testId="impose-preview-side"
+            onClick={() => props.onSideChange(side === 'back' ? 'front' : 'back')}
+          />
+        </div>
       )}
-    </div>
+      {/* Narrow, Duplex keeps the corner column the other sheet tabs have, so the chip never moves the figure. */}
+      {tab === 'duplex' && (narrowPreview || chipSpot === 'corner') && (
+        <div className={styles.previewCorner} data-testid="impose-preview-corner">
+          {chipSpot === 'corner' && chip}
+        </div>
+      )}
+      {tab === 'creep' && (
+        <div className={styles.previewCorner} data-testid="impose-preview-corner">
+          {chipSpot === 'corner' && chip}
+          <QSegmentedControl<CreepView>
+            ariaLabel={t('impose.preview.creepViewLabel')}
+            value={creepView}
+            testId="impose-preview-creep-view"
+            labels="hide"
+            onChange={(view) => setCreepPick({ format, view })}
+            options={[
+              {
+                value: 'sheet',
+                label: t('impose.preview.creepViewSheet'),
+                icon: <SheetFold size={14} />,
+                testId: 'impose-preview-creep-view-sheet',
+              },
+              {
+                value: 'stacked',
+                label: t('impose.preview.creepViewStacked'),
+                icon: <StackedPages size={14} />,
+                testId: 'impose-preview-creep-view-stacked',
+              },
+              {
+                value: 'edge',
+                label: t('impose.preview.creepViewEdge'),
+                icon: <Creep size={14} />,
+                testId: 'impose-preview-creep-view-edge',
+              },
+            ]}
+          />
+        </div>
+      )}
+    </QPreviewStage>
   );
 }
 
@@ -488,10 +496,10 @@ export function ImposePreview(props: ImposePreviewProps) {
  * the chip can sit there without ever making the tabs fall back to icons. Re-measured when the row
  * or the tabs change size and when the chip's text (`label`) changes.
  */
-function useRowRoomFor(rowRef: RefObject<HTMLDivElement | null>, active: boolean, label: string): boolean {
+function useRowRoomFor(toolsRef: RefObject<HTMLDivElement | null>, active: boolean, label: string): boolean {
   const [fits, setFits] = useState(true);
   useLayoutEffect(() => {
-    const row = rowRef.current;
+    const row = toolsRef.current?.closest<HTMLElement>('[data-q-slot="preview-row"]');
     const tabs = row?.querySelector<HTMLElement>('[data-testid="impose-preview-mode"]');
     const wrapper = tabs?.parentElement;
     if (!active || !row || !tabs || !wrapper) return;
@@ -511,7 +519,7 @@ function useRowRoomFor(rowRef: RefObject<HTMLDivElement | null>, active: boolean
     observer.observe(wrapper);
     observer.observe(tabs);
     return () => observer.disconnect();
-  }, [rowRef, active, label]);
+  }, [toolsRef, active, label]);
   return fits;
 }
 

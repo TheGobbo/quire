@@ -17,14 +17,18 @@ export interface StackCaliperResult {
  * Converts a ruler measurement of a paper stack or ream into a single-sheet caliper (mm).
  * Returns `null` when either input is non-positive or non-finite.
  */
-export function caliperFromStack(stackMm: number, sheets: number): StackCaliperResult | null {
+export function caliperFromStack(
+  stackMm: number,
+  sheets: number,
+  bounds: { min: number; max: number } = { min: CALIPER_MIN_MM, max: CALIPER_MAX_MM },
+): StackCaliperResult | null {
   if (!Number.isFinite(stackMm) || !Number.isFinite(sheets) || stackMm <= 0 || sheets < 1) {
     return null;
   }
   const caliperMm = Math.round((stackMm / sheets) * 1000) / 1000;
   return {
     caliperMm,
-    inRange: caliperMm >= CALIPER_MIN_MM && caliperMm <= CALIPER_MAX_MM,
+    inRange: caliperMm >= bounds.min && caliperMm <= bounds.max,
   };
 }
 
