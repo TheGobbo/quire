@@ -105,11 +105,24 @@ function resolveTokenColor(value: string, tokens: Record<string, string>, depth 
     return resolveTokenColor(target, tokens, depth + 1);
   }
 
-  const mixMatch = /^color-mix\(\s*in\s+oklch\s*,\s*(.+)\s+([0-9.]+)%\s*,\s*([^,]+)\s*\)$/.exec(trimmed);
+  const mixMatch =
+    /^color-mix\(\s*in\s+(oklch|srgb)\s*,\s*(.+)\s+([0-9.]+)%\s*,\s*([^,]+)\s*\)$/.exec(trimmed);
   if (mixMatch) {
-    const c1 = resolveTokenColor(mixMatch[1], tokens, depth + 1);
-    const p1 = Number(mixMatch[2]) / 100;
-    const c2 = resolveTokenColor(mixMatch[3], tokens, depth + 1);
+    const space = mixMatch[1];
+    const c1 = resolveTokenColor(mixMatch[2], tokens, depth + 1);
+    const p1 = Number(mixMatch[3]) / 100;
+    const c2 = resolveTokenColor(mixMatch[4], tokens, depth + 1);
+    if (space === 'srgb') {
+      const p2 = 1 - p1;
+      if (c2[3] === 0) return [c1[0], c1[1], c1[2], c1[3] * p1];
+      if (c1[3] === 0) return [c2[0], c2[1], c2[2], c2[3] * p2];
+      return [
+        c1[0] * p1 + c2[0] * p2,
+        c1[1] * p1 + c2[1] * p2,
+        c1[2] * p1 + c2[2] * p2,
+        c1[3] * p1 + c2[3] * p2,
+      ];
+    }
     return mixOklch(c1, p1, c2);
   }
 
@@ -146,25 +159,34 @@ function parseThemeTokens(css: string, selector: RegExp): Record<string, string>
   return tokens;
 }
 
-const OPAQUE_SURFACES = [
+const RESTING_SURFACES = [
   '--q-bg-workbench',
   '--q-bg-chrome',
   '--q-bg-ribbon',
   '--q-bg-surface',
   '--q-bg-surface-subtle',
-  '--q-bg-hover',
-  '--q-bg-active',
   '--q-bg-input',
+  '--q-bg-card',
   '--q-warn-surface',
 ] as const;
 
+const STATE_OVERLAYS = ['--q-bg-hover', '--q-bg-active'] as const;
+
+// State overlays apply on room control surfaces; bench, cards, and warn banners never take state fills.
+const STATE_OVERLAY_BASES = new Set<string>([
+  '--q-bg-chrome',
+  '--q-bg-ribbon',
+  '--q-bg-surface',
+  '--q-bg-surface-subtle',
+  '--q-bg-input',
+]);
+
+// Semantic tints sit on resting room surfaces, never on the bench, cards, or state overlays.
 const TINT_BASES = [
   '--q-bg-surface',
   '--q-bg-surface-subtle',
   '--q-bg-chrome',
-  '--q-bg-workbench',
-  '--q-bg-hover',
-  '--q-bg-active',
+  '--q-bg-ribbon',
 ] as const;
 
 const INK_TOKENS = ['--q-ink-primary', '--q-ink-secondary', '--q-ink-muted'] as const;
@@ -280,12 +302,26 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       return resolveTokenColor(raw, tokens);
     };
 
-    it(`${themeName} ink tokens clear 4.5:1 on every opaque surface and selected accent-tinted row`, () => {
+    const surfacePairs = (): Array<readonly [string, Rgba]> => {
+      const resting = RESTING_SURFACES.map((surface) => [surface, color(surface)] as const);
+      const composited: Array<readonly [string, Rgba]> = [];
+      for (const overlayName of STATE_OVERLAYS) {
+        const overlay = color(overlayName);
+        for (const [baseName, baseColor] of resting) {
+          if (!STATE_OVERLAY_BASES.has(baseName)) continue;
+          composited.push([`${overlayName}@${baseName}`, composite(overlay, baseColor)] as const);
+        }
+      }
+      return [...resting, ...composited];
+    };
+
+    it(`${themeName} ink tokens clear 4.5:1 on every resting surface, state overlay, and selected accent-tinted row`, () => {
+      const surfaces = surfacePairs();
       for (const ink of INK_TOKENS) {
         const fg = color(ink);
-        for (const surface of OPAQUE_SURFACES) {
-          const ratio = contrastRatio(fg, color(surface));
-          expect(ratio, `${themeName}: ${ink} (${tokens[ink]}) on ${surface} (${tokens[surface]})`).toBeGreaterThanOrEqual(4.5);
+        for (const [surfaceName, bg] of surfaces) {
+          const ratio = contrastRatio(fg, bg);
+          expect(ratio, `${themeName}: ${ink} (${tokens[ink]}) on ${surfaceName}`).toBeGreaterThanOrEqual(4.5);
         }
         for (const base of ['--q-bg-surface', '--q-bg-surface-subtle', '--q-bg-chrome', '--q-bg-workbench'] as const) {
           const tinted = composite(color('--q-accent-subtle'), color(base));
@@ -300,9 +336,31 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
 
     it(`${themeName} filled control labels clear 4.5:1`, () => {
       const onAccent = color('--q-ink-on-accent');
-      for (const fill of ['--q-accent-fill', '--q-accent-fill-hover', '--q-danger-fill'] as const) {
-        const ratio = contrastRatio(onAccent, color(fill));
-        expect(ratio, `${themeName}: --q-ink-on-accent on ${fill} (${tokens[fill]})`).toBeGreaterThanOrEqual(4.5);
+      const fillLit = color('--q-fill-lit');
+      const fillShade = color('--q-fill-shade');
+      for (const fill of [
+        '--q-accent-fill',
+        '--q-accent-fill-hover',
+        '--q-accent-fill-active',
+        '--q-danger-fill',
+        '--q-danger-fill-hover',
+        '--q-danger-fill-active',
+      ] as const) {
+        const bg = color(fill);
+        expect(
+          contrastRatio(onAccent, bg),
+          `${themeName}: --q-ink-on-accent on ${fill} (${tokens[fill]})`,
+        ).toBeGreaterThanOrEqual(4.5);
+        if (fill.startsWith('--q-accent-fill')) {
+          expect(
+            contrastRatio(onAccent, composite(fillLit, bg)),
+            `${themeName}: --q-ink-on-accent on ${fill} top gradient stop`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(onAccent, composite(fillShade, bg)),
+            `${themeName}: --q-ink-on-accent on ${fill} foot gradient stop`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
       const paperRatio = contrastRatio(color('--q-ink-on-paper-muted'), color('--q-bg-paper'));
       expect(
@@ -311,12 +369,13 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       ).toBeGreaterThanOrEqual(4.5);
     });
 
-    it(`${themeName} semantic foregrounds clear 4.5:1 on opaque, subtle-tinted, and stacked-tint surfaces`, () => {
+    it(`${themeName} semantic foregrounds clear 4.5:1 on resting, state-overlay, subtle-tinted, and stacked-tint surfaces`, () => {
+      const surfaces = surfacePairs();
       for (const [fgName, tints] of SEMANTIC_TINTS) {
         const fg = color(fgName);
-        for (const surface of OPAQUE_SURFACES) {
-          const ratio = contrastRatio(fg, color(surface));
-          expect(ratio, `${themeName}: ${fgName} (${tokens[fgName]}) on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        for (const [surfaceName, bg] of surfaces) {
+          const ratio = contrastRatio(fg, bg);
+          expect(ratio, `${themeName}: ${fgName} (${tokens[fgName]}) on ${surfaceName}`).toBeGreaterThanOrEqual(4.5);
         }
         for (const tint of tints) {
           for (const base of TINT_BASES) {
@@ -376,6 +435,26 @@ describe('semantic token contrast invariants (WCAG AA >= 4.5:1)', () => {
       const muted = contrastRatio(color('--q-ink-muted'), surface);
       expect(primary).toBeGreaterThan(secondary);
       expect(secondary).toBeGreaterThan(muted);
+    });
+
+    it(`${themeName} keeps paper uniform and brightest, and focus ring neutral ink`, () => {
+      expect(tokens['--q-bg-paper']).toBe('#f7f2e7');
+      expect(tokens['--q-paper-filter']).toBe('none');
+      expect(color('--q-focus-ring')).toEqual(color('--q-ink-primary'));
+      expect(oklabDistance(color('--q-focus-ring'), color('--q-danger'))).toBeGreaterThanOrEqual(
+        MIN_STATUS_ACCENT_DELTA_E,
+      );
+      if (themeName.endsWith('light')) {
+        const paper = color('--q-bg-paper');
+        const white: Rgba = [255, 255, 255, 1];
+        const paperRatioToWhite = contrastRatio(paper, white);
+        for (const surface of RESTING_SURFACES) {
+          expect(
+            contrastRatio(color(surface), white),
+            `${themeName}: ${surface} must not be lighter than --q-bg-paper`,
+          ).toBeGreaterThan(paperRatioToWhite);
+        }
+      }
     });
   }
 });

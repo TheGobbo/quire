@@ -5,8 +5,8 @@
   "description": "Local-first craft bookbinding studio for turning EPUBs and pre-typeset PDFs into imposed, print-ready Folio, Quarto, Octavo, and Sextodecimo signature PDFs.",
   "start_url": "/studio",
   "display": "standalone",
-  "background_color": "#f3eee5",
-  "theme_color": "#f3eee5",
+  "background_color": "#f4ece4",
+  "theme_color": "#f4ece4",
   "icons": [
     {
       "src": "/favicon.svg",

@@ -1,5 +1,5 @@
 /*
- * Quire Semantic Design Tokens: Default "Bindery / Editorial Craft" Flavour.
+ * Quire Semantic Design Tokens: Bindery / Editorial Craft (Warmth 2 lifted, Neutral family).
  *
  * Cascade specificity contract:
  *   Light defaults        -> :root                                   (0,1,0)
@@ -12,114 +12,18 @@
  * `:root[data-theme='dark'] { ... }` for dark, winning over defaults and active
  * accent presets without breaking dark mode when dark is omitted. Set both
  * `--q-accent` and `--q-accent-fill` when overriding a non-default preset
- * because filled controls derive from `--q-accent-fill` (and dark subtle tints
- * do as well).
+ * because filled controls and accent tints derive from `--q-accent-fill`.
+ *
+ * Resting surfaces, inks, lines, accent seeds, status seeds, and paper are
+ * 6-digit hex in both root blocks so contrast ratchets read them directly.
+ * `--q-bg-hover` and `--q-bg-active` are translucent ink overlays composited
+ * over the resting surface beneath each control.
  */
 
 :root {
   color-scheme: light;
 
-  /* Surfaces: warm linen workbench, vellum chrome */
-  --q-bg-workbench: #e8e1d3;
-  --q-bg-chrome: #f3eee5;
-  --q-bg-ribbon: #fbf8f2;
-  --q-bg-surface: #fffefb;
-  --q-bg-surface-subtle: #f6f2ea;
-  --q-bg-hover: #ece5d8;
-  --q-bg-active: #e3d9c7;
-  --q-bg-input: #fffefb;
-  --q-bg-backdrop: rgba(24, 21, 18, 0.45);
-  --q-bg-lightbox: rgb(12 10 8 / 0.9);
-  --q-bg-paper: #fffdf8;
-  --q-bg-canvas-overlay: rgba(232, 225, 211, 0.72);
-
-  /* Shared simulated cream paper palette (remains cream in both light & dark themes). */
-  --q-paper-tint: #f2ece0;
-  --q-paper-border: #c9bfb0;
-  --q-paper-rule: #d8cfc2;
-  --q-paper-shade: #d0c1a8;
-  --q-paper-shade-deep: #a08c70;
-  --q-paper-spine: #8f8578;
-  --q-paper-ink: #221d18;
-  --q-paper-ink-secondary: #4a4239;
-  --q-paper-ink-muted: #61584d;
-
-  /* Ink / Text */
-  --q-ink-primary: #221d18;
-  --q-ink-secondary: #4a4239;
-  --q-ink-muted: #61584d;
-  --q-ink-on-accent: #fffdf8;
-  /* Muted ink rendered over simulated cream paper (`--q-bg-paper`) in both themes. */
-  --q-ink-on-paper-muted: var(--q-paper-ink-muted);
-  --q-disabled-opacity: 0.46;
-
-  /* Borders & Focus / Tutorial Rings */
-  --q-border-subtle: #ddd4c4;
-  --q-border-strong: #c2b6a3;
-  --q-border-focus: var(--q-accent);
-  /* Keyboard focus ring is decoupled from tutorial highlight rings/halos. */
-  --q-focus-ring: var(--q-border-focus);
-  --q-tutorial-ring: var(--q-accent);
-  --q-tutorial-halo: color-mix(in oklch, var(--q-tutorial-ring) 16%, transparent);
-  --q-tutorial-halo-soft: color-mix(in oklch, var(--q-tutorial-ring) 8%, transparent);
-
-  /* Craft Accent (Garnet crimson buckram: 2 seeds --q-accent for ink/icons, --q-accent-fill for fills) */
-  --q-accent: #83291d;
-  --q-accent-hover: color-mix(in oklch, var(--q-accent) 86%, black);
-  --q-accent-subtle: color-mix(in oklch, var(--q-accent) 10%, transparent);
-  --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent) 17%, transparent);
-  /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
-  --q-accent-fill: #83291d;
-  --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
-  /* Mull of the unboxed Quire mark: a darker tone of the glyph ink, resolved at the path. */
-  --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
-
-  /* Semantic Status */
-  --q-ok: #1e593e;
-  --q-ok-subtle: color-mix(in oklch, var(--q-ok) 11%, transparent);
-  --q-warn: #7a4405;
-  --q-warn-subtle: color-mix(in oklch, var(--q-warn) 12%, transparent);
-  --q-warn-surface: #fbf1dc;
-  --q-warn-border: #e2c48c;
-  --q-danger: #9b1c13;
-  --q-danger-subtle: color-mix(in oklch, var(--q-danger) 11%, transparent);
-  /* Filled danger surfaces carrying --q-ink-on-accent text. */
-  --q-danger-fill: var(--q-danger);
-
-  /* Elevation */
-  --q-shadow-sm: 0 1px 2px rgba(40, 30, 18, 0.08);
-  --q-shadow-md: 0 8px 24px rgba(40, 30, 18, 0.14);
-  --q-shadow-lg: 0 18px 48px rgba(40, 30, 18, 0.2);
-  --q-shadow-paper: 0 1px 2px rgba(40, 30, 18, 0.1), 0 12px 32px rgba(40, 30, 18, 0.16);
-  --q-shadow-paper-drop: drop-shadow(0 6px 16px rgba(40, 30, 18, 0.24));
-  --q-shadow-sheet-drop: drop-shadow(0 2px 5px rgba(40, 30, 18, 0.16));
-  --q-shadow-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.18);
-  /* Spine gutter shading on facing pages, and the stacked fore-edge of the book block */
-  --q-gutter-shade: rgba(54, 40, 24, 0.2);
-  --q-page-edge: #ece5d6;
-  --q-page-edge-line: rgba(80, 64, 44, 0.16);
-  /* Soft light pooling behind the open book, and how rendered paper is shown. */
-  --q-stage-glow: rgba(255, 255, 255, 0.22);
-  --q-paper-filter: none;
-  /* Non-printing guides (fold, trim, margins) follow the accent on paper and on the workbench. */
-  --q-guide-nonprint: var(--q-accent);
-  --q-guide-nonprint-bench: var(--q-accent);
-  /* Light casing behind dotted/solid crop and DPI guides over arbitrary raster artwork. */
-  --q-figure-casing: rgba(255, 255, 255, 0.7);
-
-  /* Typography */
-  --q-font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  --q-font-serif: 'Liberation Serif', Georgia, 'Times New Roman', serif;
-  --q-font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
-
-  --q-text-xs: 0.7857rem;
-  --q-text-sm: 0.8571rem;
-  --q-text-md: 0.9286rem;
-  --q-text-lg: 1.0714rem;
-  --q-text-xl: 1.4286rem;
-  --q-text-display: 1.857rem;
-
-  /* Spacing scale (4px base grid) */
+  /* Spacing: 4px base grid (2px is the only half step) */
   --q-space-05: 2px;
   --q-space-1: 4px;
   --q-space-2: 8px;
@@ -132,29 +36,294 @@
   --q-space-24: 96px;
   --q-space-32: 128px;
 
-  /* Radius & Shell Geometry */
+  /* Typography: 14px Studio root, six sizes with one line height each */
+  --q-root-size: 14px;
+  --q-font-ui: 'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --q-font-display: 'Tinos', 'Liberation Serif', Georgia, 'Times New Roman', serif;
+  --q-font-wordmark: 'Tinos', 'Liberation Serif', Georgia, 'Times New Roman', serif;
+  --q-font-serif: 'Liberation Serif', 'Tinos', Georgia, 'Times New Roman', serif;
+  --q-font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --q-text-xs: 0.7857rem;
+  --q-text-sm: 0.8571rem;
+  --q-text-md: 0.9286rem;
+  --q-text-lg: 1.1429rem;
+  --q-text-xl: 1.4286rem;
+  --q-text-display: 2rem;
+  --q-leading-xs: 1.1429rem;
+  --q-leading-sm: 1.1429rem;
+  --q-leading-md: 1.4286rem;
+  --q-leading-lg: 1.7143rem;
+  --q-leading-xl: 1.7143rem;
+  --q-leading-display: 2.2857rem;
+  --q-text-source: 1.2857rem;
+  --q-leading-source: 2rem;
+  --q-measure: 47ch;
+  --q-tracking-normal: 0;
+  --q-tracking-display: -0.015em;
+
+  --q-weight-regular: 400;
+  --q-weight-medium: 500;
+  --q-weight-strong: 600;
+  --q-weight-display: 700;
+  --q-land-weight-display: 400;
+  --q-weight-wordmark: 700;
+
+  /* Soft corners (4 / 6 / 10); paper is always square */
   --q-radius-xs: 4px;
   --q-radius-sm: 6px;
   --q-radius-md: 10px;
-  --q-radius-lg: 14px;
+  --q-radius-lg: 10px;
+  --q-radius-round: 999px;
+  --q-radius-paper: 0;
 
+  /* Lines & Ink Keyboard Focus (neutral ink ring, distinct from error red and tutorial halo) */
+  --q-border-w: 1px;
+  --q-border-w-strong: 2px;
+  --q-press-shift: 1px;
+  --q-focus-w: 2px;
+  --q-focus-gap: 2px;
+  --q-border-focus: var(--q-ink-primary);
+  --q-focus-ring: var(--q-border-focus);
+  --q-focus-offset: var(--q-focus-gap);
+  --q-focus-shadow: 0 0 0 0 transparent;
+  --q-focus-offset-inset: calc(-1 * (var(--q-focus-gap) + var(--q-focus-w)));
+  --q-focus-shadow-inset: 0 0 0 0 transparent;
+  --q-focus-offset-mark: var(--q-focus-gap);
+  --q-focus-offset-link: var(--q-focus-gap);
+  --q-focus-ring-on-fill: var(--q-border-focus);
+  --q-focus-offset-on-fill: var(--q-focus-gap);
+  --q-focus-shadow-on-fill: 0 0 0 0 transparent;
+  --q-focus-ring-on-fill-inset: var(--q-ink-on-accent);
+  --q-focus-shadow-on-fill-inset: 0 0 0 0 transparent;
+  --q-focus-reach: calc(var(--q-focus-gap) + var(--q-focus-w));
+
+  /* Tutorial Target (Halo): soft accent wash + blurred outer halo, distinct from keyboard focus */
+  --q-target-halo-w: 1px;
+  --q-target-blur: 3px;
+  --q-target-wash: color-mix(in oklch, var(--q-accent-fill) 12%, transparent);
+  --q-target-halo: color-mix(in srgb, var(--q-accent) 72%, transparent);
+  --q-target-shadow: inset 0 0 0 100vmax var(--q-target-wash), 0 0 var(--q-target-blur) var(--q-target-halo-w) var(--q-target-halo);
+  /* Legacy aliases retained for existing Tutorial.module.css until Slice 4 migrates to --q-target-*. */
+  --q-tutorial-ring: var(--q-accent);
+  --q-tutorial-halo: color-mix(in oklch, var(--q-tutorial-ring) 16%, transparent);
+  --q-tutorial-halo-soft: color-mix(in oklch, var(--q-tutorial-ring) 8%, transparent);
+
+  /* Motion: state feedback only, nothing moves at rest */
+  --q-dur-press: 90ms;
+  --q-dur-out: 120ms;
+  --q-dur-in: 150ms;
+  --q-dur-move: 240ms;
+  --q-dur-spin: 800ms;
+  --q-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Shell Geometry & Control Sizes */
+  --q-control-h-sm: 24px;
+  --q-control-h: 28px;
+  --q-control-h-lg: 32px;
+  --q-control-h-xl: 40px;
   --q-topbar-h: 40px;
-  --q-ribbon-tabs-h: 30px;
-  --q-ribbon-panel-h: 86px;
-  --q-statusbar-h: 26px;
+  --q-ribbon-tabs-h: 32px;
+  --q-ribbon-panel-h: 88px;
+  --q-statusbar-h: 28px;
   --q-tree-row-h: 28px;
-  --q-canvas-pill-h: 32px;
+  --q-canvas-bar-h: 32px;
+  --q-canvas-pill-h: var(--q-canvas-bar-h);
+  --q-bar-gutter: var(--q-space-2);
+  --q-hit-min: 0px;
+  --q-check-size: 16px;
+  --q-switch-w: 28px;
+  --q-switch-h: 16px;
+  --q-switch-thumb: 10px;
+  --q-switch-travel: 12px;
+  --q-stepper-w: 12px;
+  --q-num-w: 96px;
+  --q-num-w-compact: 84px;
+  --q-num-unit-w: 32px;
+  --q-select-w: 19ch;
+  --q-select-w-wide: 22ch;
+  --q-tool-w-min: 32px;
+  --q-bleed: var(--q-space-2);
+  --q-btn-min-w: 96px;
+  --q-ribbon-btn-w: 92px;
+  --q-ribbon-btn-w-wide: 104px;
+  --q-ribbon-btn-pad: var(--q-space-1);
+  --q-ribbon-label-leading: var(--q-leading-sm);
+  --q-title-w-min: 96px;
+  --q-pane-w: 260px;
+  --q-rail-w: 284px;
+  --q-rail-w-compact: 264px;
+  --q-dock-w: 348px;
+  --q-opt-rail-w: 168px;
+  --q-opt-side-w: 344px;
+  --q-opt-form-w: 520px;
+  --q-opt-label-w: 128px;
+  --q-opt-label-w-wide: 176px;
+  --q-opt-indent: var(--q-space-3);
+  --q-opt-callout-w: 176px;
+  --q-tip-w-max: 224px;
+  --q-dialog-w-sm: 460px;
+  --q-dialog-w: 640px;
+  --q-dialog-w-wide: 960px;
+  --q-dialog-w-xl: 1240px;
+  --q-scroll-fade: var(--q-space-6);
+  --q-disabled-opacity: 0.46;
+
+  /* Form rhythm tokens */
+  --q-form-tracks: 4;
+  --q-form-gap-x: var(--q-space-4);
+  --q-form-gap-y: var(--q-space-4);
+  --q-form-gap-section: var(--q-space-8);
+  --q-form-gap-sub: var(--q-space-2);
+  --q-form-label-gap: var(--q-space-1);
+  --q-form-indent: var(--q-space-4);
+  --q-form-well-pad: var(--q-space-2);
+
+  /* Icons: Soft 1.5px non-scaling stroke, round caps & joins */
+  --q-icon-size: 16px;
+  --q-icon-size-command: 20px;
+  --q-icon-size-micro: 12px;
+  --q-icon-stroke: 1.5px;
+
+  /* Uniform cream paper (identical in Light and Dark; never dimmed or gradient-filled) */
+  --q-bg-paper: #f7f2e7;
+  --q-paper-tint: #f7f2e7;
+  --q-paper-border: #b3aa9b;
+  --q-paper-rule: #d9d1c3;
+  --q-paper-shade: #d0c1a8;
+  --q-paper-shade-deep: #a08c70;
+  --q-paper-spine: #8f8578;
+  --q-paper-ink: #221d18;
+  --q-paper-ink-secondary: #4a4239;
+  --q-paper-ink-muted: #61584d;
+  --q-ink-on-paper-muted: var(--q-paper-ink-muted);
+  --q-paper-edge: 0 0 0 var(--q-border-w) var(--q-paper-border);
+  --q-figure-casing: rgba(255, 255, 255, 0.7);
+  --q-figure-accent: var(--q-accent);
+  /* Non-printing guides (fold, trim, margin, crop frame): non-photo blue */
+  --q-guide-nonprint: #176490;
+  --q-guide-nonprint-bench: #145d87;
+  --q-guide-w: var(--q-border-w);
+  --q-guide-dash-fold: 4 3;
+  --q-guide-dash-margin: 1 3;
+  /* Retired paper-chrome tokens kept defined for untouched consumers until later slices remove them. */
+  --q-gutter-shade: transparent;
+  --q-page-edge: var(--q-bg-paper);
+  --q-page-edge-line: transparent;
+  --q-stage-glow: transparent;
+  --q-paper-filter: none;
+
+  /* Surfaces (Light): warm neutrals (hue 68, warmth 2 lifted); paper stays the brightest surface */
+  --q-bg-workbench: #e2d8cf;
+  --q-bg-chrome: #f4ece4;
+  --q-bg-ribbon: #f5ede5;
+  --q-bg-surface: #f8f0e9;
+  --q-bg-surface-subtle: #f5ede5;
+  --q-bg-input: #f8f0e9;
+  --q-bg-card: #f2e9e1;
+  --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
+  --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 14%, transparent);
+  --q-bg-backdrop: rgba(30, 29, 28, 0.45);
+  --q-bg-lightbox: rgb(20 19 18 / 0.9);
+  --q-bg-canvas-overlay: color-mix(in oklch, var(--q-bg-workbench) 72%, transparent);
+
+  /* Ink */
+  --q-ink-primary: #252423;
+  --q-ink-secondary: #454340;
+  --q-ink-muted: #575451;
+  --q-ink-on-accent: #fffdf9;
+
+  /* Lines */
+  --q-border-subtle: #e2d8cf;
+  --q-border-strong: #797570;
+  --q-border-card-pool: color-mix(in oklab, var(--q-border-strong) 25%, var(--q-border-subtle));
+
+  /* Accent (Light): Bright two-seed system (--q-accent for ink/lines, --q-accent-fill for fills/tints) */
+  --q-accent: #9a1c23;
+  --q-accent-fill: #cc4343;
+  --q-accent-hover: color-mix(in oklch, var(--q-accent) 86%, black);
+  --q-accent-subtle: color-mix(in oklch, var(--q-accent-fill) 10%, transparent);
+  --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent-fill) 17%, transparent);
+  --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 24%, transparent);
+  --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
+  --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 72%, black);
+  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 20%, transparent);
+  --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
+
+  /* Semantic Status: carmine danger (hue 4) stays distinct from Bright red accent (hue 24) */
+  --q-ok: #1e593e;
+  --q-ok-subtle: color-mix(in oklch, var(--q-ok) 11%, transparent);
+  --q-warn: #7a4405;
+  --q-warn-subtle: color-mix(in oklch, var(--q-warn) 12%, transparent);
+  --q-warn-surface: #f9f0dc;
+  --q-warn-border: #e2c48c;
+  --q-danger: #9a124a;
+  --q-danger-subtle: color-mix(in oklch, var(--q-danger) 11%, transparent);
+  --q-danger-fill: var(--q-danger);
+  --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 86%, black);
+  --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 72%, black);
+
+  /* Gradients: four jobs laid over flat tokens (Paper pool of light, bar tone, primary fill, selected row) */
+  --q-pool-lit: rgb(255 236 210 / 0.55);
+  --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 55%, transparent);
+  --q-pool-edge: rgb(90 60 30 / 0.05);
+  --q-pool-halo-blur: 192px;
+  --q-pool-halo-spread: 48px;
+  --q-grad-bench: radial-gradient(ellipse 86% 84% at 50% 46%, transparent 62%, var(--q-pool-edge) 100%);
+  --q-paper-halo: 0 0 var(--q-pool-halo-blur) var(--q-pool-halo-spread) var(--q-pool-near);
+  --q-bar-lit: rgb(255 255 255 / 0.2);
+  --q-bar-shade: rgb(120 80 40 / 0.05);
+  --q-grad-bar: linear-gradient(to bottom, var(--q-bar-lit), var(--q-bar-shade));
+  --q-fill-lit: rgb(255 255 255 / 0);
+  --q-fill-shade: rgb(0 0 0 / 0.08);
+  --q-grad-fill: linear-gradient(to bottom, var(--q-fill-lit), var(--q-fill-shade));
+  --q-grad-primary: var(--q-grad-fill);
+  --q-grad-selected-dir: to right;
+  --q-grad-selected: linear-gradient(var(--q-grad-selected-dir), var(--q-accent-wash), transparent);
+
+  /* Elevation: float, overlay, and paper */
+  --q-shadow-md: 0 4px 12px rgba(38, 37, 36, 0.1);
+  --q-shadow-lg: 0 12px 32px rgba(38, 37, 36, 0.16);
+  --q-paper-drop: var(--q-paper-edge), 0 1px 2px rgb(60 45 30 / 0.08), 0 10px 28px -6px rgb(60 45 30 / 0.2);
+  --q-shadow-paper: var(--q-paper-drop);
+  --q-shadow-paper-bench: var(--q-paper-drop), var(--q-paper-halo);
+  /* Retired elevation tokens kept zeroed for untouched consumers until later slices remove them. */
+  --q-shadow-sm: 0 0 0 0 transparent;
+  --q-shadow-inset-highlight: 0 0 0 0 transparent;
+  --q-shadow-paper-drop: none;
+  --q-shadow-sheet-drop: none;
+
+  /* Hover tip: darker block in each theme */
+  --q-tip-bg: var(--q-ink-primary);
+  --q-tip-ink: var(--q-bg-surface);
+  --q-tip-line: var(--q-ink-primary);
+
+  /* Landing endpaper ground marks */
+  --q-ground-mark: rgb(255 250 240 / 0.3);
+  --q-ground-mark-strong: rgb(255 250 240 / 0.42);
+}
+
+:root:dir(rtl) {
+  --q-grad-selected-dir: to left;
 }
 
 /* Touch devices: comfortably sized controls without altering desktop fine-pointer geometry. */
 @media (pointer: coarse) {
   :root {
+    --q-control-h-sm: 36px;
+    --q-control-h: 44px;
+    --q-control-h-lg: 44px;
+    --q-control-h-xl: 44px;
     --q-topbar-h: 44px;
     --q-ribbon-tabs-h: 38px;
     --q-ribbon-panel-h: 96px;
     --q-statusbar-h: 32px;
     --q-tree-row-h: 40px;
-    --q-canvas-pill-h: 42px;
+    --q-canvas-bar-h: 42px;
+    --q-hit-min: 44px;
+    --q-stepper-w: 24px;
+    --q-num-w: 132px;
+    --q-num-w-compact: 120px;
   }
 }
 
@@ -165,114 +334,125 @@
   }
 }
 
-/* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where) */
+/* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where): brightened to Bright */
 :root:where([data-accent='forest']) {
-  --q-accent: #20533d;
-  --q-accent-fill: #20533d;
-  /* Status hues move off an accent that shares them, so a badge never reads as the accent. */
+  --q-accent: #086243;
+  --q-accent-fill: #368362;
   --q-ok: #255f04;
 }
 
 :root:where([data-accent='indigo']) {
-  --q-accent: #284d7a;
-  --q-accent-fill: #284d7a;
+  --q-accent: #1e5698;
+  --q-accent-fill: #3f77bb;
 }
 
 :root:where([data-accent='mulberry']) {
-  --q-accent: #742d5a;
-  --q-accent-fill: #742d5a;
+  --q-accent: #942b71;
+  --q-accent-fill: #b74c90;
 }
 
 :root:where([data-accent='ochre']) {
-  --q-accent: #74420d;
-  --q-accent-fill: #74420d;
-  --q-warn: #8e3a05;
-  --q-warn-surface: #ffede1;
-  --q-warn-border: #f4ba9a;
+  --q-accent: #834600;
+  --q-accent-fill: #ad6215;
+  --q-warn: #6a4f00;
 }
 
 :root:where([data-accent='slate']) {
-  --q-accent: #354f62;
-  --q-accent-fill: #354f62;
+  --q-accent: #335a75;
+  --q-accent-fill: #537a96;
 }
 
 /* Custom Accent (Light: clamped in OKLCH so even extreme picks remain AA-legible) */
 :root:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #83291d) 8%, #45372d);
-  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #83291d) 8%, #45372d);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #9a1c23) 8%, #45372d);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #cc4343) 12%, #6b5348);
 }
 
 @supports (color: oklch(from red clamp(0.31, l, 0.39) min(c, 0.13) h)) {
   :root:where([data-accent='custom']) {
-    --q-accent: oklch(from var(--q-accent-custom, #83291d) clamp(0.31, l, 0.39) min(c, 0.13) h);
-    --q-accent-fill: oklch(from var(--q-accent-custom, #83291d) clamp(0.31, l, 0.39) min(c, 0.13) h);
+    --q-accent: oklch(from var(--q-accent-custom, #9a1c23) clamp(0.31, l, 0.39) min(c, 0.13) h);
+    --q-accent-fill: oklch(from var(--q-accent-custom, #cc4343) clamp(0.42, l, 0.5) min(c, 0.16) h);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surfaces: warm charcoal & espresso */
-  --q-bg-workbench: #15110e;
-  --q-bg-chrome: #1e1915;
-  --q-bg-ribbon: #28211c;
-  --q-bg-surface: #2c251f;
-  --q-bg-surface-subtle: #231d18;
-  --q-bg-hover: #352c25;
-  --q-bg-active: #41362d;
-  --q-bg-input: #1a1512;
-  --q-bg-backdrop: rgba(8, 6, 5, 0.68);
-  --q-bg-paper: #fbf8f1;
-  --q-bg-canvas-overlay: rgba(21, 17, 14, 0.72);
+  /* Surfaces (Dark): warm graphite room (hue 64, warmth 2 lifted); bench sits lighter under paper */
+  --q-bg-workbench: #3d3833;
+  --q-bg-chrome: #332e29;
+  --q-bg-ribbon: #36312c;
+  --q-bg-surface: #39342f;
+  --q-bg-surface-subtle: #35302b;
+  --q-bg-input: #312c27;
+  --q-bg-card: #45403b;
+  --q-bg-hover: color-mix(in srgb, var(--q-ink-primary) 5%, transparent);
+  --q-bg-active: color-mix(in srgb, var(--q-ink-primary) 8%, transparent);
+  --q-bg-backdrop: rgba(12, 11, 10, 0.62);
+  --q-bg-canvas-overlay: color-mix(in oklch, var(--q-bg-workbench) 72%, transparent);
 
-  /* Ink / Text */
-  --q-ink-primary: #f1ebe1;
-  --q-ink-secondary: #d4cabd;
-  --q-ink-muted: #b7ab9b;
-  --q-ink-on-accent: #fffaf3;
+  /* Ink */
+  --q-ink-primary: #ebe8e4;
+  --q-ink-secondary: #cbc7c2;
+  --q-ink-muted: #b5b1ac;
+  --q-ink-on-accent: #fffaf5;
 
-  /* Borders */
-  --q-border-subtle: #3a3129;
-  --q-border-strong: #55493d;
-  --q-border-focus: var(--q-accent);
+  /* Lines */
+  --q-border-subtle: #4b453f;
+  --q-border-strong: #938f8a;
 
-  /* Craft Accent: amber crimson (2 seeds: --q-accent for ink/icons, --q-accent-fill for fills) */
-  --q-accent: #f6a27e;
+  /* Accent (Dark): salmon ink, crimson bookcloth fill */
+  --q-accent: #f7a597;
+  --q-accent-fill: #bc3231;
   --q-accent-hover: color-mix(in oklch, var(--q-accent) 88%, white);
   --q-accent-subtle: color-mix(in oklch, var(--q-accent-fill) 22%, transparent);
   --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent-fill) 30%, transparent);
-  /* Deeper crimson keeps white labels above 4.5:1 on filled controls and hovers. */
-  --q-accent-fill: #ad4129;
+  --q-accent-active-subtle: color-mix(in oklch, var(--q-accent-fill) 38%, transparent);
   --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 93%, white);
+  --q-accent-fill-active: color-mix(in oklch, var(--q-accent-fill) 86%, black);
+  --q-accent-wash: color-mix(in oklch, var(--q-accent-fill) 30%, transparent);
+  --q-target-wash: color-mix(in oklch, var(--q-accent-fill) 24%, transparent);
+  --q-target-halo: color-mix(in srgb, var(--q-accent) 80%, transparent);
   --mk-mull-glyph: color-mix(in oklch, currentColor 45%, #3a2418);
 
   /* Semantic Status */
-  --q-ok: #6dd1a3;
+  --q-ok: #7ed9ac;
   --q-ok-subtle: color-mix(in oklch, var(--q-ok) 16%, transparent);
-  --q-warn: #f2be6b;
+  --q-warn: #f0bd6a;
   --q-warn-subtle: color-mix(in oklch, var(--q-warn) 16%, transparent);
-  --q-warn-surface: #33281a;
+  --q-warn-surface: #352c1c;
   --q-warn-border: #6b532c;
-  --q-danger: #ff968c;
-  /* Deeper crimson keeps white labels above 4.5:1 on hovered danger buttons and subtle tints. */
-  --q-danger-fill: #b42b22;
+  --q-danger: #fc93ae;
+  --q-danger-fill: #b31450;
+  --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 93%, white);
+  --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 86%, black);
   --q-danger-subtle: color-mix(in oklch, var(--q-danger-fill) 24%, transparent);
 
+  /* Gradient stops (Dark) */
+  --q-pool-lit: rgb(240 160 80 / 0.1);
+  --q-pool-near: color-mix(in srgb, var(--q-pool-lit) 80%, transparent);
+  --q-pool-edge: rgb(0 0 0 / 0.065);
+  --q-bar-lit: rgb(255 235 210 / 0.025);
+  --q-bar-shade: rgb(0 0 0 / 0.05);
+  --q-fill-lit: rgb(255 255 255 / 0.03);
+  --q-figure-accent: var(--q-accent-fill);
+
   /* Elevation */
-  --q-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --q-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.5);
-  --q-shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.6);
-  --q-shadow-paper: 0 2px 6px rgba(0, 0, 0, 0.45), 0 16px 40px rgba(0, 0, 0, 0.5);
-  --q-shadow-paper-drop: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.45));
-  --q-shadow-sheet-drop: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.36));
-  --q-gutter-shade: rgba(54, 40, 24, 0.24);
-  --q-page-edge: #ddd5c6;
-  --q-page-edge-line: rgba(60, 46, 30, 0.28);
-  --q-stage-glow: transparent;
-  --q-paper-filter: brightness(0.9) sepia(0.08);
-  /* Paper stays light in dark mode, so guides on it take the deeper fill. */
-  --q-guide-nonprint: var(--q-accent-fill);
-  --q-guide-nonprint-bench: var(--q-accent);
+  --q-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.36);
+  --q-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.46);
+  --q-paper-drop: var(--q-paper-edge), 0 2px 3px rgb(0 0 0 / 0.26), 0 14px 36px -8px rgb(0 0 0 / 0.5);
+  --q-shadow-paper: var(--q-paper-drop);
+  --q-shadow-paper-bench: var(--q-paper-drop), var(--q-paper-halo);
+
+  /* Hover tip: surface float in Dark so it never glares like paper */
+  --q-tip-bg: var(--q-bg-surface);
+  --q-tip-ink: var(--q-ink-primary);
+  --q-tip-line: var(--q-border-strong);
+
+  --q-guide-nonprint-bench: #7ebadd;
+
+  --q-ground-mark: rgb(0 0 0 / 0.12);
+  --q-ground-mark-strong: rgb(0 0 0 / 0.2);
 }
 
 /* Curated Bookcloth Accent Presets (Dark, specificity 0,2,0 via :where) */
@@ -307,13 +487,13 @@
 
 /* Custom Accent (Dark: clamped in OKLCH for both ink and filled-control contrast) */
 :root[data-theme='dark']:where([data-accent='custom']) {
-  --q-accent: color-mix(in oklch, var(--q-accent-custom, #f6a27e) 26%, #fffaf3);
-  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #ad4129) 30%, #1e1915);
+  --q-accent: color-mix(in oklch, var(--q-accent-custom, #f7a597) 22%, #fffaf3);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #bc3231) 30%, #1e1915);
 }
 
 @supports (color: oklch(from red clamp(0.79, l, 0.86) min(c, 0.13) h)) {
   :root[data-theme='dark']:where([data-accent='custom']) {
-    --q-accent: oklch(from var(--q-accent-custom, #f6a27e) clamp(0.79, l, 0.86) min(c, 0.13) h);
-    --q-accent-fill: oklch(from var(--q-accent-custom, #ad4129) clamp(0.36, l, 0.46) min(c, 0.14) h);
+    --q-accent: oklch(from var(--q-accent-custom, #f7a597) clamp(0.79, l, 0.86) min(c, 0.13) h);
+    --q-accent-fill: oklch(from var(--q-accent-custom, #bc3231) clamp(0.36, l, 0.46) min(c, 0.14) h);
   }
 }

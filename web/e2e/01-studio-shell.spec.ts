@@ -210,7 +210,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     const garnetLight = await readAccentColors();
     expect(garnetLight.accentAttr).toBeNull();
     // The favicon is the Nip A tile in the live accent fill.
-    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#83291d"');
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#cc4343"');
 
     // Switch to Forest preset and verify computed --q-accent and --q-accent-subtle update.
     await page.getByTestId('settings-accent-forest').click();
@@ -219,7 +219,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     expect(forestLight.stored).toBe('forest');
     expect(forestLight.accent).not.toBe(garnetLight.accent);
     expect(forestLight.subtle).not.toBe(garnetLight.subtle);
-    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#20533d"');
+    await expect.poll(() => readFaviconSvg(page)).toContain('fill="#368362"');
 
     // Switch to Dark mode and confirm Forest adapts both ink and fill tokens while staying AA-clean.
     await page.getByTestId('settings-theme-control').getByRole('radio', { name: 'Dark' }).click();

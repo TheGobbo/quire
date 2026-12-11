@@ -177,54 +177,76 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
   const lightRoot = extractBlock(tokensCss, ':root');
   const darkRoot = extractBlock(tokensCss, `:root[data-theme='dark']`);
 
-  const lightSurfaces = [
+  const RESTING_SURFACE_KEYS = [
     '--q-bg-workbench',
     '--q-bg-chrome',
     '--q-bg-ribbon',
     '--q-bg-surface',
     '--q-bg-surface-subtle',
-    '--q-bg-hover',
-    '--q-bg-active',
     '--q-bg-input',
+    '--q-bg-card',
     '--q-warn-surface',
-  ].map((k) => [k, hexToRgba(lightRoot[k])] as const);
+  ] as const;
 
-  const darkSurfaces = [
-    '--q-bg-workbench',
+  // Accent tints sit on resting room surfaces, never on the bench, cards, or state overlays.
+  const TINT_BASE_KEYS = [
+    '--q-bg-surface',
+    '--q-bg-surface-subtle',
+    '--q-bg-chrome',
+    '--q-bg-ribbon',
+  ] as const;
+
+  const STATE_OVERLAY_KEYS = ['--q-bg-hover', '--q-bg-active'] as const;
+
+  function parseOverlay(raw: string, root: Record<string, string>): Rgba {
+    const m = /^color-mix\(\s*in\s+srgb\s*,\s*var\((--q-[a-z0-9-]+)\)\s+([0-9.]+)%\s*,\s*transparent\s*\)$/.exec(
+      raw.trim(),
+    );
+    if (!m) return hexToRgba(raw);
+    const ink = hexToRgba(root[m[1]]);
+    return [ink[0], ink[1], ink[2], Number(m[2]) / 100];
+  }
+
+  // State overlays (--q-bg-hover, --q-bg-active) apply to room control surfaces, never to the
+  // bench, cards (which signal hover via border), or warn banners.
+  const STATE_OVERLAY_BASES = new Set<string>([
     '--q-bg-chrome',
     '--q-bg-ribbon',
     '--q-bg-surface',
     '--q-bg-surface-subtle',
-    '--q-bg-hover',
-    '--q-bg-active',
     '--q-bg-input',
-    '--q-warn-surface',
-  ].map((k) => [k, hexToRgba(darkRoot[k])] as const);
+  ]);
 
-  const lightTintBases = [
-    '--q-bg-surface',
-    '--q-bg-surface-subtle',
-    '--q-bg-chrome',
-    '--q-bg-workbench',
-    '--q-bg-hover',
-    '--q-bg-active',
-  ].map((k) => [k, hexToRgba(lightRoot[k])] as const);
+  function expandSurfaces(root: Record<string, string>): Array<readonly [string, Rgba]> {
+    const resting = RESTING_SURFACE_KEYS.map((k) => [k, hexToRgba(root[k])] as const);
+    const composited: Array<readonly [string, Rgba]> = [];
+    for (const overlayKey of STATE_OVERLAY_KEYS) {
+      const overlay = parseOverlay(root[overlayKey], root);
+      for (const [baseName, baseRgba] of resting) {
+        if (!STATE_OVERLAY_BASES.has(baseName)) continue;
+        composited.push([`${overlayKey}@${baseName}`, composite(overlay, baseRgba)] as const);
+      }
+    }
+    return [...resting, ...composited];
+  }
 
-  const darkTintBases = [
-    '--q-bg-surface',
-    '--q-bg-surface-subtle',
-    '--q-bg-chrome',
-    '--q-bg-workbench',
-    '--q-bg-hover',
-    '--q-bg-active',
-  ].map((k) => [k, hexToRgba(darkRoot[k])] as const);
+  const lightSurfaces = expandSurfaces(lightRoot);
+  const darkSurfaces = expandSurfaces(darkRoot);
 
-  // The preview's paper accent (`--q-guide-nonprint`) fills SVG page numerals on `--q-paper-tint`.
+  const lightTintBases = TINT_BASE_KEYS.map((k) => [k, hexToRgba(lightRoot[k])] as const);
+  const darkTintBases = TINT_BASE_KEYS.map((k) => [k, hexToRgba(darkRoot[k])] as const);
+
+  // Simulated cream paper stays constant across Light and Dark themes.
   const lightPaperTint = hexToRgba(lightRoot['--q-paper-tint']);
   const darkPaperTint = hexToRgba(darkRoot['--q-paper-tint'] ?? lightRoot['--q-paper-tint']);
 
   const lightOnAccent = hexToRgba(lightRoot['--q-ink-on-accent']);
   const darkOnAccent = hexToRgba(darkRoot['--q-ink-on-accent']);
+
+  // Primary button gradient stops (--q-grad-primary): clear-to-8%-black in Light, 3%-white-to-8%-black in Dark.
+  const lightFillLit: Rgba = [255, 255, 255, 0];
+  const darkFillLit: Rgba = [255, 255, 255, 0.03];
+  const fillShade: Rgba = [0, 0, 0, 0.08];
 
   const lightInks = [
     ['--q-ink-primary', hexToRgba(lightRoot['--q-ink-primary'])],
@@ -240,16 +262,30 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
 
   for (const preset of ACCENT_PRESETS) {
     it(`preset "${preset.id}" clears 4.5:1 on every Light and Dark surface, tint, and fill`, () => {
-      // Light mode derivations from 2 seeds (--q-accent + --q-accent-fill)
+      // Light mode derivations from 2 seeds (--q-accent for ink, --q-accent-fill for fills and tints)
       const lAccent = hexToRgba(preset.light);
       const lFill = hexToRgba(preset.lightFill);
       const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
-      const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
-      const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
+      const lFillActive = mixOklch(lFill, 0.72, [0, 0, 0, 1]);
+      const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
+      const lStrongSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.17];
 
-      expect(contrastRatio(lightOnAccent, lFill), `${preset.id} light fill`).toBeGreaterThanOrEqual(4.5);
+      for (const [fillName, fillRgba] of [
+        ['fill', lFill],
+        ['fill-hover', lFillHover],
+        ['fill-active', lFillActive],
+      ] as const) {
+        expect(contrastRatio(lightOnAccent, fillRgba), `${preset.id} light ${fillName}`).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(lightOnAccent, composite(lightFillLit, fillRgba)),
+          `${preset.id} light ${fillName} grad top`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(lightOnAccent, composite(fillShade, fillRgba)),
+          `${preset.id} light ${fillName} grad foot`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
       expect(contrastRatio(lAccent, lightPaperTint), `${preset.id} light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightOnAccent, lFillHover), `${preset.id} light fill-hover`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of lightSurfaces) {
         expect(contrastRatio(lAccent, bg), `${preset.id} light on ${name}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -259,7 +295,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         expect(contrastRatio(lAccent, subBg), `${preset.id} light on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(lAccent, strongBg), `${preset.id} light on strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         for (const [inkName, ink] of lightInks) {
-          if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
           expect(contrastRatio(ink, subBg), `${preset.id} light ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         }
       }
@@ -268,12 +303,26 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
       const dAccent = hexToRgba(preset.dark);
       const dFill = hexToRgba(preset.darkFill);
       const dFillHover = mixOklch(dFill, 0.93, [255, 255, 255, 1]);
+      const dFillActive = mixOklch(dFill, 0.86, [0, 0, 0, 1]);
       const dSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.22];
       const dStrongSubtle: Rgba = [dFill[0], dFill[1], dFill[2], 0.3];
 
-      expect(contrastRatio(darkOnAccent, dFill), `${preset.id} dark fill`).toBeGreaterThanOrEqual(4.5);
+      for (const [fillName, fillRgba] of [
+        ['fill', dFill],
+        ['fill-hover', dFillHover],
+        ['fill-active', dFillActive],
+      ] as const) {
+        expect(contrastRatio(darkOnAccent, fillRgba), `${preset.id} dark ${fillName}`).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(darkOnAccent, composite(darkFillLit, fillRgba)),
+          `${preset.id} dark ${fillName} grad top`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(darkOnAccent, composite(fillShade, fillRgba)),
+          `${preset.id} dark ${fillName} grad foot`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
       expect(contrastRatio(dFill, darkPaperTint), `${preset.id} dark accent fill on paper tint`).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(darkOnAccent, dFillHover), `${preset.id} dark fill-hover`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of darkSurfaces) {
         expect(contrastRatio(dAccent, bg), `${preset.id} dark on ${name}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -283,7 +332,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         expect(contrastRatio(dAccent, subBg), `${preset.id} dark on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(dAccent, strongBg), `${preset.id} dark on strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         for (const [inkName, ink] of darkInks) {
-          if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
           expect(contrastRatio(ink, subBg), `${preset.id} dark ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
         }
       }
@@ -306,17 +354,17 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     for (const pick of extremes) {
       // Relative-color OKLCH branch (Light + Dark) AND older-browser color-mix fallback branch.
       const lightVariants: Array<[string, Rgba, Rgba]> = [
-        ['oklch', clampOklch(pick, 0.31, 0.39, 0.13), clampOklch(pick, 0.31, 0.39, 0.13)],
+        ['oklch', clampOklch(pick, 0.31, 0.39, 0.13), clampOklch(pick, 0.42, 0.5, 0.16)],
         [
           'fallback',
           mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d')),
-          mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d')),
+          mixOklch(hexToRgba(pick), 0.12, hexToRgba('#6b5348')),
         ],
       ];
       for (const [mode, lAccent, lFill] of lightVariants) {
         const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
-        const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
-        const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
+        const lSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.1];
+        const lStrongSubtle: Rgba = [lFill[0], lFill[1], lFill[2], 0.17];
 
         expect(contrastRatio(lightOnAccent, lFill), `custom ${pick} (${mode}) light fill`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(lAccent, lightPaperTint), `custom ${pick} (${mode}) light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
@@ -330,7 +378,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
           expect(contrastRatio(lAccent, subBg), `custom ${pick} (${mode}) light subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(lAccent, strongBg), `custom ${pick} (${mode}) light strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           for (const [inkName, ink] of lightInks) {
-            if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
             expect(contrastRatio(ink, subBg), `custom ${pick} (${mode}) light ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           }
         }
@@ -340,7 +387,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         ['oklch', clampOklch(pick, 0.79, 0.86, 0.13), clampOklch(pick, 0.36, 0.46, 0.14)],
         [
           'fallback',
-          mixOklch(hexToRgba(pick), 0.26, hexToRgba('#fffaf3')),
+          mixOklch(hexToRgba(pick), 0.22, hexToRgba('#fffaf3')),
           mixOklch(hexToRgba(pick), 0.3, hexToRgba('#1e1915')),
         ],
       ];
@@ -361,7 +408,6 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
           expect(contrastRatio(dAccent, subBg), `custom ${pick} (${mode}) dark subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(dAccent, strongBg), `custom ${pick} (${mode}) dark strong-subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           for (const [inkName, ink] of darkInks) {
-            if (name === '--q-bg-active' || name === '--q-bg-hover') continue;
             expect(contrastRatio(ink, subBg), `custom ${pick} (${mode}) dark ${inkName} on subtle@${name}`).toBeGreaterThanOrEqual(4.5);
           }
         }

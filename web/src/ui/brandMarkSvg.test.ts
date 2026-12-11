@@ -16,6 +16,7 @@ describe('Nip A tile builder', () => {
     // Reference value from the mark spec's colour tool (OKLCH mix, tile hue kept).
     expect(brandTileMullHex('#8b5a3c')).toBe('#c6a38f');
     expect(brandTileMullHex('#83291d')).toBe('#c78f85');
+    expect(brandTileMullHex('#cc4343')).toBe('#e89d98');
     // Achromatic tile drops floating-point hue noise to match CSS color-mix(..., oklch(... none)).
     expect(brandTileMullHex('#808080')).toBe('#c1b2b6');
   });
@@ -23,7 +24,18 @@ describe('Nip A tile builder', () => {
   it('draws the mull darker than the verso paper it crosses for every tile', () => {
     const lum = (hex: string) =>
       [1, 3, 5].reduce((sum, i) => sum + Number.parseInt(hex.slice(i, i + 2), 16), 0);
-    for (const tile of ['#83291d', '#ad4129', '#20533d', '#284d7a', '#742d5a', '#74420d', '#00ffff', '#000000']) {
+    for (const tile of [
+      '#cc4343',
+      '#bc3231',
+      '#368362',
+      '#3f77bb',
+      '#b74c90',
+      '#ad6215',
+      '#537a96',
+      '#83291d',
+      '#00ffff',
+      '#000000',
+    ]) {
       expect(lum(brandTileMullHex(tile)), tile).toBeLessThan(lum(BRAND_PAPER.verso));
     }
   });
