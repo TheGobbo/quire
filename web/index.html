@@ -22,8 +22,8 @@
     <meta property="og:image:alt" data-i18n-attr="content:meta.ogImageAlt" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="https://quire.magician.party/og-image.png" />
-    <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1e1915" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="%QUIRE_TOKEN_LIGHT:--q-bg-chrome%" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="%QUIRE_TOKEN_DARK:--q-bg-chrome%" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -106,25 +106,25 @@
         font-display: swap;
       }
 
-      /* Palette follows the Studio's tokens (web/src/styles/tokens.css): rag paper, linen
-         workbench, garnet accent. Each colour is written once as light-dark(light, dark) and
-         resolves by color-scheme. */
+      /* Palette is injected at build/dev time from web/src/styles/tokens.css by
+         quireHtmlPalettePlugin (vite.config.ts). Each colour is written once as
+         light-dark(light, dark) and resolves by color-scheme. */
       :root {
         color-scheme: light dark;
-        --ground: light-dark(#f3eee5, #1e1915);
-        --bench: light-dark(#e8e1d3, #15110e);
-        --ink: light-dark(#221d18, #f1ebe1);
-        --ink-2: light-dark(#4a4239, #d4cabd);
-        --ink-3: light-dark(#61584d, #b7ab9b);
-        --rule: light-dark(#ddd4c4, #3a3129);
-        --rule-strong: light-dark(#c2b6a3, #55493d);
-        --accent: light-dark(#83291d, #f6a27e);
-        --accent-fill: light-dark(#83291d, #ad4129);
+        --ground: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
+        --bench: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-workbench%, %QUIRE_TOKEN_DARK:--q-bg-workbench%);
+        --ink: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
+        --ink-2: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
+        --ink-3: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-muted%, %QUIRE_TOKEN_DARK:--q-ink-muted%);
+        --rule: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
+        --rule-strong: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-strong%, %QUIRE_TOKEN_DARK:--q-border-strong%);
+        --accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
+        --accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
         --accent-fill-hover: light-dark(
-          color-mix(in oklch, #83291d 86%, black),
-          color-mix(in oklch, #ad4129 93%, white)
+          %QUIRE_TOKEN_LIGHT:--q-accent-fill-hover%,
+          %QUIRE_TOKEN_DARK:--q-accent-fill-hover%
         );
-        --on-accent: light-dark(#fffdf8, #fffaf3);
+        --on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
         --serif: 'Liberation Serif', 'Times New Roman', Times, serif;
         /* What light-dark() cannot carry: the shadow and dimming of the paper, and the theme icon. */
         --shot-filter: drop-shadow(0 1px 2px rgba(40, 30, 18, 0.1)) drop-shadow(0 18px 44px rgba(40, 30, 18, 0.16));

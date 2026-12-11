@@ -231,7 +231,7 @@
 }
 
 .stretch:focus-visible::after {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -383,7 +383,7 @@
 }
 
 .importCard:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -483,7 +483,7 @@
 }
 
 .moreCell:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 

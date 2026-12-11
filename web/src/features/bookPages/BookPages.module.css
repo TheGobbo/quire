@@ -120,7 +120,7 @@
 }
 
 .addKindOption:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -209,7 +209,7 @@
 }
 
 .contentsRow:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -292,7 +292,7 @@
 }
 
 .pageCard:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -554,7 +554,7 @@
 }
 
 .artFrameBox:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -777,7 +777,7 @@
 }
 
 .metricsGroup:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -844,7 +844,7 @@
 }
 
 .phonePickerTrigger:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 

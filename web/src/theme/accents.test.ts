@@ -149,6 +149,7 @@ describe('tokens.css cascade specificity and preset seed parity', () => {
       if (preset.id === DEFAULT_ACCENT) continue;
       const lightBlock = extractBlock(tokensCss, `:root:where([data-accent='${preset.id}'])`);
       expect(lightBlock['--q-accent']).toBe(preset.light);
+      expect(lightBlock['--q-accent-fill']).toBe(preset.lightFill);
 
       const darkBlock = extractBlock(
         tokensCss,
@@ -162,8 +163,13 @@ describe('tokens.css cascade specificity and preset seed parity', () => {
     const darkRoot = extractBlock(tokensCss, `:root[data-theme='dark']`);
     const garnet = ACCENT_PRESETS.find((p) => p.id === 'garnet')!;
     expect(lightRoot['--q-accent']).toBe(garnet.light);
+    expect(lightRoot['--q-accent-fill']).toBe(garnet.lightFill);
     expect(darkRoot['--q-accent']).toBe(garnet.dark);
     expect(darkRoot['--q-accent-fill']).toBe(garnet.darkFill);
+
+    const lightCustomFallback = extractBlock(tokensCss, `:root:where([data-accent='custom'])`);
+    expect(lightCustomFallback['--q-accent']).toContain('--q-accent-custom');
+    expect(lightCustomFallback['--q-accent-fill']).toContain('--q-accent-custom');
   });
 });
 
@@ -234,15 +240,16 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
 
   for (const preset of ACCENT_PRESETS) {
     it(`preset "${preset.id}" clears 4.5:1 on every Light and Dark surface, tint, and fill`, () => {
-      // Light mode derivations from 1 seed (--q-accent)
+      // Light mode derivations from 2 seeds (--q-accent + --q-accent-fill)
       const lAccent = hexToRgba(preset.light);
-      const lHover = mixOklch(lAccent, 0.86, [0, 0, 0, 1]);
+      const lFill = hexToRgba(preset.lightFill);
+      const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
       const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
       const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
 
-      expect(contrastRatio(lightOnAccent, lAccent), `${preset.id} light fill`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(lightOnAccent, lFill), `${preset.id} light fill`).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(lAccent, lightPaperTint), `${preset.id} light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
-      expect(contrastRatio(lightOnAccent, lHover), `${preset.id} light fill-hover`).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(lightOnAccent, lFillHover), `${preset.id} light fill-hover`).toBeGreaterThanOrEqual(4.5);
       for (const [name, bg] of lightSurfaces) {
         expect(contrastRatio(lAccent, bg), `${preset.id} light on ${name}`).toBeGreaterThanOrEqual(4.5);
       }
@@ -298,18 +305,22 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
     ];
     for (const pick of extremes) {
       // Relative-color OKLCH branch (Light + Dark) AND older-browser color-mix fallback branch.
-      const lightVariants: Array<[string, Rgba]> = [
-        ['oklch', clampOklch(pick, 0.31, 0.39, 0.13)],
-        ['fallback', mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d'))],
+      const lightVariants: Array<[string, Rgba, Rgba]> = [
+        ['oklch', clampOklch(pick, 0.31, 0.39, 0.13), clampOklch(pick, 0.31, 0.39, 0.13)],
+        [
+          'fallback',
+          mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d')),
+          mixOklch(hexToRgba(pick), 0.08, hexToRgba('#45372d')),
+        ],
       ];
-      for (const [mode, lAccent] of lightVariants) {
-        const lHover = mixOklch(lAccent, 0.86, [0, 0, 0, 1]);
+      for (const [mode, lAccent, lFill] of lightVariants) {
+        const lFillHover = mixOklch(lFill, 0.86, [0, 0, 0, 1]);
         const lSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.1];
         const lStrongSubtle: Rgba = [lAccent[0], lAccent[1], lAccent[2], 0.17];
 
-        expect(contrastRatio(lightOnAccent, lAccent), `custom ${pick} (${mode}) light fill`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(lightOnAccent, lFill), `custom ${pick} (${mode}) light fill`).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(lAccent, lightPaperTint), `custom ${pick} (${mode}) light accent on paper tint`).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(lightOnAccent, lHover), `custom ${pick} (${mode}) light fill-hover`).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(lightOnAccent, lFillHover), `custom ${pick} (${mode}) light fill-hover`).toBeGreaterThanOrEqual(4.5);
         for (const [name, bg] of lightSurfaces) {
           expect(contrastRatio(lAccent, bg), `custom ${pick} (${mode}) light on ${name}`).toBeGreaterThanOrEqual(4.5);
         }

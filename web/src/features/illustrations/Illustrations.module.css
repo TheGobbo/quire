@@ -157,7 +157,7 @@
 }
 
 .railCard:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -326,7 +326,7 @@
 }
 
 .cropFrame:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -396,7 +396,7 @@
 }
 
 .pageInsetBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -841,7 +841,7 @@
 }
 
 .compactNote:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -1036,7 +1036,7 @@
 
 .widthControl:has(.widthRangeInput:focus-visible) .widthThumb {
   border-color: var(--q-border-focus);
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1094,7 +1094,7 @@
 }
 
 .dpiBadgeWrap:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1231,7 +1231,7 @@
 }
 
 .statusWarnLink:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1359,7 +1359,7 @@
 }
 
 .raStatusWrap:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1410,7 +1410,7 @@
 }
 
 .phonePickerTrigger:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1489,7 +1489,7 @@
 }
 
 .phoneReadoutStrip:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 

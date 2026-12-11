@@ -158,7 +158,7 @@
 }
 
 .stepOption:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -307,8 +307,8 @@
 .mark[data-state='current']::before {
   width: 10px;
   height: 10px;
-  background: var(--q-accent);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--q-accent) 16%, transparent);
+  background: var(--q-tutorial-ring);
+  box-shadow: 0 0 0 3px var(--q-tutorial-halo);
 }
 
 .mark[data-state='done'] {
@@ -330,7 +330,7 @@
 .markSmall[data-state='current']::before {
   width: 8px;
   height: 8px;
-  box-shadow: 0 0 0 2px color-mix(in oklch, var(--q-accent) 16%, transparent);
+  box-shadow: 0 0 0 2px var(--q-tutorial-halo);
 }
 
 .pips {
@@ -356,7 +356,7 @@
 }
 
 .next.nextReady {
-  box-shadow: 0 0 0 4px color-mix(in oklch, var(--q-accent) 16%, transparent);
+  box-shadow: 0 0 0 4px var(--q-tutorial-halo);
 }
 
 /* Pinned card body */
@@ -582,8 +582,8 @@
   background: transparent;
   pointer-events: none;
   border-radius: 9px;
-  outline: 2px solid var(--q-accent);
-  box-shadow: 0 0 0 5px color-mix(in oklch, var(--q-accent) 16%, transparent);
+  outline: 2px solid var(--q-tutorial-ring);
+  box-shadow: 0 0 0 5px var(--q-tutorial-halo);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -599,10 +599,10 @@
 @keyframes tutorial-breathe {
   0%,
   100% {
-    box-shadow: 0 0 0 5px color-mix(in oklch, var(--q-accent) 16%, transparent);
+    box-shadow: 0 0 0 5px var(--q-tutorial-halo);
   }
   50% {
-    box-shadow: 0 0 0 9px color-mix(in oklch, var(--q-accent) 8%, transparent);
+    box-shadow: 0 0 0 9px var(--q-tutorial-halo-soft);
   }
 }
 

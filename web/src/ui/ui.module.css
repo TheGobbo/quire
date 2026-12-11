@@ -661,7 +661,7 @@
 
 .switchRoot:focus-visible,
 .checkboxRoot:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -725,7 +725,7 @@
 
 .sliderThumb:focus-visible,
 .sliderThumb:has(:focus-visible) {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
   border-color: var(--q-border-focus);
 }
@@ -1072,7 +1072,7 @@
   color: var(--q-ink-primary);
 }
 .toolbarScroll:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 .toolbarScroll:dir(rtl) svg {
@@ -1529,7 +1529,7 @@
 }
 
 .treeItem:focus-visible > .treeRow {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -1684,18 +1684,18 @@
 }
 
 .splitHandle:focus-visible {
-  background: var(--q-border-focus);
+  background: var(--q-focus-ring);
   outline: none;
 }
 
 .splitHandleHorizontal:focus-visible::before {
   background: var(--q-accent-strong-subtle);
-  box-shadow: inset 0 0 0 2px var(--q-border-focus);
+  box-shadow: inset 0 0 0 2px var(--q-focus-ring);
 }
 
 .splitHandleVertical:focus-visible::before {
   background: var(--q-accent-strong-subtle);
-  box-shadow: inset 0 0 0 2px var(--q-border-focus);
+  box-shadow: inset 0 0 0 2px var(--q-focus-ring);
 }
 
 /* Badges, Separator & Toast */
@@ -2058,7 +2058,7 @@
 }
 
 .badgeFocusable:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2096,7 +2096,7 @@
 }
 
 .panelSectionHead:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -2259,7 +2259,7 @@
 }
 
 .toastItem:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -2702,7 +2702,7 @@
 }
 
 .toggleChip:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 

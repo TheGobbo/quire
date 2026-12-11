@@ -10,9 +10,10 @@
  * Local Native users can override any `--q-*` custom property in `theme.css`
  * (appended to `<head>` after this sheet) using `:root { ... }` for light and
  * `:root[data-theme='dark'] { ... }` for dark, winning over defaults and active
- * accent presets without breaking dark mode when dark is omitted. In dark mode,
- * set both `--q-accent` and `--q-accent-fill` when overriding a non-default preset
- * because dark fills and subtle tints derive from `--q-accent-fill`.
+ * accent presets without breaking dark mode when dark is omitted. Set both
+ * `--q-accent` and `--q-accent-fill` when overriding a non-default preset
+ * because filled controls derive from `--q-accent-fill` (and dark subtle tints
+ * do as well).
  */
 
 :root {
@@ -52,19 +53,24 @@
   --q-ink-on-paper-muted: var(--q-paper-ink-muted);
   --q-disabled-opacity: 0.46;
 
-  /* Borders */
+  /* Borders & Focus / Tutorial Rings */
   --q-border-subtle: #ddd4c4;
   --q-border-strong: #c2b6a3;
   --q-border-focus: var(--q-accent);
+  /* Keyboard focus ring is decoupled from tutorial highlight rings/halos. */
+  --q-focus-ring: var(--q-border-focus);
+  --q-tutorial-ring: var(--q-accent);
+  --q-tutorial-halo: color-mix(in oklch, var(--q-tutorial-ring) 16%, transparent);
+  --q-tutorial-halo-soft: color-mix(in oklch, var(--q-tutorial-ring) 8%, transparent);
 
-  /* Craft Accent (Garnet crimson buckram: 1 seed derives all light variants in OKLCH) */
+  /* Craft Accent (Garnet crimson buckram: 2 seeds --q-accent for ink/icons, --q-accent-fill for fills) */
   --q-accent: #83291d;
   --q-accent-hover: color-mix(in oklch, var(--q-accent) 86%, black);
   --q-accent-subtle: color-mix(in oklch, var(--q-accent) 10%, transparent);
   --q-accent-strong-subtle: color-mix(in oklch, var(--q-accent) 17%, transparent);
   /* Filled surfaces (primary buttons, switches) carrying --q-ink-on-accent text. */
-  --q-accent-fill: var(--q-accent);
-  --q-accent-fill-hover: var(--q-accent-hover);
+  --q-accent-fill: #83291d;
+  --q-accent-fill-hover: color-mix(in oklch, var(--q-accent-fill) 86%, black);
   /* Mull of the unboxed Quire mark: a darker tone of the glyph ink, resolved at the path. */
   --mk-mull-glyph: color-mix(in oklch, currentColor 62%, #2a1a10);
 
@@ -113,6 +119,19 @@
   --q-text-xl: 1.4286rem;
   --q-text-display: 1.857rem;
 
+  /* Spacing scale (4px base grid) */
+  --q-space-05: 2px;
+  --q-space-1: 4px;
+  --q-space-2: 8px;
+  --q-space-3: 12px;
+  --q-space-4: 16px;
+  --q-space-6: 24px;
+  --q-space-8: 32px;
+  --q-space-12: 48px;
+  --q-space-16: 64px;
+  --q-space-24: 96px;
+  --q-space-32: 128px;
+
   /* Radius & Shell Geometry */
   --q-radius-xs: 4px;
   --q-radius-sm: 6px;
@@ -149,20 +168,24 @@
 /* Curated Bookcloth Accent Presets (Light, specificity 0,1,0 via :where) */
 :root:where([data-accent='forest']) {
   --q-accent: #20533d;
+  --q-accent-fill: #20533d;
   /* Status hues move off an accent that shares them, so a badge never reads as the accent. */
   --q-ok: #255f04;
 }
 
 :root:where([data-accent='indigo']) {
   --q-accent: #284d7a;
+  --q-accent-fill: #284d7a;
 }
 
 :root:where([data-accent='mulberry']) {
   --q-accent: #742d5a;
+  --q-accent-fill: #742d5a;
 }
 
 :root:where([data-accent='ochre']) {
   --q-accent: #74420d;
+  --q-accent-fill: #74420d;
   --q-warn: #8e3a05;
   --q-warn-surface: #ffede1;
   --q-warn-border: #f4ba9a;
@@ -170,16 +193,19 @@
 
 :root:where([data-accent='slate']) {
   --q-accent: #354f62;
+  --q-accent-fill: #354f62;
 }
 
 /* Custom Accent (Light: clamped in OKLCH so even extreme picks remain AA-legible) */
 :root:where([data-accent='custom']) {
   --q-accent: color-mix(in oklch, var(--q-accent-custom, #83291d) 8%, #45372d);
+  --q-accent-fill: color-mix(in oklch, var(--q-accent-custom, #83291d) 8%, #45372d);
 }
 
 @supports (color: oklch(from red clamp(0.31, l, 0.39) min(c, 0.13) h)) {
   :root:where([data-accent='custom']) {
     --q-accent: oklch(from var(--q-accent-custom, #83291d) clamp(0.31, l, 0.39) min(c, 0.13) h);
+    --q-accent-fill: oklch(from var(--q-accent-custom, #83291d) clamp(0.31, l, 0.39) min(c, 0.13) h);
   }
 }
 

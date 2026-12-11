@@ -137,7 +137,7 @@ export function KitchenSinkApp() {
                     data-q-tip={label}
                     data-testid={`ks-accent-${preset.id}`}
                     className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
-                    style={{ background: resolved === 'dark' ? preset.darkFill : preset.light }}
+                    style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
                     onClick={() => setAccent(preset.id)}
                   >
                     {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
@@ -151,7 +151,7 @@ export function KitchenSinkApp() {
                 <input
                   type="color"
                   className={styles.customInput}
-                  value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].light)}
+                  value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
                   aria-label={t('settings.accentCustom')}
                   data-testid="ks-accent-custom"
                   onChange={(e) => setAccent(makeCustomAccent(e.target.value))}

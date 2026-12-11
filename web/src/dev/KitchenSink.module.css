@@ -98,7 +98,7 @@
 }
 
 .swatch:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 
@@ -138,7 +138,7 @@
 }
 
 .customWell:has(:focus-visible) {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
 }
 

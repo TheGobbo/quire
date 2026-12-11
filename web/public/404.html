@@ -4,19 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Page not found | Quire</title>
-    <meta name="theme-color" content="#f3eee5" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1e1915" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="%QUIRE_TOKEN_LIGHT:--q-bg-chrome%" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="%QUIRE_TOKEN_DARK:--q-bg-chrome%" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <style>
       :root {
         color-scheme: light dark;
-        --ground: light-dark(#f3eee5, #1e1915);
-        --ink: light-dark(#221d18, #f1ebe1);
-        --ink-2: light-dark(#4a4239, #d4cabd);
-        --rule: light-dark(#ddd4c4, #3a3129);
-        --accent: light-dark(#83291d, #f6a27e);
-        --accent-fill: light-dark(#83291d, #ad4129);
-        --on-accent: light-dark(#fffdf8, #fffaf3);
+        --ground: light-dark(%QUIRE_TOKEN_LIGHT:--q-bg-chrome%, %QUIRE_TOKEN_DARK:--q-bg-chrome%);
+        --ink: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-primary%, %QUIRE_TOKEN_DARK:--q-ink-primary%);
+        --ink-2: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-secondary%, %QUIRE_TOKEN_DARK:--q-ink-secondary%);
+        --rule: light-dark(%QUIRE_TOKEN_LIGHT:--q-border-subtle%, %QUIRE_TOKEN_DARK:--q-border-subtle%);
+        --accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent%, %QUIRE_TOKEN_DARK:--q-accent%);
+        --accent-fill: light-dark(%QUIRE_TOKEN_LIGHT:--q-accent-fill%, %QUIRE_TOKEN_DARK:--q-accent-fill%);
+        --on-accent: light-dark(%QUIRE_TOKEN_LIGHT:--q-ink-on-accent%, %QUIRE_TOKEN_DARK:--q-ink-on-accent%);
       }
       body {
         margin: 0;

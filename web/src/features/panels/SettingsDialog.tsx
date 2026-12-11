@@ -78,11 +78,12 @@ export function buildMcpConnectionConfig(
 const STARTER_THEME_CSS = `/* Quire Custom Theme Starter
  * Override Studio design tokens for light (:root) or dark (:root[data-theme='dark']).
  * Hover, subtle tint, and focus tokens derive automatically in OKLCH from --q-accent
- * (and --q-accent-fill in dark mode).
+ * and --q-accent-fill.
  */
 :root {
-  /* Accent & interactive ink (Garnet default) */
+  /* Accent ink & filled controls (Garnet default) */
   --q-accent: #83291d;
+  --q-accent-fill: #83291d;
   /* --q-danger: #9b1c13; */
 
   /* Surfaces */
@@ -430,7 +431,7 @@ export function SettingsDialog() {
                       data-q-tip={label}
                       data-testid={`settings-accent-${preset.id}`}
                       className={`${styles.swatch} ${selected ? styles.swatchActive : ''}`}
-                      style={{ background: resolved === 'dark' ? preset.darkFill : preset.light }}
+                      style={{ background: resolved === 'dark' ? preset.darkFill : preset.lightFill }}
                       onClick={() => setAccent(preset.id)}
                     >
                       {selected && <Check size={12} color="var(--q-ink-on-accent)" aria-hidden="true" />}
@@ -444,7 +445,7 @@ export function SettingsDialog() {
                   <input
                     type="color"
                     className={styles.customInput}
-                    value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].light)}
+                    value={customHex ?? (resolved === 'dark' ? ACCENT_PRESETS[0].darkFill : ACCENT_PRESETS[0].lightFill)}
                     aria-label={t('settings.accentCustom')}
                     data-testid="settings-accent-custom"
                     onChange={(e) => {

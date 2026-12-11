@@ -115,7 +115,7 @@
 }
 
 .topGroup > .projectTitle:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -476,7 +476,7 @@
 }
 
 .pillMoreRow:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -1588,7 +1588,7 @@
 }
 
 .splitCardToggle:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 

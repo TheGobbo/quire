@@ -70,7 +70,7 @@
 }
 
 .ruleFilterBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 2px;
   border-radius: var(--q-radius-xs);
 }
@@ -194,7 +194,7 @@
 }
 
 .findToggleBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -389,7 +389,7 @@
 }
 
 .reviewRuleLineBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
 }
 
@@ -491,7 +491,7 @@
 }
 
 .reviewDraftsBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: 1px;
 }
 
@@ -559,7 +559,7 @@
 }
 
 .groupToggle:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
   border-radius: var(--q-radius-xs);
 }
@@ -647,7 +647,7 @@
 }
 
 .changeMainBtn:focus-visible {
-  outline: 2px solid var(--q-border-focus);
+  outline: 2px solid var(--q-focus-ring);
   outline-offset: -2px;
   border-radius: var(--q-radius-xs);
 }

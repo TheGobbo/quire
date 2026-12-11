@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin, type ResolvedConfig } from 'vite';
+import { injectHtmlPalette, readTokensPaletteFromFile } from './scripts/html-palette.mjs';
 import { readWorkspaceMeta } from './scripts/workspace-meta.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -106,6 +107,56 @@ function quireSpaRoutesPlugin(): Plugin {
     },
     configurePreviewServer(server) {
       server.middlewares.use(rewrite);
+    },
+  };
+}
+
+/**
+ * Injects concrete light/dark values from `src/styles/tokens.css` into standalone HTML shells
+ * (`index.html`, `studio.html`, `public/404.html`) so `<meta name="theme-color">` and
+ * `light-dark(...)` palettes never drift from Studio tokens.
+ */
+function quireHtmlPalettePlugin(): Plugin {
+  const tokensPath = path.join(__dirname, 'src/styles/tokens.css');
+  const public404Path = path.join(__dirname, 'public/404.html');
+  let config: ResolvedConfig;
+
+  return {
+    name: 'quire-html-palette',
+    configResolved(resolved) {
+      config = resolved;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url ?? '').split(/[?#]/)[0];
+        if (pathname === '/404.html' && fs.existsSync(public404Path)) {
+          const rendered = injectHtmlPalette(
+            fs.readFileSync(public404Path, 'utf8'),
+            readTokensPaletteFromFile(tokensPath),
+          );
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(rendered);
+          return;
+        }
+        next();
+      });
+    },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        return injectHtmlPalette(html, readTokensPaletteFromFile(tokensPath));
+      },
+    },
+    closeBundle() {
+      const outDir = path.resolve(config.root, config.build.outDir);
+      const dist404 = path.join(outDir, '404.html');
+      if (!fs.existsSync(dist404)) return;
+      const rendered = injectHtmlPalette(
+        fs.readFileSync(dist404, 'utf8'),
+        readTokensPaletteFromFile(tokensPath),
+      );
+      fs.writeFileSync(dist404, rendered, 'utf8');
     },
   };
 }
@@ -454,6 +505,7 @@ export default defineConfig({
   plugins: [
     react(),
     quireSpaRoutesPlugin(),
+    quireHtmlPalettePlugin(),
     quireLandingGithubLinkPlugin(workspace.repository),
     quireLandingI18nPlugin(),
     quireSwPrecachePlugin(),

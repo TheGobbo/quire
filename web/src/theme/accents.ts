@@ -9,8 +9,10 @@ export const ACCENT_STORAGE_KEY = 'quire.accent';
 export interface AccentPreset {
   id: AccentPresetId;
   labelKey: MessageKey;
-  /** Light-mode seed (`--q-accent` in `tokens.css`). */
+  /** Light-mode ink/icon seed (`--q-accent` in `tokens.css`). */
   light: string;
+  /** Light-mode filled-control seed (`--q-accent-fill` in `tokens.css`). */
+  lightFill: string;
   /** Dark-mode ink/icon seed (`--q-accent` in `tokens.css`). */
   dark: string;
   /** Dark-mode filled-control seed (`--q-accent-fill` in `tokens.css`). */
@@ -22,12 +24,12 @@ export interface AccentPreset {
  * swatch and contrast test shares one source of truth.
  */
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'garnet', labelKey: 'settings.accentGarnet', light: '#83291d', dark: '#f6a27e', darkFill: '#ad4129' },
-  { id: 'forest', labelKey: 'settings.accentForest', light: '#20533d', dark: '#72cba1', darkFill: '#26664b' },
-  { id: 'indigo', labelKey: 'settings.accentIndigo', light: '#284d7a', dark: '#84b6ee', darkFill: '#2f578a' },
-  { id: 'mulberry', labelKey: 'settings.accentMulberry', light: '#742d5a', dark: '#e799cc', darkFill: '#843667' },
-  { id: 'ochre', labelKey: 'settings.accentOchre', light: '#74420d', dark: '#eab36a', darkFill: '#844c11' },
-  { id: 'slate', labelKey: 'settings.accentSlate', light: '#354f62', dark: '#96bcd4', darkFill: '#406075' },
+  { id: 'garnet', labelKey: 'settings.accentGarnet', light: '#83291d', lightFill: '#83291d', dark: '#f6a27e', darkFill: '#ad4129' },
+  { id: 'forest', labelKey: 'settings.accentForest', light: '#20533d', lightFill: '#20533d', dark: '#72cba1', darkFill: '#26664b' },
+  { id: 'indigo', labelKey: 'settings.accentIndigo', light: '#284d7a', lightFill: '#284d7a', dark: '#84b6ee', darkFill: '#2f578a' },
+  { id: 'mulberry', labelKey: 'settings.accentMulberry', light: '#742d5a', lightFill: '#742d5a', dark: '#e799cc', darkFill: '#843667' },
+  { id: 'ochre', labelKey: 'settings.accentOchre', light: '#74420d', lightFill: '#74420d', dark: '#eab36a', darkFill: '#844c11' },
+  { id: 'slate', labelKey: 'settings.accentSlate', light: '#354f62', lightFill: '#354f62', dark: '#96bcd4', darkFill: '#406075' },
 ];
 
 const PRESET_IDS = new Set<string>(ACCENT_PRESETS.map((p) => p.id));
